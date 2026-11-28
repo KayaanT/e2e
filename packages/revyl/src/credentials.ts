@@ -17,6 +17,9 @@ export function revylCredentials(env: Readonly<Record<string, string | undefined
   if (apiUrl === undefined) return { apiKey };
   const url = URL.parse(apiUrl);
   if (url === null) throw new Error(`${REVYL_API_URL} is not a URL`);
+  if (url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '') {
+    throw new Error(`${REVYL_API_URL} must not include credentials, a query, or a fragment`);
+  }
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) {
     throw new Error(`${REVYL_API_URL} must use https; plain http is allowed only to localhost`);
   }

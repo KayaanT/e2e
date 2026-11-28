@@ -134,8 +134,12 @@ describe('revylBrowsers()', () => {
     expect(lines).toEqual([`session ${lease.id}`]);
   });
 
-  it('refuses a REVYL_API_URL that would send the key over plain http to another host, before calling Revyl', async () => {
-    await expect(revylBrowsers(options).acquire(request({ env: { ...env, REVYL_API_URL: 'http://backend.example' } }))).rejects.toThrow('REVYL_API_URL must use https');
+  it.each([
+    ['http://backend.example', 'REVYL_API_URL must use https'],
+    ['https://backend.example?x=1', 'REVYL_API_URL must not include credentials, a query, or a fragment'],
+    ['https://user:pass@backend.example', 'REVYL_API_URL must not include credentials, a query, or a fragment'],
+  ])('refuses REVYL_API_URL %s before calling Revyl', async (apiUrl, message) => {
+    await expect(revylBrowsers(options).acquire(request({ env: { ...env, REVYL_API_URL: apiUrl } }))).rejects.toThrow(message);
     expect(calls).toEqual([]);
   });
 
