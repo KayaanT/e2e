@@ -11,6 +11,9 @@ import { fields, retry, RevylApi, RevylHttpError, sleep } from '../http.ts';
 const CONTROL_TIMEOUT_MS = 60_000;
 /** A stop saves a persistent computer's disk first, which Revyl allows five minutes and ten seconds. */
 const STOP_TIMEOUT_MS = 310_000;
+/** How long a start refused with `run_conflict` is sent again: Revyl's 120 seconds for the last run's save, and some margin. */
+const RUN_CONFLICT_MS = 150_000;
+const RUN_CONFLICT_RETRY_MS = 2_000;
 
 /** States a computer never leaves for `active` again under the same run. */
 const ENDED = new Set(['failed', 'stopped', 'stopping', 'owner_lost', 'closing']);
@@ -43,9 +46,23 @@ export class RevylComputerClient {
     await retry(signal, () => this.#api.json('POST', '/api/v1/computer-runs', { computer_session_id: id, os: 'macos', persistent: false, timeout_seconds: lifetimeSeconds }, signal));
   }
 
-  /** Starts a stopped persistent computer again, from its saved disk. */
+  /**
+   * Starts a stopped persistent computer again, from its saved disk. Revyl
+   * refuses a start with `409 run_conflict` while the last run's save can
+   * still be reported, up to 120 seconds after it stopped, so that refusal is
+   * sent again until it passes.
+   */
   async start(id: string, lifetimeSeconds: number, signal: AbortSignal): Promise<void> {
-    await retry(signal, () => this.#api.json('POST', `/api/v1/computer-runs/${encodeURIComponent(id)}/start`, { timeout_seconds: lifetimeSeconds }, signal));
+    const deadline = Date.now() + RUN_CONFLICT_MS;
+    for (;;) {
+      try {
+        await retry(signal, () => this.#api.json('POST', `/api/v1/computer-runs/${encodeURIComponent(id)}/start`, { timeout_seconds: lifetimeSeconds }, signal));
+        return;
+      } catch (error) {
+        if (!(error instanceof RevylHttpError && error.status === 409 && error.detail === 'run_conflict') || Date.now() >= deadline) throw error;
+      }
+      await sleep(RUN_CONFLICT_RETRY_MS, signal);
+    }
   }
 
   /** The computer's state as Revyl reports it: `starting`, `active`, `stopped`, and so on. */

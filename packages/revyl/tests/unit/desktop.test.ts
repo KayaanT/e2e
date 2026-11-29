@@ -206,6 +206,29 @@ describe('the Revyl computer transport', () => {
     expect(markers()).toEqual([]);
   });
 
+  it.each([
+    ['sends a start Revyl refuses while the last run is still saving again, until Revyl takes it', 'run_conflict', 2],
+    ['fails a start Revyl refuses for any other reason at once', 'computer_not_persistent', 1],
+  ])('%s', async (_, detail, starts) => {
+    states = ['stopped', 'starting', 'active'];
+    const scripted = fetch;
+    let refusals = 1;
+    vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+      if (new URL(input).pathname.endsWith('/start') && refusals-- > 0) {
+        calls.push({ method: 'POST', path: new URL(input).pathname, body: undefined });
+        return json({ detail }, 409);
+      }
+      return scripted(input, init);
+    });
+
+    const opened = transport({ computer: COMPUTER }).open(context());
+    if (detail === 'run_conflict') await (await opened).close(1000);
+    else await expect(opened).rejects.toThrow(`answered 409: ${detail}`);
+
+    expect(paths().filter((call) => call.endsWith('/start'))).toHaveLength(starts);
+    expect(paths().at(-1)).toBe(`POST /api/v1/computer-runs/${COMPUTER}/stop`);
+  });
+
   it("reads a persistent computer's own state, not its latest run's, which stays failed after it stopped", async () => {
     states = [
       { state: 'failed', persistent: { state: 'stopped' } },
