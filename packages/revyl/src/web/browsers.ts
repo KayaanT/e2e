@@ -8,7 +8,8 @@ import path from 'node:path';
 import { releaseEach, type BrowserLease, type BrowserProvider, type BrowserReleaseContext, type BrowserRequest } from '@e2e-dev/web';
 import { ConfigurationError, rejectUnknownKeys, type ProviderRecordContext, type ProviderRecording } from 'e2e/engine';
 import { revylCredentials } from '../credentials.ts';
-import { DEFAULT_API_URL, RevylWebClient, type WebViewport } from './client.ts';
+import { DEFAULT_API_URL } from '../http.ts';
+import { RevylWebClient, type WebViewport } from './client.ts';
 import { forget, prune, remember, remembered } from '../ledger.ts';
 
 const APP_URL = 'https://app.revyl.ai';

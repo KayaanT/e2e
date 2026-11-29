@@ -5,14 +5,15 @@
  * resolves, becomes the Mac's own project directory, and the app path the
  * build the runner uploaded. An attempt's artifact directory becomes one on
  * the Mac, and each screenshot written there goes back as its bytes, which
- * the client writes into the attempt's directory on the runner. The answer
+ * the client writes into the attempt's directory on the runner, and is then
+ * removed from the Mac. The answer
  * to `prepare` hands the workers this computer and its uploaded app.
  *
  * Copied to the Mac with `relay.ts`, `frames.ts`, and `wire.ts`, into the directory
  * where npm installed the engine.
  */
 
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { Transform, type TransformCallback } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -87,7 +88,11 @@ const toClient = frames(async (message) => {
     screenshots.delete(message.id);
     const written = (message.result as { path?: unknown } | null)?.path;
     if (typeof written !== 'string') return undefined;
-    return { ...message, result: { data: (await readFile(path.resolve(dir, written))).toString('base64'), mediaType: 'image/png' } };
+    const file = path.resolve(dir, written);
+    const data = await readFile(file);
+    // The runner keeps the screenshot; on a persistent computer this copy would stay for good.
+    await rm(file, { force: true });
+    return { ...message, result: { data: data.toString('base64'), mediaType: 'image/png' } };
   }
   if (prepares.delete(message.id)) {
     const result = (message.result ?? {}) as { env?: Record<string, string> };

@@ -5,17 +5,12 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { createRequire } from 'node:module';
-import { setTimeout as delay } from 'node:timers/promises';
 import type { RevylCredentials } from '../credentials.ts';
+import { fields, retry, RevylApi, RevylHttpError, sleep } from '../http.ts';
 
-const DEFAULT_API_URL = 'https://backend.revyl.ai';
 const CONTROL_TIMEOUT_MS = 60_000;
 /** A stop saves a persistent computer's disk first, which Revyl allows five minutes and ten seconds. */
 const STOP_TIMEOUT_MS = 310_000;
-const ATTEMPTS = 3;
-// Revyl's edge refuses requests without a client user agent.
-const USER_AGENT = `e2e-revyl/${(createRequire(import.meta.url)('../../package.json') as { version: string }).version}`;
 
 /** States a computer never leaves for `active` again under the same run. */
 const ENDED = new Set(['failed', 'stopped', 'stopping', 'owner_lost', 'closing']);
@@ -36,35 +31,21 @@ export interface ExecOptions {
   readonly timeoutMs: number;
 }
 
-/** One HTTP failure from Revyl, with the path's ids masked. */
-class RevylHttpError extends Error {
-  constructor(
-    readonly status: number,
-    readonly path: string,
-    readonly detail: string,
-  ) {
-    super(`Revyl ${path} answered ${status}: ${detail}`);
-    this.name = 'RevylHttpError';
-  }
-}
-
 export class RevylComputerClient {
-  readonly #apiUrl: string;
-  readonly #apiKey: string;
+  readonly #api: RevylApi;
 
   constructor(credentials: RevylCredentials) {
-    this.#apiUrl = (credentials.apiUrl ?? DEFAULT_API_URL).replace(/[/]+$/, '');
-    this.#apiKey = credentials.apiKey;
+    this.#api = new RevylApi(credentials);
   }
 
   /** Creates a Mac under the id the caller picked, deleted when it stops; Revyl stops it after `lifetimeSeconds` at the latest. */
   async create(id: string, lifetimeSeconds: number, signal: AbortSignal): Promise<void> {
-    await this.#retry(signal, () => this.#json('POST', '/api/v1/computer-runs', { computer_session_id: id, os: 'macos', persistent: false, timeout_seconds: lifetimeSeconds }, signal));
+    await retry(signal, () => this.#api.json('POST', '/api/v1/computer-runs', { computer_session_id: id, os: 'macos', persistent: false, timeout_seconds: lifetimeSeconds }, signal));
   }
 
   /** Starts a stopped persistent computer again, from its saved disk. */
   async start(id: string, lifetimeSeconds: number, signal: AbortSignal): Promise<void> {
-    await this.#retry(signal, () => this.#json('POST', `/api/v1/computer-runs/${encodeURIComponent(id)}/start`, { timeout_seconds: lifetimeSeconds }, signal));
+    await retry(signal, () => this.#api.json('POST', `/api/v1/computer-runs/${encodeURIComponent(id)}/start`, { timeout_seconds: lifetimeSeconds }, signal));
   }
 
   /** The computer's state as Revyl reports it: `starting`, `active`, `stopped`, and so on. */
@@ -93,7 +74,7 @@ export class RevylComputerClient {
    * after the computer stopped.
    */
   async #report(id: string, signal: AbortSignal): Promise<{ readonly state: string | undefined; readonly failureReason: string | undefined }> {
-    const report = fields(await this.#retry(signal, () => this.#json('GET', `/api/v1/computer-runs/${encodeURIComponent(id)}`, undefined, signal)));
+    const report = fields(await retry(signal, () => this.#api.json('GET', `/api/v1/computer-runs/${encodeURIComponent(id)}`, undefined, signal)));
     const persistent = fields(report.persistent).state;
     const state = typeof persistent === 'string' ? (persistent === 'running' ? 'active' : persistent) : report.state;
     return { state: typeof state === 'string' ? state : undefined, failureReason: typeof report.failure_reason === 'string' ? report.failure_reason : undefined };
@@ -106,7 +87,7 @@ export class RevylComputerClient {
    */
   async stop(id: string, signal: AbortSignal): Promise<void> {
     try {
-      await this.#retry(signal, () => this.#json('POST', `/api/v1/computer-runs/${encodeURIComponent(id)}/stop`, undefined, signal, STOP_TIMEOUT_MS));
+      await retry(signal, () => this.#api.json('POST', `/api/v1/computer-runs/${encodeURIComponent(id)}/stop`, undefined, signal, { timeoutMs: STOP_TIMEOUT_MS }));
     } catch (error) {
       if (error instanceof RevylHttpError && (error.status === 404 || error.status === 409)) return;
       throw error;
@@ -146,50 +127,19 @@ export class RevylComputerClient {
   async #operation(id: string, command: object, timeoutMs: number, signal: AbortSignal): Promise<Readonly<Record<string, unknown>>> {
     const requestId = randomUUID();
     const path = `/api/v1/computer-runs/${encodeURIComponent(id)}/operations`;
-    let answer = fields(await this.#retry(signal, () => this.#json('POST', path, { computer_session_id: id, request_id: requestId, command }, signal, CONTROL_TIMEOUT_MS, { Prefer: 'respond-async' })));
+    let answer = fields(await retry(signal, () => this.#api.json('POST', path, { computer_session_id: id, request_id: requestId, command }, signal, { headers: { Prefer: 'respond-async' } })));
     const operationId = typeof answer.operation_id === 'string' ? answer.operation_id : operationIdFor(id, requestId);
     const deadline = Date.now() + timeoutMs + CONTROL_TIMEOUT_MS;
     for (let polls = 0; answer.execution === undefined || answer.evidence === 'pending'; polls += 1) {
       if (Date.now() > deadline) throw new Error(`Revyl computer ${id} did not finish an operation within ${timeoutMs} ms`);
       await sleep(polls < 20 ? 150 : 500, signal);
-      answer = fields(await this.#retry(signal, () => this.#json('GET', `${path}/${operationId}`, undefined, signal).catch((error: unknown) => {
+      answer = fields(await retry(signal, () => this.#api.json('GET', `${path}/${operationId}`, undefined, signal).catch((error: unknown) => {
         // The operation is recorded a moment after a 202; until then it reads as not found.
         if (error instanceof RevylHttpError && error.status === 404 && polls < 20) return {};
         throw error;
       })));
     }
     return fields(answer.execution);
-  }
-
-  /** Runs a call again after a rate limit, a gateway error, or a dropped connection, none of which reached Revyl. */
-  async #retry<T>(signal: AbortSignal, call: () => Promise<T>): Promise<T> {
-    for (let attempt = 1; ; attempt += 1) {
-      try {
-        return await call();
-      } catch (error) {
-        const transient = error instanceof RevylHttpError ? error.status === 429 || (error.status >= 502 && error.status <= 504) : error instanceof TypeError;
-        if (!transient || signal.aborted || attempt >= ATTEMPTS) throw error;
-      }
-      await sleep(500 * attempt, signal);
-    }
-  }
-
-  async #json(method: string, path: string, body: unknown, signal: AbortSignal, timeoutMs = CONTROL_TIMEOUT_MS, headers: Record<string, string> = {}): Promise<unknown> {
-    const response = await fetch(`${this.#apiUrl}${path}`, {
-      method,
-      headers: {
-        Authorization: `Bearer ${this.#apiKey}`,
-        'User-Agent': USER_AGENT,
-        ...headers,
-        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      redirect: 'manual',
-      signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
-    });
-    const text = await response.text();
-    if (!response.ok) throw new RevylHttpError(response.status, path.replace(/[0-9a-f-]{36}/g, ':id'), errorDetail(text));
-    return text === '' ? undefined : (JSON.parse(text) as unknown);
   }
 }
 
@@ -209,29 +159,4 @@ function base64(text: string): string {
 
 function decode(value: unknown): Buffer {
   return typeof value === 'string' ? Buffer.from(value, 'base64') : Buffer.alloc(0);
-}
-
-/** A JSON object's fields, or none for any other answer. */
-function fields(value: unknown): Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-}
-
-/** The `detail` or `message` of an API error, or the start of the body. */
-function errorDetail(body: string): string {
-  try {
-    const parsed = fields(JSON.parse(body));
-    const detail = parsed.detail ?? parsed.message;
-    if (detail !== undefined) return typeof detail === 'string' ? detail : JSON.stringify(detail).slice(0, 300);
-  } catch {
-    // An edge error page, not JSON.
-  }
-  if (/^\s*</.test(body)) return "an HTML error page from Revyl's edge";
-  return body.slice(0, 300).trim();
-}
-
-/** Waits `ms`, ending early with the signal's own reason when it aborts. */
-async function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  await delay(ms, undefined, { signal }).catch((error: unknown) => {
-    throw signal.aborted ? signal.reason : error;
-  });
 }

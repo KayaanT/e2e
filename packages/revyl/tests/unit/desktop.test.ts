@@ -2,10 +2,11 @@
  * `revylDesktop()` against a scripted Revyl API and a scripted relay on the
  * Mac: the options it refuses, the computer it creates, starts, or uses as
  * it is, the setup it sends, the protocol bytes it carries through execs,
- * and the computer it stops on every path. The relay and the server on the
- * Mac run only on a real computer, in the integration guide's proof.
+ * and the computer it stops on every path. `remote.test.ts` runs the relay
+ * and the server that run on the Mac.
  */
 
+import { spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,6 +17,7 @@ import { revylDesktop, type RevylDesktopOptions } from '../../src/desktop.ts';
 import { frame, FrameReader, type Message } from '../../src/desktop/remote/frames.ts';
 import type { ExchangeAnswer, ExchangeRequest } from '../../src/desktop/remote/wire.ts';
 import { computerTransport, type ComputerOptions } from '../../src/desktop/transport.ts';
+import { remember, remembered } from '../../src/ledger.ts';
 
 const env = { REVYL_API_KEY: 'revyl-key' };
 const COMPUTER = '7f78ec98-6f80-42b7-893f-52125f4a0fce';
@@ -256,6 +258,24 @@ describe('the Revyl computer transport', () => {
 
     await expect(transport().open(context())).rejects.toThrow(/is failed/);
     expect(paths().at(-1)).toMatch(/\/stop$/);
+  });
+
+  it('stops the computers a runner that died left in the ledger before it leases one, and leaves a live runner\'s', async () => {
+    const dead = `mac-${spawnSync(process.execPath, ['-e', '']).pid}`;
+    const live = `mac-${process.ppid}`;
+    const [left, held] = [randomUUID(), randomUUID()];
+    onTestFinished(() => {
+      for (const run of [dead, live]) rmSync(path.join(tmpdir(), 'e2e-revyl', run), { recursive: true, force: true });
+    });
+    await remember(dead, 'desktop', left);
+    await remember(live, 'desktop', held);
+
+    const connection = await transport().open(context());
+    await connection.close(1000);
+
+    expect(paths().indexOf(`POST /api/v1/computer-runs/${left}/stop`)).toBeLessThan(paths().indexOf('POST /api/v1/computer-runs'));
+    expect(paths()).not.toContain(`POST /api/v1/computer-runs/${held}/stop`);
+    expect([await remembered(dead, 'desktop'), await remembered(live, 'desktop')]).toEqual([[], [held]]);
   });
 
   it("reaches the run's computer from a worker through the variables prepare handed it, and creates none", async () => {
