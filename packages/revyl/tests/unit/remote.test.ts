@@ -150,6 +150,10 @@ export async function serveEngine(_factory, { input, output }) {
       pending = pending.subarray(end + 4 + length);
       if (message.method === 'lifecycle/startAttempt') artifactsDir = message.params.artifactsDir;
       if (message.method === 'artifacts/screenshot') {
+        if (message.params.path !== undefined) {
+          reply(message.id, { path: message.params.path });
+          continue;
+        }
         fs.writeFileSync(path.join(artifactsDir, 'shot.png'), 'PNG-BYTES');
         reply(message.id, { path: 'shot.png' });
       } else {
@@ -167,7 +171,7 @@ export async function serveEngine(_factory, { input, output }) {
     writeFileSync(path.join(pkg, 'engine.js'), source);
   }
 
-  it("moves the runner's paths onto the Mac, returns screenshots as their bytes and removes them there, and hands the workers the computer", async () => {
+  it("moves the runner's paths onto the Mac, returns screenshots in the attempt's directory as their bytes and removes them there, and hands the workers the computer", async () => {
     const engine = path.join(dir, 'engine');
     install(engine, ['server', 'frames']);
     stub(engine, 'core', STUB_CORE);
@@ -181,7 +185,10 @@ export async function serveEngine(_factory, { input, output }) {
       { id: 2, method: 'lifecycle/startAttempt', params: { attemptId: 'greets/1', artifactsDir: '/runner/artifacts/greets-1' } },
       { id: 3, method: 'artifacts/screenshot', params: {} },
       { id: 4, method: 'lifecycle/init', params: { projectRoot: '/runner/project' } },
+      { id: 5, method: 'artifacts/screenshot', params: { path: '../outside.png' } },
     ];
+    mkdirSync(path.join(dir, 'artifacts'), { recursive: true });
+    writeFileSync(path.join(dir, 'artifacts', 'outside.png'), 'KEEP');
     for (const request of requests) server.stdin!.write(frame(request));
     const reader = new FrameReader();
     const answers: Message[] = [];
@@ -201,6 +208,8 @@ export async function serveEngine(_factory, { input, output }) {
       { params: { attemptId: 'greets/1', artifactsDir: path.join(dir, 'artifacts', 'greets_1') }, env: { FROM_ENGINE: '1' } },
       { data: Buffer.from('PNG-BYTES').toString('base64'), mediaType: 'image/png' },
       { params: { projectRoot: path.join(dir, 'project') }, env: { FROM_ENGINE: '1' } },
+      { path: '../outside.png' },
     ]);
+    expect(existsSync(path.join(dir, 'artifacts', 'outside.png'))).toBe(true);
   });
 });

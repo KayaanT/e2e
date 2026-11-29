@@ -89,6 +89,9 @@ const toClient = frames(async (message) => {
     const written = (message.result as { path?: unknown } | null)?.path;
     if (typeof written !== 'string') return undefined;
     const file = path.resolve(dir, written);
+    const inside = path.relative(dir, file);
+    // Only a screenshot in the attempt's directory is read and removed; any other path goes back as it is, for the runner's own checks.
+    if (inside === '' || inside === '..' || inside.startsWith(`..${path.sep}`) || path.isAbsolute(inside)) return undefined;
     const data = await readFile(file);
     // The runner keeps the screenshot; on a persistent computer this copy would stay for good.
     await rm(file, { force: true });
