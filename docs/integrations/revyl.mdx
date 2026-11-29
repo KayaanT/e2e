@@ -323,6 +323,10 @@ one copy of each build.
 - One run at a time per computer. A run ends any engine an earlier run left
   on the computer, so two runs on the same persistent computer stop each
   other.
+- On a persistent computer, the setup stays after the run: the Mac's
+  `node` keeps Accessibility and Screen Recording, and the relay's
+  LaunchAgent stays installed. On a computer the run found running, the
+  relay also keeps running after the run.
 - The engine on the Mac receives the run's environment, as any
   [engine server](/reference/engine-protocol#engine-servers) does, through Revyl's API.
 - `e2e doctor` checks `REVYL_API_KEY` and the state of the persistent
