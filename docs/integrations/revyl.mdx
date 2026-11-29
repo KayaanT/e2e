@@ -140,7 +140,7 @@ list for the platform, the error names the ones Revyl has.
   cleanup fails (with more than 20 seconds of `cleanupTimeout` remaining) or
   goes unconfirmed across daemon stop, or when the daemon exits during the run.
   On Windows, ending the session before daemon stop also requires more than
-  20 seconds of remaining `cleanupTimeout` (keep the default 30 seconds).
+  20 seconds of remaining `cleanupTimeout` (keep at least the default 30 seconds).
 - `app` must be reachable over `https` without credentials in the URL. A
   presigned storage URL works. Set `app` or `app.appPath`, not both.
 - An `app.appPath` build is uploaded to each device's own session, so a run
@@ -152,9 +152,11 @@ list for the platform, the error names the ones Revyl has.
 - An attempt that records video, such as with `--video`, gets Revyl's own
   screen recording of the device as `video/recording.mp4`. Revyl stops a
   recording at 3 minutes, or sooner when it reaches Revyl's size cap, so a
-  longer attempt's video covers its start only. A recording Revyl discarded,
-  such as an empty one, leaves that attempt without a video, and the next
-  attempt records again.
+  longer attempt's video covers its start only. Stopping the recording and
+  downloading it run within `cleanupTimeout`, 30 seconds by default. If a long
+  video on a slow link arrives missing, raise it, for example to `120_000`.
+  A recording Revyl discarded, such as an empty one, leaves that attempt
+  without a video, and the next attempt records again.
 - Revyl enters text at a point. Use `fill`. `pressSequentially` and typing
   into the focused field fail with `UNSUPPORTED_CAPABILITY`.
 - `setAppearance` and `setPermission` work on both platforms, but Revyl's
