@@ -75,6 +75,8 @@ export function revylBrowsers(options: RevylBrowsersOptions): BrowserProvider {
 
   return {
     name: 'revyl',
+    // Revyl's browser keeps the size its session opened with and refuses a resize.
+    fixedViewport: true,
     scope: 'attempt',
     async acquire(request: BrowserRequest): Promise<BrowserLease> {
       const credentials = revylCredentials(request.env);

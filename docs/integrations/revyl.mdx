@@ -143,6 +143,10 @@ Unknown or invalid options fail config load with `INVALID_CONFIG`.
   for evidence instead.
 - Revyl enters text at a point. Use `fill`. `pressSequentially` and typing
   into the focused field fail with `UNSUPPORTED_CAPABILITY`.
+- iOS reads a tappable element, such as a product card, as one element whose
+  text joins its parts, for example `HOT, Goliath Beetle, $72.00, +`. An
+  exact `getByText('Goliath Beetle')` doesn't match it. Use
+  `getByText('Goliath Beetle', { exact: false })`, or the element's role.
 - `setAppearance` and `setPermission` work on both platforms, but Revyl's
   iOS simulators refuse the `camera` and `notifications` permissions.
   `setOrientation` turns an Android device to all four sides, and an iOS
@@ -178,9 +182,9 @@ bun add -d e2e @e2e-dev/web @e2e-dev/revyl
 Create a Web app in Revyl, for example with
 `revyl app create --name "My site" --platform web`, and pass its id as `app`.
 `url` is the page each session opens on; Revyl registers it as a build of
-the app and checks that it loads before the test starts. Set the engine's
-`viewport` to `null` and give the session's size to `revylBrowsers()`
-instead, since a Revyl browser keeps the size its session opened with:
+the app and checks that it loads before the test starts. Give the session's
+size to `revylBrowsers()`, since a Revyl browser keeps the size its session
+opened with, and leave the engine's `viewport` out:
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
@@ -193,7 +197,6 @@ export default {
       name: 'revyl',
       engine: web({
         browser: revylBrowsers({ app: '<Revyl Web app id>', url: 'https://staging.example.com', viewport: { width: 1280, height: 800 } }),
-        viewport: null,
       }),
       app: { url: 'https://staging.example.com' },
     },
@@ -219,9 +222,9 @@ Unknown or invalid options fail config load with `INVALID_CONFIG`.
 - Every attempt, retries included, starts a new session, on the session's
   one browser context and its first tab. Each test pays for a session start,
   and the [limits of a per-attempt lease](/reference/web#pick-a-lease-scope) apply.
-- The web engine's `viewport` must be `null`. Revyl refuses to resize the
-  browser: `browser.setViewport` fails at once, and a set engine `viewport`
-  leaves the attempt waiting until the test times out.
+- Revyl refuses to resize the browser. Without an engine `viewport`, the
+  page keeps the session's size; a set engine `viewport` fails config load
+  with `INVALID_CONFIG`, and `browser.setViewport` fails at once.
 - The CDP URL works once. A dropped connection is not reattached, and the
   attempt fails; a retry starts a new session.
 - An attempt that records video, such as with `--video`, gets Revyl's own
