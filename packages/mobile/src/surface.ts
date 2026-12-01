@@ -1139,9 +1139,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         await sleep(backoffMs, signal);
       }
       if (signal.aborted) throw new EngineError('CANCELLED', 'snapshot cancelled', { retryable: false });
-      const startedAt = Date.now();
-      last = await this.capture(signal, interactiveOnly, budget);
-      captureMs = Date.now() - startedAt;
+      const taken = await this.capture(signal, interactiveOnly, budget);
+      last = taken.raw;
+      captureMs = taken.takeMs;
       this.launching = false;
       if (last.appBundleId !== undefined || last.appName !== undefined) {
         this.appIdentity = last.appBundleId ?? last.appName;
@@ -1157,25 +1157,28 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * not read, a malformed graph); a second such failure is the runner's and
    * propagates. While a device provider answers 502, 503, or 504 past its
    * client's own retries, or cannot be reached, it is taken again each
-   * second until the budget cannot fit another wait, and then fails with the
-   * provider's status: a busy provider says nothing about the screen, so the
-   * read never stands for an empty one. A capture is a read, so each retry
-   * is safe, and each runs under `budget`.
+   * second while the budget fits the wait and a take as long as the last
+   * one, and then fails with the provider's status: a busy provider says
+   * nothing about the screen, so the read never stands for an empty one. A
+   * capture is a read, so each retry is safe, and each runs under `budget`.
+   * Resolves with the snapshot and how long its own take lasted, waits
+   * excluded.
    */
-  private async capture(signal: AbortSignal, interactiveOnly: boolean, budget: InputBudget): Promise<RawSnapshot> {
-    const take = (): Promise<RawSnapshot> =>
-      budget.read(() => this.command('snapshot', (client) => client.capture.snapshot({ interactiveOnly }), signal));
+  private async capture(signal: AbortSignal, interactiveOnly: boolean, budget: InputBudget): Promise<{ readonly raw: RawSnapshot; readonly takeMs: number }> {
     let presentationRetried = false;
     for (;;) {
+      if (signal.aborted) throw new EngineError('CANCELLED', 'snapshot cancelled', { retryable: false });
+      const startedAt = Date.now();
       try {
-        return await take();
+        const raw = await budget.read(() => this.command('snapshot', (client) => client.capture.snapshot({ interactiveOnly }), signal));
+        return { raw, takeMs: Date.now() - startedAt };
       } catch (cause) {
         if (signal.aborted) throw cause;
         if (isSnapshotPresentationFailure(cause) && !presentationRetried) {
           presentationRetried = true;
           continue;
         }
-        if (!isProviderBusy(cause) || budget.remainingMs() <= PROVIDER_BUSY_RETRY_MS) throw cause;
+        if (!isProviderBusy(cause) || budget.remainingMs() <= PROVIDER_BUSY_RETRY_MS + (Date.now() - startedAt)) throw cause;
         await sleep(PROVIDER_BUSY_RETRY_MS, signal);
       }
     }
