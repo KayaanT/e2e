@@ -338,7 +338,9 @@ Redaction matches strings. These pass through:
   only, so a value the app shows elsewhere is in the image,
 - video: it masks nothing and is labeled `redaction: "incomplete"`. A
   recording a hosted browser or device service keeps stays with that
-  service, and the report holds only its URL,
+  service, and the report holds only its URL. `revyl()` and
+  `revylBrowsers()` are the exception: they download Revyl's recording
+  into the attempt as `video/recording.mp4`, unmasked like any other video,
 - in an `e2e explore --changed-since` brief, a run of fewer than 8
   characters of a value, such as a short last line of a multiline key that
   git prints on a line of its own,
