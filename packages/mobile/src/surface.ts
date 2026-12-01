@@ -1161,11 +1161,14 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * one, and then fails with the provider's status: a busy provider says
    * nothing about the screen, so the read never stands for an empty one. A
    * capture is a read, so each retry is safe, and each runs under `budget`.
+   * A retry the budget then cuts off with `OPERATION_TIMEOUT` fails with the
+   * provider's error instead, the reason the read had to wait.
    * Resolves with the snapshot and how long its own take lasted, waits
    * excluded.
    */
   private async capture(signal: AbortSignal, interactiveOnly: boolean, budget: InputBudget): Promise<{ readonly raw: RawSnapshot; readonly takeMs: number }> {
     let presentationRetried = false;
+    let busy: unknown;
     for (;;) {
       if (signal.aborted) throw new EngineError('CANCELLED', 'snapshot cancelled', { retryable: false });
       const startedAt = Date.now();
@@ -1174,11 +1177,13 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         return { raw, takeMs: Date.now() - startedAt };
       } catch (cause) {
         if (signal.aborted) throw cause;
+        if (busy !== undefined && cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') throw busy;
         if (isSnapshotPresentationFailure(cause) && !presentationRetried) {
           presentationRetried = true;
           continue;
         }
         if (!isProviderBusy(cause) || budget.remainingMs() <= PROVIDER_BUSY_RETRY_MS + (Date.now() - startedAt)) throw cause;
+        busy = cause;
         await sleep(PROVIDER_BUSY_RETRY_MS, signal);
       }
     }
