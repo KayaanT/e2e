@@ -1993,36 +1993,64 @@ describe('a screen agent-device cannot read yet', () => {
     }
   });
 
-  it('locates nothing while the device provider answers 503, and fails on a 500', async () => {
-    const h = harness();
-    await openAttempt(h);
-    const busy = () => {
-      throw new AppError('COMMAND_FAILED', 'Revyl request GET /hierarchy failed with HTTP 503', { reason: 'provider-unconfirmed', providerStatus: 503 });
-    };
-    h.fake.respond('capture.snapshot', busy);
-    await expect(h.engine.locate!(ABOUT, operation())).resolves.toEqual([]);
-    h.fake.respond('capture.snapshot', () => SETTINGS_SNAPSHOT);
-    await expect(h.engine.locate!(ABOUT, operation())).resolves.toHaveLength(1);
-    h.fake.respond('capture.snapshot', () => {
-      throw new AppError('COMMAND_FAILED', 'Revyl request GET /hierarchy failed with HTTP 500', { reason: 'provider-unconfirmed', providerStatus: 500 });
-    });
-    await expect(h.engine.locate!(ABOUT, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('HTTP 500') });
-  });
-
-  it('fails a locate whose 503 spent the budget with the provider status, so the wait ends saying why', async () => {
+  it.each<[string, Record<string, unknown>]>([
+    ['502', { reason: 'provider-unconfirmed', providerStatus: 502 }],
+    ['503', { reason: 'provider-unconfirmed', providerStatus: 503 }],
+    ['504', { reason: 'provider-unconfirmed', providerStatus: 504 }],
+    ['nothing, being unreachable', { reason: 'provider-unreachable' }],
+  ])('reads the screen again while the device provider answers %s, and finds what it then shows', async (_, details) => {
     const h = harness();
     await openAttempt(h);
     vi.useFakeTimers();
     try {
-      h.fake.respond('capture.snapshot', () => new Promise((_, reject) => setTimeout(() => reject(new AppError('COMMAND_FAILED', 'Revyl request GET /hierarchy failed with HTTP 503', { reason: 'provider-unconfirmed', providerStatus: 503 })), 600)));
-      const located = h.engine.locate!(ABOUT, { ...operation(), timeoutMs: 1_000 });
-      const settled = expect(located).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('HTTP 503') });
-      await vi.advanceTimersByTimeAsync(600);
-      await settled;
+      let reads = 0;
+      h.fake.respond('capture.snapshot', () => {
+        reads += 1;
+        if (reads < 3) throw new AppError('COMMAND_FAILED', 'Revyl request GET /hierarchy failed', details);
+        return SETTINGS_SNAPSHOT;
+      });
+      const located = h.engine.locate!(ABOUT, { ...operation(), timeoutMs: 10_000 });
+      await vi.advanceTimersByTimeAsync(2_000);
+      await expect(located).resolves.toHaveLength(1);
+      expect(reads).toBe(3);
     } finally {
       vi.useRealTimers();
     }
   });
+
+  it('fails a locate with the provider status once a busy provider outlasts the budget, never reading it as an empty screen', async () => {
+    const h = harness();
+    await openAttempt(h);
+    vi.useFakeTimers();
+    try {
+      let reads = 0;
+      h.fake.respond('capture.snapshot', () => {
+        reads += 1;
+        throw new AppError('COMMAND_FAILED', 'Revyl request GET /hierarchy failed with HTTP 503', { reason: 'provider-unconfirmed', providerStatus: 503 });
+      });
+      const located = h.engine.locate!(ABOUT, { ...operation(), timeoutMs: 3_000 });
+      const settled = expect(located).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('HTTP 503') });
+      await vi.advanceTimersByTimeAsync(3_000);
+      await settled;
+      expect(reads).toBeGreaterThan(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fails a read at once on a provider 500', async () => {
+    const h = harness();
+    await openAttempt(h);
+    let reads = 0;
+    h.fake.respond('capture.snapshot', () => {
+      reads += 1;
+      throw new AppError('COMMAND_FAILED', 'Revyl request GET /hierarchy failed with HTTP 500', { reason: 'provider-unconfirmed', providerStatus: 500 });
+    });
+    await expect(h.engine.locate!(ABOUT, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('HTTP 500') });
+    expect(reads).toBe(1);
+  });
+
+;
 
   it('locates nothing on an iOS app not running yet after a launch, and fails on one that exits later', async () => {
     const h = harness();

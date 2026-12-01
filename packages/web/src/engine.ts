@@ -115,7 +115,7 @@ function engineOn(options: WebOptions, host: PlaywrightSurface | undefined): Web
       `web({ viewport }) sets a size browser provider "${provider.name}" cannot apply: its browsers keep the size their session opened with and refuse a resize; leave viewport out and give the size to the provider`,
     );
   }
-  if (options.deviceScaleFactor !== undefined) validateDeviceScaleFactor(options);
+  if (options.deviceScaleFactor !== undefined) validateDeviceScaleFactor(options, provider);
   if (options.screencast !== undefined) validateScreencast(options.screencast);
   if (options.webmcp !== undefined) validateWebmcp(options, provider);
   const reconnecting = options.connect?.reconnectEndpoint !== undefined;
@@ -482,13 +482,16 @@ function validatePixelSize(option: string, size: unknown): void {
 }
 
 /** `web({ deviceScaleFactor })`: a number above 0, beside a viewport size the browser can scale. */
-function validateDeviceScaleFactor(options: WebOptions): void {
+function validateDeviceScaleFactor(options: WebOptions, provider: BrowserProvider | undefined): void {
   const factor: unknown = options.deviceScaleFactor;
   if (typeof factor !== 'number' || !Number.isFinite(factor) || factor <= 0) {
     throw new ConfigurationError('INVALID_CONFIG', 'web({ deviceScaleFactor }) must be a number above 0');
   }
   if (options.viewport === null) {
     throw new ConfigurationError('INVALID_CONFIG', 'web({ deviceScaleFactor }) needs a viewport size; viewport: null leaves the window at its own scale');
+  }
+  if (provider?.fixedViewport === true) {
+    throw new ConfigurationError('INVALID_CONFIG', `web({ deviceScaleFactor }) needs a viewport size, which browser provider "${provider.name}" cannot apply: its browsers keep the scale their session opened with`);
   }
 }
 
