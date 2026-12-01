@@ -124,7 +124,7 @@ export class RevylDeviceClient {
       return error instanceof Error ? error : new Error(String(error));
     }
     const body = parse(response, text, 'stop_screen_recording');
-    if (body.success !== false) throw new Error('Revyl stopped the recording without returning a video');
+    if (body.success !== false) throw new RecordingGone(`Revyl stopped recording ${recordingId} without returning a video`);
     const reason = typeof body.error === 'string' ? body.error : 'no reason given';
     if (reason.includes('recording retained')) return new Error(`Revyl refused stop_screen_recording: ${reason}`);
     if (reason.includes('No active screen recording')) {

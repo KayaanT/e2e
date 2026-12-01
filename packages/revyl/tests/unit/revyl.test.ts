@@ -185,20 +185,28 @@ describe('revyl()', () => {
       expect(calls).toEqual([]);
     });
 
-    it('names the models Revyl lists when it refuses a model it does not list', async () => {
+    it("adds the models Revyl lists to its refusal when it refuses a model it does not list, keeping the refusal's own text", async () => {
       mocks.acquire.mockRejectedValueOnce(refused);
       const failure = revyl({ ...options, device: 'iPhone 16 Pro Max' }).acquire(request({ platform: 'ios' }));
-      await expect(failure).rejects.toThrow('Revyl has no ios device "iPhone 16 Pro Max"; set `device` to one of: iPhone 17 Pro Max, iPhone 16');
+      await expect(failure).rejects.toThrow(`${refused.message}\nRevyl's catalog lists no ios device "iPhone 16 Pro Max"; if that is the refusal, set \`device\` to one of: iPhone 17 Pro Max, iPhone 16`);
       await expect(failure).rejects.toMatchObject({ cause: refused });
       expect(calls[0]).toMatchObject({ method: 'GET', url: 'https://backend.revyl.ai/api/v1/execution/device-targets' });
       expect(calls[0]!.headers).toMatchObject({ Authorization: 'Bearer revyl-key' });
     });
 
-    it('names the OS versions Revyl runs the model on when it refuses one it does not list', async () => {
+    it('adds the OS versions Revyl runs the model on to its refusal when it refuses one it does not list', async () => {
       mocks.acquire.mockRejectedValueOnce(refused);
       await expect(revyl({ ...options, device: 'iPhone 16', osVersion: 'iOS 18.5' }).acquire(request({ platform: 'ios' }))).rejects.toThrow(
-        'Revyl runs "iPhone 16" on iOS 27.0, not "iOS 18.5"; set `osVersion` to one of those, or leave it out for Revyl\'s default',
+        `${refused.message}\nRevyl's catalog runs "iPhone 16" on iOS 27.0, not "iOS 18.5"; if that is the refusal, set \`osVersion\` to one of those, or leave it out for Revyl's default`,
       );
+    });
+
+    it("keeps an install's 422 as the error for a model alias the catalog does not list, with the catalog only as a hint after it", async () => {
+      const install = new Error('installing the app failed: Revyl request POST /api/v1/builds/upload-url failed with HTTP 422: file too large');
+      mocks.acquire.mockRejectedValueOnce(install);
+      const failure = revyl({ ...options, device: 'Pixel7' }).acquire(request());
+      await expect(failure).rejects.toThrow(/^installing the app failed: .*HTTP 422: file too large\nRevyl's catalog lists no android device "Pixel7"; if that is the refusal/);
+      await expect(failure).rejects.toMatchObject({ cause: install });
     });
 
     it("keeps the allocation's error when Revyl lists both names, and when it does not answer its catalog at the run's REVYL_API_URL", async () => {
@@ -350,6 +358,15 @@ describe('revyl()', () => {
       await expect(recording.stop({ dir, signal: new AbortController().signal })).resolves.toEqual(none);
       expect(stops()).toHaveLength(1);
       expect(existsSync(join(dir, 'recording.mp4'))).toBe(false);
+    });
+
+    it('ends a recording whose stop succeeds without a video with no video, without asking again', async () => {
+      answers(() => json({ success: true }));
+      const recording = await revyl(options).record!(lease, recordContext);
+      const none = { none: 'Revyl stopped recording rec-1 without returning a video' };
+      await expect(recording.stop({ dir, signal: new AbortController().signal })).resolves.toEqual(none);
+      await expect(recording.stop({ dir, signal: new AbortController().signal })).resolves.toEqual(none);
+      expect(stops()).toHaveLength(1);
     });
 
     it('looks the session up again after a gateway error, and starts recording once', async () => {

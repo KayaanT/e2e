@@ -89,8 +89,10 @@ export function revyl(options: RevylOptions): DeviceProvider {
         prepareHome: plugin.prepareHome,
         installAppPath: true,
       }).catch(async (error: unknown) => {
-        if (!/\bHTTP 422\b/.test(error instanceof Error ? error.message : String(error))) throw error;
-        throw (await unlisted(credentials, request, device, options.osVersion, error)) ?? error;
+        const message = error instanceof Error ? error.message : String(error);
+        if (!/\bHTTP 422\b/.test(message)) throw error;
+        const hint = await unlisted(credentials, request, device, options.osVersion);
+        throw hint === undefined ? error : new Error(`${message}\n${hint}`, { cause: error });
       });
     },
     release: (lease, context) => leases.release(lease, context),
@@ -118,22 +120,23 @@ export function revyl(options: RevylOptions): DeviceProvider {
 }
 
 /**
- * After Revyl refused a lease with a 422, the error naming the models or OS
- * versions Revyl lists when `device` or `osVersion` is not among them:
- * Revyl itself answers an unknown one with a bare 422. Asked only once the
- * allocation refused, since the allocation also takes aliases the catalog
- * does not list, such as `Pixel7`, a bare API level, or a retired iOS beta.
- * Nothing when Revyl lists both or does not answer.
+ * After a 422, a hint naming the models or OS versions Revyl's catalog lists
+ * when `device` or `osVersion` is not among them: Revyl answers an unknown
+ * one with a bare 422. It is added to the refusal, never put in its place,
+ * since a 422 can come from elsewhere in the lease, such as the app install,
+ * and the allocation also takes aliases the catalog does not list, such as
+ * `Pixel7`, a bare API level, or a retired iOS beta. Nothing when Revyl
+ * lists both or does not answer.
  */
-async function unlisted(credentials: RevylCredentials, request: DeviceRequest, device: string, osVersion: string | undefined, cause: unknown): Promise<Error | undefined> {
+async function unlisted(credentials: RevylCredentials, request: DeviceRequest, device: string, osVersion: string | undefined): Promise<string | undefined> {
   const catalog = await new RevylDeviceClient(credentials).catalog(request.platform, request.signal).catch(() => undefined);
   if (catalog === undefined || catalog.models.length === 0) return undefined;
   if (!catalog.models.includes(device)) {
-    return new Error(`Revyl has no ${request.platform} device "${device}"; set \`device\` to one of: ${catalog.models.join(', ')}`, { cause });
+    return `Revyl's catalog lists no ${request.platform} device "${device}"; if that is the refusal, set \`device\` to one of: ${catalog.models.join(', ')}`;
   }
   const versions = catalog.runtimes[device] ?? [];
   if (osVersion !== undefined && versions.length > 0 && !versions.includes(osVersion)) {
-    return new Error(`Revyl runs "${device}" on ${versions.join(', ')}, not "${osVersion}"; set \`osVersion\` to one of those, or leave it out for Revyl's default`, { cause });
+    return `Revyl's catalog runs "${device}" on ${versions.join(', ')}, not "${osVersion}"; if that is the refusal, set \`osVersion\` to one of those, or leave it out for Revyl's default`;
   }
   return undefined;
 }
