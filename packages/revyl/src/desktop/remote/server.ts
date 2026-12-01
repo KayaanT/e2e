@@ -13,7 +13,7 @@
  * where npm installed the engine.
  */
 
-import { mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, readFile, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { Transform, type TransformCallback } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -88,9 +88,10 @@ const toClient = frames(async (message) => {
     screenshots.delete(message.id);
     const written = (message.result as { path?: unknown } | null)?.path;
     if (typeof written !== 'string') return undefined;
-    const file = path.resolve(dir, written);
-    const inside = path.relative(dir, file);
-    // Only a screenshot in the attempt's directory is read and removed; any other path goes back as it is, for the runner's own checks.
+    // Only a screenshot in the attempt's directory, symlinks followed, is read and removed; any other path goes back as it is, for the runner's own checks.
+    const file = await realpath(path.resolve(dir, written)).catch(() => undefined);
+    if (file === undefined) return undefined;
+    const inside = path.relative(await realpath(dir), file);
     if (inside === '' || inside === '..' || inside.startsWith(`..${path.sep}`) || path.isAbsolute(inside)) return undefined;
     const data = await readFile(file);
     // The runner keeps the screenshot; on a persistent computer this copy would stay for good.

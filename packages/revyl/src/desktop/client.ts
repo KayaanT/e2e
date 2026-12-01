@@ -9,6 +9,7 @@ import type { RevylCredentials } from '../credentials.ts';
 import { fields, retry, RevylApi, RevylHttpError, sleep } from '../http.ts';
 
 const CONTROL_TIMEOUT_MS = 60_000;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** A stop saves a persistent computer's disk first, which Revyl allows five minutes and ten seconds. */
 const STOP_TIMEOUT_MS = 310_000;
 /** How long a start refused with `run_conflict` is sent again: Revyl's 120 seconds for the last run's save, and some margin. */
@@ -65,7 +66,15 @@ export class RevylComputerClient {
     }
   }
 
-  /** The computer's state as Revyl reports it: `starting`, `active`, `stopped`, and so on. */
+  /** The id of the computer `reference` names: itself when it is a UUID, else the id of the persistent computer with that name. */
+  async idOf(reference: string, signal: AbortSignal): Promise<string> {
+    if (UUID.test(reference)) return reference;
+    const { id } = await this.#report(reference, signal);
+    if (id === undefined || !UUID.test(id)) throw new Error(`Revyl reports no computer named ${reference}`);
+    return id;
+  }
+
+  /** The computer's state as Revyl reports it: `starting`, `active`, `stopped`, and so on. A persistent computer's name works in place of its id. */
   async state(id: string, signal: AbortSignal): Promise<string> {
     const { state } = await this.#report(id, signal);
     if (state === undefined) throw new Error(`Revyl reports no state for computer ${id}`);
@@ -90,11 +99,15 @@ export class RevylComputerClient {
    * beside it describes its latest run, which stays `failed` or `stopped`
    * after the computer stopped.
    */
-  async #report(id: string, signal: AbortSignal): Promise<{ readonly state: string | undefined; readonly failureReason: string | undefined }> {
+  async #report(id: string, signal: AbortSignal): Promise<{ readonly id: string | undefined; readonly state: string | undefined; readonly failureReason: string | undefined }> {
     const report = fields(await retry(signal, () => this.#api.json('GET', `/api/v1/computer-runs/${encodeURIComponent(id)}`, undefined, signal)));
     const persistent = fields(report.persistent).state;
     const state = typeof persistent === 'string' ? (persistent === 'running' ? 'active' : persistent) : report.state;
-    return { state: typeof state === 'string' ? state : undefined, failureReason: typeof report.failure_reason === 'string' ? report.failure_reason : undefined };
+    return {
+      id: typeof report.computer_session_id === 'string' ? report.computer_session_id : undefined,
+      state: typeof state === 'string' ? state : undefined,
+      failureReason: typeof report.failure_reason === 'string' ? report.failure_reason : undefined,
+    };
   }
 
   /**

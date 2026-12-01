@@ -125,7 +125,8 @@ async function acquire(client: RevylComputerClient, options: ComputerOptions, si
     await prune(RUN, LEDGER_TARGET);
   };
   if (options.computer !== undefined) {
-    const id = options.computer;
+    // A name is resolved once: exec and file operations take only the id, and the ledger keys on it.
+    const id = await client.idOf(options.computer, signal);
     const state = await client.state(id, signal);
     if (state === 'active') return { id, release: async () => {} };
     if (state === 'starting') {

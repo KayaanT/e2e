@@ -284,14 +284,14 @@ export default {
 
 Import `test` from `@e2e-dev/desktop` as usual. Without `computer`, each
 run creates a Mac and stops it when the run ends, and Revyl then deletes it.
-With the id of a persistent Revyl computer, the run uses that one. If it's
+With the id or name of a persistent Revyl computer, the run uses that one. If it's
 running, the run leaves it running. If it's stopped, the run starts it and
 stops it again at the end, which keeps its disk. A computer keeps what the
 first run on it set up, so later runs on it start faster.
 
 | Option | Default | Purpose |
 | --- | --- | --- |
-| `computer` | none | Id of a persistent Revyl computer to run on. A blank id, as an unset variable reads, names none. |
+| `computer` | none | Id or name of a persistent Revyl computer to run on. A blank value, as an unset variable reads, names none. |
 | `lifetimeSeconds` | `3600` | Seconds a computer the run creates or starts lives at most, 300 to 86400. Revyl stops it then even when the run can't. |
 
 Unknown or invalid options fail config load with `INVALID_CONFIG`.

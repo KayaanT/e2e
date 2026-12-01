@@ -21,6 +21,7 @@ import { remember, remembered } from '../../src/ledger.ts';
 
 const env = { REVYL_API_KEY: 'revyl-key' };
 const COMPUTER = '7f78ec98-6f80-42b7-893f-52125f4a0fce';
+const NAME = 'e2e-mac';
 const PACKAGES = ['@e2e-dev/desktop@1.2.3', '@e2e-dev/core@4.5.6'];
 
 interface Call {
@@ -68,7 +69,8 @@ beforeEach(() => {
     if (route === 'POST /api/v1/computer-runs') return json({ computer_session_id: body!.computer_session_id, state: 'starting' });
     if (/^GET \/api\/v1\/computer-runs\/[^/]+$/.test(route)) {
       const report = states.length > 1 ? states.shift()! : states[0]!;
-      return json(typeof report === 'string' ? { state: report } : report);
+      const named = url.pathname.split('/').at(-1)!;
+      return json({ computer_session_id: named === NAME ? COMPUTER : named, ...(typeof report === 'string' ? { state: report } : report) });
     }
     if (/\/(start|stop)$/.test(route)) return json({});
     if (route.endsWith('/operations')) {
@@ -102,6 +104,15 @@ const transport = (options: Partial<ComputerOptions> = {}) => computerTransport(
 /** The sessions an exchange closes, as the relay reports them ended. */
 const closed = (request: ExchangeRequest): ExchangeAnswer['exited'] => Object.fromEntries((request.close ?? []).map((id) => [id, { code: 0, signal: null, stderr: '' }]));
 
+/** Advances fake timers a second at a time until `promise` settles. */
+async function settle(promise: Promise<unknown>): Promise<void> {
+  const done = promise.then(
+    () => true,
+    () => true,
+  );
+  while (!(await Promise.race([done, vi.advanceTimersByTimeAsync(1_000).then(() => false)])));
+}
+
 /** Reads frames off a connection's input until `count` arrived. */
 async function read(connection: TransportConnection, count: number): Promise<Message[]> {
   const reader = new FrameReader();
@@ -115,7 +126,8 @@ async function read(connection: TransportConnection, count: number): Promise<Mes
 
 describe('revylDesktop()', () => {
   it.each<[string, unknown]>([
-    ['a computer id that is not a UUID', { computer: 'my-mac' }],
+    ['a computer that is neither an id nor a name Revyl takes', { computer: '-my mac' }],
+    ['a computer name over 64 characters', { computer: `m${'a'.repeat(64)}` }],
     ['a lifetime under five minutes', { lifetimeSeconds: 60 }],
     ['a fractional lifetime', { lifetimeSeconds: 600.5 }],
     ['a lifetime over a day', { lifetimeSeconds: 90_000 }],
@@ -210,6 +222,8 @@ describe('the Revyl computer transport', () => {
     ['sends a start Revyl refuses while the last run is still saving again, until Revyl takes it', 'run_conflict', 2],
     ['fails a start Revyl refuses for any other reason at once', 'computer_not_persistent', 1],
   ])('%s', async (_, detail, starts) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    onTestFinished(() => void vi.useRealTimers());
     states = ['stopped', 'starting', 'active'];
     const scripted = fetch;
     let refusals = 1;
@@ -222,11 +236,42 @@ describe('the Revyl computer transport', () => {
     });
 
     const opened = transport({ computer: COMPUTER }).open(context());
+    await settle(opened);
     if (detail === 'run_conflict') await (await opened).close(1000);
     else await expect(opened).rejects.toThrow(`answered 409: ${detail}`);
 
     expect(paths().filter((call) => call.endsWith('/start'))).toHaveLength(starts);
     expect(paths().at(-1)).toBe(`POST /api/v1/computer-runs/${COMPUTER}/stop`);
+  });
+
+  it('runs on a persistent computer named by its name, reaching it by its id', async () => {
+    states = ['stopped', 'starting', 'active'];
+    const connection = await transport({ computer: NAME }).open(context());
+    await connection.close(1000);
+
+    expect(paths()[0]).toBe(`GET /api/v1/computer-runs/${NAME}`);
+    expect(paths().slice(1).every((call) => call.includes(COMPUTER))).toBe(true);
+    expect(calls.filter((call) => call.path.endsWith('/operations')).every((call) => call.path.includes(COMPUTER))).toBe(true);
+  });
+
+  it('gives up on a start Revyl keeps refusing with run_conflict after 150 seconds', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    onTestFinished(() => void vi.useRealTimers());
+    states = ['stopped'];
+    const scripted = fetch;
+    vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+      if (!new URL(input).pathname.endsWith('/start')) return scripted(input, init);
+      calls.push({ method: 'POST', path: new URL(input).pathname, body: undefined });
+      return json({ detail: 'run_conflict' }, 409);
+    });
+
+    const opened = transport({ computer: COMPUTER }).open(context());
+    await settle(opened);
+    await expect(opened).rejects.toThrow('answered 409: run_conflict');
+
+    const starts = paths().filter((call) => call.endsWith('/start')).length;
+    expect(starts).toBeGreaterThanOrEqual(70);
+    expect(starts).toBeLessThanOrEqual(77);
   });
 
   it("reads a persistent computer's own state, not its latest run's, which stays failed after it stopped", async () => {

@@ -22,13 +22,13 @@ import { revylCredentials } from '../credentials.ts';
 import { RevylComputerClient } from './client.ts';
 import { computerTransport } from './transport.ts';
 
-/** Revyl's computer ids are UUIDs. */
-const COMPUTER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** A computer's UUID, or a persistent computer's name: 1-64 letters, digits, `.`, `_` or `-`, starting with a letter or digit. */
+const COMPUTER_REFERENCE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 /** The desktop engine's options, and where it runs. */
 export interface RevylDesktopOptions extends DesktopOptions {
   /**
-   * Id of a persistent Revyl computer to run on; blank names none. One that runs is used as it
+   * Id or name of a persistent Revyl computer to run on; blank names none. One that runs is used as it
    * is and left running; one that is stopped is started for the run and
    * stopped after it, keeping its disk. Without it, each run creates a Mac
    * and stops it at the end, which deletes it.
@@ -54,8 +54,8 @@ export function revylDesktop(options: RevylDesktopOptions = {}): EngineHandle {
   const { computer: named, lifetimeSeconds = 3600, ...desktopOptions } = options;
   // A blank id, as an unset variable in CI reads, names no computer.
   const computer = typeof named === 'string' && named.trim() === '' ? undefined : named;
-  if (computer !== undefined && (typeof computer !== 'string' || !COMPUTER_ID.test(computer))) {
-    throw new ConfigurationError('INVALID_CONFIG', 'revylDesktop: `computer` must be the id of a Revyl computer, a UUID');
+  if (computer !== undefined && (typeof computer !== 'string' || !COMPUTER_REFERENCE.test(computer))) {
+    throw new ConfigurationError('INVALID_CONFIG', 'revylDesktop: `computer` must be the id or name of a persistent Revyl computer');
   }
   if (!Number.isInteger(lifetimeSeconds) || lifetimeSeconds < 300 || lifetimeSeconds > 86_400) {
     throw new ConfigurationError('INVALID_CONFIG', 'revylDesktop: `lifetimeSeconds` must be a whole number of seconds from 300 to 86400');

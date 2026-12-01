@@ -6,7 +6,7 @@
  */
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -186,9 +186,11 @@ export async function serveEngine(_factory, { input, output }) {
       { id: 3, method: 'artifacts/screenshot', params: {} },
       { id: 4, method: 'lifecycle/init', params: { projectRoot: '/runner/project' } },
       { id: 5, method: 'artifacts/screenshot', params: { path: '../outside.png' } },
+      { id: 6, method: 'artifacts/screenshot', params: { path: 'link.png' } },
     ];
-    mkdirSync(path.join(dir, 'artifacts'), { recursive: true });
+    mkdirSync(path.join(dir, 'artifacts', 'greets_1'), { recursive: true });
     writeFileSync(path.join(dir, 'artifacts', 'outside.png'), 'KEEP');
+    symlinkSync(path.join(dir, 'artifacts', 'outside.png'), path.join(dir, 'artifacts', 'greets_1', 'link.png'));
     for (const request of requests) server.stdin!.write(frame(request));
     const reader = new FrameReader();
     const answers: Message[] = [];
@@ -209,6 +211,7 @@ export async function serveEngine(_factory, { input, output }) {
       { data: Buffer.from('PNG-BYTES').toString('base64'), mediaType: 'image/png' },
       { params: { projectRoot: path.join(dir, 'project') }, env: { FROM_ENGINE: '1' } },
       { path: '../outside.png' },
+      { path: 'link.png' },
     ]);
     expect(existsSync(path.join(dir, 'artifacts', 'outside.png'))).toBe(true);
   });
