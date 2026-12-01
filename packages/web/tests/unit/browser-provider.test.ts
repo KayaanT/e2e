@@ -187,6 +187,18 @@ describe('web({ browser: provider })', () => {
     );
   });
 
+  it("refuses a set viewport beside a provider whose browsers keep their session's size, and leaves the window at that size when it is unset", () => {
+    const fixed = { ...provider({ scope: 'attempt' }).impl, fixedViewport: true };
+    expect(() => web({ browser: fixed, viewport: { width: 1280, height: 720 } })).toThrow(
+      'web({ viewport }) sets a size browser provider "toy-cloud" cannot apply: its browsers keep the size their session opened with and refuse a resize; leave viewport out and give the size to the provider',
+    );
+    expect(() => web({ browser: fixed, viewport: null })).not.toThrow();
+    const viewportOf = (surface: PlaywrightSurface): unknown => (surface as unknown as { viewport: unknown }).viewport;
+    expect(viewportOf(new PlaywrightSurface({ browser: fixed }))).toBeNull();
+    expect(viewportOf(new PlaywrightSurface({ browser: provider().impl }))).toEqual({ width: 1280, height: 720 });
+    expect(() => web({ browser: { ...fixed, fixedViewport: 'yes' } as unknown as BrowserProvider })).toThrow(/provider "toy-cloud" has a fixedViewport that is not a boolean/);
+  });
+
   it('rejects a provider together with connect: two browser sources', () => {
     expect(() => web({ browser: provider().impl, connect: { cdpEndpoint: () => 'ws://x' } })).toThrow(/two browser sources/);
   });

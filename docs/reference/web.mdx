@@ -1558,6 +1558,7 @@ A provider implements this interface:
 export interface BrowserProvider {
   readonly name: string;
   readonly scope?: 'worker' | 'attempt';
+  readonly fixedViewport?: boolean;
   acquire(request: BrowserRequest): Promise<BrowserLease>;
   release(lease: BrowserLease, context: BrowserReleaseContext): Promise<void>;
   cdpHeaders?(lease: BrowserLease, context: BrowserRequest): Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>;
@@ -1581,6 +1582,7 @@ export interface BrowserLease {
 | Field | Description |
 | --- | --- |
 | `BrowserProvider.name` | The label in progress lines and error messages. |
+| `BrowserProvider.fixedViewport` | `true` when the leased browser keeps its session's size and refuses a resize. The page then keeps that size when `viewport` is unset, and a set `viewport` fails config load. |
 | `BrowserProvider.sweep` | Resolves to the ids of the leases it released. |
 | `BrowserProviderDownloads.dir` | An absolute directory on the browser's machine. |
 | `BrowserLease.cdpEndpoint` | A `ws://`, `wss://`, or `http://` DevTools endpoint. |
