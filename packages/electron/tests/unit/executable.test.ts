@@ -36,6 +36,36 @@ describe('the project\'s electron package', () => {
     expect(process.env['ELECTRON_OVERRIDE_DIST_PATH']).toBe(ambientOverride);
   });
 
+  /** A project whose `electron` package has no `path.txt`, and an override directory that holds `files`. */
+  function overriddenProject(name: string, files: readonly string[]): { project: string; override: string } {
+    const project = path.join(root, name, 'project');
+    const electron = path.join(project, 'node_modules', 'electron');
+    const override = path.join(root, name, 'custom-dist');
+    mkdirSync(electron, { recursive: true });
+    writeFileSync(path.join(project, 'package.json'), '{}');
+    writeFileSync(path.join(electron, 'package.json'), JSON.stringify({ name: 'electron', version: '45.5.0', main: 'index.js' }));
+    for (const file of files) {
+      mkdirSync(path.dirname(path.join(override, file)), { recursive: true });
+      writeFileSync(path.join(override, file), '');
+    }
+    return { project, override };
+  }
+
+  it.each([
+    ['win32', 'electron.exe'],
+    ['darwin', path.join('Electron.app', 'Contents', 'MacOS', 'Electron')],
+  ] as const)('finds the binary ELECTRON_OVERRIDE_DIST_PATH holds under its %s name when the package has no path.txt, as while a download runs', (platform, name) => {
+    const { project, override } = overriddenProject(`override-${platform}`, [name]);
+    const env = { ELECTRON_OVERRIDE_DIST_PATH: override };
+    expect(describeExecutable(project, undefined, env, platform).status).toBe('pass');
+    expect(resolveExecutable(project, undefined, env, platform)).toBe(path.join(override, name));
+  });
+
+  it('as a guard for the name Electron\'s index.js looks for: takes `electron` first when the package has no path.txt', () => {
+    const { project, override } = overriddenProject('override-both', ['electron', 'electron.exe']);
+    expect(resolveExecutable(project, undefined, { ELECTRON_OVERRIDE_DIST_PATH: override }, 'win32')).toBe(path.join(override, 'electron'));
+  });
+
   it('names the variable, and downloads nothing, when ELECTRON_OVERRIDE_DIST_PATH points where no binary is', async () => {
     const project = path.join(root, 'project');
     const env = { ELECTRON_OVERRIDE_DIST_PATH: path.join(root, 'nowhere') };
@@ -56,6 +86,11 @@ describe('app.appPath', () => {
     expect(appPathProblem(root, 'app/main.cjs')).toBeUndefined();
     expect(appPathProblem(root, 'missing')).toMatch(/does not exist/);
     expect(appPathProblem(root, 'app/no-main')).toMatch(/index\.js does not exist/);
+    // A package.json that starts with a byte order mark, which Electron reads past.
+    mkdirSync(path.join(root, 'bom'), { recursive: true });
+    writeFileSync(path.join(root, 'bom', 'package.json'), `\uFEFF${JSON.stringify({ name: 'bom', main: 'main.js' })}`);
+    writeFileSync(path.join(root, 'bom', 'main.js'), '');
+    expect(appPathProblem(root, 'bom')).toBeUndefined();
   });
 });
 

@@ -9,12 +9,18 @@ the app through the OS accessibility tree with a native driver that runs in
 the test process. Tests use the same `agent`, `screen`, and `expect` APIs as
 browser tests.
 
-<Note>
-  The desktop engine is a prototype, and it runs on macOS 13 or later only. A config with
-  a desktop target still loads on Windows and Linux, and its other targets run
-  there when you pick them with `--target`. A run that includes the desktop
-  target stops with `UNSUPPORTED_CAPABILITY` before any test starts.
-</Note>
+<Warning>
+  **Desktop support is experimental.** The `desktop()` options, the `desktop`
+  fixture, and how the engine behaves can change in any release, including a
+  patch, until it's stable. Pin `@e2e-dev/desktop` to an exact version in
+  `package.json`, with no `^`, and read the
+  [release notes](https://github.com/e2e-inc/e2e/releases) before you upgrade.
+</Warning>
+
+The engine runs on macOS 13 or later only. A config with a desktop target
+still loads on Windows and Linux, and its other targets run there when you
+pick them with `--target`. A run that includes the desktop target stops with
+`UNSUPPORTED_CAPABILITY` before any test starts.
 
 ## Set up
 
@@ -61,6 +67,9 @@ bunx e2e doctor
 </CodeGroup>
 
 It checks the driver, both permissions, and the `appPath` build.
+
+In a project with no e2e config yet, `npx e2e init --yes --engine desktop`
+writes the config and an example test for you.
 
 ## Point at your app
 
@@ -122,8 +131,9 @@ test('signs in', async ({ app, screen }) => {
 ```
 
 Roles use the names the web uses: `textbox`, `checkbox`, `combobox`,
-`button`. Find static text with `getByText`, and a field with no label by
-its placeholder: `getByRole('textbox', 'Username')`. `getByTestId` finds the
+`button`. Find static text with `getByText`. macOS names a field with no
+label by its placeholder, so find it with `getByRole('textbox', 'Username')`
+or `getByLabel('Username')`; `getByPlaceholder` isn't supported. `getByTestId` finds the
 control's `AXIdentifier` (`accessibilityIdentifier` in AppKit and SwiftUI).
 See [Roles and names](/reference/desktop#roles-and-names) for how macOS
 elements map to roles.

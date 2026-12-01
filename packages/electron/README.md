@@ -7,10 +7,16 @@ DevTools protocol and driven with trusted input, through the same
 implement. A test written against `screen`, `expect`, `app`, and `agent` runs
 on an Electron target unchanged.
 
+> [!NOTE]
+> **Electron support is experimental.** The `electron()` options, the `electron`
+> fixture, and how the engine behaves can change in any release, including a
+> patch, until it's stable. Pin `@e2e-dev/electron` to an exact version in
+> `package.json`, with no `^`, and read the
+> [release notes](https://github.com/e2e-inc/e2e/releases) before you upgrade.
+
 It is also the reference for an engine built outside this repository: it
 imports only `@e2e-dev/core/engine` and speaks the DevTools protocol itself,
-with no automation library and never another engine. [Engines](https://e2e.com/docs/engines) lists what
-building it changed in the contract.
+with no automation library and never another engine.
 
 ## Install
 
@@ -59,8 +65,10 @@ test('signs in', async ({ app, screen }) => {
 - **Windows.** The agent sees them as tabs. The `electron` fixture has
   `launch` (per-test arguments and environment), `userDataDir`, `evaluate`
   (main process), `windows`, `activeWindow`, `waitForWindow`, `window`,
-  `waitForDownload`, `onDialog`, `locator` (CSS), `keyboard`, and `mouse`. A
-  window has `evaluate` (its page) and `reload`.
+  `waitForDownload`, `onDialog`, `locator` (CSS), `keyboard`, `mouse`, and
+  `waitForURL`. A window has `evaluate` (its page) and `reload`.
+  `expect(electron)` asserts the active window's URL and title, and an
+  element's class.
 - **Video.** The shown window's screencast, encoded to one `.webm` by ffmpeg,
   which the engine downloads on the first recording when the machine has none.
 - **Secrets.** Password fields report no value, and screenshots paint them

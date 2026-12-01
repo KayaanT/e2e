@@ -5,18 +5,19 @@
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { Transformer } from '@napi-rs/image';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { EngineAttemptContext, OperationContext } from '@e2e-dev/core/engine';
+import type { EngineAttemptContext, OperationContext, SemanticNode } from '@e2e-dev/core/engine';
 import { AppProcess, type LaunchSetup } from '../../src/app-process.ts';
 import { Budget } from '../../src/budget.ts';
 import { screenshotFile, withPixels } from '../../src/capture.ts';
 import { DevTools } from '../../src/devtools.ts';
 import { ensureFfmpeg } from '../../src/ffmpeg.ts';
-import { readWindow } from '../../src/locate.ts';
+import { projectRead, readWindow } from '../../src/locate.ts';
 import { resolveOptions } from '../../src/options.ts';
+import { ElectronSurface } from '../../src/surface.ts';
 import { Recorder } from '../../src/video.ts';
 import { DialogRouter } from '../../src/dialogs.ts';
 import { Windows, type AppWindow } from '../../src/windows.ts';
@@ -160,6 +161,14 @@ describe('launch', () => {
     expect(String(await launch().then(() => undefined, (error: unknown) => error))).toMatch(/license failure/);
   });
 
+  it('quotes no part of a long stderr line, which could cut a secret that holds white space', async () => {
+    const { launch } = appWith(`process.stderr.write('short line\\n' + 'x'.repeat(498) + ' secret value ' + 'y'.repeat(5000) + '\\n'); process.exit(3);`);
+    const message = String(await launch().then(() => undefined, (error: unknown) => error));
+    expect(message).toContain('short line\n(a line of 5512 characters)');
+    expect(message).not.toMatch(/x{2}|secret/);
+    expect(message.length).toBeLessThan(2000);
+  });
+
   it('says how the app ended, with what it wrote to stderr, when it quits before a window', async () => {
     const { directory, launch } = appWith(`console.error('license check failed'); process.exit(3);`);
     const failure = await launch().then(() => undefined, (error: unknown) => error);
@@ -181,6 +190,22 @@ describe('launch', () => {
     const failure = await launch(4000, AbortSignal.timeout(4000), 2000).then(() => undefined, (error: unknown) => error);
     expect(failure).not.toMatchObject({ code: 'CANCELLED' });
     expect(String(failure)).toMatch(/1 window has loaded nothing yet/);
+  });
+
+  it('reports why a launch failed within the operation\'s time, for an app whose main process is stuck', async () => {
+    const { directory, launch } = appWith(`app.whenReady().then(() => { new BrowserWindow({ show: false }); const until = Date.now() + 60_000; while (Date.now() < until); });`);
+    const started = Date.now();
+    const failure = await launch(8000, AbortSignal.timeout(8000)).then(() => undefined, (error: unknown) => error);
+    // Its reasons and its quit fit in what the launch left, so the caller's own timeout never takes the failure's place.
+    expect(Date.now() - started).toBeLessThan(8000);
+    expect(String(failure)).toMatch(/the app opened no window within \d+ms/);
+    expect(await gone(directory)).toBe(true);
+  });
+
+  it('gives the first window nearly all of the launch\'s time, keeping only a moment to say why it failed', async () => {
+    const { windows, launch } = appWith(`app.whenReady().then(() => setTimeout(() => { ${LOADED}; }, 2500));`);
+    await launch(4000);
+    expect(windows.open()).toHaveLength(1);
   });
 
   it('starts no app when the operation spent all its time before the launch', async () => {
@@ -327,6 +352,139 @@ describe('dialogs', () => {
   });
 });
 
+describe('electron.waitForWindow', () => {
+  it('shows no window for a wait cancelled while its trigger ran', async () => {
+    const { app, windows, dialogs, launch } = appWith(`app.whenReady().then(() => { ${LOADED}; });`);
+    await launch();
+    const surface = new ElectronSurface(resolveOptions({}));
+    Object.assign(surface, { app, windowList: windows, dialogs });
+    const first = windows.require();
+    const cancel = new AbortController();
+    const operation = { signal: cancel.signal, timeoutMs: 5000, runId: 'run', attemptId: 'attempt', origin: 'test' } as OperationContext;
+    const failure = await surface.waitForWindow(async () => {
+      await app.evaluate(({ BrowserWindow }) => void new BrowserWindow({ show: false }).loadURL('data:text/html,<title>Second</title>'), undefined);
+      await expect.poll(() => windows.open().length).toBe(2);
+      cancel.abort();
+    }, operation).then(() => undefined, (error: unknown) => error);
+    expect(failure).toMatchObject({ code: 'CANCELLED' });
+    expect(windows.current()).toBe(first);
+  });
+
+  it('shows no window for a wait cancelled while the window is brought to the front', async () => {
+    const { app, windows, dialogs, launch } = appWith(`app.whenReady().then(() => { ${LOADED}; });`);
+    await launch();
+    const surface = new ElectronSurface(resolveOptions({}));
+    Object.assign(surface, { app, windowList: windows, dialogs });
+    const first = windows.require();
+    const cancel = new AbortController();
+    const operation = { signal: cancel.signal, timeoutMs: 5000, runId: 'run', attemptId: 'attempt', origin: 'test' } as OperationContext;
+    const failure = await surface.waitForWindow(async () => {
+      await app.evaluate(({ BrowserWindow }) => void new BrowserWindow({ show: false }).loadURL('data:text/html,<title>Second</title>'), undefined);
+      await expect.poll(() => windows.open().length).toBe(2);
+      const second = windows.open()[1]!;
+      // The step is cancelled while the engine raises the new window.
+      Object.assign(second.page, {
+        bringToFront: () => {
+          cancel.abort();
+          return Promise.resolve();
+        },
+      });
+    }, operation).then(() => undefined, (error: unknown) => error);
+    expect(failure).toMatchObject({ code: 'CANCELLED' });
+    expect(windows.current()).toBe(first);
+  });
+
+  it('ends as cancelled, then, when its step is cancelled while its trigger still runs', async () => {
+    const { app, windows, dialogs, launch } = appWith(`app.whenReady().then(() => { ${LOADED}; });`);
+    await launch();
+    const surface = new ElectronSurface(resolveOptions({}));
+    Object.assign(surface, { app, windowList: windows, dialogs });
+    const cancel = new AbortController();
+    setTimeout(() => cancel.abort(), 50);
+    const operation = { signal: cancel.signal, timeoutMs: 2000, runId: 'run', attemptId: 'attempt', origin: 'test' } as OperationContext;
+    const started = Date.now();
+    const failure = await surface.waitForWindow(() => new Promise<void>(() => undefined), operation).then(() => undefined, (error: unknown) => error);
+    expect(failure).toMatchObject({ code: 'CANCELLED' });
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it('runs no trigger for a step cancelled before it starts', async () => {
+    const { app, windows, dialogs, launch } = appWith(`app.whenReady().then(() => { ${LOADED}; });`);
+    await launch();
+    const surface = new ElectronSurface(resolveOptions({}));
+    Object.assign(surface, { app, windowList: windows, dialogs });
+    const cancel = new AbortController();
+    cancel.abort();
+    const operation = { signal: cancel.signal, timeoutMs: 2000, runId: 'run', attemptId: 'attempt', origin: 'test' } as OperationContext;
+    let triggered = false;
+    const failure = await surface.waitForWindow(() => {
+      triggered = true;
+      return Promise.resolve();
+    }, operation).then(() => undefined, (error: unknown) => error);
+    expect(failure).toMatchObject({ code: 'CANCELLED' });
+    expect(triggered).toBe(false);
+  });
+});
+
+describe('electron.waitForDownload', () => {
+  it('fails in its time, and runs no trigger, while the app\'s main process is too busy to answer', async () => {
+    const { app, windows, dialogs, directory, launch } = appWith(`app.whenReady().then(() => { ${LOADED}; });`);
+    await launch();
+    const surface = new ElectronSurface(resolveOptions({}));
+    Object.assign(surface, { app, windowList: windows, dialogs, attempt: { artifactsDir: path.join(directory, 'artifacts') } });
+    // The main process loops for four seconds: nothing it is asked is answered until then.
+    void app.evaluate(() => {
+      const until = Date.now() + 4000;
+      while (Date.now() < until);
+    }, undefined).catch(() => undefined);
+    let triggered = false;
+    const operation = { signal: new AbortController().signal, timeoutMs: 1000, runId: 'run', attemptId: 'attempt', origin: 'test' } as OperationContext;
+    const started = Date.now();
+    const failure = await surface.waitForDownload(() => {
+      triggered = true;
+      return Promise.resolve();
+    }, operation).then(() => undefined, (error: unknown) => error);
+    expect(failure).toMatchObject({ code: 'ACTION_FAILED', message: 'no download finished within 1000ms: the app\'s main process did not answer' });
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(triggered).toBe(false);
+  });
+
+  it('ends as cancelled, at once, when its step is cancelled while the busy main process is asked', async () => {
+    const { app, windows, dialogs, directory, launch } = appWith(`app.whenReady().then(() => { ${LOADED}; });`);
+    await launch();
+    const surface = new ElectronSurface(resolveOptions({}));
+    Object.assign(surface, { app, windowList: windows, dialogs, attempt: { artifactsDir: path.join(directory, 'artifacts') } });
+    void app.evaluate(() => {
+      const until = Date.now() + 1500;
+      while (Date.now() < until);
+    }, undefined).catch(() => undefined);
+    const cancel = new AbortController();
+    setTimeout(() => cancel.abort(), 50);
+    const operation = { signal: cancel.signal, timeoutMs: 1000, runId: 'run', attemptId: 'attempt', origin: 'test' } as OperationContext;
+    const started = Date.now();
+    const failure = await surface.waitForDownload(() => Promise.resolve(), operation).then(() => undefined, (error: unknown) => error);
+    expect(failure).toMatchObject({ code: 'CANCELLED', message: 'electron.waitForDownload cancelled' });
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
+  it('runs no trigger for a step cancelled while the app was asked for its downloads', async () => {
+    const { app, windows, dialogs, directory, launch } = appWith(`app.whenReady().then(() => { ${LOADED}; });`);
+    await launch();
+    const surface = new ElectronSurface(resolveOptions({}));
+    Object.assign(surface, { app, windowList: windows, dialogs, attempt: { artifactsDir: path.join(directory, 'artifacts') } });
+    const cancel = new AbortController();
+    cancel.abort();
+    let triggered = false;
+    const operation = { signal: cancel.signal, timeoutMs: 5000, runId: 'run', attemptId: 'attempt', origin: 'test' } as OperationContext;
+    const failure = await surface.waitForDownload(() => {
+      triggered = true;
+      return Promise.resolve();
+    }, operation).then(() => undefined, (error: unknown) => error);
+    expect(failure).toMatchObject({ code: 'CANCELLED', message: 'electron.waitForDownload cancelled' });
+    expect(triggered).toBe(false);
+  });
+});
+
 describe('electron.evaluate', () => {
   it('returns a number JSON has no word for, and refuses an argument that is not JSON as the test\'s own mistake', async () => {
     const { app, launch } = appWith(`app.whenReady().then(() => { ${LOADED}; });`);
@@ -363,6 +521,100 @@ describe('downloads', () => {
     const downloads = path.join(launched.directory, 'data', 'Downloads');
     await expect.poll(() => (existsSync(downloads) ? readdirSync(downloads) : [])).toContain('later.txt');
     expect(existsSync(path.join(launched.directory, 'outside', 'later.txt'))).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('numbers a download whose name the app took itself, by a download or a file written after launch', async () => {
+    const launched = appWith(`let first = true;
+      app.whenReady().then(() => {
+        require('electron').session.defaultSession.on('will-download', (_event, item) => {
+          // The app saves its first download itself, under the name it suggests.
+          if (first) item.setSavePath(require('node:path').join(app.getPath('downloads'), item.getFilename()));
+          first = false;
+        });
+        const server = require('node:http').createServer((request, response) => {
+          if (request.url === '/') return response.end('<title>Loaded</title>');
+          response.setHeader('Content-Disposition', 'attachment; filename="' + request.url.slice(1) + '"');
+          response.end(request.url);
+        });
+        server.listen(0, '127.0.0.1', () => new BrowserWindow({ show: false }).loadURL('http://127.0.0.1:' + server.address().port + '/'));
+      });`);
+    await launched.launch();
+    const origin = new URL(launched.windows.require().page.url()).origin;
+    const downloads = path.join(launched.directory, 'data', 'Downloads');
+    const download = async (name: string, expected: string): Promise<void> => {
+      await launched.app.evaluate(({ BrowserWindow }, url) => BrowserWindow.getAllWindows()[0]?.webContents.downloadURL(url), `${origin}/${name}`);
+      await expect.poll(() => (existsSync(downloads) ? readdirSync(downloads).toSorted() : [])).toContain(expected);
+    };
+    await download('report.txt', 'report.txt');
+    await download('report.txt', 'report (1).txt');
+    // A file the app wrote there itself after launch.
+    writeFileSync(path.join(downloads, 'notes.txt'), 'the app\'s own');
+    await download('notes.txt', 'notes (1).txt');
+    expect(readFileSync(path.join(downloads, 'report.txt'), 'utf8')).toBe('/report.txt');
+    expect(readFileSync(path.join(downloads, 'notes.txt'), 'utf8')).toBe('the app\'s own');
+  });
+
+  it.skipIf(process.platform === 'win32')('numbers a download whose name the app took for one still downloading, with no file of that name on disk', async () => {
+    const launched = appWith(`let first = true;
+      app.whenReady().then(() => {
+        require('electron').session.defaultSession.on('will-download', (_event, item) => {
+          // The app saves its first download itself, under the name it suggests.
+          if (first) item.setSavePath(require('node:path').join(app.getPath('downloads'), item.getFilename()));
+          first = false;
+        });
+        const server = require('node:http').createServer((request, response) => {
+          if (request.url === '/') return response.end('<title>Loaded</title>');
+          response.setHeader('Content-Disposition', 'attachment; filename="report.txt"');
+          if (request.url === '/now') return response.end('now');
+          // The first download never finishes: Chromium starts a download once it has a kilobyte of the body.
+          response.write(' '.repeat(2048));
+        });
+        server.listen(0, '127.0.0.1', () => new BrowserWindow({ show: false }).loadURL('http://127.0.0.1:' + server.address().port + '/'));
+      });`);
+    await launched.launch();
+    const origin = new URL(launched.windows.require().page.url()).origin;
+    const downloads = path.join(launched.directory, 'data', 'Downloads');
+    const download = (route: string): Promise<unknown> => launched.app.evaluate(({ BrowserWindow }, url) => BrowserWindow.getAllWindows()[0]?.webContents.downloadURL(url), `${origin}${route}`);
+    const placed = async (): Promise<string[][]> => (await launched.app.downloads()).map(({ path: saved, state }) => [path.basename(saved), state]);
+    await download('/held');
+    await expect.poll(placed).toEqual([['report.txt', 'progressing']]);
+    // Chromium writes the file as soon as the app names it, so it is removed: only the name the app took is left to number around.
+    await expect.poll(() => existsSync(path.join(downloads, 'report.txt'))).toBe(true);
+    rmSync(path.join(downloads, 'report.txt'));
+    await download('/now');
+    await expect.poll(placed).toEqual([
+      ['report.txt', 'progressing'],
+      ['report (1).txt', 'completed'],
+    ]);
+    expect(readFileSync(path.join(downloads, 'report (1).txt'), 'utf8')).toBe('now');
+  });
+
+  it.skipIf(process.platform === 'win32')('gives a download the name of one the app saved in a folder of its own', async () => {
+    const launched = appWith(`let first = true;
+      app.whenReady().then(() => {
+        require('electron').session.defaultSession.on('will-download', (_event, item) => {
+          // The app saves its first download itself, in a folder outside the downloads folder.
+          if (first) item.setSavePath(require('node:path').join(__dirname, 'exports', item.getFilename()));
+          first = false;
+        });
+        const server = require('node:http').createServer((request, response) => {
+          if (request.url === '/') return response.end('<title>Loaded</title>');
+          response.setHeader('Content-Disposition', 'attachment; filename="' + request.url.slice(1) + '"');
+          response.end(request.url);
+        });
+        server.listen(0, '127.0.0.1', () => new BrowserWindow({ show: false }).loadURL('http://127.0.0.1:' + server.address().port + '/'));
+      });`);
+    await launched.launch();
+    const origin = new URL(launched.windows.require().page.url()).origin;
+    const downloads = path.join(launched.directory, 'data', 'Downloads');
+    const exports = path.join(launched.directory, 'exports');
+    const download = async (name: string): Promise<void> => {
+      await launched.app.evaluate(({ BrowserWindow }, url) => BrowserWindow.getAllWindows()[0]?.webContents.downloadURL(url), `${origin}/${name}`);
+    };
+    await download('report.txt');
+    await expect.poll(() => (existsSync(exports) ? readdirSync(exports) : [])).toContain('report.txt');
+    await download('report.txt');
+    await expect.poll(() => (existsSync(downloads) ? readdirSync(downloads) : [])).toEqual(['report.txt']);
   });
 });
 
@@ -410,6 +662,152 @@ describe('an app with no inspector', () => {
     await launched.app.launch(setup, { signal: new AbortController().signal, timeoutMs: 20_000, runId: 'run', attemptId: 'attempt', origin: 'test' } as OperationContext);
     expect(await launched.windows.require().page.title()).toBe('ui');
     expect(launched.app.appDirectory).toBe(realpathSync(path.join(launched.directory, 'bundle', 'ui')));
+  });
+});
+
+describe('values and states read from the DOM', () => {
+  it('reads an editing host\'s text, an option\'s value, and a hidden switch\'s checked state', async () => {
+    const page = `<body><div contenteditable data-testid="editor">Hello</div><div contenteditable hidden data-testid="hidden-editor">Hidden <b>text</b></div><select data-testid="country"><option data-testid="us" value="us">United States</option><option data-testid="plain">Plain text</option></select><div role="switch" aria-checked="true" data-testid="switch" hidden>Wi-Fi</div></body>`;
+    const { windows, launch } = appWith(`app.whenReady().then(() => new BrowserWindow({ show: false }).loadURL('data:text/html,' + ${JSON.stringify(encodeURIComponent(page))}));`);
+    await launch();
+    const window = windows.require();
+    const nodes: SemanticNode[] = [];
+    const walk = (node: SemanticNode): void => {
+      nodes.push(node);
+      for (const child of node.children ?? []) walk(child);
+    };
+    walk(projectRead(await readWindow(new DevTools(), window), 'node', { testIdAttribute: 'data-testid', open: [window] }).root);
+    const byTestId = (testId: string): SemanticNode | undefined => nodes.find((node) => node.testId === testId);
+    expect(byTestId('editor')?.value).toBe('Hello');
+    expect(byTestId('hidden-editor')?.value).toBe('Hidden text');
+    expect(byTestId('us')?.value).toBe('us');
+    expect(byTestId('plain')?.value).toBe('Plain text');
+    expect(byTestId('switch')?.states?.checked).toBe(true);
+  });
+
+  it('reads a hidden control as disabled by a fieldset in its own tree only', async () => {
+    const page = `<body><fieldset disabled><div id="host"></div><input type="checkbox" data-testid="light" style="display:none"></fieldset><script>
+      document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<input type="checkbox" data-testid="shadowed" style="display:none">';
+    </script></body>`;
+    const { windows, launch } = appWith(`app.whenReady().then(() => new BrowserWindow({ show: false }).loadURL('data:text/html,' + ${JSON.stringify(encodeURIComponent(page))}));`);
+    await launch();
+    const window = windows.require();
+    const nodes: SemanticNode[] = [];
+    const walk = (node: SemanticNode): void => {
+      nodes.push(node);
+      for (const child of node.children ?? []) walk(child);
+    };
+    walk(projectRead(await readWindow(new DevTools(), window), 'node', { testIdAttribute: 'data-testid', open: [window] }).root);
+    const light = nodes.find((node) => node.testId === 'light');
+    const shadowed = nodes.find((node) => node.testId === 'shadowed');
+    expect([light?.states?.disabled, shadowed === undefined, Boolean(shadowed?.states?.disabled)]).toEqual([true, false, false]);
+  });
+
+  it('reads the role an inherited aria-disabled needs from the first valid role token, and a hidden cell\'s from its table', async () => {
+    const hidden = 'style="display:none"';
+    const page = `<body><div aria-disabled="true">
+      <div role="x-foo button" data-testid="listed" ${hidden}>Save</div>
+      <table role="grid"><tr><td data-testid="gridcell" ${hidden}>1</td></tr></table>
+      <table><tr><td data-testid="cell" ${hidden}>1</td></tr></table>
+      <table><tr><th data-testid="lone" ${hidden}>Name</th></tr></table>
+      <table><tr><th data-testid="header" ${hidden}>Name</th></tr><tr><td>1</td></tr></table>
+    </div></body>`;
+    const { windows, launch } = appWith(`app.whenReady().then(() => new BrowserWindow({ show: false }).loadURL('data:text/html,' + ${JSON.stringify(encodeURIComponent(page))}));`);
+    await launch();
+    const window = windows.require();
+    const nodes: SemanticNode[] = [];
+    const walk = (node: SemanticNode): void => {
+      nodes.push(node);
+      for (const child of node.children ?? []) walk(child);
+    };
+    walk(projectRead(await readWindow(new DevTools(), window), 'node', { testIdAttribute: 'data-testid', open: [window] }).root);
+    // A missing node fails the test: `undefined` must mean a projected node with no disabled state.
+    const disabled = (testId: string): boolean | undefined => {
+      const node = nodes.find((each) => each.testId === testId);
+      if (node === undefined) throw new Error(`no node with test id ${testId}`);
+      return node.states?.disabled;
+    };
+    expect(['listed', 'gridcell', 'cell', 'lone', 'header'].map(disabled)).toEqual([true, true, undefined, undefined, true]);
+  });
+
+  it('reads a hidden control slotted into a shadow tree as disabled by a fieldset around its host', async () => {
+    const page = `<body><fieldset disabled><div id="host"><input type="checkbox" data-testid="slotted" style="display:none"></div></fieldset><script>
+      document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<div><slot></slot></div>';
+    </script></body>`;
+    const { windows, launch } = appWith(`app.whenReady().then(() => new BrowserWindow({ show: false }).loadURL('data:text/html,' + ${JSON.stringify(encodeURIComponent(page))}));`);
+    await launch();
+    const window = windows.require();
+    const nodes: SemanticNode[] = [];
+    const walk = (node: SemanticNode): void => {
+      nodes.push(node);
+      for (const child of node.children ?? []) walk(child);
+    };
+    walk(projectRead(await readWindow(new DevTools(), window), 'node', { testIdAttribute: 'data-testid', open: [window] }).root);
+    const slotted = nodes.find((node) => node.testId === 'slotted');
+    expect(slotted).toBeDefined();
+    expect(slotted?.states?.disabled).toBe(true);
+  });
+
+  it('reads a hidden control in a shadow tree as enabled when a fieldset in a nested component\'s shadow tree is disabled', async () => {
+    // A Lit-style app: the control sits in #outer's shadow tree, slotted into an inner component whose own shadow tree
+    // wraps the slot in a disabled fieldset. The fieldset is in another tree, so the browser does not disable it.
+    const page = `<body><div id="outer"></div><script>
+      customElements.define('x-group', class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<fieldset disabled><slot></slot></fieldset>'; } });
+      document.getElementById('outer').attachShadow({ mode: 'open' }).innerHTML = '<x-group><input type="checkbox" data-testid="nested" style="display:none"></x-group>';
+    </script></body>`;
+    const { windows, launch } = appWith(`app.whenReady().then(() => new BrowserWindow({ show: false }).loadURL('data:text/html,' + ${JSON.stringify(encodeURIComponent(page))}));`);
+    await launch();
+    const window = windows.require();
+    expect(await window.page.evaluate(() => document.getElementById('outer')?.shadowRoot?.querySelector('input')?.matches(':disabled'))).toBe(false);
+    const nodes: SemanticNode[] = [];
+    const walk = (node: SemanticNode): void => {
+      nodes.push(node);
+      for (const child of node.children ?? []) walk(child);
+    };
+    walk(projectRead(await readWindow(new DevTools(), window), 'node', { testIdAttribute: 'data-testid', open: [window] }).root);
+    const nested = nodes.find((node) => node.testId === 'nested');
+    expect(nested).toBeDefined();
+    expect(nested?.states?.disabled).toBe(false);
+  });
+});
+
+describe('a checkbox its label draws', () => {
+  it('is shown through a label in its own shadow tree, and not through a label outside it', async () => {
+    const page = `<body><label for="inner">Outside</label><div id="host"></div><div id="paired"></div><script>
+      document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<input type="checkbox" id="inner" data-testid="inner" style="display:none">';
+      document.getElementById('paired').attachShadow({ mode: 'open' }).innerHTML = '<div><label for="pair">Box</label></div><div><input type="checkbox" id="pair" data-testid="pair" style="display:none"></div>';
+    </script></body>`;
+    const { windows, launch } = appWith(`app.whenReady().then(() => new BrowserWindow({ show: false }).loadURL('data:text/html,' + ${JSON.stringify(encodeURIComponent(page))}));`);
+    await launch();
+    const window = windows.require();
+    const nodes: SemanticNode[] = [];
+    const walk = (node: SemanticNode): void => {
+      nodes.push(node);
+      for (const child of node.children ?? []) walk(child);
+    };
+    walk(projectRead(await readWindow(new DevTools(), window), 'node', { testIdAttribute: 'data-testid', open: [window] }).root);
+    const pair = nodes.find((node) => node.testId === 'pair');
+    expect(pair).toBeDefined();
+    expect(pair?.states?.hidden).toBeUndefined();
+    expect(nodes.find((node) => node.testId === 'inner')?.states?.hidden).toBe(true);
+  });
+
+  it('is shown through a label around the host of the shadow tree it is slotted into', async () => {
+    const page = `<body><label>Wrapped <span id="host"><input type="checkbox" data-testid="wrapped" style="display:none"></span></label><script>
+      document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<b><slot></slot></b>';
+    </script></body>`;
+    const { windows, launch } = appWith(`app.whenReady().then(() => new BrowserWindow({ show: false }).loadURL('data:text/html,' + ${JSON.stringify(encodeURIComponent(page))}));`);
+    await launch();
+    const window = windows.require();
+    const nodes: SemanticNode[] = [];
+    const walk = (node: SemanticNode): void => {
+      nodes.push(node);
+      for (const child of node.children ?? []) walk(child);
+    };
+    walk(projectRead(await readWindow(new DevTools(), window), 'node', { testIdAttribute: 'data-testid', open: [window] }).root);
+    const wrapped = nodes.find((node) => node.testId === 'wrapped');
+    expect(wrapped).toBeDefined();
+    expect(wrapped?.states?.hidden).toBeUndefined();
   });
 });
 
@@ -566,11 +964,11 @@ describe('video', () => {
     return frames;
   }
 
-  async function twoWindows(): Promise<{ readonly windows: Windows; readonly directory: string; readonly ffmpeg: string }> {
-    const { windows, launch, directory } = appWith(TWO_WINDOWS);
+  async function twoWindows(): Promise<{ readonly app: AppProcess; readonly windows: Windows; readonly directory: string; readonly ffmpeg: string }> {
+    const { app, windows, launch, directory } = appWith(TWO_WINDOWS);
     await launch();
     await expect.poll(() => windows.open().length).toBe(2);
-    return { windows, directory, ffmpeg: await ensureFfmpeg(process.env, new AbortController().signal) };
+    return { app, windows, directory, ffmpeg: await ensureFfmpeg(process.env, new AbortController().signal) };
   }
 
   it('records the shown window, and the next one shown, into one file', async () => {
@@ -608,6 +1006,64 @@ describe('video', () => {
     const frames = frameColours(ffmpeg, path.join(directory, 'video', 'hidden.webm'));
     expect(frames.some(([red, , blue]) => red > 180 && blue < 80)).toBe(true);
     expect(frames.some(([red, , blue]) => red < 80 && blue > 180)).toBe(true);
+  });
+
+  it.skipIf(process.platform === 'win32')('fails, and keeps no file, when the encoder fails before it writes any video', async () => {
+    const { windows, directory } = await twoWindows();
+    // An encoder that opens its output, as ffmpeg does before it reads a frame, and then fails.
+    const failing = path.join(directory, 'failing-ffmpeg.sh');
+    writeFileSync(failing, '#!/bin/sh\nfor output; do :; done\n: > "$output"\ncat > /dev/null\nexit 23\n', { mode: 0o755 });
+    const recorder = new Recorder(failing, directory, 'video/failed.webm', () => true);
+    recorder.follow(windows.open()[0]!.page);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(await recorder.stop().then(() => undefined, (error: unknown) => error)).toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('exited with 23') as string });
+    expect(existsSync(path.join(directory, 'video', 'failed.webm'))).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('ends, in its close time, a recording whose encoder stopped reading', async () => {
+    // Noise, redrawn every frame: each JPEG is large, so the encoder's input pipe fills in a moment.
+    const { windows, launch, directory } = appWith(`const noise = '<body style="margin:0"><canvas width="600" height="400"></canvas><script>const c = document.querySelector("canvas").getContext("2d"); const image = c.createImageData(600, 400); setInterval(() => { for (let i = 0; i < image.data.length; i += 1) image.data[i] = Math.random() * 256; c.putImageData(image, 0, 0); }, 30)</script>';
+      app.whenReady().then(() => new BrowserWindow({ show: ${SHOWN}, width: 600, height: 400 }).loadURL('data:text/html,' + encodeURIComponent(noise)));`);
+    await launch();
+    // An encoder that never reads a frame: its input pipe fills, and a write waits on it for good.
+    const stuck = path.join(directory, 'stuck-ffmpeg.sh');
+    writeFileSync(stuck, '#!/bin/sh\nexec sleep 60\n', { mode: 0o755 });
+    const recorder = new Recorder(stuck, directory, 'video/stuck.webm', () => true);
+    recorder.follow(windows.require().page);
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    const started = Date.now();
+    await expect(recorder.stop()).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    expect(Date.now() - started).toBeLessThan(14_000);
+  });
+
+  it('ends a recording whose window never answers the start of its screencast', async () => {
+    const { windows, directory, ffmpeg } = await twoWindows();
+    const busy = windows.open()[0]!.page;
+    // A page that never yields: the window answers no DevTools call its renderer handles.
+    void busy.session.send('Runtime.evaluate', { expression: 'while (true) {}' }).catch(() => undefined);
+    const recorder = new Recorder(ffmpeg, directory, 'video/busy.webm', () => true);
+    recorder.follow(busy);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const started = Date.now();
+    expect(await recorder.stop()).toEqual([]);
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(existsSync(path.join(directory, 'video', 'busy.webm'))).toBe(false);
+  });
+
+  it('ends a recording, in its close time, while the app\'s main process answers nothing', async () => {
+    const { app, windows, directory, ffmpeg } = await twoWindows();
+    const recorder = new Recorder(ffmpeg, directory, 'video/blocked.webm', () => true);
+    recorder.follow(windows.open()[0]!.page);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    // The main process runs the browser's DevTools handlers: while it is busy, no window answers the end of its screencast.
+    void app.evaluate(() => {
+      const end = Date.now() + 15_000;
+      while (Date.now() < end);
+    }, undefined).catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const started = Date.now();
+    expect(await recorder.stop()).toEqual([{ path: 'video/blocked.webm', startedAt: expect.any(String) as string }]);
+    expect(Date.now() - started).toBeLessThan(8000);
   });
 
   it('keeps no frame of a window it may not show, and writes no file for a recording with none', async () => {

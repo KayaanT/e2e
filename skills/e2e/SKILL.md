@@ -20,8 +20,8 @@ e2e runs UI and API tests that mix agent instructions (`agent.act`,
 `agent.assert`, `agent.waitFor`, `agent.extract`) with exact actions and
 checks (`screen`, `app`, `browser`, `device`, `request`, `expect`). Engines:
 `@e2e-dev/web` (browsers), `@e2e-dev/mobile` (iOS/Android),
-`@e2e-dev/desktop` (macOS prototype), and `@e2e-dev/electron` (Electron
-apps).
+`@e2e-dev/desktop` (macOS, experimental), and `@e2e-dev/electron` (Electron
+apps, experimental).
 
 ## Start here: pick the reference for the job
 
@@ -56,9 +56,9 @@ examples live at https://github.com/e2e-inc/e2e/tree/main/examples.
    existing fixtures, helpers, and locators instead of duplicating setup. If
    e2e is not installed and the user asked for it, read `setup`.
 2. Read the one matching reference (`writing-tests`: always read "A complete
-   file" and "Structure" first, then only the API sections you need; `mcp`
-   when driving live, writing steps as you walk and preferring `run_code`;
-   `agent` when adding `agent.*` steps).
+   file", "Structure", "Cases", and "Review" first, then only the API sections
+   you need; `mcp` when driving live, writing steps as you walk and preferring
+   `run_code`; `agent` when adding `agent.*` steps).
 3. Shape each file per `writing-tests` ("Structure"): one top-level `describe`
    per feature, one behavior and one goal per test, arrange -> act -> assert
    with every `expect` and `agent.assert` at the end. When `e2e.config.ts`

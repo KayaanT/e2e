@@ -166,7 +166,7 @@ the way a user would.
   `THIRD_PARTY_LICENSES.md` of the crates the addon links. After a change under
   `crates/`, run `cargo clippy --workspace` and `cargo fmt --all --check` at the root, rebuild, and
   run the desktop testbed; after a dependency change, also
-  `pnpm --filter @e2e-dev/desktop licenses:native`, which CI checks. A prototype that runs on macOS only: `prepare`
+  `pnpm --filter @e2e-dev/desktop licenses:native`, which CI checks. Experimental, and runs on macOS only: `prepare`
   and `init` refuse any other OS.
 - `packages/electron` - the published `@e2e-dev/electron` package: the
   Electron engine, contributing the `electron` fixture, and the reference
@@ -174,8 +174,7 @@ the way a user would.
   `@e2e-dev/core/engine` and nothing else at run time: it starts the binary
   and speaks the DevTools protocol itself (`src/cdp/`, typed by
   `devtools-protocol`), never another engine or an automation library. What it needs from core becomes public
-  contract (`expressionSelectors` came from it); `docs/engines.mdx` lists the
-  assumptions it broke. `app.open()` launches the project's `electron`
+  contract (`expressionSelectors` came from it). `app.open()` launches the project's `electron`
   package on `app.appPath` (or `executablePath`) with a private
   `--user-data-dir` per attempt; `prepare` downloads the Electron binary,
   since Electron 45 has no install script. Reads join
@@ -405,10 +404,11 @@ the way a user would.
   `npm`, `pnpm`, and `bun` blocks, which the site syncs site-wide, enforced
   by `scripts/check-docs-package-managers.ts`).
   `docs/ja/`, `docs/zh/`, `docs/cs/`, `docs/es/`, `docs/pt/`, `docs/hi/`,
-  `docs/fr/`, `docs/pl/`, and `docs/id/` hold the Japanese, Simplified Chinese,
-  Czech, Spanish, Brazilian Portuguese, Hindi, French, Polish, and Indonesian
-  translations, one page per English page at the same path, with the tab and
-  group labels in `docs/<language>/navigation.json`. Translations are best
+  `docs/fr/`, `docs/pl/`, `docs/id/`, and `docs/uk/` hold the Japanese,
+  Simplified Chinese, Czech, Spanish, Brazilian Portuguese, Hindi, French,
+  Polish, Indonesian, and Ukrainian translations, one page per English page at
+  the same path, with the tab and group labels in
+  `docs/<language>/navigation.json`. Translations are best
   effort: keep the English pages current in every change, and leave the
   translations to lag behind, since no contributor is expected to update a
   language they don't speak. `scripts/check-docs-translations.ts` warns on a
