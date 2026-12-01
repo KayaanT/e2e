@@ -126,8 +126,9 @@ async function acquire(client: RevylComputerClient, options: ComputerOptions, si
   };
   if (options.computer !== undefined) {
     // A name is resolved once: exec and file operations take only the id, and the ledger keys on it.
-    const id = await client.idOf(options.computer, signal);
-    let state = await client.state(id, signal);
+    const found = await client.lookup(options.computer, signal);
+    const { id } = found;
+    let { state } = found;
     // A run right after another one finds it saving its disk; it starts once that ends.
     if (state === 'stopping') state = await client.waitWhileStopping(id, signal);
     if (state === 'active') return { id, release: async () => {} };

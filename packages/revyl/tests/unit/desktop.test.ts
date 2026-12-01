@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { revylDesktop, type RevylDesktopOptions } from '../../src/desktop.ts';
 import { frame, FrameReader, type Message } from '../../src/desktop/remote/frames.ts';
 import type { ExchangeAnswer, ExchangeRequest } from '../../src/desktop/remote/wire.ts';
+import { RevylComputerClient } from '../../src/desktop/client.ts';
 import { computerTransport, type ComputerOptions } from '../../src/desktop/transport.ts';
 import { remember, remembered } from '../../src/ledger.ts';
 
@@ -223,6 +224,14 @@ describe('the Revyl computer transport', () => {
     expect(paths().at(-1)).toMatch(/\/stop$/);
   });
 
+  it('refuses a build over the 1 GiB Revyl stages in one upload before asking Revyl for one', async () => {
+    staged = 'succeeded';
+    const client = new RevylComputerClient({ apiKey: 'revyl-key' });
+    const huge = { length: 1024 ** 3 + 1 } as Buffer;
+    await expect(client.upload(COMPUTER, 'build.tgz', huge, new AbortController().signal)).rejects.toThrow('the app build is 1025 MiB compressed, over the 1 GiB Revyl takes in one upload');
+    expect(calls).toEqual([]);
+  });
+
   it("uploads the target's app build in 64 KiB pieces where Revyl's API has no staged uploads", async () => {
     const project = mkdtempSync(path.join(tmpdir(), 'revyl-desktop-'));
     onTestFinished(() => rmSync(project, { recursive: true, force: true }));
@@ -291,7 +300,7 @@ describe('the Revyl computer transport', () => {
     const connection = await transport({ computer: NAME }).open(context());
     await connection.close(1000);
 
-    expect(paths()[0]).toBe(`GET /api/v1/computer-runs/${NAME}`);
+    expect(paths().filter((call) => call.includes(NAME))).toEqual([`GET /api/v1/computer-runs/${NAME}`]);
     expect(paths().slice(1).every((call) => call.includes(COMPUTER))).toBe(true);
     expect(calls.filter((call) => call.path.endsWith('/operations')).every((call) => call.path.includes(COMPUTER))).toBe(true);
   });

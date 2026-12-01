@@ -286,9 +286,10 @@ Import `test` from `@e2e-dev/desktop` as usual. Without `computer`, each
 run creates a Mac and stops it when the run ends, and Revyl then deletes it.
 With the id or name of a persistent Revyl computer, the run uses that one. If it's
 running, the run leaves it running. If it's stopped, the run starts it and
-stops it again at the end, which keeps its disk. Right after a run, the
-computer is still saving its disk, so the next run waits for that, about a
-minute, before it starts. A computer keeps what the first run on it set up,
+stops it again at the end, which keeps its disk. Right after a run that
+stopped it, the computer is still saving its disk, so the next run waits for
+that, typically about a minute and at most a little over five, before it
+starts it again. A computer keeps what the first run on it set up,
 so later runs on it start faster.
 
 | Option | Default | Purpose |
@@ -321,7 +322,8 @@ one copy of each build.
   `keyboard`, `closeApp()`) works only in the engine's own process, so a
   test on Revyl can't use it. Use `screen`, `app`, and `expect`.
 - An `appPath` build is uploaded once per computer through Revyl's file
-  storage, up to 1 GiB compressed; 100 MiB takes about 20 seconds. Where
+  storage, up to 1 GiB compressed, and a larger one fails the run; 100 MiB
+  takes about 20 seconds. Where
   Revyl's API doesn't offer that yet, it goes 64 KiB at a time, about 1.5
   seconds per piece, so a large build takes minutes.
 - One run at a time per computer. A run ends any engine an earlier run left

@@ -17,6 +17,8 @@ const RUN_CONFLICT_MS = 150_000;
 const RUN_CONFLICT_RETRY_MS = 2_000;
 /** How long an upload's PUT, and then its move onto the Mac, may take; Revyl bounds the move at five minutes. */
 const UPLOAD_TIMEOUT_MS = 600_000;
+/** The largest file Revyl stages in one upload. */
+const MAX_UPLOAD_BYTES = 1024 ** 3;
 
 /** States a computer never leaves for `active` again under the same run. */
 const ENDED = new Set(['failed', 'stopped', 'stopping', 'owner_lost', 'closing']);
@@ -68,12 +70,16 @@ export class RevylComputerClient {
     }
   }
 
-  /** The id of the computer `reference` names: itself when it is a UUID, else the id of the persistent computer with that name. */
-  async idOf(reference: string, signal: AbortSignal): Promise<string> {
-    if (UUID.test(reference)) return reference;
-    const { id } = await this.#report(reference, signal);
-    if (id === undefined || !UUID.test(id)) throw new Error(`Revyl reports no computer named ${reference}`);
-    return id;
+  /**
+   * The id and state of the computer `reference` names, by its id or a
+   * persistent computer's name: Revyl's read takes either, while its
+   * operations take only the id.
+   */
+  async lookup(reference: string, signal: AbortSignal): Promise<{ readonly id: string; readonly state: string }> {
+    const { id, state } = await this.#report(reference, signal);
+    if (id === undefined || !UUID.test(id)) throw new Error(`Revyl reports no computer ${reference}`);
+    if (state === undefined) throw new Error(`Revyl reports no state for computer ${reference}`);
+    return { id, state };
   }
 
   /** The computer's state as Revyl reports it: `starting`, `active`, `stopped`, and so on. A persistent computer's name works in place of its id. */
@@ -169,6 +175,8 @@ export class RevylComputerClient {
    * staged uploads, so the caller writes the file in 64 KiB pieces instead.
    */
   async upload(id: string, file: string, data: Buffer, signal: AbortSignal): Promise<boolean> {
+    // Past the limit, 64 KiB pieces would take hours, so the build fails here instead.
+    if (data.length > MAX_UPLOAD_BYTES) throw new Error(`the app build is ${Math.ceil(data.length / 1024 ** 2)} MiB compressed, over the 1 GiB Revyl takes in one upload`);
     const uploads = `/api/v1/computer-runs/${encodeURIComponent(id)}/files/uploads`;
     let staged: Readonly<Record<string, unknown>>;
     try {
