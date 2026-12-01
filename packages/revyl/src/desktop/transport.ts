@@ -198,7 +198,8 @@ async function setUp(client: RevylComputerClient, id: string, dir: string, packa
   for (const name of SCRIPTS) {
     await client.writeFile(id, relative(`${dir}/${name}${EXTENSION}`), await readFile(new URL(`./remote/${name}${EXTENSION}`, import.meta.url)), signal);
   }
-  if (build !== undefined && present.trim() !== 'present') {
+  // One staged upload where Revyl's API has them, else 64 KiB writes, about 1.5 seconds each.
+  if (build !== undefined && present.trim() !== 'present' && !(await client.upload(id, relative(`${ROOT}/apps/${build.sha}.parts/000000`), build.data, signal))) {
     for (let offset = 0, part = 0; offset < build.data.length; offset += WRITE_CHUNK, part += 1) {
       await client.writeFile(id, relative(`${ROOT}/apps/${build.sha}.parts/${String(part).padStart(6, '0')}`), build.data.subarray(offset, offset + WRITE_CHUNK), signal);
     }

@@ -42,6 +42,9 @@ let calls: Call[];
 let ran: Ran[];
 /** The state, or the whole report, each `GET /computer-runs/{id}` reads, in turn; the last one repeats. */
 let states: (string | Record<string, unknown>)[];
+/** How a staged upload ends, or `undefined` for an API without staged uploads; and the bytes its PUT carried. */
+let staged: 'succeeded' | 'failed' | undefined;
+let put: Buffer | undefined;
 /** Answers an exchange as the relay on the Mac would. */
 let relay: (request: ExchangeRequest) => ExchangeAnswer;
 
@@ -61,8 +64,14 @@ beforeEach(() => {
   ran = [];
   states = ['starting', 'active'];
   relay = (request) => ({ output: {}, exited: {}, more: false, ...(request.close?.length ? { exited: Object.fromEntries(request.close.map((id) => [id, { code: 0, signal: null, stderr: '' }])) } : {}) });
+  staged = undefined;
+  put = undefined;
   vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
     const url = new URL(input);
+    if (url.host === 'storage.example') {
+      put = init.body as Buffer;
+      return new Response(null, { status: 200 });
+    }
     const body = init.body === undefined ? undefined : (JSON.parse(init.body as string) as Record<string, unknown>);
     calls.push({ method: init.method ?? 'GET', path: url.pathname, body });
     const route = `${init.method ?? 'GET'} ${url.pathname}`;
@@ -73,6 +82,9 @@ beforeEach(() => {
       return json({ computer_session_id: named === NAME ? COMPUTER : named, ...(typeof report === 'string' ? { state: report } : report) });
     }
     if (/\/(start|stop)$/.test(route)) return json({});
+    if (route.endsWith('/files/uploads')) return staged === undefined ? json({ detail: 'Not Found' }, 404) : json({ transfer_id: 'transfer-1', size_bytes: body!.size_bytes, upload_url: 'https://storage.example/staged?signature=secret', expires_at: '2026-12-01T07:00:00Z' });
+    if (route.endsWith('/files/uploads/transfer-1/commit')) return json({ transfer_id: 'transfer-1', direction: 'upload', state: 'pending' });
+    if (route.endsWith('/files/uploads/transfer-1')) return json({ transfer_id: 'transfer-1', direction: 'upload', state: staged, ...(staged === 'failed' ? { error_code: 'size_mismatch' } : {}) });
     if (route.endsWith('/operations')) {
       const command = body!.command as Record<string, unknown>;
       if (command.kind === 'file_write') {
@@ -181,7 +193,37 @@ describe('the Revyl computer transport', () => {
     expect(exchanges()[0]!.open).toEqual([{ id: expect.any(String), env: { E2E_REVYL_COMPUTER: created.computer_session_id } }]);
   });
 
-  it("uploads the target's app build in 64 KiB pieces, and hands its path on the Mac to the server", async () => {
+  it("uploads the target's app build in one staged upload where Revyl's API has them, and hands its path on the Mac to the server", async () => {
+    staged = 'succeeded';
+    const project = mkdtempSync(path.join(tmpdir(), 'revyl-desktop-'));
+    onTestFinished(() => rmSync(project, { recursive: true, force: true }));
+    mkdirSync(path.join(project, 'build', 'My.app', 'Contents'), { recursive: true });
+    writeFileSync(path.join(project, 'build', 'My.app', 'Contents', 'payload'), randomBytes(150_000));
+    const connection = await transport().open(context({ cwd: project, app: { appPath: 'build/My.app' } }));
+    await connection.close(1000);
+
+    const sha = ran.find((command) => command.env?.PACKAGES !== undefined)!.env!.APP_SHA!;
+    const commit = calls.find((call) => call.path.endsWith('/commit'))!;
+    expect(decode(commit.body!.path_b64 as string)).toBe(`.e2e-revyl/apps/${sha}.parts/000000`);
+    expect(calls.find((call) => call.path.endsWith('/files/uploads'))!.body).toEqual({ size_bytes: put!.length });
+    expect(ran.filter((command) => command.file?.includes('.parts/'))).toEqual([]);
+    expect(exchanges()[0]!.open![0]!.env.E2E_REVYL_APP).toBe(`/Users/computer/workspace/.e2e-revyl/apps/${sha}/My.app`);
+  });
+
+  it('fails a staged upload Revyl could not move onto the Mac with its reason, never naming the presigned URL, and stops the computer', async () => {
+    staged = 'failed';
+    const project = mkdtempSync(path.join(tmpdir(), 'revyl-desktop-'));
+    onTestFinished(() => rmSync(project, { recursive: true, force: true }));
+    mkdirSync(path.join(project, 'build', 'My.app'), { recursive: true });
+    writeFileSync(path.join(project, 'build', 'My.app', 'payload'), 'x');
+
+    const opened = transport().open(context({ cwd: project, app: { appPath: 'build/My.app' } }));
+    await expect(opened).rejects.toThrow(/ended failed \(size_mismatch\)$/);
+    await expect(opened).rejects.not.toThrow(/signature|storage\.example/);
+    expect(paths().at(-1)).toMatch(/\/stop$/);
+  });
+
+  it("uploads the target's app build in 64 KiB pieces where Revyl's API has no staged uploads", async () => {
     const project = mkdtempSync(path.join(tmpdir(), 'revyl-desktop-'));
     onTestFinished(() => rmSync(project, { recursive: true, force: true }));
     mkdirSync(path.join(project, 'build', 'My.app', 'Contents'), { recursive: true });

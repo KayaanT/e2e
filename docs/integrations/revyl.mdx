@@ -320,8 +320,10 @@ one copy of each build.
 - The `desktop` fixture (`windows()`, `window()`, `waitForWindow()`,
   `keyboard`, `closeApp()`) works only in the engine's own process, so a
   test on Revyl can't use it. Use `screen`, `app`, and `expect`.
-- An `appPath` build is uploaded 64 KiB at a time, about 1.5 seconds per
-  piece, so a large build takes minutes the first time a computer gets it.
+- An `appPath` build is uploaded once per computer through Revyl's file
+  storage, up to 1 GiB compressed; 100 MiB takes about 20 seconds. Where
+  Revyl's API doesn't offer that yet, it goes 64 KiB at a time, about 1.5
+  seconds per piece, so a large build takes minutes.
 - One run at a time per computer. A run ends any engine an earlier run left
   on the computer, so two runs on the same persistent computer stop each
   other.

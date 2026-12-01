@@ -15,6 +15,8 @@ const STOP_TIMEOUT_MS = 310_000;
 /** How long a start refused with `run_conflict` is sent again: Revyl's 120 seconds for the last run's save, and some margin. */
 const RUN_CONFLICT_MS = 150_000;
 const RUN_CONFLICT_RETRY_MS = 2_000;
+/** How long an upload's PUT, and then its move onto the Mac, may take; Revyl bounds the move at five minutes. */
+const UPLOAD_TIMEOUT_MS = 600_000;
 
 /** States a computer never leaves for `active` again under the same run. */
 const ENDED = new Set(['failed', 'stopped', 'stopping', 'owner_lost', 'closing']);
@@ -158,6 +160,37 @@ export class RevylComputerClient {
     if (execution.outcome !== 'succeeded') {
       throw new Error(`writing ${file} on Revyl computer ${id} ended ${String(execution.outcome)}${typeof execution.error_code === 'string' ? ` (${execution.error_code})` : ''}`);
     }
+  }
+
+  /**
+   * Uploads a file of up to 1 GiB through Revyl's staged storage: one PUT of
+   * its bytes to a presigned URL, which a commit then moves to the path on
+   * the Mac. Resolves to false, having sent nothing, when Revyl's API has no
+   * staged uploads, so the caller writes the file in 64 KiB pieces instead.
+   */
+  async upload(id: string, file: string, data: Buffer, signal: AbortSignal): Promise<boolean> {
+    const uploads = `/api/v1/computer-runs/${encodeURIComponent(id)}/files/uploads`;
+    let staged: Readonly<Record<string, unknown>>;
+    try {
+      staged = fields(await retry(signal, () => this.#api.json('POST', uploads, { size_bytes: data.length }, signal)));
+    } catch (error) {
+      if (error instanceof RevylHttpError && (error.status === 404 || error.status === 405)) return false;
+      throw error;
+    }
+    if (typeof staged.transfer_id !== 'string' || typeof staged.upload_url !== 'string') throw new Error(`Revyl staged no upload of ${file}`);
+    const transfer = `${uploads}/${encodeURIComponent(staged.transfer_id)}`;
+    // A presigned URL is a credential: no error names it.
+    const put = await fetch(staged.upload_url, { method: 'PUT', body: data, headers: { 'Content-Length': String(data.length) }, signal: AbortSignal.any([signal, AbortSignal.timeout(UPLOAD_TIMEOUT_MS)]) });
+    if (!put.ok) throw new Error(`uploading ${file} to Revyl's storage answered ${put.status}`);
+    let state = fields(await retry(signal, () => this.#api.json('POST', `${transfer}/commit`, { path_b64: base64(file) }, signal)));
+    const deadline = Date.now() + UPLOAD_TIMEOUT_MS;
+    while (state.state === 'pending') {
+      if (Date.now() > deadline) throw new Error(`Revyl did not move ${file} onto computer ${id} within ${UPLOAD_TIMEOUT_MS / 60_000} minutes`);
+      await sleep(500, signal);
+      state = fields(await retry(signal, () => this.#api.json('GET', transfer, undefined, signal)));
+    }
+    if (state.state !== 'succeeded') throw new Error(`uploading ${file} to Revyl computer ${id} ended ${String(state.state)}${typeof state.error_code === 'string' ? ` (${state.error_code})` : ''}`);
+    return true;
   }
 
   /**
