@@ -78,6 +78,7 @@ describe('revylBrowsers()', () => {
 
     expect(provider.name).toBe('revyl');
     expect(provider.scope).toBe('attempt');
+    expect(provider.fixedViewport).toBe(true);
     expect(provider.downloads).toBeUndefined();
   });
 

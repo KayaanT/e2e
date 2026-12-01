@@ -151,6 +151,12 @@ export interface BrowserProvider {
   readonly name: string;
   /** How long a lease lives; `worker` when absent. */
   readonly scope?: BrowserProviderScope | undefined;
+  /**
+   * The leased browser keeps the size its session opened with and refuses a
+   * resize. The engine then leaves the window at that size when `viewport`
+   * is unset, and refuses a set `viewport` at config load.
+   */
+  readonly fixedViewport?: boolean | undefined;
   acquire(request: BrowserRequest): Promise<BrowserLease>;
   release(lease: BrowserLease, context: BrowserReleaseContext): Promise<void>;
   /** Resolves CDP handshake headers in the worker from its own environment; never serialized with the lease. */
@@ -200,6 +206,9 @@ export function asBrowserProvider(browser: object): BrowserProvider {
     if (candidate[member] !== undefined && typeof candidate[member] !== 'function') {
       throw new ConfigurationError('INVALID_CONFIG', `web: browser provider "${candidate.name}" has a ${member} that is not a function`);
     }
+  }
+  if (candidate.fixedViewport !== undefined && typeof candidate.fixedViewport !== 'boolean') {
+    throw new ConfigurationError('INVALID_CONFIG', `web: browser provider "${candidate.name}" has a fixedViewport that is not a boolean`);
   }
   const downloads = candidate.downloads as Partial<Record<keyof BrowserProviderDownloads, unknown>> | null | undefined;
   if (

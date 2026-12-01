@@ -103,6 +103,12 @@ export function web(options: WebOptions = {}): WebEngine<'web', 'attempt'> {
   validateMedia(options);
   if (options.initScripts !== undefined) validateInitScripts(options.initScripts);
   if (options.viewport !== undefined && options.viewport !== null) validatePixelSize('web({ viewport })', options.viewport);
+  if (provider?.fixedViewport === true && options.viewport !== undefined && options.viewport !== null) {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      `web({ viewport }) sets a size browser provider "${provider.name}" cannot apply: its browsers keep the size their session opened with and refuse a resize; leave viewport out and give the size to the provider`,
+    );
+  }
   if (options.deviceScaleFactor !== undefined) validateDeviceScaleFactor(options);
   if (options.screencast !== undefined) validateScreencast(options.screencast);
   if (options.webmcp !== undefined) validateWebmcp(options, provider);
