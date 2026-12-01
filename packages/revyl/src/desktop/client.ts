@@ -81,6 +81,17 @@ export class RevylComputerClient {
     return state;
   }
 
+  /** Waits while a persistent computer stops and saves its disk, resolving to the state it reaches; one still stopping after the time Revyl allows a save fails. */
+  async waitWhileStopping(id: string, signal: AbortSignal): Promise<string> {
+    const deadline = Date.now() + STOP_TIMEOUT_MS;
+    for (;;) {
+      const state = await this.state(id, signal);
+      if (state !== 'stopping') return state;
+      if (Date.now() >= deadline) throw new Error(`Revyl computer ${id} was still stopping after ${Math.round(STOP_TIMEOUT_MS / 1000)} seconds`);
+      await sleep(2_000, signal);
+    }
+  }
+
   /** Waits until the computer runs; one that failed or stopped instead, or is not active within 10 minutes, fails with Revyl's reason or its last state. */
   async waitUntilActive(id: string, signal: AbortSignal): Promise<void> {
     const deadline = Date.now() + ACTIVE_TIMEOUT_MS;

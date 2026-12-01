@@ -114,7 +114,7 @@ function relayFor(id: string, client: RevylComputerClient, command: RelayCommand
 /**
  * The computer this connection runs on. The persistent one the config names
  * is used as it is when it runs, and started and stopped again when it was
- * stopped. Otherwise a new Mac is created and stopped at the end, which
+ * stopped or stopping. Otherwise a new Mac is created and stopped at the end, which
  * deletes it. Each one this run starts is in the ledger until it stopped.
  */
 async function acquire(client: RevylComputerClient, options: ComputerOptions, signal: AbortSignal): Promise<Lease> {
@@ -127,7 +127,9 @@ async function acquire(client: RevylComputerClient, options: ComputerOptions, si
   if (options.computer !== undefined) {
     // A name is resolved once: exec and file operations take only the id, and the ledger keys on it.
     const id = await client.idOf(options.computer, signal);
-    const state = await client.state(id, signal);
+    let state = await client.state(id, signal);
+    // A run right after another one finds it saving its disk; it starts once that ends.
+    if (state === 'stopping') state = await client.waitWhileStopping(id, signal);
     if (state === 'active') return { id, release: async () => {} };
     if (state === 'starting') {
       await client.waitUntilActive(id, signal);

@@ -284,8 +284,31 @@ describe('the Revyl computer transport', () => {
     expect(paths().filter((call) => call.startsWith('POST'))).toEqual([`POST /api/v1/computer-runs/${COMPUTER}/start`]);
     await connection.close(1000);
 
+  });
+
+  it('waits for a persistent computer that is stopping, as one is right after a run, and starts it once it has stopped', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    onTestFinished(() => void vi.useRealTimers());
+    states = [{ state: 'active', persistent: { state: 'stopping' } }, { state: 'active', persistent: { state: 'stopping' } }, { state: 'stopped', persistent: { state: 'stopped' } }, 'starting', 'active'];
+    const opened = transport({ computer: COMPUTER }).open(context());
+    await settle(opened);
+    await (await opened).close(1000);
+
+    expect(paths().filter((call) => call.startsWith('POST'))).toEqual([`POST /api/v1/computer-runs/${COMPUTER}/start`, `POST /api/v1/computer-runs/${COMPUTER}/stop`]);
+  });
+
+  it('fails a persistent computer that is still stopping after the time Revyl allows a save, or that fails instead', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    onTestFinished(() => void vi.useRealTimers());
     states = [{ state: 'active', persistent: { state: 'stopping' } }];
-    await expect(transport({ computer: COMPUTER }).open(context())).rejects.toThrow(`Revyl computer ${COMPUTER} is stopping; run again once it has stopped`);
+    const stuck = transport({ computer: COMPUTER }).open(context());
+    await settle(stuck);
+    await expect(stuck).rejects.toThrow(`Revyl computer ${COMPUTER} was still stopping after 310 seconds`);
+
+    states = [{ state: 'active', persistent: { state: 'stopping' } }, { state: 'failed', persistent: { state: 'failed' } }];
+    const failed = transport({ computer: COMPUTER }).open(context());
+    await settle(failed);
+    await expect(failed).rejects.toThrow(`Revyl computer ${COMPUTER} is failed; run again once it has stopped`);
   });
 
   it('fails a computer that starts stopping instead of running, and one not active within 10 minutes, naming its last state', async () => {

@@ -89,7 +89,7 @@ async function revylChecks(computer: string | undefined, env: Readonly<Record<st
   const state = await client.state(computer, signal).catch((cause: unknown) => (cause instanceof Error ? cause : new Error(String(cause))));
   if (state instanceof Error) return [key, { id: 'revyl-computer', status: 'fail', message: `Revyl computer ${computer}: ${state.message}` }];
   if (state === 'active' || state === 'stopped') return [key, { id: 'revyl-computer', status: 'pass', message: `Revyl computer ${computer} is ${state}` }];
-  if (state === 'starting') return [key, { id: 'revyl-computer', status: 'warn', message: `Revyl computer ${computer} is starting; a run waits for it` }];
+  if (state === 'starting' || state === 'stopping') return [key, { id: 'revyl-computer', status: 'warn', message: `Revyl computer ${computer} is ${state}; a run waits for it` }];
   return [key, { id: 'revyl-computer', status: 'fail', message: `Revyl computer ${computer} is ${state}; a run fails until it has stopped` }];
 }
 

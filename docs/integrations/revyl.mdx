@@ -286,8 +286,10 @@ Import `test` from `@e2e-dev/desktop` as usual. Without `computer`, each
 run creates a Mac and stops it when the run ends, and Revyl then deletes it.
 With the id or name of a persistent Revyl computer, the run uses that one. If it's
 running, the run leaves it running. If it's stopped, the run starts it and
-stops it again at the end, which keeps its disk. A computer keeps what the
-first run on it set up, so later runs on it start faster.
+stops it again at the end, which keeps its disk. Right after a run, the
+computer is still saving its disk, so the next run waits for that, about a
+minute, before it starts. A computer keeps what the first run on it set up,
+so later runs on it start faster.
 
 | Option | Default | Purpose |
 | --- | --- | --- |
