@@ -312,8 +312,7 @@ const PROVIDER_BUSY_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
 /**
  * True for a translated read a device provider (Revyl) did not answer: its
  * client ran out of retries on a 502, 503, or 504, or never reached it. The
- * read changed nothing, so a caller that polls may read it as nothing there
- * yet and ask again.
+ * read changed nothing, so a caller may take it again.
  */
 export function isProviderBusy(error: unknown): boolean {
   if (!(error instanceof Error)) return false;

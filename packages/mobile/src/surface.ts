@@ -327,6 +327,9 @@ interface LeaseRecorder {
  */
 const SPARSE_RETRY_BACKOFF_MS = [0, 1_200, 3_000] as const;
 
+/** How long a snapshot waits before asking a busy device provider again. */
+const PROVIDER_BUSY_RETRY_MS = 1_000;
+
 /**
  * Waits between captures while the keyboard reads as moving
  * ({@link KeyboardUnknown.settling}): an iPhone keyboard slides in or out in
@@ -1141,20 +1144,32 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
-   * One capture, taken again once when the iOS runner acquired the tree but
-   * failed its own presentation check on it (a viewport it could not read, a
-   * malformed graph). The check is per capture and a capture is a read, so
-   * the retry is safe; a second failure is the runner's and propagates. Each
-   * capture runs under `budget`, so one the budget abandoned is not retried.
+   * One capture. It is taken again once when the iOS runner acquired the
+   * tree but failed its own presentation check on it (a viewport it could
+   * not read, a malformed graph); a second such failure is the runner's and
+   * propagates. While a device provider answers 502, 503, or 504 past its
+   * client's own retries, or cannot be reached, it is taken again each
+   * second until the budget cannot fit another wait, and then fails with the
+   * provider's status: a busy provider says nothing about the screen, so the
+   * read never stands for an empty one. A capture is a read, so each retry
+   * is safe, and each runs under `budget`.
    */
   private async capture(signal: AbortSignal, interactiveOnly: boolean, budget: InputBudget): Promise<RawSnapshot> {
     const take = (): Promise<RawSnapshot> =>
       budget.read(() => this.command('snapshot', (client) => client.capture.snapshot({ interactiveOnly }), signal));
-    try {
-      return await take();
-    } catch (cause) {
-      if (signal.aborted || !isSnapshotPresentationFailure(cause)) throw cause;
-      return take();
+    let presentationRetried = false;
+    for (;;) {
+      try {
+        return await take();
+      } catch (cause) {
+        if (signal.aborted) throw cause;
+        if (isSnapshotPresentationFailure(cause) && !presentationRetried) {
+          presentationRetried = true;
+          continue;
+        }
+        if (!isProviderBusy(cause) || budget.remainingMs() <= PROVIDER_BUSY_RETRY_MS) throw cause;
+        await sleep(PROVIDER_BUSY_RETRY_MS, signal);
+      }
     }
   }
 
@@ -1174,9 +1189,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
 
   /**
    * Snapshot for a locate; undefined for a screen agent-device could not read
-   * yet (an app still on its splash, one iOS does not report running yet
-   * after a launch, or a device provider that answered 503 past its client's
-   * own retries). The harness polls a locate until its deadline, so that
+   * yet (an app still on its splash, or one iOS does not report running yet
+   * after a launch). The harness polls a locate until its deadline, so that
    * screen matches nothing and the poll waits for it to render. When what is
    * left of the budget cannot fit another capture as long as this one, the
    * locate fails with the reason instead: the budget bounds every capture, so
@@ -1188,7 +1202,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     try {
       return await this.snapshotOrEmpty(operation, false, budget);
     } catch (cause) {
-      const arriving = isUnreadableCapture(cause) || isProviderBusy(cause) || (this.launching && isAppNotRunning(cause));
+      const arriving = isUnreadableCapture(cause) || (this.launching && isAppNotRunning(cause));
       if (operation.signal.aborted || !arriving || budget.remainingMs() < Date.now() - startedMs) throw cause;
       return undefined;
     }

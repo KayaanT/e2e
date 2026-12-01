@@ -197,6 +197,9 @@ describe('web({ browser: provider })', () => {
     expect(viewportOf(new PlaywrightSurface({ browser: fixed }))).toBeNull();
     expect(viewportOf(new PlaywrightSurface({ browser: provider().impl }))).toEqual({ width: 1280, height: 720 });
     expect(() => web({ browser: { ...fixed, fixedViewport: 'yes' } as unknown as BrowserProvider })).toThrow(/provider "toy-cloud" has a fixedViewport that is not a boolean/);
+    expect(() => web({ browser: { ...provider().impl, fixedViewport: true }, deviceScaleFactor: 2 })).toThrow(
+      'web({ deviceScaleFactor }) needs a viewport size, which browser provider "toy-cloud" cannot apply: its browsers keep the scale their session opened with',
+    );
   });
 
   it('rejects a provider together with connect: two browser sources', () => {
