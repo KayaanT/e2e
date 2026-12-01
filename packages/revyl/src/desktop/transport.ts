@@ -242,13 +242,16 @@ if [ -n "$APP_SHA" ] && [ ! -d "$ROOT/apps/$APP_SHA" ]; then
 fi
 PLIST="/Users/computer/Library/LaunchAgents/$AGENT.plist"
 launchctl bootout "gui/$(id -u)/$AGENT" 2>/dev/null || true
-if [ -f "$ROOT/relay.pid" ]; then kill "$(cat "$ROOT/relay.pid")" 2>/dev/null || true; rm -f "$ROOT/relay.pid"; fi
+# An earlier run's relay and servers, found by their scripts' paths, so a pid a restart handed to another program is never signalled.
+pkill -f "$ROOT/[^ ]*/(relay[.][jt]s serve|server[.][jt]s)" 2>/dev/null || true
 rm -f "$SOCKET"
+PROBE_PID=$(cat "$ROOT/probe.pid" 2>/dev/null || true)
+rm -f "$ROOT/probe.pid"
 # The probe's process still running shows this exec's programs outlive it.
-if [ "$START" = exec ] && kill "$(cat "$ROOT/probe.pid" 2>/dev/null)" 2>/dev/null; then
+if [ "$START" = exec ] && [ -n "$PROBE_PID" ] && [ "$(ps -p "$PROBE_PID" -o command= 2>/dev/null)" = "/bin/sleep 900" ]; then
+  kill "$PROBE_PID"
   cd "$DIR"
   nohup "$NODE_LINK" "$RELAY" serve "$SOCKET" >"$ROOT/relay.log" 2>&1 </dev/null &
-  echo $! > "$ROOT/relay.pid"
 else
 if ! sudo -n true 2>/dev/null; then
   echo "granting node Accessibility and Screen Recording needs passwordless sudo, which this computer's image does not allow" >&2
@@ -274,7 +277,6 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
   sleep 0.5
 done
 fi
-rm -f "$ROOT/probe.pid"
 for attempt in $(seq 1 50); do
   [ -S "$SOCKET" ] && exit 0
   sleep 0.2
