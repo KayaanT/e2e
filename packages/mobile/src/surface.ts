@@ -49,7 +49,7 @@ import {
   readPngSize,
   TestError,
 } from '@e2e-dev/core/engine';
-import { isAppNotRunning, isSnapshotPresentationFailure, isUnreadableCapture, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr } from './errors.ts';
+import { isAppNotRunning, isProviderBusy, isSnapshotPresentationFailure, isUnreadableCapture, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr } from './errors.ts';
 import { pointerInteraction, DEFAULT_LONG_PRESS_MS, MAX_TAP_COUNT } from './actions.ts';
 import { resolveExpression } from './locate.ts';
 import { launchArgumentList, launchArgumentsForOpen } from './launch-arguments.ts';
@@ -1182,8 +1182,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
 
   /**
    * Snapshot for a locate; undefined for a screen agent-device could not read
-   * yet (an app still on its splash, or one iOS does not report running yet
-   * after a launch). The harness polls a locate until its deadline, so that
+   * yet (an app still on its splash, one iOS does not report running yet
+   * after a launch, or a device provider that answered 503 past its client's
+   * own retries). The harness polls a locate until its deadline, so that
    * screen matches nothing and the poll waits for it to render. When what is
    * left of the budget cannot fit another capture as long as this one, the
    * locate fails with the reason instead: the budget bounds every capture, so
@@ -1195,7 +1196,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     try {
       return await this.snapshotOrEmpty(operation, false, budget);
     } catch (cause) {
-      const arriving = isUnreadableCapture(cause) || (this.launching && isAppNotRunning(cause));
+      const arriving = isUnreadableCapture(cause) || isProviderBusy(cause) || (this.launching && isAppNotRunning(cause));
       if (operation.signal.aborted || !arriving || budget.remainingMs() < Date.now() - startedMs) throw cause;
       return undefined;
     }

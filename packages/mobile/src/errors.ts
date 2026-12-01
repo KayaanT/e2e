@@ -306,6 +306,22 @@ export function isUnreadableCapture(error: unknown): boolean {
   return typeof reason === 'string' && UNREADABLE_CAPTURE_REASONS.has(reason);
 }
 
+/** HTTP statuses a device provider answers while it is busy or between workers. */
+const PROVIDER_BUSY_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
+
+/**
+ * True for a translated read a device provider (Revyl) did not answer: its
+ * client ran out of retries on a 502, 503, or 504, or never reached it. The
+ * read changed nothing, so a caller that polls may read it as nothing there
+ * yet and ask again.
+ */
+export function isProviderBusy(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const { reason, providerStatus } = details(error.cause);
+  if (reason === 'provider-unreachable') return true;
+  return reason === 'provider-unconfirmed' && typeof providerStatus === 'number' && PROVIDER_BUSY_STATUSES.has(providerStatus);
+}
+
 /**
  * True for a translated read the iOS runner refused because XCTest sees the
  * app as not running. A physical device answers `devicectl` launch before
