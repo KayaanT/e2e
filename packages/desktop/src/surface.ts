@@ -602,10 +602,15 @@ export class DesktopSurface {
       if (owned.size > 0 || !reportMissing) return;
       throw new EngineError('ENGINE_FAILURE', `a launch of ${pending.target} failed, and no process it started was found; if the app is running, quit it by hand`, { retryable: false });
     }
-    const { pid } = this;
+    const { pid, token } = this;
     this.forget();
     if (pid === undefined) return;
-    if ((await this.running(pid)) && !(await killed([pid], deadline, signal))) throw new EngineError('ENGINE_FAILURE', `the app (process ${pid}) did not exit`, { retryable: false });
+    const owned = (await this.running(pid)) ? [pid] : [];
+    // The processes that carry the app's launch token, as the sweep after a killed worker finds them, and their descendants: they go with the app, so none outlives the test.
+    const carriers = token === undefined ? [] : await this.requireDriver().processesCarrying(token);
+    if (carriers === null) throw new EngineError('ENGINE_FAILURE', `could not tell which processes the app (process ${pid}) started: looking for its launch token failed; quitting tries again`, { retryable: false });
+    for (const carrier of carriers) if (!owned.includes(carrier)) owned.push(carrier);
+    if (!(await killed(owned, deadline, signal))) throw new EngineError('ENGINE_FAILURE', `the app (process ${pid}) or a process it started did not exit`, { retryable: false });
     this.driver?.forgetProcess(pid);
     this.dropProcess();
     if (this.home !== undefined) await rm(path.join(this.home, APP_FILE), { force: true }).catch(() => undefined);
@@ -1306,7 +1311,13 @@ export class DesktopSurface {
     const operation = withDeadline(context);
     const combo = toCombo(key);
     const window = await this.ownWindow(operation);
-    if (window === undefined) throw invalidState('the app is not running; open it with app.open()');
+    if (window === undefined) {
+      if (this.pid === undefined || !(await this.running(this.pid))) throw invalidState('the app is not running; open it with app.open()');
+      // Most apps run on with their last window closed: a key goes to a window, so none can be sent. A locked screen lists
+      // none of the windows it hides, so it is no proof of that.
+      this.unlessLocked();
+      throw notActionable(`${this.appName ?? 'the app'} runs but has no window, so no key can reach it; nothing was sent`);
+    }
     await this.sendKey(combo, window.id, `press ${key}`, operation);
     // As after every other agent action: the app reacts to the key before the agent reads the screen again.
     await this.settle(operation);
@@ -1349,7 +1360,10 @@ export class DesktopSurface {
     const attempt = this.attempt;
     if (attempt === undefined) throw invalidState('screenshot outside an attempt');
     const screen = await this.capture(operation);
-    if (screen === undefined) throw invalidState('the app has no window to capture; open it with app.open()');
+    // `capture` already refused an app that quit and a locked screen, so with a launched process, the app runs with no window.
+    if (screen === undefined) {
+      throw this.pid === undefined ? invalidState('the app has no window to capture; open it with app.open()') : notActionable(`${this.appName ?? 'the app'} runs but has no window to capture`);
+    }
     const { pixels } = await this.pixelsFor(screen, operation);
     attempt.screenshots += 1;
     const relative = path.join('screenshots', `${String(attempt.screenshots).padStart(3, '0')}-${sanitizeFilename(label ?? 'screenshot')}.png`);

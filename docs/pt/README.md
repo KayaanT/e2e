@@ -221,6 +221,9 @@ translation moves or goes with it in the same change.
 | repro test | teste de reprodução |
 | persona | persona (a persona) |
 | pin (an agent) | fixar (agentes fixados) |
+| extended thinking | raciocínio estendido |
+| forced tool use | uso forçado de ferramentas |
+| Mac app | app para Mac |
 | custom executor | executor personalizado |
 | step executor | executor de passos |
 | test filter, decision filter | filtro de testes, filtro de decisão |
@@ -348,6 +351,11 @@ translation moves or goes with it in the same change.
 | warm browser | navegador aquecido |
 | device provider, browser provider | provedor de dispositivos, provedor de navegadores |
 | worker slot | slot de worker |
+| email, inbox | e-mail, caixa de entrada |
+| slot (an inbox under a plan's cap) | vaga (vagas livres) |
+| quota (an email provider's) | cota |
+| bounce, spam report (an email) | devolução (bounce), denúncia de spam |
+| team (a Resend team) | equipe |
 | scope (`'attempt'`, `'worker'`) | escopo por tentativa, escopo por worker (where English names the value in code, keep it: escopo `'attempt'`) |
 | release (a lease or device) | liberar, liberação |
 | live view | visualização ao vivo |
@@ -402,3 +410,13 @@ translation moves or goes with it in the same change.
 | query engine (browser) | motor de consultas |
 | display server | servidor gráfico |
 | owner (`aria-owns`) | elemento dono |
+| negative assertion | asserção negativa |
+| toggle button | botão de alternância |
+| model transcript | transcrição do modelo |
+| viewer (step mode `s`, `l`) | visualizador |
+| JSON-safe | seguro para JSON |
+| mutating (a tool or call) | que altera o estado |
+| file store (replay cache) | armazenamento em arquivos |
+| failure recap | resumo da falha |
+| best-effort | com o melhor esforço |
+| tool pack | pacote de ferramentas |
