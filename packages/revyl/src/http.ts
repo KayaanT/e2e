@@ -57,6 +57,19 @@ export class RevylApi {
     if (!response.ok) throw new RevylHttpError(response.status, path.replace(/[0-9a-f-]{36}/g, ':id'), errorDetail(text));
     return text === '' ? undefined : (JSON.parse(text) as unknown);
   }
+
+  /** POSTs `body` as JSON and resolves with the response, its body still to read, for an answer Revyl streams; a non-2xx answer throws `RevylHttpError` as `json` does. */
+  async stream(path: string, body: unknown, signal: AbortSignal, timeoutMs: number): Promise<Response> {
+    const response = await fetch(`${this.#apiUrl}${path}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${this.#apiKey}`, 'User-Agent': USER_AGENT, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      redirect: 'manual',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+    });
+    if (!response.ok) throw new RevylHttpError(response.status, path.replace(/[0-9a-f-]{36}/g, ':id'), errorDetail(await response.text()));
+    return response;
+  }
 }
 
 /** Runs a call again after a rate limit, a gateway error, or a dropped connection, none of which reached Revyl. */

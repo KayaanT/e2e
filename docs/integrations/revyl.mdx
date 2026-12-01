@@ -304,10 +304,14 @@ When the run starts, the provider sets up the Mac:
 1. It installs `@e2e-dev/desktop` and `@e2e-dev/core` with npm, at the
    versions your project has. Those versions must be on the npm registry.
    This happens once per version on each computer.
-2. It gives the Mac's `node` Accessibility and Screen Recording, by
-   writing the Mac's TCC database with `sudo`.
-3. It starts a relay under a LaunchAgent in the Mac's desktop session.
-   The engine runs there.
+2. It starts a relay, and the engine runs under it. Where a program
+   started by Revyl's commands can record the screen, use Accessibility,
+   and keep running after its command ends, as on Revyl's current hosts,
+   the relay is one of those programs. Elsewhere, the provider gives the
+   Mac's `node` Accessibility and Screen Recording by writing the Mac's
+   TCC database with `sudo`, and starts the relay under a LaunchAgent in
+   the Mac's desktop session. The first command of the setup checks which
+   applies.
 
 The run's `app.appPath` build is uploaded to the Mac, and a computer keeps
 one copy of each build.
@@ -315,9 +319,11 @@ one copy of each build.
 ### Desktop limits
 
 - Revyl reaches a computer only through short commands, one at a time, so
-  each engine call takes a round trip of about 1.5 seconds. On Revyl, a tap
-  takes about 3 seconds, and a test runs several times slower than on your
-  own Mac.
+  each engine call takes a round trip of about 1.3 seconds. On Revyl, a tap
+  takes about 2.5 seconds, and a test runs several times slower than on your
+  own Mac. Where Revyl's host streams a command's output, each command is
+  one request instead of a request and polls; that saves little time per
+  call.
 - The `desktop` fixture (`windows()`, `window()`, `waitForWindow()`,
   `keyboard`, `closeApp()`) works only in the engine's own process, so a
   test on Revyl can't use it. Use `screen`, `app`, and `expect`.
@@ -329,10 +335,10 @@ one copy of each build.
 - One run at a time per computer. A run ends any engine an earlier run left
   on the computer, so two runs on the same persistent computer stop each
   other.
-- On a persistent computer, the setup stays after the run: the Mac's
-  `node` keeps Accessibility and Screen Recording, and the relay's
-  LaunchAgent stays installed. On a computer the run found running, the
-  relay also keeps running after the run.
+- On a persistent computer, the setup stays after the run: where the
+  provider granted them, the Mac's `node` keeps Accessibility and Screen
+  Recording and the relay's LaunchAgent stays installed. On a computer the
+  run found running, the relay also keeps running after the run.
 - The engine on the Mac receives the run's environment, as any
   [engine server](/reference/engine-protocol#engine-servers) does, through Revyl's API.
 - `e2e doctor` checks `REVYL_API_KEY` and the state of the persistent

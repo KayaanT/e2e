@@ -185,27 +185,43 @@ function alive(pid: number): boolean {
 }
 
 /**
+ * A first exec that finds whether a program an exec starts can record the
+ * screen and use Accessibility, as Revyl's hosts grant their execs, and
+ * leaves a process behind to show whether one outlives its exec. Prints
+ * `exec-tcc` when the first two hold.
+ */
+const PROBE = `if /usr/sbin/screencapture -x "$ROOT/tcc-probe.png" 2>/dev/null && [ "$(/usr/bin/osascript -e 'with timeout of 10 seconds' -e 'tell application "System Events" to get UI elements enabled' -e 'end timeout' 2>/dev/null)" = true ]; then
+  echo exec-tcc
+  nohup /bin/sleep 900 >/dev/null 2>&1 </dev/null &
+  echo $! > "$ROOT/probe.pid"
+fi
+rm -f "$ROOT/tcc-probe.png"`;
+
+/**
  * Readies the computer for the engine and resolves to where the target's
  * app build is on it, when it has one. Copies the relay and server scripts,
  * and the app build unless an earlier run left the same one. npm installs
- * the engine packages once per version. node gets Accessibility and Screen
+ * the engine packages once per version. The relay starts fresh, which ends
+ * every server an earlier run left. Where the first exec found that its
+ * programs record the screen, use Accessibility, and outlive it, the relay
+ * runs as one of them; elsewhere node gets Accessibility and Screen
  * Recording through the TCC database, which the image leaves writable to
- * `sudo`. The relay starts fresh under a LaunchAgent, which ends every
- * server an earlier run left.
+ * `sudo`, and the relay runs under a LaunchAgent.
  */
 async function setUp(client: RevylComputerClient, id: string, dir: string, packages: readonly string[], build: Build | undefined, signal: AbortSignal): Promise<string | undefined> {
   const relative = (file: string): string => path.posix.relative('/Users/computer/workspace', file);
-  const present = await shell(client, id, 'mkdir -p "$DIR" && if [ -n "$APP_SHA" ]; then if [ -d "$ROOT/apps/$APP_SHA" ]; then echo present; else rm -rf "$ROOT/apps/$APP_SHA.parts" && mkdir -p "$ROOT/apps/$APP_SHA.parts"; fi; fi', { ROOT, DIR: dir, APP_SHA: build?.sha ?? '' }, signal);
+  const found = (await shell(client, id, `set -e\nmkdir -p "$DIR" && if [ -n "$APP_SHA" ]; then if [ -d "$ROOT/apps/$APP_SHA" ]; then echo present; else rm -rf "$ROOT/apps/$APP_SHA.parts" && mkdir -p "$ROOT/apps/$APP_SHA.parts"; fi; fi\n${PROBE}`, { ROOT, DIR: dir, APP_SHA: build?.sha ?? '' }, signal)).split('\n');
   for (const name of SCRIPTS) {
     await client.writeFile(id, relative(`${dir}/${name}${EXTENSION}`), await readFile(new URL(`./remote/${name}${EXTENSION}`, import.meta.url)), signal);
   }
   // One staged upload where Revyl's API has them, else 64 KiB writes, about 1.5 seconds each.
-  if (build !== undefined && present.trim() !== 'present' && !(await client.upload(id, relative(`${ROOT}/apps/${build.sha}.parts/000000`), build.data, signal))) {
+  if (build !== undefined && !found.includes('present') && !(await client.upload(id, relative(`${ROOT}/apps/${build.sha}.parts/000000`), build.data, signal))) {
     for (let offset = 0, part = 0; offset < build.data.length; offset += WRITE_CHUNK, part += 1) {
       await client.writeFile(id, relative(`${ROOT}/apps/${build.sha}.parts/${String(part).padStart(6, '0')}`), build.data.subarray(offset, offset + WRITE_CHUNK), signal);
     }
   }
-  await shell(client, id, SETUP, { ROOT, DIR: dir, PACKAGES: packages.join(' '), APP_SHA: build?.sha ?? '', SOCKET, NODE_LINK: NODE, AGENT, RELAY: `${dir}/relay${EXTENSION}` }, signal);
+  const relay = found.includes('exec-tcc') ? 'exec' : 'launchd';
+  await shell(client, id, SETUP, { ROOT, DIR: dir, PACKAGES: packages.join(' '), APP_SHA: build?.sha ?? '', SOCKET, NODE_LINK: NODE, AGENT, RELAY: `${dir}/relay${EXTENSION}`, START: relay }, signal);
   return build === undefined ? undefined : `${ROOT}/apps/${build.sha}/${path.basename(build.bundle)}`;
 }
 
@@ -224,6 +240,16 @@ if [ -n "$APP_SHA" ] && [ ! -d "$ROOT/apps/$APP_SHA" ]; then
   cat "$ROOT/apps/$APP_SHA.parts"/* | gunzip | tar -xf - -C "$ROOT/apps/$APP_SHA.tmp"
   rm -rf "$ROOT/apps/$APP_SHA.parts" && mv "$ROOT/apps/$APP_SHA.tmp" "$ROOT/apps/$APP_SHA"
 fi
+PLIST="/Users/computer/Library/LaunchAgents/$AGENT.plist"
+launchctl bootout "gui/$(id -u)/$AGENT" 2>/dev/null || true
+if [ -f "$ROOT/relay.pid" ]; then kill "$(cat "$ROOT/relay.pid")" 2>/dev/null || true; rm -f "$ROOT/relay.pid"; fi
+rm -f "$SOCKET"
+# The probe's process still running shows this exec's programs outlive it.
+if [ "$START" = exec ] && kill "$(cat "$ROOT/probe.pid" 2>/dev/null)" 2>/dev/null; then
+  cd "$DIR"
+  nohup "$NODE_LINK" "$RELAY" serve "$SOCKET" >"$ROOT/relay.log" 2>&1 </dev/null &
+  echo $! > "$ROOT/relay.pid"
+else
 if ! sudo -n true 2>/dev/null; then
   echo "granting node Accessibility and Screen Recording needs passwordless sudo, which this computer's image does not allow" >&2
   exit 1
@@ -231,7 +257,6 @@ fi
 for service in kTCCServiceAccessibility kTCCServiceScreenCapture; do
   sudo -n sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "insert or replace into access (service, client, client_type, auth_value, auth_reason, auth_version, flags) values ('$service', '$NODE', 1, 2, 4, 1, 0)"
 done
-PLIST="/Users/computer/Library/LaunchAgents/$AGENT.plist"
 cat > "$PLIST" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -244,12 +269,12 @@ cat > "$PLIST" <<PLIST
 <key>StandardErrorPath</key><string>$ROOT/relay.log</string>
 </dict></plist>
 PLIST
-launchctl bootout "gui/$(id -u)/$AGENT" 2>/dev/null || true
-rm -f "$SOCKET"
 for attempt in 1 2 3 4 5 6 7 8 9 10; do
   launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null && break
   sleep 0.5
 done
+fi
+rm -f "$ROOT/probe.pid"
 for attempt in $(seq 1 50); do
   [ -S "$SOCKET" ] && exit 0
   sleep 0.2

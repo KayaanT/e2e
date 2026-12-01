@@ -48,6 +48,10 @@ let staged: 'succeeded' | 'failed' | undefined;
 let put: Buffer | undefined;
 /** Answers an exchange as the relay on the Mac would. */
 let relay: (request: ExchangeRequest) => ExchangeAnswer;
+/** How the streamed operation route answers: it streams, or the status a host or API without it gives. */
+let streaming: 'streams' | 409 | 404;
+/** What the setup's first exec prints for its probe of what an exec's programs may do. */
+let probe: string;
 
 const decode = (value: string): string => Buffer.from(value, 'base64').toString('utf8');
 const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -57,7 +61,26 @@ const executed = (stdout: string, exitCode = 0): Response =>
 /** The ledger directory of this process's computers. */
 const ledger = (): string => path.join(tmpdir(), 'e2e-revyl', `mac-${process.pid}`);
 const markers = (): string[] => (existsSync(ledger()) ? readdirSync(ledger(), { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => entry.name) : []);
-const paths = (): string[] => calls.filter((call) => !call.path.endsWith('/operations')).map((call) => `${call.method} ${call.path}`);
+const paths = (): string[] => calls.filter((call) => !/\/operations(\/stream)?$/.test(call.path)).map((call) => `${call.method} ${call.path}`);
+const operations = (route: 'stream' | 'poll'): Call[] => calls.filter((call) => call.method === 'POST' && call.path.endsWith(route === 'stream' ? '/operations/stream' : '/operations'));
+/** A streamed operation's answer: its output in two events, cut across chunks, then its result. */
+const streamed = (stdout: string, exitCode: number): Response => {
+  const half = Math.floor(stdout.length / 2);
+  const events = [
+    ...[stdout.slice(0, half), stdout.slice(half)].filter((part) => part !== '').map((part) => ({ type: 'output', stream: 'stdout', data: Buffer.from(part).toString('base64') })),
+    ...(exitCode === 0 ? [] : [{ type: 'output', stream: 'stderr', data: Buffer.from('npm ERR! 404').toString('base64') }]),
+    { type: 'result', response: { operation_id: randomUUID(), evidence: 'recorded', execution: { outcome: exitCode === 0 ? 'succeeded' : 'failed', ...(exitCode === 0 ? {} : { error_code: 'exec_nonzero' }), result: { kind: 'exec', exit_code: exitCode, stdout: '', stderr: '' } } }, output_truncated: false },
+  ];
+  const text = events.map((event) => JSON.stringify(event) + '\n').join('');
+  const cuts = [0, Math.floor(text.length / 3), Math.floor((2 * text.length) / 3), text.length];
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (let i = 1; i < cuts.length; i += 1) controller.enqueue(new TextEncoder().encode(text.slice(cuts[i - 1], cuts[i])));
+      controller.close();
+    },
+  });
+  return new Response(body, { headers: { 'content-type': 'application/x-ndjson' } });
+};
 const exchanges = (): ExchangeRequest[] => ran.filter((command) => command.argv?.[2] === 'exchange').map((command) => JSON.parse(command.stdin!) as ExchangeRequest);
 
 beforeEach(() => {
@@ -67,6 +90,17 @@ beforeEach(() => {
   relay = (request) => ({ output: {}, exited: {}, more: false, ...(request.close?.length ? { exited: Object.fromEntries(request.close.map((id) => [id, { code: 0, signal: null, stderr: '' }])) } : {}) });
   staged = undefined;
   put = undefined;
+  streaming = 409;
+  probe = '';
+  const run = (command: Record<string, unknown>): { stdout: string; exitCode: number } => {
+    const argv = (command.argv_b64 as string[]).map(decode);
+    const stdin = command.stdin === undefined ? undefined : decode(command.stdin as string);
+    const commandEnv = command.env_b64 === undefined ? undefined : Object.fromEntries(Object.entries(command.env_b64 as Record<string, string>).map(([name, value]) => [name, decode(value)]));
+    ran.push({ argv, ...(stdin === undefined ? {} : { stdin }), ...(commandEnv === undefined ? {} : { env: commandEnv }) });
+    if (argv[2] === 'exchange') return { stdout: JSON.stringify(relay(JSON.parse(stdin!) as ExchangeRequest)), exitCode: 0 };
+    if (argv[0] === '/usr/bin/false') return { stdout: 'partial', exitCode: 1 };
+    return { stdout: argv[2]?.includes('screencapture') === true ? probe : '', exitCode: 0 };
+  };
   vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
     const url = new URL(input);
     if (url.host === 'storage.example') {
@@ -86,18 +120,20 @@ beforeEach(() => {
     if (route.endsWith('/files/uploads')) return staged === undefined ? json({ detail: 'Not Found' }, 404) : json({ transfer_id: 'transfer-1', size_bytes: body!.size_bytes, upload_url: 'https://storage.example/staged?signature=secret', expires_at: '2026-12-01T07:00:00Z' });
     if (route.endsWith('/files/uploads/transfer-1/commit')) return json({ transfer_id: 'transfer-1', direction: 'upload', state: 'pending' });
     if (route.endsWith('/files/uploads/transfer-1')) return json({ transfer_id: 'transfer-1', direction: 'upload', state: staged, ...(staged === 'failed' ? { error_code: 'size_mismatch' } : {}) });
+    if (route.endsWith('/operations/stream')) {
+      if (streaming === 409) return json({ detail: 'exec_stream_unsupported' }, 409);
+      if (streaming === 404) return json({ detail: 'Not Found' }, 404);
+      const { stdout, exitCode } = run(body!.command as Record<string, unknown>);
+      return streamed(stdout, exitCode);
+    }
     if (route.endsWith('/operations')) {
       const command = body!.command as Record<string, unknown>;
       if (command.kind === 'file_write') {
         ran.push({ file: decode(command.path_b64 as string) });
         return json({ evidence: 'recorded', execution: { outcome: 'succeeded', result: { kind: 'file_write', byte_count: 1 } } });
       }
-      const argv = (command.argv_b64 as string[]).map(decode);
-      const stdin = command.stdin === undefined ? undefined : decode(command.stdin as string);
-      const commandEnv = command.env_b64 === undefined ? undefined : Object.fromEntries(Object.entries(command.env_b64 as Record<string, string>).map(([name, value]) => [name, decode(value)]));
-      ran.push({ argv, ...(stdin === undefined ? {} : { stdin }), ...(commandEnv === undefined ? {} : { env: commandEnv }) });
-      if (argv[2] === 'exchange') return executed(JSON.stringify(relay(JSON.parse(stdin!) as ExchangeRequest)));
-      return executed('');
+      const { stdout, exitCode } = run(command);
+      return executed(stdout, exitCode);
     }
     throw new Error(`unscripted ${route}`);
   });
@@ -424,7 +460,7 @@ describe('the Revyl computer transport', () => {
     const connection = await transport().open(context({ role: 'worker', env: { ...env, E2E_REVYL_COMPUTER: COMPUTER, E2E_REVYL_APP: '/Users/computer/workspace/.e2e-revyl/apps/abc/My.app' } }));
     await connection.close(1000);
 
-    expect(calls.every((call) => call.path === `/api/v1/computer-runs/${COMPUTER}/operations`)).toBe(true);
+    expect(calls.every((call) => call.path === `/api/v1/computer-runs/${COMPUTER}/operations` || call.path === `/api/v1/computer-runs/${COMPUTER}/operations/stream`)).toBe(true);
     expect(exchanges()[0]!.open![0]!.env).toEqual({ E2E_REVYL_COMPUTER: COMPUTER, E2E_REVYL_APP: '/Users/computer/workspace/.e2e-revyl/apps/abc/My.app' });
   });
 
@@ -495,6 +531,77 @@ describe('the Revyl computer transport', () => {
     expect(received.length).toBeGreaterThan(1);
     expect(exchanges().every((request) => Buffer.byteLength(JSON.stringify(request)) < 16_384)).toBe(true);
     await connection.close(1000);
+  });
+
+  it("runs every exec through Revyl's streamed route where the computer's host streams, and carries the engine's messages through it", async () => {
+    streaming = 'streams';
+    relay = (request) => {
+      const output: Record<string, string> = {};
+      for (const [id, bytes] of Object.entries(request.input ?? {})) {
+        const asked = new FrameReader().push(Buffer.from(bytes, 'base64'));
+        output[id] = Buffer.concat(asked.map(({ message }) => frame({ id: message!.id!, result: { echoed: message!.method } }))).toString('base64');
+      }
+      return { output, exited: closed(request), more: false };
+    };
+    const connection = await transport().open(context());
+    const answers = read(connection, 1);
+    connection.output.write(frame({ id: 1, method: 'engine/observe', params: {} }));
+
+    expect(await answers).toEqual([{ id: 1, result: { echoed: 'engine/observe' } }]);
+    expect(operations('poll').map((call) => (call.body!.command as { kind: string }).kind)).toEqual(['file_write', 'file_write', 'file_write', 'file_write']);
+    expect(operations('stream').length).toBeGreaterThanOrEqual(3);
+    await connection.close(1000);
+  });
+
+  it("reads a streamed exec's output and exit code as a polled one reads them, and fails on the stream's error", async () => {
+    streaming = 'streams';
+    const client = new RevylComputerClient({ apiKey: 'revyl-key' });
+    const signal = new AbortController().signal;
+
+    const failed = await client.exec(COMPUTER, ['/usr/bin/false'], { timeoutMs: 1000 }, signal);
+    expect({ exitCode: failed.exitCode, stdout: failed.stdout.toString(), stderr: failed.stderr.toString() }).toEqual({ exitCode: 1, stdout: 'partial', stderr: 'npm ERR! 404' });
+    const scripted = fetch;
+    vi.stubGlobal('fetch', async (input: string, init: RequestInit) =>
+      new URL(input).pathname.endsWith('/operations/stream') ? new Response('{"type":"error","detail":"host_lost"}\n') : scripted(input, init),
+    );
+    await expect(client.exec(COMPUTER, ['/usr/bin/true'], { timeoutMs: 1000 }, signal)).rejects.toThrow('host_lost');
+    vi.stubGlobal('fetch', async (input: string, init: RequestInit) =>
+      new URL(input).pathname.endsWith('/operations/stream') ? new Response('{"type":"output","stream":"stdout","data":""}\n') : scripted(input, init),
+    );
+    await expect(client.exec(COMPUTER, ['/usr/bin/true'], { timeoutMs: 1000 }, signal)).rejects.toThrow('ended before its result');
+  });
+
+  it.each<[string, 409 | 404]>([
+    ['a host that does not stream (409 exec_stream_unsupported)', 409],
+    ['an API without the streamed route (404)', 404],
+  ])('submits and polls every exec after the first finds %s, asking the streamed route once', async (_, answer) => {
+    streaming = answer;
+    const connection = await transport().open(context());
+    const execs = ran.filter((command) => command.argv !== undefined).length;
+
+    expect(operations('stream')).toHaveLength(1);
+    expect(operations('poll').filter((call) => (call.body!.command as { kind: string }).kind === 'exec')).toHaveLength(execs);
+    await connection.close(1000);
+  });
+
+  it("probes in the first exec whether an exec's programs record the screen and use Accessibility, and starts the relay as one where they do", async () => {
+    probe = 'exec-tcc\n';
+    await (await transport().open(context())).close(1000);
+    const first = ran.find((command) => command.argv !== undefined)!;
+    const setup = ran.find((command) => command.env?.PACKAGES !== undefined)!;
+
+    expect(first.argv![2]).toContain('/usr/sbin/screencapture');
+    expect(first.argv![2]).toContain('UI elements enabled');
+    expect(setup.env!.START).toBe('exec');
+  });
+
+  it('grants node Accessibility and Screen Recording and starts the relay under a LaunchAgent where the probe finds an exec cannot', async () => {
+    await (await transport().open(context())).close(1000);
+    const setup = ran.find((command) => command.env?.PACKAGES !== undefined)!;
+
+    expect(setup.env!.START).toBe('launchd');
+    expect(setup.argv![2]).toContain('kTCCServiceScreenCapture');
+    expect(setup.argv![2]).toContain('launchctl bootstrap');
   });
 
   it("ends a connection whose server exited, with the server's stderr for the error", async () => {

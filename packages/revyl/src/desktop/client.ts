@@ -39,8 +39,17 @@ export interface ExecOptions {
   readonly timeoutMs: number;
 }
 
+/** An operation's execution as Revyl's streamed route reports it, and the output that came before it. */
+interface Streamed {
+  readonly execution: Readonly<Record<string, unknown>>;
+  readonly stdout: Buffer;
+  readonly stderr: Buffer;
+}
+
 export class RevylComputerClient {
   readonly #api: RevylApi;
+  /** Whether each computer's host streams operations, as the first exec on it found. */
+  readonly #streams = new Map<string, boolean>();
 
   constructor(credentials: RevylCredentials) {
     this.#api = new RevylApi(credentials);
@@ -143,7 +152,13 @@ export class RevylComputerClient {
     }
   }
 
-  /** Runs `argv` on the computer, as its `computer` user, and resolves with its exit code and output whatever the code. */
+  /**
+   * Runs `argv` on the computer, as its `computer` user, and resolves with
+   * its exit code and output whatever the code. The first exec on a computer
+   * tries Revyl's streamed route, one request that answers when the program
+   * ends, and the rest follow what it found: a host that does not stream
+   * gets a submit and polls, as every host did before the route.
+   */
   async exec(id: string, argv: readonly string[], options: ExecOptions, signal: AbortSignal): Promise<ExecResult> {
     const command = {
       kind: 'exec',
@@ -152,12 +167,52 @@ export class RevylComputerClient {
       ...(options.stdin === undefined ? {} : { stdin: options.stdin.toString('base64') }),
       ...(options.env === undefined ? {} : { env_b64: Object.fromEntries(Object.entries(options.env).map(([name, value]) => [name, base64(value)])) }),
     };
-    const execution = await this.#operation(id, command, options.timeoutMs, signal);
+    let streamed: Streamed | undefined;
+    if (this.#streams.get(id) !== false) {
+      streamed = await this.#stream(id, command, options.timeoutMs, signal);
+      this.#streams.set(id, streamed !== undefined);
+    }
+    const execution = streamed?.execution ?? (await this.#operation(id, command, options.timeoutMs, signal));
     const result = fields(execution.result);
     if (typeof result.exit_code !== 'number' || (execution.outcome !== 'succeeded' && execution.error_code !== 'exec_nonzero')) {
       throw new Error(`${argv[0] ?? 'exec'} on Revyl computer ${id} ended ${String(execution.outcome)}${typeof execution.error_code === 'string' ? ` (${execution.error_code})` : ''}`);
     }
-    return { exitCode: result.exit_code, stdout: decode(result.stdout), stderr: decode(result.stderr) };
+    return { exitCode: result.exit_code, stdout: streamed?.stdout ?? decode(result.stdout), stderr: streamed?.stderr ?? decode(result.stderr) };
+  }
+
+  /**
+   * Runs an operation through Revyl's streamed route: its output as lines of
+   * JSON while the program writes it, then its result. Resolves to undefined,
+   * having run nothing, where the route is missing (404, 405) or the
+   * computer's host does not stream (409 `exec_stream_unsupported`).
+   */
+  async #stream(id: string, command: object, timeoutMs: number, signal: AbortSignal): Promise<Streamed | undefined> {
+    const path = `/api/v1/computer-runs/${encodeURIComponent(id)}/operations/stream`;
+    const body = { computer_session_id: id, request_id: randomUUID(), command };
+    let response: Response;
+    try {
+      response = await retry(signal, () => this.#api.stream(path, body, signal, timeoutMs + CONTROL_TIMEOUT_MS));
+    } catch (error) {
+      if (error instanceof RevylHttpError && (error.status === 404 || error.status === 405 || (error.status === 409 && error.detail.includes('exec_stream_unsupported')))) return undefined;
+      throw error;
+    }
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    const decoder = new TextDecoder();
+    let pending = '';
+    for await (const chunk of response.body ?? []) {
+      pending += decoder.decode(chunk, { stream: true });
+      const lines = pending.split('\n');
+      pending = lines.pop()!;
+      for (const line of lines) {
+        if (line.trim() === '') continue;
+        const event = fields(JSON.parse(line));
+        if (event.type === 'output') (event.stream === 'stderr' ? stderr : stdout).push(decode(event.data));
+        if (event.type === 'error') throw new Error(`an operation on Revyl computer ${id} failed: ${typeof event.detail === 'string' ? event.detail : JSON.stringify(event.detail)}`);
+        if (event.type === 'result') return { execution: fields(fields(event.response).execution), stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) };
+      }
+    }
+    throw new Error(`Revyl's stream of an operation on computer ${id} ended before its result`);
   }
 
   /** Writes a file of at most 64 KiB, its path relative to the computer's workspace. */
