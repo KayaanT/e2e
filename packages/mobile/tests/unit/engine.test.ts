@@ -1970,16 +1970,21 @@ describe('a screen agent-device cannot read yet', () => {
     }
   });
 
-  it('fails a slow busy read with the provider status when the budget cannot fit another take as long, not with the budget timeout', async () => {
+  it('fails a slow busy read with the provider status without a retry the budget cannot fit, wait and take together', async () => {
     const h = harness();
     await openAttempt(h);
     vi.useFakeTimers();
     try {
-      h.fake.respond('capture.snapshot', () => new Promise((_, reject) => setTimeout(() => reject(new AppError('COMMAND_FAILED', 'Revyl request GET /hierarchy failed with HTTP 503', { reason: 'provider-unconfirmed', providerStatus: 503 })), 600)));
+      let reads = 0;
+      h.fake.respond('capture.snapshot', () => {
+        reads += 1;
+        return new Promise((_, reject) => setTimeout(() => reject(new AppError('COMMAND_FAILED', 'Revyl request GET /hierarchy failed with HTTP 503', { reason: 'provider-unconfirmed', providerStatus: 503 })), 600));
+      });
       const located = h.engine.locate!(ABOUT, { ...operation(), timeoutMs: 2_000 });
       const settled = expect(located).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('HTTP 503') });
       await vi.advanceTimersByTimeAsync(2_000);
       await settled;
+      expect(reads).toBe(1);
     } finally {
       vi.useRealTimers();
     }
@@ -2006,7 +2011,7 @@ describe('a screen agent-device cannot read yet', () => {
     }
   });
 
-  it('stops reading a busy provider once the operation is cancelled', async () => {
+  it('ends a busy-provider wait cancelled by a teardown with CANCELLED, before reading through the disposed client', async () => {
     const h = harness();
     await openAttempt(h);
     vi.useFakeTimers();
@@ -2021,6 +2026,7 @@ describe('a screen agent-device cannot read yet', () => {
       const settled = expect(located).rejects.toMatchObject({ code: 'CANCELLED' });
       await vi.advanceTimersByTimeAsync(200);
       controller.abort();
+      await h.engine.dispose!(cleanup());
       await vi.advanceTimersByTimeAsync(2_000);
       await settled;
       expect(reads).toBe(1);
@@ -2040,8 +2046,6 @@ describe('a screen agent-device cannot read yet', () => {
     await expect(h.engine.locate!(ABOUT, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('HTTP 500') });
     expect(reads).toBe(1);
   });
-
-;
 
   it('locates nothing on an iOS app not running yet after a launch, and fails on one that exits later', async () => {
     const h = harness();
