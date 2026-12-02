@@ -200,18 +200,25 @@ export class RevylComputerClient {
     const stderr: Buffer[] = [];
     const decoder = new TextDecoder();
     let pending = '';
+    const read = (line: string): Streamed | undefined => {
+      if (line.trim() === '') return undefined;
+      const event = fields(JSON.parse(line));
+      if (event.type === 'output') (event.stream === 'stderr' ? stderr : stdout).push(decode(event.data));
+      if (event.type === 'error') throw new Error(`an operation on Revyl computer ${id} failed: ${typeof event.detail === 'string' ? event.detail : JSON.stringify(event.detail)}`);
+      return event.type === 'result' ? { execution: fields(fields(event.response).execution), stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) } : undefined;
+    };
     for await (const chunk of response.body ?? []) {
       pending += decoder.decode(chunk, { stream: true });
       const lines = pending.split('\n');
       pending = lines.pop()!;
       for (const line of lines) {
-        if (line.trim() === '') continue;
-        const event = fields(JSON.parse(line));
-        if (event.type === 'output') (event.stream === 'stderr' ? stderr : stdout).push(decode(event.data));
-        if (event.type === 'error') throw new Error(`an operation on Revyl computer ${id} failed: ${typeof event.detail === 'string' ? event.detail : JSON.stringify(event.detail)}`);
-        if (event.type === 'result') return { execution: fields(fields(event.response).execution), stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) };
+        const done = read(line);
+        if (done !== undefined) return done;
       }
     }
+    // The last line may end the body without a newline.
+    const last = read(pending + decoder.decode());
+    if (last !== undefined) return last;
     throw new Error(`Revyl's stream of an operation on computer ${id} ended before its result`);
   }
 

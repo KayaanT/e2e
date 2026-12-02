@@ -12,7 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { PassThrough, Writable } from 'node:stream';
 import type { TransportConnection } from 'e2e/engine';
 import type { RevylComputerClient } from './client.ts';
-import { FrameReader } from './remote/frames.ts';
+import { frame, FrameReader, type Message } from './remote/frames.ts';
 import { parseAnswer, type ExchangeAnswer, type ExchangeRequest, type SessionExit } from './remote/wire.ts';
 
 /** Bytes of protocol input one exec carries at most: its stdin, as base64 inside JSON, stays under Revyl's 16,384-byte bound. */
@@ -21,6 +21,10 @@ const INPUT_BUDGET = 9_000;
 const OUTPUT_BUDGET = 700_000;
 /** How long one exec waits on the Mac for a server's answer before the loop asks again. */
 const WAIT_MS = 10_000;
+/** Execs one exchange gets: the relay takes the same exchange again without writing its input twice or losing output. */
+const EXCHANGE_ATTEMPTS = 3;
+/** Requests that carry the runner's environment, which stays on the runner: the server on the Mac gives them the Mac's. */
+const LIFECYCLE = new Set(['lifecycle/prepare', 'lifecycle/init', 'lifecycle/doctor']);
 
 /** Where the relay is on the Mac, and the program that runs it. */
 export interface RelayCommand {
@@ -36,6 +40,9 @@ class Session {
   readonly fromServer = new PassThrough();
   /** Bytes from the client, not yet sent. */
   queued: Buffer[] = [];
+  /** Bytes of input sent, and of output received, for the relay to write each once and keep output until it arrived. */
+  sent = 0;
+  received = 0;
   opened = false;
   closing = false;
   closeSent = false;
@@ -62,13 +69,14 @@ class Session {
   }
 
   send(chunk: Buffer): void {
-    for (const { message } of this.#fromClient.push(chunk)) {
+    for (const { bytes, message } of this.#fromClient.push(chunk)) {
       if (message?.method !== undefined && message.id !== undefined && message.id !== null) this.#owed.add(message.id);
+      this.queued.push(message?.method !== undefined && LIFECYCLE.has(message.method) ? withoutEnv(message, bytes) : bytes);
     }
-    this.queued.push(chunk);
   }
 
   receive(chunk: Buffer): void {
+    this.received += chunk.length;
     for (const { message } of this.#fromServerFrames.push(chunk)) {
       if (message?.method === undefined && message?.id !== undefined && message.id !== null) this.#owed.delete(message.id);
     }
@@ -140,14 +148,8 @@ export class ComputerRelay {
       const request = this.#request(live);
       let answer: ExchangeAnswer;
       try {
-        const result = await this.client.exec(
-          this.computerId,
-          [this.command.node, this.command.script, 'exchange', this.command.socket],
-          { stdin: Buffer.from(JSON.stringify(request)), timeoutMs: request.wait + 30_000 },
-          AbortSignal.timeout(request.wait + 120_000),
-        );
-        if (result.exitCode !== 0) throw new Error(result.stderr.toString('utf8').trim() || `the relay exchange exited with code ${result.exitCode}`);
-        answer = parseAnswer(result.stdout.toString('utf8'));
+        answer = await this.#exchange(request);
+        if (answer.error !== undefined) throw new Error(`the relay refused the exchange: ${answer.error}`);
       } catch (cause) {
         // Nothing reaches these servers any more: each connection fails with the reason.
         const reason = `reaching the engine server on Revyl computer ${this.computerId} failed: ${cause instanceof Error ? cause.message : String(cause)}`;
@@ -168,10 +170,30 @@ export class ComputerRelay {
     }
   }
 
+  /** One exchange through an exec, sent again under the same offsets when the exec failed. */
+  async #exchange(request: ExchangeRequest): Promise<ExchangeAnswer> {
+    const stdin = Buffer.from(JSON.stringify(request));
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        const result = await this.client.exec(
+          this.computerId,
+          [this.command.node, this.command.script, 'exchange', this.command.socket],
+          { stdin, timeoutMs: request.wait + 30_000 },
+          AbortSignal.timeout(request.wait + 120_000),
+        );
+        if (result.exitCode !== 0) throw new Error(result.stderr.toString('utf8').trim() || `the relay exchange exited with code ${result.exitCode}`);
+        return parseAnswer(result.stdout.toString('utf8'));
+      } catch (cause) {
+        if (attempt >= EXCHANGE_ATTEMPTS) throw cause;
+      }
+    }
+  }
+
   /** The next exchange: every session to open and close, as much queued input as one exec carries, and a wait only when a server owes an answer and nothing is left to send. */
   #request(live: readonly Session[]): ExchangeRequest {
     const open = live.filter((session) => !session.opened).map((session) => ({ id: session.id, env: session.env }));
     const input: Record<string, string> = {};
+    const sent: Record<string, number> = {};
     let budget = INPUT_BUDGET;
     for (const session of live) {
       if (budget <= 0 || session.queued.length === 0) continue;
@@ -180,6 +202,8 @@ export class ComputerRelay {
       session.queued = taken.length < all.length ? [all.subarray(taken.length)] : [];
       budget -= taken.length;
       input[session.id] = taken.toString('base64');
+      sent[session.id] = session.sent;
+      session.sent += taken.length;
     }
     const close = live.filter((session) => session.closing && !session.closeSent && session.queued.length === 0).map((session) => session.id);
     for (const session of live) {
@@ -187,7 +211,8 @@ export class ComputerRelay {
       if (close.includes(session.id)) session.closeSent = true;
     }
     const waiting = live.every((session) => session.queued.length === 0) && live.some((session) => session.owed || session.closeSent);
-    return { sessions: live.map((session) => session.id), open, input, close, wait: waiting && !this.#more ? WAIT_MS : 0, budget: OUTPUT_BUDGET };
+    const received = Object.fromEntries(live.map((session) => [session.id, session.received]));
+    return { sessions: live.map((session) => session.id), open, input, sent, received, close, wait: waiting && !this.#more ? WAIT_MS : 0, budget: OUTPUT_BUDGET };
   }
 }
 
@@ -198,6 +223,14 @@ function framed(session: Session, step: () => void): void {
   } catch (cause) {
     session.finish({ code: null, signal: null, stderr: `the engine protocol stream broke: ${cause instanceof Error ? cause.message : String(cause)}` });
   }
+}
+
+/** A lifecycle request without the runner's environment. */
+function withoutEnv(message: Message, bytes: Buffer): Buffer {
+  const params = message.params;
+  if (typeof params !== 'object' || params === null || !('env' in params)) return bytes;
+  const { env: _, ...rest } = params as Record<string, unknown>;
+  return frame({ ...message, params: rest });
 }
 
 /** Whether a session has something to send, or waits on its server. */

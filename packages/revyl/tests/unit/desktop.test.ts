@@ -306,8 +306,8 @@ describe('the Revyl computer transport', () => {
   });
 
   it.each([
-    ['sends a start Revyl refuses while the last run is still saving again, until Revyl takes it', 'run_conflict', 2],
-    ['fails a start Revyl refuses for any other reason at once', 'computer_not_persistent', 1],
+    ['sends a start Revyl refuses while the last run is still saving again, until Revyl takes it, and stops the computer it started', 'run_conflict', 2],
+    ['fails a start Revyl refuses for any other reason at once, and never stops a computer it did not start', 'computer_not_persistent', 1],
   ])('%s', async (_, detail, starts) => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     onTestFinished(() => void vi.useRealTimers());
@@ -328,7 +328,28 @@ describe('the Revyl computer transport', () => {
     else await expect(opened).rejects.toThrow(`answered 409: ${detail}`);
 
     expect(paths().filter((call) => call.endsWith('/start'))).toHaveLength(starts);
+    expect(paths().includes(`POST /api/v1/computer-runs/${COMPUTER}/stop`)).toBe(detail === 'run_conflict');
+    expect(markers()).toEqual([]);
+  });
+
+  it('leaves a persistent computer whose start failed to the run that holds it, and stops one this run started that then failed', async () => {
+    states = ['stopped'];
+    const scripted = fetch;
+    vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+      if (!new URL(input).pathname.endsWith('/start')) return scripted(input, init);
+      calls.push({ method: 'POST', path: new URL(input).pathname, body: undefined });
+      return json({ detail: 'computer_already_running' }, 409);
+    });
+    await expect(transport({ computer: COMPUTER }).open(context())).rejects.toThrow('computer_already_running');
+    expect(paths().filter((call) => call.endsWith('/stop'))).toEqual([]);
+    expect(markers()).toEqual([]);
+
+    vi.stubGlobal('fetch', scripted);
+    calls = [];
+    states = ['stopped', 'starting', 'failed'];
+    await expect(transport({ computer: COMPUTER }).open(context())).rejects.toThrow(/is failed/);
     expect(paths().at(-1)).toBe(`POST /api/v1/computer-runs/${COMPUTER}/stop`);
+    expect(markers()).toEqual([]);
   });
 
   it('runs on a persistent computer named by its name, reaching it by its id', async () => {
@@ -491,6 +512,74 @@ describe('the Revyl computer transport', () => {
     await connection.close(1000);
   });
 
+  it("keeps the runner's environment on the runner, sending its lifecycle requests without it", async () => {
+    states = ['active'];
+    const carried: Buffer[] = [];
+    relay = (request) => {
+      const output: Record<string, string> = {};
+      for (const [id, bytes] of Object.entries(request.input ?? {})) {
+        carried.push(Buffer.from(bytes, 'base64'));
+        output[id] = Buffer.concat(new FrameReader().push(Buffer.from(bytes, 'base64')).map(({ message }) => frame({ id: message!.id!, result: {} }))).toString('base64');
+      }
+      return { output, exited: closed(request), more: false };
+    };
+    const connection = await transport().open(context({ role: 'worker', env: { ...env, E2E_REVYL_COMPUTER: COMPUTER } }));
+    const answers = read(connection, 4);
+    const runner = { HOME: '/home/runner', PATH: '/usr/local/bin:/usr/bin', AWS_SECRET_ACCESS_KEY: 'runner-secret' };
+    for (const [id, method] of [[1, 'lifecycle/prepare'], [2, 'lifecycle/init'], [3, 'lifecycle/doctor']] as const) connection.output.write(frame({ id, method, params: { projectRoot: '/runner/project', env: runner } }));
+    connection.output.write(frame({ id: 4, method: 'engine/observe', params: { env: 'kept' } }));
+    await answers;
+
+    expect(new FrameReader().push(Buffer.concat(carried)).map(({ message }) => message)).toEqual([
+      { id: 1, method: 'lifecycle/prepare', params: { projectRoot: '/runner/project' } },
+      { id: 2, method: 'lifecycle/init', params: { projectRoot: '/runner/project' } },
+      { id: 3, method: 'lifecycle/doctor', params: { projectRoot: '/runner/project' } },
+      { id: 4, method: 'engine/observe', params: { env: 'kept' } },
+    ]);
+    await connection.close(1000);
+  });
+
+  it('sends an exchange whose exec failed again, with the same input and offsets, and acknowledges the answer it got', async () => {
+    states = ['active'];
+    relay = (request) => {
+      const output: Record<string, string> = {};
+      for (const [id, bytes] of Object.entries(request.input ?? {})) output[id] = Buffer.concat(new FrameReader().push(Buffer.from(bytes, 'base64')).map(({ message }) => frame({ id: message!.id!, result: { echoed: message!.method } }))).toString('base64');
+      return { output, exited: closed(request), more: false };
+    };
+    const scripted = fetch;
+    let failures = 1;
+    vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+      const command = init.body === undefined ? undefined : (JSON.parse(init.body as string) as { command?: { argv_b64?: string[]; stdin?: string } }).command;
+      const request = command?.stdin === undefined ? undefined : (JSON.parse(decode(command.stdin)) as ExchangeRequest);
+      if (request !== undefined && Object.keys(request.input ?? {}).length > 0 && failures-- > 0) {
+        ran.push({ argv: command!.argv_b64!.map(decode), stdin: decode(command!.stdin!) });
+        return json({ evidence: 'recorded', execution: { outcome: 'timed_out', error_code: 'exec_timeout' } });
+      }
+      return scripted(input, init);
+    });
+    const connection = await transport().open(context({ role: 'worker', env: { ...env, E2E_REVYL_COMPUTER: COMPUTER } }));
+    const answers = read(connection, 1);
+    connection.output.write(frame({ id: 1, method: 'engine/observe', params: {} }));
+
+    expect(await answers).toEqual([{ id: 1, result: { echoed: 'engine/observe' } }]);
+    const sent = exchanges().filter((request) => Object.keys(request.input ?? {}).length > 0);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual(sent[0]);
+    expect(Object.values(sent[0]!.sent!)).toEqual([0]);
+    await connection.close(1000);
+    expect(Object.values(exchanges().at(-1)!.received!)).toEqual([frame({ id: 1, result: { echoed: 'engine/observe' } }).length]);
+  });
+
+  it('ends a connection with the reason when the relay refuses its exchange, without sending it again', async () => {
+    states = ['active'];
+    relay = () => ({ output: {}, exited: {}, more: false, error: 'the relay got a request it cannot read' });
+    const connection = await transport().open(context({ role: 'worker', env: { ...env, E2E_REVYL_COMPUTER: COMPUTER } }));
+
+    expect(await read(connection, 1)).toEqual([]);
+    expect(connection.diagnostics?.()).toContain('the relay refused the exchange: the relay got a request it cannot read');
+    expect(exchanges()).toHaveLength(1);
+  });
+
   it('ends a connection whose server declares a frame over the size limit, naming why', async () => {
     states = ['active'];
     relay = (request) => ({ output: Object.fromEntries(request.sessions.map((id) => [id, Buffer.from(`Content-Length: ${257 * 1024 * 1024}\r\n\r\n`).toString('base64')])), exited: closed(request), more: false });
@@ -553,7 +642,7 @@ describe('the Revyl computer transport', () => {
     await connection.close(1000);
   });
 
-  it("reads a streamed exec's output and exit code as a polled one reads them, and fails on the stream's error", async () => {
+  it("reads a streamed exec's output and exit code as a polled one reads them, a result line the body ends without a newline included, and fails on the stream's error", async () => {
     streaming = 'streams';
     const client = new RevylComputerClient({ apiKey: 'revyl-key' });
     const signal = new AbortController().signal;
@@ -569,6 +658,12 @@ describe('the Revyl computer transport', () => {
       new URL(input).pathname.endsWith('/operations/stream') ? new Response('{"type":"output","stream":"stdout","data":""}\n') : scripted(input, init),
     );
     await expect(client.exec(COMPUTER, ['/usr/bin/true'], { timeoutMs: 1000 }, signal)).rejects.toThrow('ended before its result');
+    vi.stubGlobal('fetch', async (input: string, init: RequestInit) =>
+      new URL(input).pathname.endsWith('/operations/stream')
+        ? new Response(`{"type":"output","stream":"stdout","data":"${Buffer.from('tail').toString('base64')}"}\n{"type":"result","response":{"execution":{"outcome":"succeeded","result":{"exit_code":0}}}}`)
+        : scripted(input, init),
+    );
+    expect((await client.exec(COMPUTER, ['/usr/bin/true'], { timeoutMs: 1000 }, signal)).stdout.toString()).toBe('tail');
   });
 
   it.each<[string, 409 | 404]>([
@@ -592,6 +687,7 @@ describe('the Revyl computer transport', () => {
 
     expect(first.argv![2]).toContain('/usr/sbin/screencapture');
     expect(first.argv![2]).toContain('UI elements enabled');
+    expect(first.argv![2]).toContain('nohup /bin/sleep 86400');
     expect(setup.env!.START).toBe('exec');
   });
 

@@ -95,7 +95,7 @@ describe('the relay on the Mac', () => {
   it('returns output over the budget in the next exchange, saying more is left', async () => {
     await exchange({ sessions: ['a'], open: [{ id: 'a', env: { GREETING: 'x' } }], wait: 0, budget: 0 });
     const first = await exchange({ sessions: ['a'], input: { a: b64('abcdef') }, wait: 5000, budget: 4 });
-    const second = await exchange({ sessions: ['a'], wait: 0, budget: 1_000_000 });
+    const second = await exchange({ sessions: ['a'], received: { a: 4 }, wait: 0, budget: 1_000_000 });
 
     expect([text(first, 'a'), first.more]).toEqual(['x:ab', true]);
     expect([text(second, 'a'), second.more]).toEqual(['cdef', false]);
@@ -110,6 +110,53 @@ describe('the relay on the Mac', () => {
     expect(Object.keys(mine.output)).toEqual(['a']);
     expect(ended.exited.a).toEqual({ code: 7, signal: null, stderr: 'bye' });
     expect(text(await exchange({ sessions: ['b'], wait: 5000, budget: 1_000_000 }), 'b')).toBe('b:2');
+  });
+
+  it("wakes each waiting exchange for its own sessions' output, not only the latest one", async () => {
+    await exchange({ sessions: ['a', 'b'], open: [{ id: 'a', env: { GREETING: 'a' } }, { id: 'b', env: { GREETING: 'b' } }], wait: 0, budget: 0 });
+    const timed = (request: ExchangeRequest): Promise<{ answer: ExchangeAnswer; ms: number }> => {
+      const started = Date.now();
+      return exchange(request).then((answer) => ({ answer, ms: Date.now() - started }));
+    };
+    const forA = timed({ sessions: ['a'], wait: 4000, budget: 1_000_000 });
+    await delay(300);
+    const forB = timed({ sessions: ['b'], wait: 4000, budget: 1_000_000 });
+    await delay(300);
+    await exchange({ sessions: [], input: { a: b64('1') }, wait: 0, budget: 0 });
+    const a = await forA;
+    await exchange({ sessions: [], input: { b: b64('2') }, wait: 0, budget: 0 });
+    const b = await forB;
+
+    expect([text(a.answer, 'a'), text(b.answer, 'b')]).toEqual(['a:1', 'b:2']);
+    expect(a.ms).toBeLessThan(3000);
+    expect(b.ms).toBeLessThan(3000);
+  }, 15_000);
+
+  it('answers a request it cannot read, and a server it cannot start, with the reason, and keeps serving', async () => {
+    const unread = await exec({ nope: true } as never);
+    const broken = await exchange({ sessions: ['bad'], open: [{ id: 'bad', env: { BAD: 'a\u0000b' } }], wait: 5000, budget: 1_000_000 });
+    const fine = await exchange({ sessions: ['ok'], open: [{ id: 'ok', env: { GREETING: 'still' } }], input: { ok: b64('up') }, wait: 5000, budget: 1_000_000 });
+
+    expect([unread.code, parseAnswer(unread.stdout).error]).toEqual([0, 'the relay got a request it cannot read']);
+    expect(broken.exited.bad).toEqual({ code: null, signal: null, stderr: expect.stringContaining('starting the engine server failed') });
+    expect(text(fine, 'ok')).toBe('still:up');
+  });
+
+  it('keeps output for an exchange whose caller went away until the runner has it, and writes input sent again once', async () => {
+    await exchange({ sessions: ['a'], open: [{ id: 'a', env: { GREETING: 'g' } }], wait: 0, budget: 0 });
+    const gone = run(relay, ['exchange', socket]);
+    gone.stdin!.end(JSON.stringify({ sessions: ['a'], received: { a: 0 }, wait: 5000, budget: 1_000_000 }));
+    await delay(500);
+    gone.kill('SIGKILL');
+    await delay(200);
+    const input: ExchangeRequest = { sessions: [], input: { a: b64('once') }, sent: { a: 0 }, wait: 0, budget: 0 };
+    await exchange(input);
+    const kept = await exchange({ sessions: ['a'], received: { a: 0 }, wait: 5000, budget: 1_000_000 });
+    await exchange(input);
+    const again = await exchange({ sessions: ['a'], received: { a: 6 }, wait: 1000, budget: 1_000_000 });
+
+    expect(text(kept, 'a')).toBe('g:once');
+    expect(text(again, 'a')).toBe('');
   });
 
   it('reports a session it does not have as ended by a restart', async () => {
@@ -171,17 +218,17 @@ export async function serveEngine(_factory, { input, output }) {
     writeFileSync(path.join(pkg, 'engine.js'), source);
   }
 
-  it("moves the runner's paths onto the Mac, returns screenshots in the attempt's directory as their bytes and removes them there, and hands the workers the computer", async () => {
+  it("moves the runner's paths and environment onto the Mac, returns screenshots in the attempt's directory as their bytes and removes them there, and hands the workers the computer", async () => {
     const engine = path.join(dir, 'engine');
     install(engine, ['server', 'frames']);
     stub(engine, 'core', STUB_CORE);
     stub(engine, 'desktop', 'export const desktop = () => ({});\n');
-    const server = run(path.join(engine, 'server.ts'), [], { E2E_REVYL_COMPUTER: 'computer-1', E2E_REVYL_APP: '/mac/apps/abc/My.app' });
+    const server = run(path.join(engine, 'server.ts'), [], { E2E_REVYL_COMPUTER: 'computer-1', E2E_REVYL_APP: '/mac/apps/abc/My.app', HOME: '/Users/computer', PATH: '/mac/bin' });
     let stderr = '';
     server.stderr!.on('data', (chunk: Buffer) => (stderr += chunk.toString('utf8')));
 
     const requests: Message[] = [
-      { id: 1, method: 'lifecycle/prepare', params: { projectRoot: '/runner/project', app: { bundleId: 'dev.e2e.greeter', appPath: 'build/My.app' } } },
+      { id: 1, method: 'lifecycle/prepare', params: { projectRoot: '/runner/project', env: { HOME: '/home/runner', PATH: '/usr/local/bin', RUNNER_SECRET: 'leak' }, app: { bundleId: 'dev.e2e.greeter', appPath: 'build/My.app' } } },
       { id: 2, method: 'lifecycle/startAttempt', params: { attemptId: 'greets/1', artifactsDir: '/runner/artifacts/greets-1' } },
       { id: 3, method: 'artifacts/screenshot', params: {} },
       { id: 4, method: 'lifecycle/init', params: { projectRoot: '/runner/project' } },
@@ -204,15 +251,16 @@ export async function serveEngine(_factory, { input, output }) {
     expect(existsSync(path.join(dir, 'artifacts', 'greets_1', 'shot.png'))).toBe(false);
     expect(answers.map((answer) => answer.result)).toEqual([
       {
-        params: { projectRoot: path.join(dir, 'project'), app: { bundleId: 'dev.e2e.greeter', appPath: '/mac/apps/abc/My.app' } },
+        params: { projectRoot: path.join(dir, 'project'), env: expect.objectContaining({ HOME: '/Users/computer', PATH: '/mac/bin' }), app: { bundleId: 'dev.e2e.greeter', appPath: '/mac/apps/abc/My.app' } },
         env: { FROM_ENGINE: '1', E2E_REVYL_COMPUTER: 'computer-1', E2E_REVYL_APP: '/mac/apps/abc/My.app' },
       },
       { params: { attemptId: 'greets/1', artifactsDir: path.join(dir, 'artifacts', 'greets_1') }, env: { FROM_ENGINE: '1' } },
       { data: Buffer.from('PNG-BYTES').toString('base64'), mediaType: 'image/png' },
-      { params: { projectRoot: path.join(dir, 'project') }, env: { FROM_ENGINE: '1' } },
+      { params: { projectRoot: path.join(dir, 'project'), env: expect.objectContaining({ HOME: '/Users/computer', PATH: '/mac/bin' }) }, env: { FROM_ENGINE: '1' } },
       { path: '../outside.png' },
       { path: 'link.png' },
     ]);
     expect(existsSync(path.join(dir, 'artifacts', 'outside.png'))).toBe(true);
+    expect((answers[0]!.result as { params: { env: Record<string, string> } }).params.env.RUNNER_SECRET).toBeUndefined();
   });
 });

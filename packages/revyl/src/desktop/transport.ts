@@ -114,8 +114,9 @@ function relayFor(id: string, client: RevylComputerClient, command: RelayCommand
 /**
  * The computer this connection runs on. The persistent one the config names
  * is used as it is when it runs, and started and stopped again when it was
- * stopped or stopping. Otherwise a new Mac is created and stopped at the end, which
- * deletes it. Each one this run starts is in the ledger until it stopped.
+ * stopped or stopping, and only once Revyl took this run's start. Otherwise a new
+ * Mac is created and stopped at the end, which deletes it. Each one this run
+ * starts is in the ledger until it stopped.
  */
 async function acquire(client: RevylComputerClient, options: ComputerOptions, signal: AbortSignal): Promise<Lease> {
   await sweep(client, signal);
@@ -137,9 +138,10 @@ async function acquire(client: RevylComputerClient, options: ComputerOptions, si
       return { id, release: async () => {} };
     }
     if (state !== 'stopped') throw new Error(`Revyl computer ${id} is ${state}; run again once it has stopped`);
+    // A start Revyl refused leaves the computer to whoever holds it: this run stops only one it started.
+    await client.start(id, options.lifetimeSeconds, signal);
     await remember(RUN, LEDGER_TARGET, id);
     try {
-      await client.start(id, options.lifetimeSeconds, signal);
       await client.waitUntilActive(id, signal);
     } catch (cause) {
       await release(id)().catch(() => undefined);
@@ -184,15 +186,22 @@ function alive(pid: number): boolean {
   }
 }
 
+/** The process the probe leaves behind, long enough to outlast the slowest setup; setup ends it. */
+const PROBE_SLEEP = '/bin/sleep 86400';
+
 /**
  * A first exec that finds whether a program an exec starts can record the
  * screen and use Accessibility, as Revyl's hosts grant their execs, and
  * leaves a process behind to show whether one outlives its exec. Prints
- * `exec-tcc` when the first two hold.
+ * `exec-tcc` when the first two hold. An earlier probe a failed setup left
+ * is ended first.
  */
-const PROBE = `if /usr/sbin/screencapture -x "$ROOT/tcc-probe.png" 2>/dev/null && [ "$(/usr/bin/osascript -e 'with timeout of 10 seconds' -e 'tell application "System Events" to get UI elements enabled' -e 'end timeout' 2>/dev/null)" = true ]; then
+const PROBE = `OLD_PROBE=$(cat "$ROOT/probe.pid" 2>/dev/null || true)
+if [ -n "$OLD_PROBE" ] && [ "$(ps -p "$OLD_PROBE" -o command= 2>/dev/null)" = "${PROBE_SLEEP}" ]; then kill "$OLD_PROBE"; fi
+rm -f "$ROOT/probe.pid"
+if /usr/sbin/screencapture -x "$ROOT/tcc-probe.png" 2>/dev/null && [ "$(/usr/bin/osascript -e 'with timeout of 10 seconds' -e 'tell application "System Events" to get UI elements enabled' -e 'end timeout' 2>/dev/null)" = true ]; then
   echo exec-tcc
-  nohup /bin/sleep 900 >/dev/null 2>&1 </dev/null &
+  nohup ${PROBE_SLEEP} >/dev/null 2>&1 </dev/null &
   echo $! > "$ROOT/probe.pid"
 fi
 rm -f "$ROOT/tcc-probe.png"`;
@@ -248,7 +257,7 @@ rm -f "$SOCKET"
 PROBE_PID=$(cat "$ROOT/probe.pid" 2>/dev/null || true)
 rm -f "$ROOT/probe.pid"
 # The probe's process still running shows this exec's programs outlive it.
-if [ "$START" = exec ] && [ -n "$PROBE_PID" ] && [ "$(ps -p "$PROBE_PID" -o command= 2>/dev/null)" = "/bin/sleep 900" ]; then
+if [ "$START" = exec ] && [ -n "$PROBE_PID" ] && [ "$(ps -p "$PROBE_PID" -o command= 2>/dev/null)" = "${PROBE_SLEEP}" ]; then
   kill "$PROBE_PID"
   cd "$DIR"
   nohup "$NODE_LINK" "$RELAY" serve "$SOCKET" >"$ROOT/relay.log" 2>&1 </dev/null &

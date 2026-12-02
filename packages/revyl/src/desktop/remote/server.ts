@@ -3,7 +3,8 @@
  * stdio, as the relay starts it, with the paths that name the runner's
  * machine moved onto this one. The project root, where the app path
  * resolves, becomes the Mac's own project directory, and the app path the
- * build the runner uploaded. An attempt's artifact directory becomes one on
+ * build the runner uploaded. The environment is the Mac's own: the runner
+ * keeps its environment, so its secrets, `HOME`, and `PATH` never reach the Mac. An attempt's artifact directory becomes one on
  * the Mac, and each screenshot written there goes back as its bytes, which
  * the client writes into the attempt's directory on the runner, and is then
  * removed from the Mac. The answer
@@ -53,7 +54,7 @@ function frames(rewrite: (message: Message) => Promise<Message | undefined>): Tr
   });
 }
 
-/** The client's messages, with the runner's paths replaced by the Mac's. */
+/** The client's messages, with the runner's paths and environment replaced by the Mac's. */
 const fromClient = frames(async (message) => {
   const params = message.params as Params | undefined;
   if (message.id === undefined || message.id === null || typeof params !== 'object' || params === null) return undefined;
@@ -72,7 +73,7 @@ const fromClient = frames(async (message) => {
       const app = process.env['E2E_REVYL_APP'];
       return {
         ...message,
-        params: { ...params, projectRoot: PROJECT, ...(params.app === undefined || app === undefined ? {} : { app: { ...params.app, appPath: app } }) },
+        params: { ...params, env: process.env, projectRoot: PROJECT, ...(params.app === undefined || app === undefined ? {} : { app: { ...params.app, appPath: app } }) },
       };
     }
     default:

@@ -12,6 +12,10 @@ export interface ExchangeRequest {
   readonly open?: readonly { readonly id: string; readonly env: Readonly<Record<string, string>> }[];
   /** Base64 bytes for each session's server, in order. */
   readonly input?: Readonly<Record<string, string>>;
+  /** Where each session's `input` starts in all the input the runner sent it, so input sent again is written once. */
+  readonly sent?: Readonly<Record<string, number>>;
+  /** Bytes of each session's output the runner has, which the relay then lets go of; the rest it returns again. */
+  readonly received?: Readonly<Record<string, number>>;
   /** Sessions whose server's stdin ends; the relay kills a server that has not exited soon after. */
   readonly close?: readonly string[];
   /** Milliseconds to wait for output when none is ready. */
@@ -34,6 +38,8 @@ export interface ExchangeAnswer {
   readonly exited: Readonly<Record<string, SessionExit>>;
   /** Whether output is left over the budget, for an exchange right away. */
   readonly more: boolean;
+  /** Why the relay could not take the request, when it could not. */
+  readonly error?: string;
 }
 
 type Fields = Readonly<Record<string, unknown>>;
@@ -41,6 +47,7 @@ type Fields = Readonly<Record<string, unknown>>;
 const isObject = (value: unknown): value is Fields => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isStrings = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === 'string');
 const isStringMap = (value: unknown): value is Record<string, string> => isObject(value) && Object.values(value).every((item) => typeof item === 'string');
+const isOffsets = (value: unknown): value is Record<string, number> => isObject(value) && Object.values(value).every((item) => Number.isSafeInteger(item) && (item as number) >= 0);
 
 function isRequest(value: unknown): value is ExchangeRequest {
   return (
@@ -50,6 +57,8 @@ function isRequest(value: unknown): value is ExchangeRequest {
     typeof value.budget === 'number' &&
     (value.open === undefined || (Array.isArray(value.open) && value.open.every((item: unknown) => isObject(item) && typeof item.id === 'string' && isStringMap(item.env)))) &&
     (value.input === undefined || isStringMap(value.input)) &&
+    (value.sent === undefined || isOffsets(value.sent)) &&
+    (value.received === undefined || isOffsets(value.received)) &&
     (value.close === undefined || isStrings(value.close))
   );
 }
@@ -59,6 +68,7 @@ function isAnswer(value: unknown): value is ExchangeAnswer {
     isObject(value) &&
     isStringMap(value.output) &&
     typeof value.more === 'boolean' &&
+    (value.error === undefined || typeof value.error === 'string') &&
     isObject(value.exited) &&
     Object.values(value.exited).every((exit) => isObject(exit) && (typeof exit.code === 'number' || exit.code === null) && (typeof exit.signal === 'string' || exit.signal === null) && typeof exit.stderr === 'string')
   );
