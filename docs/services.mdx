@@ -3,18 +3,18 @@ title: Services
 description: "Start the dependencies your app needs, like an email API, an OAuth provider, or a database, before the app runs, and use them in your tests."
 ---
 
-A service is a dependency your app needs, like an email API, an OAuth
-provider, or a database. When you run `e2e run` or `e2e explore`, each
-service starts before the app commands and stops at the end of the run.
-Services also start in
+A service starts a dependency your app needs, like an email API, an OAuth
+provider, or a database. Services start before your app starts and stop
+after your app stops. You can use them in `e2e run` and `e2e explore`, and in
 [`e2e mcp` and `openHost`](#services-in-e2e-mcp-and-openhost).
 
 ## Define a service
 
-Call `defineService` with an object whose `start` property is an async
-generator. The generator starts the dependency before `yield`, and the config
-and tests receive the yielded object as the service's value. When the run
-ends, everything after `yield` stops the dependency:
+In `defineService`, use an async generator for `start`. Start the dependency
+before `yield`, yield the object your config and tests need, and put the
+cleanup after `yield`. Pass `signal` to anything you start or stop, so it
+stops waiting when startup is cancelled or a
+[timeout](#timeouts-and-cancellation) runs out.
 
 ```ts title="services/email.ts" expandable
 import { randomUUID } from 'node:crypto';
@@ -76,30 +76,6 @@ export const email = defineService({
 });
 ```
 
-Pass `signal` to anything you start and stop in the service. The signal
-aborts in these cases:
-
-- Startup is cancelled (for example, with Ctrl+C), or the service doesn't
-  yield within `startupTimeout` (60 seconds by default).
-- When the services are no longer needed, the code after `yield` doesn't
-  finish within `shutdownTimeout` (10 seconds by default).
-- Ctrl+C is pressed a second time in `e2e run` or `e2e explore`, either during
-  the tests or while services are stopping.
-
-A service might need longer to start or stop (like one that pulls a Docker
-image). Set `startupTimeout` or `shutdownTimeout` (the same names as on
-[`app.command`](/reference/config#command)) in milliseconds on the object you
-pass to `defineService`:
-
-```ts
-export const database = defineService({
-  startupTimeout: 180_000, // default: 60000
-  async *start({ signal }) {
-    // ...
-  },
-});
-```
-
 ## Pass the service to the app
 
 Add the service under `services` in your config, and pass its address to the
@@ -133,8 +109,8 @@ export default defineConfig({
 });
 ```
 
-Services start in key order before any app commands, and stop in reverse order
-after the app commands finish.
+Services start in the order of their keys in `services` and stop in reverse
+order.
 
 The `env` function is called one time per run, after services start and before
 any app commands start. For the other `env` rules, see
@@ -217,13 +193,37 @@ Yielded functions run with `this` set to `undefined`. If a method depends on
 you call a service function in a test, the arguments and return value can be
 any of the data types above, but they can't contain functions.
 
+## Timeouts and cancellation
+
+A service that's slow to start or stop might need more time. Set the timeouts
+in milliseconds on the object you pass to `defineService`:
+
+- `startupTimeout`: how long `start` can take to reach `yield`. The default is
+  60 seconds.
+- `shutdownTimeout`: how long the code after `yield` can take to finish. The
+  default is 10 seconds.
+
+Startup is cancelled when:
+
+- Ctrl+C is pressed in `e2e run`, `e2e explore`, or `e2e mcp`.
+- The `open_session` call is cancelled in `e2e mcp`, and no other session is
+  waiting for the same services.
+- The `signal` option passed to `openHost` is aborted.
+
+When startup is cancelled or a timeout runs out, the `signal` passed to
+`start` aborts. For the full list, see
+[`ServiceStartContext`](/reference/config#service).
+
 ## When a service fails
 
-| Code | When |
-| --- | --- |
-| [`SERVICE_START_FAILED`](/reference/errors#runner-codes) | `start` throws, finishes without yielding, isn't an async generator, or doesn't yield within its `startupTimeout`. Any services that already started are stopped, and the run fails. In `e2e mcp`, `open_session` fails instead. `openHost()` rejects with this error. |
-| [`INVALID_SERVICE_VALUE`](/reference/errors#runner-codes) | The yielded value isn't a plain object, or it contains a value that can't be copied. |
-| [`SERVICE_STOP_FAILED`](/reference/errors#runner-codes) | The code after `yield` throws, yields a second time, or doesn't finish within the service's `shutdownTimeout`. The run fails with a cleanup error. In `e2e mcp`, the last session's close summary includes it as a cleanup line. `openHost` returns it from `host.close()`. |
+The [error reference](/reference/errors#runner-codes) lists the failure codes:
+
+- `SERVICE_START_FAILED`: e2e stops any services that already started. The
+  run fails, `e2e mcp` fails `open_session`, or `openHost()` rejects.
+- `INVALID_SERVICE_VALUE`: see [what a service can yield](#what-a-service-can-yield).
+- `SERVICE_STOP_FAILED`: the run fails with a cleanup error. In `e2e mcp`,
+  the last session's close summary includes it as a cleanup line.
+  `host.close()` returns it.
 
 ## Services in e2e mcp and openHost
 
@@ -238,107 +238,8 @@ opens. `host.close()` stops them after the app processes stop.
 
 ## Run a local API emulator
 
-A service can run any package that emulates a third-party API. One option is
-[emulate](https://emulate.dev), which runs local emulators for APIs like
-GitHub, Resend, and Stripe. The example below uses its Resend emulator, so
-install emulate as a dev dependency:
-
-<CodeGroup>
-```bash npm
-npm install --save-dev emulate
-```
-
-```bash pnpm
-pnpm add -D emulate
-```
-
-```bash bun
-bun add -d emulate
-```
-</CodeGroup>
-
-Start an emulator with `createEmulator`, and don't yield the whole emulator
-object. If you do, any test can call its `close()` and stop the emulator for
-every worker. Instead, yield only what tests need (like its `url`):
-
-```ts title="services/resend.ts"
-import { createEmulator } from 'emulate';
-import { defineService } from 'e2e';
-
-export const resend = defineService({
-  async *start() {
-    const emulator = await createEmulator({ service: 'resend', port: 0 });
-
-    yield { url: emulator.url };
-
-    await emulator.close();
-  },
-});
-```
-
-<Accordion title="Config and test for the Resend emulator">
-
-```ts title="e2e.config.ts"
-import { defineConfig } from 'e2e';
-import { web } from '@e2e-dev/web';
-import { resend } from './services/resend.ts';
-
-export default defineConfig({
-  projectId: 'dev.example.signup',
-  services: { resend },
-  targets: [
-    {
-      name: 'web',
-      engine: web(),
-      app: {
-        url: 'http://127.0.0.1:0',
-        command: {
-          executable: 'node',
-          args: ['app/server.mjs'],
-          env: ({ services }) => ({
-            PORT: '{port}',
-            RESEND_API_KEY: 're_test',
-            RESEND_BASE_URL: services.resend.url,
-          }),
-        },
-      },
-    },
-  ],
-});
-```
-
-```ts title="tests/fixtures.ts"
-import { test as base } from 'e2e';
-import type config from '../e2e.config.ts';
-
-export const test = base.extend<{}, {}, typeof config>({});
-```
-
-The test reads the sent emails from the emulator's Resend API:
-
-```ts title="tests/signup.e2e.ts"
-import { randomUUID } from 'node:crypto';
-import { expect } from 'e2e';
-import { test } from './fixtures.ts';
-
-test('signing up sends a welcome email through Resend', async ({ app, screen, services }) => {
-  const address = `ada+${randomUUID()}@example.com`;
-
-  await app.open('/');
-  await screen.getByRole('textbox', { name: 'Email' }).fill(address);
-  await screen.getByRole('button', { name: 'Sign up' }).click();
-  await expect(screen.getByRole('heading', { name: 'Check your inbox' })).toBeVisible();
-
-  const response = await fetch(`${services.resend.url}/emails`);
-  const { data } = await response.json();
-
-  expect(data.filter((email: { to: string[] }) => email.to.includes(address))).toEqual([
-    expect.objectContaining({ to: [address], subject: 'Welcome' }),
-  ]);
-});
-```
-
-</Accordion>
+You can run any package that emulates a third-party API as a service. See
+[emulate](/integrations/emulate) for an example using the Resend emulator.
 
 ## Next
 

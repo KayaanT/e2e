@@ -28,7 +28,7 @@ import { ElectronSurface } from './surface.ts';
  * names this package: a project sees `@e2e-dev/core` only through its
  * dependencies, and TypeScript cannot write that path in a declaration.
  */
-export interface ElectronEngine extends EngineHandle<ElectronFixtures> {}
+export interface ElectronEngine extends EngineHandle<ElectronFixtures, 'electron', 'attempt'> {}
 
 /**
  * Creates one Electron engine. A test launches the app with `app.open()`, on
@@ -40,7 +40,7 @@ export interface ElectronEngine extends EngineHandle<ElectronFixtures> {}
 export function electron(options: ElectronOptions = {}): ElectronEngine {
   const resolved = resolveOptions(options);
   const surface = new ElectronSurface(resolved);
-  return defineEngine<ElectronFixtures>({
+  return defineEngine<ElectronFixtures, 'electron', 'attempt'>({
     name: 'electron',
     version: ownVersion(),
     spiVersion: 1,
@@ -59,6 +59,8 @@ export function electron(options: ElectronOptions = {}): ElectronEngine {
     perform: (ref, action, operation) => surface.perform(ref, action, operation),
     actions: [...LOCATOR_ACTION_KINDS, 'blur', 'multiTap', 'setInputFilePayloads'],
     tapModifiers: true,
+    // Chromium paints the whole page past the viewport, and the masks with it.
+    fullPageScreenshots: true,
     performAt: (point, action, operation) => surface.performAt(point, action, operation),
     pointerActions: POINTER_ACTION_KINDS,
     keyboard: {
@@ -75,7 +77,7 @@ export function electron(options: ElectronOptions = {}): ElectronEngine {
       closeTab: (index, operation) => surface.closeTab(index, operation),
     },
     artifacts: {
-      screenshot: (label, operation) => surface.screenshot(label, operation),
+      screenshot: (label, operation, screenshotOptions) => surface.screenshot(label, operation, screenshotOptions),
       startVideo: (operation) => surface.startVideo(operation),
       stopVideo: () => surface.stopVideo(),
     },

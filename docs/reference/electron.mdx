@@ -190,8 +190,12 @@ export default {
 - Every test starts on an empty user-data directory of its own and ends with
   the app quit. `app.restart()` relaunches on the same data, and
   `app.clearState()` relaunches on empty data.
-- `app.back()` goes to the active window's previous history entry, and fails
-  with `ACTION_FAILED` when it has none.
+- `app.back()` goes to the active window's previous history entry and returns
+  once the window shows it. A navigation the app or one of its frames starts
+  meanwhile can end that wait early. It fails with `NOT_ACTIONABLE` when there
+  is no entry, and with `ACTION_MAY_HAVE_COMMITTED` when the step's timeout
+  runs out after the window was sent back, for example while the page before
+  is still loading.
 
 | Throws | When |
 | --- | --- |
@@ -250,7 +254,7 @@ Neither layer can set `ELECTRON_RUN_AS_NODE` or `NODE_OPTIONS`.
 | `readStyle`, `viewportIntersection` | Declared: computed CSS values of a node, and [`toBeInViewport`](/reference/expect#tobeinviewport). |
 | `validateApp` | See [The app under test](#the-app-under-test). |
 | `session` | `back`, `restart`, `reset`, and the agent's tab verbs, which switch between and close windows. No `open`: `app.open()` is served with `restart`, a fresh launch. The agent cannot close the app's only window. |
-| `artifacts` | Screenshots, with password fields painted black, and video as `video/video.webm`. A recording a test starts later in the same attempt is `video/video-part<n>.webm`. |
+| `artifacts` | Screenshots of the window, or with `fullPage` of the whole page, with password fields painted black, and video as `video/video.webm`. A recording a test starts later in the same attempt is `video/video-part<n>.webm`. |
 | `state` | Not declared. `test.setup` and `session:` are unavailable. |
 
 ### The electron fixture
@@ -386,7 +390,10 @@ await electron.evaluate(({ dialog }, filePath) => {
   pass them as `arg`.
 - `require` is not in scope inside `fn`. Use the `electron` argument or
   `process.getBuiltinModule('node:fs')`.
-- `arg` must be plain JSON.
+- `arg` must be plain JSON: strings, finite numbers, booleans, `null`, and
+  arrays and plain objects of them. An `undefined` property, a non-finite
+  number, a function, a `Date`, or a class instance is refused rather than
+  changed on the way, as in the web engine's `evaluate`.
 - A promise is awaited. The result comes back as plain data: a function or a
   symbol is left out, as is a reference back to an object that holds it and
   anything nested more than 32 levels deep. A `bigint` comes back as a string
@@ -411,7 +418,11 @@ const [main] = electron.windows();
 await main.activate();
 ```
 
-- Windows are listed in the order they opened.
+- Windows are listed in the order the engine registered them: each once it
+  has a renderer, after it started loading its first page, not when that page
+  finished loading. This is not strictly the order they started loading: a
+  window that starts loading late can come after one opened after it, and two
+  windows that start loading at about the same time can come in either order.
 - A window is a `BrowserWindow`, a `WebContentsView`, or a `<webview>` guest.
   A DevTools window the app opens is not listed.
 - The same window is the same object for as long as the app runs.
@@ -473,8 +484,8 @@ const docs = await electron.window({ url: /\/docs\// });
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | `which` has neither `title` nor `url`. |
-| `ACTION_FAILED` | No window matched in time. The message lists the titles of the open windows. |
+| `INVALID_ARGUMENT` | `which` has neither `title` nor `url`, or one of them is neither a string nor a `RegExp`. |
+| `ACTION_FAILED` | No window matched in time. The message lists the titles of the open windows at a URL `url` takes, or the URLs of the open windows when `which` has no `title` or no window is at such a URL. |
 
 #### `waitForDownload`
 
@@ -773,7 +784,7 @@ These hold on an Electron target and differ from a web target.
   [Environment](#environment). Pass anything your app needs with
   [`env`](#env).
 - **Password fields:** password values can't be read and are painted black in
-  screenshots. If a password field sits inside a closed shadow root where
+  screenshots, below the window's edge too in a `fullPage` one. If a password field sits inside a closed shadow root where
   masks can't reach, screenshots of that window are withheld with
   `POLICY_DENIED`.
 - **Local file boundary:** if a window navigates to a `file:` path outside

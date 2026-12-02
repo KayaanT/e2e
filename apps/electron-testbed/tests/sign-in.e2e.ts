@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { Transformer } from '@napi-rs/image';
 import { test } from '@e2e-dev/electron';
 import { credentials, expect } from 'e2e';
@@ -354,6 +355,23 @@ test.describe('screenshots', () => {
     expect(blackShare(image, field!, image.width / width)).toBe(1);
   });
 
+  test('captures the whole page with the password field below the window painted over', async ({ app, screen, electron }) => {
+    const password = screen.getByTestId('password');
+    await password.fill(credentials.user('ada').password);
+    // A window shorter than the form leaves the password field below its bottom edge.
+    const scale = await electron.evaluate(({ BrowserWindow, screen: displays }) => {
+      const window = BrowserWindow.getAllWindows()[0]!;
+      window.setContentSize(window.getContentBounds().width, 60);
+      return displays.getDisplayMatching(window.getBounds()).scaleFactor;
+    });
+    await expect.poll(async () => (await password.boundingBox())!.y).toBeGreaterThan(60);
+    const field = await password.boundingBox();
+    const image = decode(new Uint8Array(readFileSync(await app.screenshot('whole', { fullPage: true }))));
+    const height = image.pixels.length / image.channels / image.width;
+    expect(height / scale).toBeGreaterThan(field!.y + field!.height);
+    expect(blackShare(image, field!, scale)).toBe(1);
+  });
+
   test('withholds a screenshot of a window whose password field no mask reaches', async ({ app, screen, electron }) => {
     await electron.waitForWindow(() => screen.getByRole('button', 'Open settings').tap());
     await expect(screen.getByRole('textbox', 'Vault key')).toHaveCount(1);
@@ -383,6 +401,17 @@ test.describe('windows', () => {
     await expect(screen.getByTestId('status')).toHaveText('Not signed in');
     const missing = await electron.window({ title: 'Preferences' }, { timeout: 1000 }).then(() => undefined, (error: unknown) => error);
     expect(String(missing)).toContain('no window matches title Preferences; open: "Sign In", "Settings"');
+    // No matcher at all is the test's mistake, said as such, not a crash while the step is named.
+    // The test's own mistake, which fails the test, not the run's configuration.
+    expect(await electron.window(null as never).then(() => undefined, (error: unknown) => error)).toMatchObject({ code: 'INVALID_ARGUMENT', category: 'test' });
+    expect(await electron.waitForWindow(5 as never).then(() => undefined, (error: unknown) => error)).toMatchObject({ code: 'INVALID_ARGUMENT', category: 'test' });
+    // A title or url that is no string or RegExp is refused, not read as matching nothing or every window.
+    expect(await electron.window({ title: 123 as never }).then(() => undefined, (error: unknown) => error)).toMatchObject({ code: 'INVALID_ARGUMENT', category: 'test' });
+    expect(await electron.window({ url: 123 as never }).then(() => undefined, (error: unknown) => error)).toMatchObject({ code: 'INVALID_ARGUMENT', category: 'test' });
+    // Refused as well when the value cannot be printed, as the step is named.
+    expect(await electron.window({ title: { toString: null } as never }).then(() => undefined, (error: unknown) => error)).toMatchObject({ code: 'INVALID_ARGUMENT', category: 'test' });
+    // A RegExp made in another realm is one too.
+    expect(await (await electron.window({ title: runInNewContext('/^Settings$/') as RegExp })).title()).toBe('Settings');
     const none = await electron.waitForWindow(() => Promise.resolve(), { timeout: 500 }).then(() => undefined, (error: unknown) => error);
     expect(none).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/no window opened within 500ms/) });
     expect(await electron.evaluate(() => (globalThis as unknown as { testbedState: { settingsOpened: number } }).testbedState.settingsOpened)).toBe(1);

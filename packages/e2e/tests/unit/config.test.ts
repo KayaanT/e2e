@@ -79,6 +79,16 @@ describe('resolveConfig', () => {
     }
   });
 
+  it('reads the telemetry switch, on by default, without invalidating recordings', () => {
+    expect(resolve({}).telemetry).toBe(true);
+    expect(resolve({ telemetry: true }).telemetry).toBe(true);
+    expect(resolve({ telemetry: false }).telemetry).toBe(false);
+    expect(resolve({ telemetry: false }).configDigest).toBe(resolve({}).configDigest);
+    for (const value of ['false', 0, null, {}]) {
+      expect(() => resolve(invalid({ telemetry: value }))).toThrow(/telemetry must be a boolean/);
+    }
+  });
+
   it('resolves fullyParallel for each target, the flag over the target over the config, without invalidating recordings', () => {
     const targets: Target[] = [
       { name: 'plain', platform: 'web' },
@@ -1418,6 +1428,14 @@ describe('resolveConfig', () => {
       expect(refusal({ output: 'tests' })).toContain('holds tests, where the tests glob "tests/**/*.e2e.ts" finds test files');
       expect(refusal({ output: 'e2e', tests: ['e2e/smoke/**/*.e2e.ts'] })).toContain('holds e2e/smoke');
       expect(refusal({ output: 'e2e', tests: 'e2e/login.e2e.ts' })).toContain('holds e2e,');
+    });
+
+    it('reads a directory whose name starts with two dots as a directory inside, not a way out', () => {
+      expect(resolve({ output: '..reports' }).output).toBe(path.join(ROOT, '..reports'));
+      expect(resolve({ output: 'out/...e2e' }).output).toBe(path.join(ROOT, 'out', '...e2e'));
+      expect(refusal({ output: '.cache/..results', cache: { dir: '.cache' } })).toContain('is the cache directory .cache or inside it');
+      expect(refusal({ cache: { dir: '.e2e/results/..cache' } })).toContain('would hold cache.dir .e2e/results/..cache under results/');
+      expect(refusal({ output: 'out', tests: 'out/..specs/**/*.e2e.ts' })).toContain('holds out/..specs');
     });
 
     it('names the default output when it is the one refused', () => {
