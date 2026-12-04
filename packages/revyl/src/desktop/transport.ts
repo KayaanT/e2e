@@ -140,8 +140,8 @@ async function acquire(client: RevylComputerClient, options: ComputerOptions, si
     if (state !== 'stopped') throw new Error(`Revyl computer ${id} is ${state}; run again once it has stopped`);
     // A start Revyl refused leaves the computer to whoever holds it: this run stops only one it started.
     await client.start(id, options.lifetimeSeconds, signal);
-    await remember(RUN, LEDGER_TARGET, id);
     try {
+      await remember(RUN, LEDGER_TARGET, id);
       await client.waitUntilActive(id, signal);
     } catch (cause) {
       await release(id)().catch(() => undefined);

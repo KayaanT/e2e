@@ -332,6 +332,15 @@ describe('the Revyl computer transport', () => {
     expect(markers()).toEqual([]);
   });
 
+  it('stops a persistent computer this run started when its ledger marker cannot be written', async () => {
+    states = ['stopped', 'starting', 'active'];
+    mkdirSync(path.dirname(ledger()), { recursive: true });
+    writeFileSync(ledger(), 'not a directory');
+
+    await expect(transport({ computer: COMPUTER }).open(context())).rejects.toThrow();
+    expect(paths().filter((call) => call.startsWith('POST'))).toEqual([`POST /api/v1/computer-runs/${COMPUTER}/start`, `POST /api/v1/computer-runs/${COMPUTER}/stop`]);
+  });
+
   it('leaves a persistent computer whose start failed to the run that holds it, and stops one this run started that then failed', async () => {
     states = ['stopped'];
     const scripted = fetch;
@@ -512,7 +521,7 @@ describe('the Revyl computer transport', () => {
     await connection.close(1000);
   });
 
-  it("keeps the runner's environment on the runner, sending its lifecycle requests without it", async () => {
+  it("keeps the runner's environment on the runner, sending every message without it", async () => {
     states = ['active'];
     const carried: Buffer[] = [];
     relay = (request) => {
@@ -524,17 +533,17 @@ describe('the Revyl computer transport', () => {
       return { output, exited: closed(request), more: false };
     };
     const connection = await transport().open(context({ role: 'worker', env: { ...env, E2E_REVYL_COMPUTER: COMPUTER } }));
-    const answers = read(connection, 4);
+    const answers = read(connection, 5);
     const runner = { HOME: '/home/runner', PATH: '/usr/local/bin:/usr/bin', AWS_SECRET_ACCESS_KEY: 'runner-secret' };
-    for (const [id, method] of [[1, 'lifecycle/prepare'], [2, 'lifecycle/init'], [3, 'lifecycle/doctor']] as const) connection.output.write(frame({ id, method, params: { projectRoot: '/runner/project', env: runner } }));
-    connection.output.write(frame({ id: 4, method: 'engine/observe', params: { env: 'kept' } }));
+    for (const [id, method] of [[1, 'lifecycle/prepare'], [2, 'lifecycle/init'], [3, 'lifecycle/doctor'], [4, 'lifecycle/finish'], [5, 'engine/observe']] as const) connection.output.write(frame({ id, method, params: { projectRoot: '/runner/project', env: runner } }));
     await answers;
 
     expect(new FrameReader().push(Buffer.concat(carried)).map(({ message }) => message)).toEqual([
       { id: 1, method: 'lifecycle/prepare', params: { projectRoot: '/runner/project' } },
       { id: 2, method: 'lifecycle/init', params: { projectRoot: '/runner/project' } },
       { id: 3, method: 'lifecycle/doctor', params: { projectRoot: '/runner/project' } },
-      { id: 4, method: 'engine/observe', params: { env: 'kept' } },
+      { id: 4, method: 'lifecycle/finish', params: { projectRoot: '/runner/project' } },
+      { id: 5, method: 'engine/observe', params: { projectRoot: '/runner/project' } },
     ]);
     await connection.close(1000);
   });

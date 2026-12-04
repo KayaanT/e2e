@@ -23,8 +23,6 @@ const OUTPUT_BUDGET = 700_000;
 const WAIT_MS = 10_000;
 /** Execs one exchange gets: the relay takes the same exchange again without writing its input twice or losing output. */
 const EXCHANGE_ATTEMPTS = 3;
-/** Requests that carry the runner's environment, which stays on the runner: the server on the Mac gives them the Mac's. */
-const LIFECYCLE = new Set(['lifecycle/prepare', 'lifecycle/init', 'lifecycle/doctor']);
 
 /** Where the relay is on the Mac, and the program that runs it. */
 export interface RelayCommand {
@@ -71,7 +69,7 @@ class Session {
   send(chunk: Buffer): void {
     for (const { bytes, message } of this.#fromClient.push(chunk)) {
       if (message?.method !== undefined && message.id !== undefined && message.id !== null) this.#owed.add(message.id);
-      this.queued.push(message?.method !== undefined && LIFECYCLE.has(message.method) ? withoutEnv(message, bytes) : bytes);
+      this.queued.push(message?.method === undefined ? bytes : withoutEnv(message, bytes));
     }
   }
 
@@ -225,7 +223,7 @@ function framed(session: Session, step: () => void): void {
   }
 }
 
-/** A lifecycle request without the runner's environment. */
+/** A message without the runner's environment, which stays on the runner whatever method carries it: the server on the Mac gives each lifecycle request the Mac's. */
 function withoutEnv(message: Message, bytes: Buffer): Buffer {
   const params = message.params;
   if (typeof params !== 'object' || params === null || !('env' in params)) return bytes;

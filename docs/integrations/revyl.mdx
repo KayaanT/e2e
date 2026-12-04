@@ -341,11 +341,12 @@ one copy of each build.
   command's program, nothing is installed. On a computer the run found
   running, the relay keeps running after the run either way, until the
   next run replaces it.
-- The run's environment stays on the runner: unlike other
+- The runner's test environment isn't forwarded to the Mac: unlike other
   [engine servers](/reference/engine-protocol#engine-servers), the engine on
-  the Mac gets the Mac's own environment, so the runner's secrets, `HOME`,
-  and `PATH` never go through Revyl's API, and the app launches with the
-  Mac's.
+  the Mac gets the Mac's own environment, so the runner's variables, `HOME`,
+  and `PATH` don't travel through Revyl's API, and the app launches with the
+  Mac's environment. `REVYL_API_KEY` still authenticates each request to
+  Revyl.
 - The [replay cache](/cache) works on a Revyl Mac as on a local one: entries
   are keyed by the target, not the computer, so a new Mac replays them.
 - `e2e doctor` checks `REVYL_API_KEY` and the state of the persistent

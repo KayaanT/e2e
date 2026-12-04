@@ -76,6 +76,8 @@ const fromClient = frames(async (message) => {
         params: { ...params, env: process.env, projectRoot: PROJECT, ...(params.app === undefined || app === undefined ? {} : { app: { ...params.app, appPath: app } }) },
       };
     }
+    case 'lifecycle/finish':
+      return { ...message, params: { ...params, env: process.env } };
     default:
       return undefined;
   }

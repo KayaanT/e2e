@@ -159,6 +159,20 @@ describe('the relay on the Mac', () => {
     expect(text(again, 'a')).toBe('');
   });
 
+  it('answers an exchange sent again after its answer was lost as it answered the first time, output and exit alike', async () => {
+    const first: ExchangeRequest = { sessions: ['a'], open: [{ id: 'a', env: { GREETING: 'g' } }], input: { a: b64('ping') }, sent: { a: 0 }, received: { a: 0 }, wait: 5000, budget: 1_000_000 };
+    const answered = await exchange(first);
+    const resent = await exchange(first);
+    const closing: ExchangeRequest = { sessions: ['a'], close: ['a'], received: { a: 6 }, wait: 5000, budget: 1_000_000 };
+    let ended = await exchange(closing);
+    while (ended.exited.a === undefined) ended = await exchange(closing);
+    const endedAgain = await exchange(closing);
+
+    expect([text(answered, 'a'), text(resent, 'a')]).toEqual(['g:ping', 'g:ping']);
+    expect(ended.exited.a).toEqual({ code: 7, signal: null, stderr: 'bye' });
+    expect(endedAgain.exited.a).toEqual(ended.exited.a);
+  });
+
   it('reports a session it does not have as ended by a restart', async () => {
     const answer = await exchange({ sessions: ['gone'], wait: 0, budget: 1_000_000 });
 
@@ -234,6 +248,7 @@ export async function serveEngine(_factory, { input, output }) {
       { id: 4, method: 'lifecycle/init', params: { projectRoot: '/runner/project' } },
       { id: 5, method: 'artifacts/screenshot', params: { path: '../outside.png' } },
       { id: 6, method: 'artifacts/screenshot', params: { path: 'link.png' } },
+      { id: 7, method: 'lifecycle/finish', params: {} },
     ];
     mkdirSync(path.join(dir, 'artifacts', 'greets_1'), { recursive: true });
     writeFileSync(path.join(dir, 'artifacts', 'outside.png'), 'KEEP');
@@ -259,6 +274,7 @@ export async function serveEngine(_factory, { input, output }) {
       { params: { projectRoot: path.join(dir, 'project'), env: expect.objectContaining({ HOME: '/Users/computer', PATH: '/mac/bin' }) }, env: { FROM_ENGINE: '1' } },
       { path: '../outside.png' },
       { path: 'link.png' },
+      { params: { env: expect.objectContaining({ HOME: '/Users/computer', PATH: '/mac/bin' }) }, env: { FROM_ENGINE: '1' } },
     ]);
     expect(existsSync(path.join(dir, 'artifacts', 'outside.png'))).toBe(true);
     expect((answers[0]!.result as { params: { env: Record<string, string> } }).params.env.RUNNER_SECRET).toBeUndefined();
