@@ -1,0 +1,132 @@
+[
+  {
+    "ref": "e1",
+    "index": 0,
+    "depth": 0,
+    "type": "Application",
+    "role": "AXApplication",
+    "label": "Settings",
+    "rect": {
+      "x": 0,
+      "y": 0,
+      "width": 440,
+      "height": 956
+    }
+  },
+  {
+    "ref": "e2",
+    "index": 1,
+    "parentIndex": 0,
+    "depth": 1,
+    "type": "Button",
+    "role": "AXButton",
+    "label": "Settings",
+    "identifier": "BackButton",
+    "roleDescription": "back button",
+    "rect": {
+      "x": 20,
+      "y": 62,
+      "width": 44,
+      "height": 44
+    }
+  },
+  {
+    "ref": "e3",
+    "index": 2,
+    "parentIndex": 0,
+    "depth": 1,
+    "type": "Group",
+    "role": "AXGroup",
+    "rect": {
+      "x": 0,
+      "y": 0,
+      "width": 440,
+      "height": 956
+    }
+  },
+  {
+    "ref": "e4",
+    "index": 3,
+    "parentIndex": 2,
+    "depth": 2,
+    "type": "Heading",
+    "role": "AXHeading",
+    "label": "General",
+    "heading": true,
+    "roleDescription": "heading",
+    "rect": {
+      "x": 40,
+      "y": 241,
+      "width": 80,
+      "height": 26.33
+    }
+  },
+  {
+    "ref": "e5",
+    "index": 4,
+    "parentIndex": 2,
+    "depth": 2,
+    "type": "Heading",
+    "role": "AXHeading",
+    "label": "Manage your overall setup and preferences for iPhone, such as software updates, device language, CarPlay, AirDrop, and more.",
+    "heading": true,
+    "roleDescription": "heading",
+    "rect": {
+      "x": 40,
+      "y": 271.33,
+      "width": 358.33,
+      "height": 64.33
+    }
+  },
+  {
+    "ref": "e6",
+    "index": 5,
+    "parentIndex": 2,
+    "depth": 2,
+    "type": "Button",
+    "role": "AXButton",
+    "label": "About",
+    "identifier": "com.apple.settings.general.about",
+    "roleDescription": "button",
+    "rect": {
+      "x": 20,
+      "y": 385.67,
+      "width": 400,
+      "height": 52
+    }
+  },
+  {
+    "ref": "e7",
+    "index": 6,
+    "parentIndex": 2,
+    "depth": 2,
+    "type": "Button",
+    "role": "AXButton",
+    "label": "Screen Capture",
+    "identifier": "com.apple.settings.general.screenCapture",
+    "roleDescription": "button",
+    "rect": {
+      "x": 20,
+      "y": 472.67,
+      "width": 400,
+      "height": 52
+    }
+  },
+  {
+    "ref": "e8",
+    "index": 7,
+    "parentIndex": 2,
+    "depth": 2,
+    "type": "Button",
+    "role": "AXButton",
+    "label": "Keyboard",
+    "identifier": "com.apple.settings.general.keyboard",
+    "roleDescription": "button",
+    "rect": {
+      "x": 20,
+      "y": 715.67,
+      "width": 400,
+      "height": 52
+    }
+  }
+]

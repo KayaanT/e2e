@@ -899,17 +899,24 @@ export function screenRoot(roots: readonly SemanticNode[], viewport: ViewportSiz
  * the bar's label is the back button on a pushed screen and an untitled
  * screen's identifier is a class name with no such text. On Android, the
  * toolbar's own label, else the first text inside it. A toolbar's resource id
- * is never a title. Undefined when the screen has no title bar, which is the
- * honest answer for a launch screen, a full-screen sheet, or Android's
- * Settings home.
+ * is never a title. An iOS tree read through the accessibility service (IDB,
+ * as Revyl's simulators report it) has no navigation bar: there the title is
+ * the first `Heading` in the top third of the screen, where the title sits,
+ * an element XCTest never reports. Undefined when the screen has no title,
+ * which is the honest answer for a launch screen, a full-screen sheet, or
+ * Android's Settings home.
  */
 export function screenTitle(snapshot: ProjectedSnapshot): string | undefined {
+  // Whitespace is not a title. Trimming stays here: nonEmpty feeds every node's name.
+  const textOf = (value: string | undefined): string | undefined => (value === undefined || value.trim() === '' ? undefined : value);
   const bar =
     snapshot.index.find((entry) => entry.kind === 'navigation-bar') ??
     snapshot.index.find((entry) => ANDROID_TITLE_IDS.some((suffix) => entry.raw.identifier?.endsWith(suffix) === true));
-  if (bar === undefined) return undefined;
-  // Whitespace is not a title. Trimming stays here: nonEmpty feeds every node's name.
-  const textOf = (value: string | undefined): string | undefined => (value === undefined || value.trim() === '' ? undefined : value);
+  if (bar === undefined) {
+    const band = snapshot.viewport === undefined ? 0 : snapshot.viewport.height / 3;
+    const heading = snapshot.index.find((entry) => entry.kind === 'heading' && textOf(entry.raw.label) !== undefined && entry.raw.rect !== undefined && entry.raw.rect.y >= 0 && entry.raw.rect.y < band);
+    return heading?.raw.label;
+  }
   if (bar.kind === 'navigation-bar') {
     const identifier = textOf(bar.raw.identifier);
     const shown =

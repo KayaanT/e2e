@@ -1347,7 +1347,9 @@ failed stop callback does not confirm that the recording stopped.
 The replay cache anchors on the [`location`](#capabilities) a device reports,
 `<bundle id> / <screen title>`. A step recorded on
 `com.apple.Preferences / General` replays only when Settings is on General
-again.
+again. Where a simulator's tree is read through the accessibility service, as
+on [Revyl](/integrations/revyl), it has no navigation bar, and the screen
+title is the first heading in the top third of the screen.
 
 ```ts
 await app.open();

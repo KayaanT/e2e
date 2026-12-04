@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { keyboardBand, projectSnapshot, screenTitle, viewportOf, withEmptyState, type RawNode } from '../../src/nodes.ts';
 import { SETTINGS_NODES } from '../helpers/fake-client.ts';
@@ -747,6 +749,19 @@ describe('snapshot projection', () => {
     expect(screenTitle(textOnly)).toBeUndefined();
     expect(screenTitle(project([{ ref: '@e1', type: 'NavigationBar', label: 'Settings', identifier: ' ' }]))).toBeUndefined();
     expect(screenTitle(project([{ ref: '@e1', type: 'button', label: 'Go' }]))).toBeUndefined();
+  });
+
+  it("reads an iOS title from the top heading of a tree read through the accessibility service, which has no navigation bar", () => {
+    // Settings > General on a Revyl simulator, read through IDB and flattened as agent-device's Revyl plugin hands it over.
+    const nodes = JSON.parse(readFileSync(path.join(import.meta.dirname, '../fixtures/revyl-ios-settings-general.json'), 'utf8')) as RawNode[];
+    expect(screenTitle(project(nodes))).toBe('General');
+    const scrolled = nodes.map((node) => (node.type === 'Heading' ? { ...node, rect: { ...node.rect!, y: node.rect!.y - 400 } } : node));
+    expect(screenTitle(project(scrolled))).toBeUndefined();
+    const lower = nodes.map((node) => (node.type === 'Heading' ? { ...node, rect: { ...node.rect!, y: node.rect!.y + 400 } } : node));
+    expect(screenTitle(project(lower))).toBeUndefined();
+    const barred = [...nodes, { ref: 'e9', index: 8, parentIndex: 0, depth: 1, type: 'NavigationBar', identifier: 'Keyboard' }, { ref: 'e10', index: 9, parentIndex: 8, depth: 2, type: 'StaticText', label: 'Keyboard' }];
+    expect(screenTitle(project(barred))).toBe('Keyboard');
+    expect(screenTitle(project([...nodes.filter((node) => node.type !== 'Heading'), { ref: 'e9', index: 8, parentIndex: 0, depth: 1, type: 'StaticText', label: 'General', heading: true, rect: { x: 40, y: 241, width: 80, height: 26 } }]))).toBeUndefined();
   });
 
   it("never reads an Android toolbar's resource id as its title", () => {
