@@ -346,6 +346,8 @@ one copy of each build.
   the Mac gets the Mac's own environment, so the runner's secrets, `HOME`,
   and `PATH` never go through Revyl's API, and the app launches with the
   Mac's.
+- The [replay cache](/cache) works on a Revyl Mac as on a local one: entries
+  are keyed by the target, not the computer, so a new Mac replays them.
 - `e2e doctor` checks `REVYL_API_KEY` and the state of the persistent
   computer `computer` names, without starting one. It doesn't check the
   Mac's own setup, which the run does when it starts.
