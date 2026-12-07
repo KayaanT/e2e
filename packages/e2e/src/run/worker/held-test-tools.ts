@@ -1,4 +1,3 @@
-import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { GRAMMAR_TOOL_NAMES } from '@e2e-dev/core/lib/agent/action-names';
 import { validateParams } from '@e2e-dev/core/lib/agent/act-validation';
@@ -7,13 +6,14 @@ import type { StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 import type { AgentContext } from '@e2e-dev/core/lib/agent/invocation';
 import { OperationQueue } from '@e2e-dev/core/lib/agent/operation-queue';
 import { executorRedactors } from '@e2e-dev/core/lib/agent/redaction';
-import { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
+import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 import { createStepExecution } from '@e2e-dev/core/lib/agent/step-execution';
+import { resolveAgentTools } from '@e2e-dev/core/lib/config/agent';
 import type { ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
 import { classifyError, ConfigurationError, errorMessage, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { abortError, cancelledError, Deadline, withAbort, withTimeout } from '@e2e-dev/core/lib/internal/time';
 import { LocatorEngine } from '@e2e-dev/core/lib/locator/engine';
-import { createAttemptArtifacts, type AttemptArtifacts } from '@e2e-dev/core/lib/run/artifacts';
+import { createAttemptArtifacts, writeScreenshot, type AttemptArtifacts } from '@e2e-dev/core/lib/run/artifacts';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import { createApp, createEngineFixtures } from '@e2e-dev/core/lib/run/fixtures';
 import { outputLayout } from '@e2e-dev/core/lib/run/output';
@@ -21,7 +21,7 @@ import { sessionRecordings } from '@e2e-dev/core/lib/run/recordings';
 import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 import type { SessionCatalog } from '../../session-tools/catalog.ts';
 import type { SessionRecorder } from '../../session-tools/recording.ts';
-import { actionResult, catalogLine, describeToolDetail, errorResult, firstScreenLine, invokeTool, redactResult, unavailableSessionTool } from '../../session-tools/tools.ts';
+import { actionResult, catalogLine, catalogTool, describeToolDetail, errorResult, firstScreenLine, invokeTool, redactResult, sessionScreen, unavailableSessionTool } from '../../session-tools/tools.ts';
 import { sessionFills, sessionSecretLines, sessionSecretParams } from '../../session-tools/secrets.ts';
 import { heldTestToolCallScope } from './held-test-tool-scope.ts';
 import type { StepAttachmentRequest, StepAttachmentResponse, StepHoldMessage } from './protocol.ts';
@@ -152,7 +152,7 @@ export class HeldTestTools {
     const { attempt, redact, target } = this.options.runtime;
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, attempt.signal]);
-    const screen = new ScreenPresenter();
+    const screen = sessionScreen();
 
     const attachment: Attachment = {
       id: requestId,
@@ -193,7 +193,7 @@ export class HeldTestTools {
         opening: {
           target: redact(target.name),
           platform: redact(target.platform),
-          engine: engine === undefined ? undefined : {
+          engine: {
             name: redact(engine.name),
             version: redact(engine.version),
           },
@@ -282,7 +282,7 @@ export class HeldTestTools {
 
   /** Resolves a catalog entry, excluding inherited object members. */
   private tool(catalog: SessionCatalog, name: string): SessionCatalog['tools'][string] {
-    const tool = Object.hasOwn(catalog.tools, name) ? catalog.tools[name] : undefined;
+    const tool = catalogTool(catalog, name);
 
     if (tool !== undefined) {
       return tool;
@@ -465,8 +465,7 @@ export class HeldTestTools {
           segments: ['mcp', sessionId],
           attemptId: sessionId,
         });
-        const name = `${label.replace(/[^A-Za-z0-9_-]+/g, '-')}.png`;
-        await writeFile(path.join(screenshots.dir, name), pixels.data);
+        const name = await writeScreenshot(screenshots.dir, label, pixels.data);
         const id = screenshots.sink.register('screenshot', name);
         runtime.steps.attachArtifact(id);
 
@@ -481,7 +480,7 @@ export class HeldTestTools {
       screen,
       locator: engine,
       session,
-      tools: agent.tools,
+      tools: resolveAgentTools(agent.tools, this.options.services, `agents.${config.agentNames[0]}`),
       redaction: { redact, redactCut },
       projectRoot: config.projectRoot,
       attemptDir: runtime.artifacts.dir,
@@ -503,7 +502,7 @@ export class HeldTestTools {
         }
       },
       runCode: {
-        engineFixtures: Object.keys(this.options.target.engine?.fixtures ?? {}),
+        engineFixtures: Object.keys(this.options.target.engine.fixtures ?? {}),
         attempt: (requestSignal) => {
           // Each call runs in its own phase of the attachment's one budget, cancelled with that call.
           statementBudget.enter(requestSignal ?? signal, Number.POSITIVE_INFINITY);

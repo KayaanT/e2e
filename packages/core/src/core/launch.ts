@@ -109,7 +109,7 @@ export interface SessionControls extends AsyncDisposable {
 
 /** One engine instance, initialized: the owner of the sessions opened on it, one at a time. */
 export interface Host<Fixtures extends object = {}> extends AsyncDisposable {
-  /** The engine's platform label: `web`, `ios`, `android`, or an engine's own string; its name when it declares none. */
+  /** The engine's platform label: `web`, `ios`, `android`, or an engine's own string. */
   readonly platform: string;
   /** The handle of a secret passed to `launch`, for `fill` or an agent's params. An unknown name throws `SECRET_UNAVAILABLE`. */
   secret(name: string): Secret;
@@ -182,8 +182,7 @@ export async function launch<Fixtures extends object = {}>(engine: EngineHandle<
       registerProviderKeys(env);
       const resolved = resolveProjectConfig(
         {
-          // An engine that declares no platform labels its host with its name.
-          targets: [{ engine, ...(engine.platform === undefined ? { platform: engine.name } : {}), ...(options.app === undefined ? {} : { app: options.app }) }],
+          targets: [{ engine, ...(options.app === undefined ? {} : { app: options.app }) }],
           trace: 'off',
           video: 'off',
           cache: 'off',
@@ -218,7 +217,7 @@ export async function launch<Fixtures extends object = {}>(engine: EngineHandle<
   }
   const { config, target, host } = opened;
   const identity: StateIdentity = {
-    engine: target.engine?.name ?? 'none',
+    engine: target.engine.name,
     platform: target.platform,
     appIdentity: targetIdentity(target).appIdentity,
     ...(target.app.identity === undefined ? {} : { app: target.app.identity }),
@@ -269,6 +268,7 @@ export async function launch<Fixtures extends object = {}>(engine: EngineHandle<
       timeoutMs: MAX_TIMER_MS,
       onProgress: failures.onProgress,
       mirror: guest.mirror,
+      onScreenshot: guest.screenshot,
       // A test that keeps videos keeps one of each session it opens too, when the engine can record it; a program's own session records none.
       ...(guest.recordsVideo ? { video: { keep: 'always', policy: 'best-effort' } as const } : {}),
       cancelsOnClose: {
@@ -338,6 +338,7 @@ function coreSession<Fixtures extends object>(
         try { await closer(); } catch (cause) { errors.push(serializeError(classifyError(cause), { phase: 'cleanup', redact: processSecrets.redact })); }
       }
       errors.push(...await attempt.close());
+      try { await guest.settleScreenshots(); } catch (cause) { errors.push(serializeError(classifyError(cause), { phase: 'cleanup', redact: processSecrets.redact })); }
       try { await guest.videos(attempt.videos()); } catch (cause) { errors.push(serializeError(classifyError(cause), { phase: 'cleanup', redact: processSecrets.redact })); }
       onClosed();
       throwClosingErrors(errors, 'closing the session');

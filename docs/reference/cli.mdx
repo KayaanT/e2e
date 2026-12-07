@@ -110,8 +110,9 @@ bunx e2e init --yes --gateway openrouter --skills .agents/skills --mcp .mcp.json
 | `[directory]` | Where to scaffold; created when missing. Default: the working directory. |
 | `-y`, `--yes` | Skips the prompts. Each answer not given as a flag takes its default: Web engine, Vercel AI Gateway, skill and MCP config in both locations, no CI pipeline, no install. |
 | `--example [name]` | Starts from an example app: `with-vite`, `with-next`, `with-astro`, `with-angular`, `with-expo`, `with-swiftui`, `with-compose`, `with-kotlin-multiplatform`, `with-flutter`, `with-maui`, or `with-electron`. The `with-` prefix is optional. Without a name, lists them to pick from. See [Starting from an example](#starting-from-an-example). |
-| `--engine <ids>` | The engines for a new config: `web`, `mobile`, `electron`, `desktop`, or `none`. Comma-separated or repeated; `web,mobile` writes a target for each. Default: asked. |
-| `--gateway <id>` | The model gateway for agent steps in a new config: `vercel`, `openrouter`, `openai-compatible`, `chatgpt`, `copilot`, `opencode-console`, `grok`, or `none`. Default: asked. |
+| `--engine <ids>` | The engines for a new config: `web`, `mobile`, `electron`, or `desktop`. Comma-separated or repeated; `web,mobile` writes a target for each. Default: asked. |
+| `--gateway <id>` | Who runs agent steps in a new config: `vercel`, `openrouter`, `openai-compatible`, `claude-code`, `codex`, `chatgpt`, `copilot`, `opencode-console`, `grok`, or `none`. `claude-code` and `codex` write a [coding agent](/subscriptions#use-your-coding-agent) as the `executor`, and are available from `e2e` 0.27.0. Default: asked. |
+| `--model <id>` | The model id for the gateway, such as `anthropic/claude-sonnet-5`. Ignored for `claude-code` and `codex`. Default: picked from a searchable list of the models `vercel` or `openrouter` serves; otherwise the gateway's default, also with `--yes`. Available from `e2e` 0.27.0. |
 | `--endpoint <url>` | Base URL for `--gateway openai-compatible`, and implies it. HTTPS, or HTTP on a loopback host. Default: asked; `http://127.0.0.1:11434/v1` with `--yes`. |
 | `--skills <dirs>` | Where to install the agent skill: `.agents/skills`, `.claude/skills`, or `none`. `.agents/skills` also adds the skill line to `AGENTS.md`, and `.claude/skills` to `CLAUDE.md`; `none` leaves both files alone. Comma-separated or repeated. Default: asked. |
 | `--mcp <files>` | Where to register the MCP server: `.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml`, or `none`. Comma-separated or repeated. Default: asked. |
@@ -119,7 +120,7 @@ bunx e2e init --yes --gateway openrouter --skills .agents/skills --mcp .mcp.json
 | `--install`, `--no-install` | Whether to install dependencies. Default: asked; `--no-install` with `--yes`. |
 
 - A flag answers its question and skips that prompt.
-- `--engine`, `--gateway`, and `--endpoint` apply only to a new config. With
+- `--engine`, `--gateway`, `--endpoint`, and `--model` apply only to a new config. With
   `--example` they are a usage error.
 
 | Exit code | When |
@@ -137,20 +138,23 @@ bunx e2e init --yes --gateway openrouter --skills .agents/skills --mcp .mcp.json
 
 For a new project, the wizard asks for:
 
-- **The engines.** Select any, or none. **Web** (Playwright, the
-  default) adds `@e2e-dev/web`. **Mobile (iOS/Android)** adds
+- **The engines.** Select at least one. **Web** (the
+  default) adds `@e2e-dev/web`. **Mobile** adds
   `@e2e-dev/mobile`, defaults to iOS on macOS and Android elsewhere, and opens
   Settings. **Electron** adds `@e2e-dev/electron` and a target whose
-  `app.appPath` is the project directory. **Desktop (macOS)** adds
+  `app.appPath` is the project directory. **Desktop** adds
   `@e2e-dev/desktop` and opens Calculator; off macOS, `init` says the target
-  doesn't run there. Selecting none adds no engine, for
-  HTTP tests or your own.
-- **A model provider or subscription for agent steps:** Vercel AI Gateway,
-  OpenRouter, an OpenAI-compatible or local endpoint, ChatGPT, GitHub
+  doesn't run there.
+- **Who runs agent steps:** Vercel AI Gateway, OpenRouter, an
+  OpenAI-compatible or local endpoint, Claude Code, Codex, ChatGPT, GitHub
   Copilot, OpenCode Console, SuperGrok, or **Skip for now** (for tests that
   use only locators). The wizard asks for no API key. Subscription users
-  sign in later with [`e2e login`](#e2e-login). See [Models](/models) and
+  sign in later with [`e2e login`](#e2e-login), Claude Code and Codex users
+  with `claude` or `codex login`. See [Models](/models) and
   [Subscriptions](/subscriptions).
+- **The model,** for Vercel AI Gateway and OpenRouter: a searchable list of
+  the models that take tool calls and images. Other model providers get
+  their default model; Claude Code and Codex pick their own.
 - **Where to install the agent skill** (see [e2e guide](#e2e-guide)).
   `.agents/skills/` serves Codex, Cursor, Copilot, Gemini CLI, OpenCode, and
   Zed; `.claude/skills/` serves Claude Code. Both are preselected.
@@ -165,6 +169,13 @@ For a new project, the wizard asks for:
 
 In a Next.js or Vite app, the web target starts the app. See
 [Next.js apps](#nextjs-apps) and [Vite apps](#vite-apps).
+
+The two model questions read the network: the provider list from
+`raw.githubusercontent.com`, so a provider added since your release is
+offered, and the model list from `ai-gateway.vercel.sh` or `openrouter.ai`.
+Offline or behind a firewall, the wizard offers the providers it ships and
+writes the default model. `--gateway` skips the first read, `--model` the
+second, and `--yes` both.
 
 After you confirm the file changes, the wizard asks whether to install the
 selected dependencies. The installer follows the project's `packageManager`
@@ -267,7 +278,7 @@ bunx e2e init --yes --ci gitlab
   runs every target; with the mobile, the Electron, or the desktop engine,
   there's no pipeline.
 - The web job runs every target that isn't iOS, Android, Electron, or macOS,
-  HTTP tests included, and all of them when the config has none of those.
+  and all of them when the config has none of those.
 - An Electron target gets no job, since it needs a display, and `init` says
   so. See [Run in CI on Linux](/electron#run-in-ci-on-linux).
 - A macOS target gets no job either, and `init` says so: it needs a Mac
@@ -631,9 +642,7 @@ cp -R "$repo/plugins/e2e" ~/.cursor/plugins/local/
   team marketplace.
 - Invoke the other two skills under the plugin's name: `/e2e:<skill>` in
   Claude Code, `$e2e:<skill>` in Codex, and `/<skill>` in Cursor.
-- In Codex and Cursor the plugin also adds the
-  [MCP server](/reference/mcp#setup). In Claude Code and Grok Build,
-  register it in the project.
+- The plugin also adds the [MCP server](/reference/mcp#setup).
 
 The plugin's version follows e2e releases. To update it, run these and
 start a new session. In Cursor, run the install commands again.
@@ -708,6 +717,7 @@ npx e2e run --target web,webkit --tag smoke,billing --tag-mode all
 npx e2e run --grep checkout --grep-invert '/refund/i'
 npx e2e run --last-failed
 npx e2e run --changed-since origin/main
+npx e2e run --since-last-run
 npx e2e run --shard 2/3
 npx e2e run --reporter json --workers 4 --retries 2
 npx e2e run --repeat-each 5 --no-cache tests/checkout.e2e.ts
@@ -722,6 +732,7 @@ pnpm exec e2e run --target web,webkit --tag smoke,billing --tag-mode all
 pnpm exec e2e run --grep checkout --grep-invert '/refund/i'
 pnpm exec e2e run --last-failed
 pnpm exec e2e run --changed-since origin/main
+pnpm exec e2e run --since-last-run
 pnpm exec e2e run --shard 2/3
 pnpm exec e2e run --reporter json --workers 4 --retries 2
 pnpm exec e2e run --repeat-each 5 --no-cache tests/checkout.e2e.ts
@@ -736,6 +747,7 @@ bunx e2e run --target web,webkit --tag smoke,billing --tag-mode all
 bunx e2e run --grep checkout --grep-invert '/refund/i'
 bunx e2e run --last-failed
 bunx e2e run --changed-since origin/main
+bunx e2e run --since-last-run
 bunx e2e run --shard 2/3
 bunx e2e run --reporter json --workers 4 --retries 2
 bunx e2e run --repeat-each 5 --no-cache tests/checkout.e2e.ts
@@ -802,6 +814,7 @@ Test files, directories, or globs relative to the project root:
 | `--grep <pattern>` | Only tests whose title matches one of the regular expressions; repeatable. The title is the describe titles and the test title joined by one space (`checkout pays`), without the file or the tags. A bare pattern is case-sensitive; `'/pattern/i'` adds flags. A pattern that does not compile is a usage error, exit 2. |
 | `--grep-invert <pattern>` | Leaves out tests whose title matches one of the regular expressions; repeatable, with the text and forms of `--grep`. With both, the run keeps what `--grep` matches minus what `--grep-invert` matches. |
 | `--changed-since <ref>` | Runs the configured [test filters](/filters) on the change since the ref: every file that differs from the merge base of the ref and `HEAD`, uncommitted and untracked files included. Each target starts the files of the tests the filters score likeliest first. Without it, no filter runs. With no filters configured, a warning says every test runs. |
+| `--since-last-run` | Leaves out every test that has passed against the working tree as it is: only the tests that have not passed since the last file change run. No test filter is called; [the list after these tables](#since-last-run) says how. Not with `--changed-since`. Available from `e2e` 0.27.0. |
 | `--last-failed` | Only the tests the previous run did not pass; the list after these tables says which. |
 | `--shard <index/total>` | Runs one contiguous slice of the selected tests, such as `2/3`, cut after every other flag. Slices differ by at most one test. A serial group counts as one and is never split. Each shard brings only the setup tests its own tests need. Each skipped test is reported by one shard only. Every shard runs the same command with a different index, and a suite shards the same way on every machine. A shard with no test is `NO_TESTS` unless `--pass-with-no-tests`. The report records the shard as `run.shard`, and marks each test the cut gives another shard with `skip.otherShard`. With `--last-failed`, the cut slices the tests the last run did not pass. See [Sharding](/ci#sharding). |
 | `--pass-with-no-tests` | Exits 0 instead of `NO_TESTS` when nothing is selected. A run with nothing to run prepares no engine and starts no app or service command. |
@@ -821,8 +834,9 @@ Test files, directories, or globs relative to the project root:
 | `--max-failures <n>` | Stops the run once this many tests (at least 1) have failed or timed out. Tests running on other workers end `interrupted`. Tests not started, including the rest of the file whose test reached the limit, are skipped with cause `failure-limit` and the reason `run stopped after 3 failures (--max-failures 3)`. Exits 1, the failures' own code, not 130. |
 | `--max-duration <ms>` | Overrides [`maxDuration`](/reference/config#maxduration) for one run; an integer 1-2147483647. Default: the config. Exits 1, not 130. |
 | `--repeat-each <n>` | Runs every selected test this many times, at least 1. Default: `1`. Each run is its own result, with `repeat` 0 through `n - 1` and its own `id`. The list reporter titles later runs `(repeat #1)`, `(repeat #2)`, and puts their artifacts under a `repeat-<n>` directory. Setup tests run once. With the replay cache on, the first run records and the rest replay; add `--no-cache` to call the model each time. The `list` summary adds a `Repeats` row (`1 of 2 tests passed all 5 runs`) and one line per test that did not pass every run, naming the failed runs. The `markdown` page has the same tally. |
+| `--ignore-snapshots` | Turns on [`ignoreSnapshots`](/reference/config#ignoresnapshots) for this run: every [`toHaveScreenshot`](/reference/expect#screenshot-matchers) passes without comparing, and none is written. Available from `e2e` 0.27.0. |
 | `--no-cache` | Turns the replay cache off for this run, whatever `config.cache` says. |
-| `--strict-cache` | Turns on `cache.strict` for this run. A step whose recording exists but no longer replays fails with `REPLAY_STALE` instead of handing off to the agent. Retries replay too, and the run never writes the cache. See [Fail on a stale recording](/cache#fail-on-a-stale-recording). |
+| `--strict-cache` | Turns on `cache.strict` for this run. `agent.act` never calls a model: a recording that no longer replays fails with `REPLAY_STALE`, and a step with no replayable recording fails with `REPLAY_MISSING`. Retries replay too, and the run never writes the cache. With `--no-cache` it is `INVALID_CONFIG`. `REPLAY_MISSING` is available from `e2e` 0.27.0: earlier releases run a step with no replayable recording live. See [Fail on a stale recording](/cache#fail-on-a-stale-recording). |
 | `-u`, `--update-snapshots` | Writes each stored screenshot [`toHaveScreenshot`](/reference/expect#screenshot-matchers) finds missing or different, and passes the matcher. Without it, a missing one is written and fails; in CI it is only attached to the results. |
 | `-w`, `--watch` | Runs, then reruns when a test file or the config changes, or on a key. See [Watch mode](#watch-mode). |
 | `--step` | Runs the first step, then holds each later step until a key at its prompt, or until `--step next` in a shell without a terminal. Runs one worker. See [Step mode](#step-mode) and [Step commands](#step-commands). |
@@ -848,6 +862,61 @@ keeps a page for every test. The value is optional and greedy:
 
 The removed `--artifacts <dir>` fails and names the `--output` to pass
 instead.
+
+<a id="since-last-run" />
+
+`--since-last-run` leaves out every test that has passed against the working
+tree as it is, whatever ref the checkout is on. It is for the local loop: on
+a fresh checkout, as in CI, there is no record and every test runs.
+Available from `e2e` 0.27.0.
+
+- Each run with the flag writes the working tree as a git tree object,
+  untracked files included, and `since-last-run.json` under the
+  [`output`](/reference/config#output): every test that has passed, per
+  target and agent, with the tree it passed against. The trees stay in the
+  repository's object store, unreferenced and never pushed, until `git gc`
+  prunes them: the contents of an untracked file that git does not ignore
+  are among them.
+- Without a record, with a file that is not one, or with the record of
+  another config, every test runs. Another config is another config file,
+  or one whose config digest (`run.configDigest` in the report) differs,
+  which not every option changes.
+- A test whose tree is the working tree as it is, is left out. The report
+  and the summary name `since-last-run` as the filter that left it out. A
+  run left with no test passes.
+- Every other selected test runs: one that passed against other files, did
+  not pass, was not reached, or is new. So after any edit, every test that
+  passed before it runs again.
+- No configured [test filter](/filters) is called, and the report has no
+  `run.changes`. To narrow a run by what a change can affect, pass
+  `--changed-since`.
+- A test enters the record, or moves to this run's tree, when it passes (a
+  retry included, every `--repeat-each` repeat) or skips itself. It leaves the record when it does not pass, when a
+  `beforeAll` or `afterAll` over it fails, when its cleanup or its serial
+  group's fails, when the setup that saves its session is owed a run, when
+  it skips itself after a failure under
+  [`failOnSkippedFailure`](/reference/config#failonskippedfailure), or when
+  collection no longer finds it. A run that ends with an error no test
+  carries, such as an unhandled rejection, an engine that fails to prepare,
+  or a report that can't be written, takes every test it selected out of the
+  record, with or without the flag. A run that `--max-duration` stops keeps
+  the tests that passed before it. A run without the flag adds nothing to the record, and takes
+  out the tests it saw fail or did not reach. A run with
+  [`ignoreSnapshots`](/reference/config#ignoresnapshots) on keeps a record
+  of its own, so its passes leave out no test of a run that compares.
+- A test the run does not select, as under `--grep`, a positional,
+  `--target`, or `--last-failed`, keeps its tree, so a later run still runs
+  it once a file has changed since.
+- Only files count. Files git ignores are in no tree, and neither is
+  anything under the output or the [cache](/reference/config#cache)
+  directory, so a change to an ignored `.env`, an environment variable, a
+  run flag such as `--retries`, or the deployed app runs nothing. A submodule or a nested repository counts
+  by its commit: an edit inside it counts once committed there.
+- The project must be in a git repository, and `git add` must take every
+  file: otherwise `SINCE_LAST_RUN_UNAVAILABLE`. The run leaves the index
+  and the branch as they are.
+- [`e2e list`](#e2e-list) records the working tree in git too, and writes
+  no `since-last-run.json`.
 
 `--last-failed` selects the tests the previous run did not pass. It reads them
 from the `report.json` this run overwrites, `<output>/report.json` (`--output`,
@@ -1074,7 +1143,7 @@ On a terminal, keys drive it as in vitest:
   `report.json` and the reporter files, and starts and stops the app command,
   unless it has nothing to run. To keep a dev server up across reruns, start it yourself and set
   [`reuseExisting`](/reference/config#command) on the command.
-- `--last-failed` and the test filters apply to the first run only, so a
+- `--last-failed`, `--since-last-run`, and the test filters apply to the first run only, so a
   rerun never calls a filter's model; a rerun that selects nothing passes
   empty.
 - On quit, the exit code is that of the last run that finished.
@@ -1232,7 +1301,9 @@ Signals escalate.
 2. A second signal forces. Workers dispose their engines at once and are
    killed when the cleanup budget is spent. The report is still written,
    and so are `junit.xml`, `summary.md`, and `ctrf.json` when the `junit`,
-   `markdown`, and `ctrf` reporters are on; a custom reporter's `onRunFinished` is abandoned.
+   `markdown`, and `ctrf` reporters are on. Reporter files and
+   `onRunFinished` share 5 more seconds, then a reporter call still running
+   is abandoned and the files it had not returned are not written.
 3. A third signal exits on the spot, after killing the process groups of
    every app command the run started. A process attached through
    `reuseExisting` is left alone.
@@ -1277,7 +1348,7 @@ bunx e2e explore 'Hunt for broken forms and dead links' --agent thorough --video
 | `--max-steps <n>` | Exploration steps at most, an integer 1-100. Default: `8`. Out of range exits 2. |
 | `--timeout <ms>` | The run's wall clock, an integer 180000-7200000. Default: `600000`. The last minute is kept for the closing assessment. Out of range exits 2. |
 | `--headed` | Requests visible UI when the engine supports it. |
-| `--reporter <ids>` | As for `run`. Default: the resolved config value. `list` prints the exploration rows under its summary, `json` carries the record in the report, and `markdown` writes the findings to `<output>/summary.md`. |
+| `--reporter <ids>` | As for `run`. Default: the resolved config value. `list` prints the exploration rows under its summary, `json` carries the record in the report, and `markdown` writes the findings to `<output>/summary.md`. Config logs go to stderr and are redacted once the config's secrets are known. |
 | `--output <dir>` | As for `run`. Default: the config, or `.e2e`. A finding's evidence screenshot is an attempt artifact under `<output>/results`. |
 | `--debug` | As for `run`: phase timings and the agent step table. |
 | `--ai-trace` | As for `run`. |
@@ -1344,7 +1415,7 @@ finding do (`stuck`).
 
 A dry run: `list` selects tests exactly as `run` does, prints one line per
 test-target pair, and exits. It starts no app process, engine, or worker, and
-writes nothing.
+writes nothing, except the git objects `--since-last-run` records.
 
 <CodeGroup>
 ```bash npm
@@ -1354,6 +1425,7 @@ npx e2e list --tag smoke --target web
 npx e2e list --grep checkout --exclude-tag slow
 npx e2e list --reporter json
 npx e2e list --changed-since origin/main
+npx e2e list --since-last-run
 ```
 
 ```bash pnpm
@@ -1363,6 +1435,7 @@ pnpm exec e2e list --tag smoke --target web
 pnpm exec e2e list --grep checkout --exclude-tag slow
 pnpm exec e2e list --reporter json
 pnpm exec e2e list --changed-since origin/main
+pnpm exec e2e list --since-last-run
 ```
 
 ```bash bun
@@ -1372,13 +1445,14 @@ bunx e2e list --tag smoke --target web
 bunx e2e list --grep checkout --exclude-tag slow
 bunx e2e list --reporter json
 bunx e2e list --changed-since origin/main
+bunx e2e list --since-last-run
 ```
 </CodeGroup>
 
 | Option | Description |
 | --- | --- |
 | `[files...]` | As for [`run`](#positional-arguments). |
-| `--config`, `--target`, `--tag`, `--tag-mode`, `--exclude-tag`, `--grep`, `--grep-invert`, `--changed-since`, `--last-failed`, `--shard`, `--pass-with-no-tests` | As for [`run`](#flags). `--last-failed` reads `report.json` under the config's [`output`](/reference/config#output). The configured [test filters](/filters) run as for `run`, and their lines go to stderr. |
+| `--config`, `--target`, `--tag`, `--tag-mode`, `--exclude-tag`, `--grep`, `--grep-invert`, `--changed-since`, `--since-last-run`, `--last-failed`, `--shard`, `--pass-with-no-tests` | As for [`run`](#flags). `--last-failed` reads `report.json` under the config's [`output`](/reference/config#output). With `--changed-since`, [test filters](/filters) run as for `run`, and their lines go to stderr. [`--since-last-run`](#since-last-run) calls no configured filter. |
 | `--reporter <id>` | `list` or `json`. Default: `list`. |
 
 | Reporter | Writes |
@@ -1432,8 +1506,8 @@ bunx e2e doctor --target web --headed
 | --- | --- |
 | `node` | `pass`: the Node.js or Bun version. On an unsupported runtime, `--json` still prints a report with `node` as `fail`. |
 | `config` | `pass` with `path` and `targets` (`name`, `platform`, `engine`), or `fail` with the `CONFIG_*` or `UNKNOWN_TARGET` code. A failed `config` is the last check. |
-| Engine checks, with `target` | What the target's engine reports, such as the web engine's `browser`: `pass` when installed, `warn` when the first run will download it, `fail` on Linux when the installed chromium or firefox cannot resolve its system libraries (the message names them and the [`--with-deps` install](/reference/web#installing-browsers)), `skip` with a browser provider or `connect`; or the mobile engine's agent-device checks (`agent-device`, `toolchain`, `ios-runner-cache`, `device` per configured device, `target-app`) and `app-path`, with only `device`, as `skip`, for a device provider. An engine that reports nothing adds no check. `engine` is `skip` when the engine has no `doctor` hook, and `fail` when the hook threw, timed out, or returned a malformed check. |
-| `model`, with `agent` | `model` and `judge` as `provider` and `modelId`, the names the AI SDK instance reports. `pass` or `fail` for a model on an [`e2e login`](/subscriptions), from the stored login or the provider's API key variable, with `login` set when the agent's models read one login. `warn` for a Vercel AI Gateway or OpenRouter model whose key variable is not set (`AI_GATEWAY_API_KEY` or `VERCEL_OIDC_TOKEN`; `OPENROUTER_API_KEY`): agent steps that call the model fail with `MODEL_PROVIDER_FAILED`, unless the model gets its key another way, such as a key passed where it is constructed or a linked Vercel project. `unknown` for any other model, because the model reads its own credential. With `--check-model`, `pass` when every model answered, otherwise `fail` with the error code, its message prefixed `model:` or `judge:` when the agent has both. `skip` when the agent has no model. `unknown` with `executor` when a custom executor brings its own agent and declares no model or judge; any model it declares is checked like an agent's. |
+| Engine checks, with `target` | What the target's engine reports, such as the web engine's `browser`: `pass` when installed, `warn` when the first run will download it, `fail` on Linux when the installed chromium or firefox cannot resolve its system libraries (the message names them and the [`--with-deps` install](/reference/web#installing-browsers)), `skip` with a browser provider or `connect`; or the mobile engine's agent-device checks (`agent-device`, `toolchain`, `ios-runner-cache`, `device` per configured device, `target-app`) and `app-path`, with only `device`, as `skip`, for a device provider. On iOS, `app-path` also reads a `.app` bundle's `Info.plist`, and fails when it is a device build for a target that drives simulators (any `*Simulator` platform counts, tvOS and visionOS included, and the message names the SDK to build with) or when its `CFBundleIdentifier`, display name, and bundle name all differ from `app.bundleId`. An engine that reports nothing adds no check. `engine` is `skip` when the engine has no `doctor` hook, and `fail` when the hook threw, timed out, or returned a malformed check. |
+| `model`, with `agent` | `model` and `judge` as `provider` and `modelId`, the names the AI SDK instance reports. `pass` or `fail` for a model on an [`e2e login`](/subscriptions), from the stored login or the provider's API key variable, with `login` set when the agent's models read one login. `warn` for a Vercel AI Gateway or OpenRouter model whose key variable is not set (`AI_GATEWAY_API_KEY` or `VERCEL_OIDC_TOKEN`; `OPENROUTER_API_KEY`): agent steps that call the model fail with `MODEL_UNAVAILABLE`, unless the model gets its key another way, such as a key passed where it is constructed or a linked Vercel project. `unknown` for any other model, because the model reads its own credential. With `--check-model`, `pass` when every model answered, otherwise `fail` with the error code, its message prefixed `model:` or `judge:` when the agent has both. `skip` when the agent has no model. `unknown` with `executor` when a custom executor brings its own agent and declares no model or judge; any model it declares is checked like an agent's. |
 
 By default, doctor prints one line per check: a mark, the check id, the
 target or agent in brackets, and the details. The last line says whether a
@@ -1744,8 +1818,10 @@ e2e merge-reports <directories...> --output <dir>
 ```
 
 Pass one output directory from each shard of the same run. Relative input
-directories start at the working directory. Download the shards from the
-same workflow run and attempt. The reports carry no shared workflow run ID.
+directories start at the working directory. Download each shard's newest
+output from the same CI run. Under a CI provider e2e knows, each report
+names that run in `run.ci.runId` (available from `e2e` 0.27.0), but the
+command doesn't compare them.
 A matching `report-with-reruns.json` takes precedence over
 `report.json`. The command checks the shard indexes and totals, project, runner version,
 recorded commits, targets and their environments, and test and agent

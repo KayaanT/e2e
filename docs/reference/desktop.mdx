@@ -1,10 +1,10 @@
 ---
 title: Desktop
-description: "API reference for @e2e-dev/desktop, the experimental engine for native macOS apps, with its options, the desktop fixture, and how input, keys, and windows behave."
-keywords: [macOS, Mac, native app]
+description: "API reference for @e2e-dev/desktop, the experimental engine for native macOS and Windows apps, with its options, the desktop fixture, and how input, keys, and windows behave."
+keywords: [macOS, Mac, Windows, native app]
 ---
 
-`@e2e-dev/desktop` is the engine for native macOS apps. It reads and drives
+`@e2e-dev/desktop` is the engine for native macOS and Windows apps. It reads and drives
 the app through the accessibility tree, and it contributes the `desktop`
 fixture. `agent`, `app`, `screen`, and `expect` work as they do everywhere;
 this page covers what is specific to a desktop target.
@@ -17,10 +17,12 @@ this page covers what is specific to a desktop target.
   [release notes](https://github.com/e2e-inc/e2e/releases) before you upgrade.
 </Warning>
 
-The engine runs on macOS 13 or later only. A config with a desktop target
-still loads on Windows and Linux, and its other targets run there when you
-pick them with `--target`. A run that includes the desktop target stops with
-`UNSUPPORTED_CAPABILITY` before any test starts.
+The engine runs on macOS 13 or later, and on Windows 10 or later on x64. It
+reads the macOS accessibility tree on a Mac and UI Automation on Windows.
+Its platform is the OS the config loads on, `macos` or `windows`. A config
+with a desktop target still loads on Linux, and its other targets run there
+when you pick them with `--target`. A run that includes the desktop target
+stops with `UNSUPPORTED_CAPABILITY` before any test starts.
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
@@ -64,6 +66,7 @@ desktop({ physicalInput: true, maxDepth: 32 });
 | [`physicalInput`](#physicalinput) | `boolean` | `false` |
 | [`settle`](#settle) | `number \| false` | `150` |
 | [`maxDepth`](#maxdepth) | `number` | `24` |
+| [`attach`](#attach) | `boolean` | `false` |
 
 Every optional value also accepts `undefined`, so an unset `process.env`
 value needs no conditional spread. Parse a set one first: a string for a
@@ -76,6 +79,9 @@ boolean or a number is `INVALID_CONFIG`.
 | `INVALID_CONFIG` | `physicalInput` is not a boolean. |
 | `INVALID_CONFIG` | `settle` is not a non-negative whole number of milliseconds or `false`. |
 | `INVALID_CONFIG` | `maxDepth` is not a whole number from 1 to 50. |
+| `INVALID_CONFIG` | `attach` is not a boolean. |
+| `INVALID_CONFIG` | `attach` is `true` in a test run: only an `e2e mcp` session that runs no test takes it. Fails when the worker starts. |
+| `INVALID_CONFIG` | `attach` is `true` on Windows, which cannot attach yet. Fails when the worker starts. |
 
 #### `snapshot`
 
@@ -101,9 +107,10 @@ readonly physicalInput?: boolean | undefined;
 desktop({ physicalInput: true }); // default: false
 ```
 
-Turns on the real pointer and keyboard. `app.open()` brings the app forward,
-keys and typing go through the real keyboard, and the engine also offers
-`doubleTap`, `hover`, and taps at a point. [Input](#input) lists what each
+Turns on the real pointer and keyboard. `app.open()` brings the app it
+launches forward (a copy it [attaches](#attach) to stays where it is), keys and
+typing go through the real keyboard, and the engine also offers `doubleTap`,
+`hover`, and taps at a point. [Input](#input) lists what each
 mode sends and what it refuses.
 
 #### `settle`
@@ -134,6 +141,50 @@ How many levels of the accessibility tree a read walks. Raise it for an app
 nested deeper.
 [Reading a window](#reading-a-window) has the other limits of a read.
 
+#### `attach`
+
+Available from `@e2e-dev/desktop` 0.1.2 with `e2e` 0.27.0.
+
+```ts
+readonly attach?: boolean | undefined;
+```
+
+```json title="open_session"
+{
+  "engine": { "package": "@e2e-dev/desktop", "options": { "attach": true } },
+  "app": { "bundleId": "com.apple.Notes" }
+}
+```
+
+For an `e2e mcp` session on macOS only. `app.open()` attaches to the copy of
+the app you already run, with your documents and signed-in accounts, instead of
+launching a fresh one.
+
+- The copy stays as it is. It is not brought forward, and no launch argument
+  or environment variable reaches it.
+- Closing the session leaves the copy running. `desktop.closeApp()` refuses
+  to quit it, and no later run's cleanup ends it.
+- When no copy runs, `app.open()` launches one as without `attach`, and the
+  session quits that copy when it closes.
+- When several copies run, it attaches to the one in front, and fails with
+  `INVALID_STATE` when none is.
+- For an `appPath` target, only a copy started from that bundle counts. For a
+  `bundleId` target, any copy with that bundle id counts.
+- A copy another e2e run or session launched never counts: that run quits it
+  at its end.
+- A test run (`e2e run`, `openHost`, `open_session {test}`) refuses the
+  option: a test starts from a copy the engine launched, so no test reads or
+  changes your own copy and its data.
+
+| Throws | When |
+| --- | --- |
+| `INVALID_STATE` | `app.open()`: several copies run and none is in front, or a copy runs and the target declares `launchArguments`, which a running copy cannot be given. |
+| `UNSUPPORTED_CAPABILITY` | `desktop.closeApp()` on a copy the session attached to. |
+
+The model reads what the attached copy shows, such as your messages and
+documents, as on any screen the agent observes. See
+[Security](/reference/security#attached-desktop-apps).
+
 #### The app under test
 
 The app is the target's `app`, documented under
@@ -151,65 +202,83 @@ export default {
 } satisfies E2EConfig;
 ```
 
-- [`app.appPath`](/reference/config#apppath) names a built `.app` bundle,
-  relative to the project root.
-  [`app.bundleId`](/reference/config#bundleid) names an installed app by its
-  bundle id or name, such as `com.apple.calculator`.
-- With both, the `appPath` build is launched, and its bundle id must be
-  `bundleId`.
+- [`app.appPath`](/reference/config#apppath) names a built `.app` bundle on
+  macOS, or an `.exe` on Windows, relative to the project root. Config load
+  takes either; when the worker starts, the engine refuses the other OS's.
+- [`app.bundleId`](/reference/config#bundleid) names an installed app. On
+  macOS that's its bundle id or name, such as `com.apple.calculator`. On
+  Windows it's an executable's name, with or without `.exe`, such as
+  `mspaint`: the engine looks it up in the registry's App Paths, then on the
+  `PATH` the app gets.
+- With both, the `appPath` build is launched, and `bundleId` must name it:
+  its bundle id on macOS, its file name on Windows, in any case.
+- On Windows, a launcher that starts the app and exits works. Every 50 ms the
+  engine looks for a window: the launched process's own first, then those of
+  the processes it started, directly or through others. The first process
+  found with a window is the app. So a launcher that shows a window of its
+  own (a splash screen), or starts another program that does (an updater),
+  is taken for the app.
 - [`app.launchArguments`](/reference/config#launcharguments) go to every
-  launch. An object entry becomes `-name value`, as on iOS, so
+  launch. An object entry becomes `-name value`, as on iOS, so on macOS
   `{ AppleLanguages: ['fr'] }` opens the app in French.
-- Every launch also gets `-ApplePersistenceIgnoreState YES` first, so no
-  window or document the app saved at its last quit comes back.
+- On macOS, every launch also gets `-ApplePersistenceIgnoreState YES` first,
+  so no window or document the app saved at its last quit comes back.
+  Windows has no such switch, so an app that restores its own windows does.
 - `app.open()` quits the copy the engine launched before, then launches the
   app fresh. It leaves the app in the background unless the run is `--headed`
   or [`physicalInput`](#physicalinput) is on.
 - A copy you opened yourself is left alone, and the engine never reads or
-  drives it. An app that runs one copy at a time hands the launch to a copy
-  that is already running, so `app.open()` fails and names that copy: quit it
-  first.
+  drives it, except in an `e2e mcp` session with [`attach`](#attach). An app
+  that runs one copy at a time hands the launch to a copy that is already
+  running, so `app.open()` fails and names that copy: quit it first, or attach
+  to it from an `e2e mcp` session whose target has no `launchArguments`.
 - Every test ends with the app quit, and with it the processes the app
   started that still run, such as a helper tool. An app it opened through
-  LaunchServices (`NSWorkspace`, `open`) is not one of them and keeps running.
+  LaunchServices (`NSWorkspace`, `open`) on macOS, or through another running
+  process on Windows, is not one of them and keeps running.
 - `app.clearState()` and `app.back()` are not supported yet.
 
 | Throws | When |
 | --- | --- |
-| `INVALID_CONFIG` | At config load: an `app.url`; neither `app.bundleId` nor `app.appPath`; an `app.appPath` that does not end in `.app`; or `app.permissions`. |
-| `UNSUPPORTED_CAPABILITY` | The run includes this target on any OS but macOS. Fails before any test starts. |
-| `ENGINE_FAILURE` | When the worker starts: the app that starts e2e has no Accessibility permission, the native driver could not be loaded, or the `appPath` bundle is not one the engine can launch, such as one whose bundle id is not `bundleId`, or whose executable is missing from a build cut short or lost its execute permission in a copy. |
-| `ENGINE_FAILURE` | `app.open()`: no app has the target's `bundleId` or is at its `appPath`, the app quit right after it launched, it listed no window within 10 s, the Mac's screen is locked, or its window cannot be read through accessibility. |
+| `INVALID_CONFIG` | At config load: an `app.url`; neither `app.bundleId` nor `app.appPath`; an `app.appPath` that ends in neither `.app` nor `.exe`; or `app.permissions`. |
+| `UNSUPPORTED_CAPABILITY` | The run includes this target on any OS but macOS and Windows. Fails before any test starts. |
+| `ENGINE_FAILURE` | When the worker starts: the app that starts e2e has no Accessibility permission, the native driver could not be loaded, or the `appPath` build is not one the engine can launch: a build for the other OS, a bundle whose bundle id is not `bundleId`, one whose executable is missing from a build cut short or lost its execute permission in a copy, or an `.exe` that is not a file or whose name is not `bundleId`. |
+| `ENGINE_FAILURE` | `app.open()`: no app has the target's `bundleId` or is at its `appPath`, the app quit right after it launched, it listed no window within 10 s, the screen is locked, or its window cannot be read through accessibility. |
 
 #### Environment
 
 The launched app gets only a minimal environment, so your secrets, model
-keys, and CI tokens never leak into it: `HOME`, `USER`, `LOGNAME`, `SHELL`,
-`PATH`, `TMPDIR`, `LANG`, `LC_*`, and `__CF_USER_TEXT_ENCODING` of the run's
-environment, plus `E2E_DESKTOP_LAUNCH`, which the engine sets.
+keys, and CI tokens never leak into it, plus `E2E_DESKTOP_LAUNCH`, which the
+engine sets:
+
+| OS | Variables of the run's environment |
+| --- | --- |
+| macOS | `HOME`, `USER`, `LOGNAME`, `SHELL`, `PATH`, `TMPDIR`, `LANG`, `LC_*`, `__CF_USER_TEXT_ENCODING` |
+| Windows, in any case | `SystemRoot`, `windir`, `SystemDrive`, `ComSpec`, `PATH`, `PATHEXT`, `TEMP`, `TMP`, `USERPROFILE`, `USERNAME`, `USERDOMAIN`, `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA`, `ProgramData`, `ALLUSERSPROFILE`, `PUBLIC`, `ProgramFiles`, `ProgramFiles(x86)`, `ProgramW6432`, `CommonProgramFiles`, `CommonProgramFiles(x86)`, `CommonProgramW6432`, `COMPUTERNAME`, `OS`, `PROCESSOR_ARCHITECTURE`, `NUMBER_OF_PROCESSORS` |
 
 macOS's own apps, Mac App Store apps, and builds signed with the `restrict`
 flag also get `-E2EDesktopLaunch=<token>` as their last launch argument.
 
 #### Setup and `e2e doctor`
 
-- npm installs the driver for your Mac with the engine, as
-  `@e2e-dev/desktop-darwin-arm64` or `@e2e-dev/desktop-darwin-x64`. You don't
-  need Rust or Xcode.
-- The app that starts e2e (your terminal, your IDE, or your CI agent) needs
-  two permissions in **System Settings > Privacy & Security**:
+- npm installs the driver for your machine with the engine, as
+  `@e2e-dev/desktop-darwin-arm64`, `@e2e-dev/desktop-darwin-x64`, or
+  `@e2e-dev/desktop-win32-x64`. You don't need Rust, Xcode, or Visual Studio.
+- On macOS, the app that starts e2e (your terminal, your IDE, or your CI
+  agent) needs two permissions in **System Settings > Privacy & Security**:
   **Accessibility**, to read and drive the app, and **Screen Recording**, for
-  screenshots.
+  screenshots. Windows asks for none, but e2e must run in a signed-in
+  desktop session, not as a service.
 
 `npx e2e doctor` reports these checks for a desktop target:
 
 | Check | Fails or warns when |
 | --- | --- |
-| `platform` | Fails on any OS but macOS. |
+| `platform` | Fails on any OS but macOS and Windows. |
 | `desktop-driver` | Fails when the native driver cannot be loaded. |
-| `accessibility` | Fails without the Accessibility permission. |
-| `screen-recording` | Warns without the Screen Recording permission. |
-| `app-path` | Fails when `app.appPath` does not exist or is not a bundle the engine can launch. |
+| `accessibility` | macOS only. Fails without the Accessibility permission. |
+| `screen-recording` | macOS only. Warns without the Screen Recording permission. |
+| `app-path` | Fails when `app.appPath` does not exist or is not a build the engine can launch on this OS. |
 
 #### Capabilities
 
@@ -242,7 +311,7 @@ test('quits and reopens', async ({ app, desktop, screen }) => {
 
 | Member | Returns |
 | --- | --- |
-| [`platform`](#platform) | `'macos'` |
+| [`platform`](#platform) | `'macos' \| 'windows'` |
 | [`windows`](#windows) | `Promise<readonly DesktopWindow[]>` |
 | [`waitForWindow`](#waitforwindow) | `Promise<DesktopWindow>` |
 | [`window`](#window) | `Promise<DesktopWindow>` |
@@ -266,7 +335,7 @@ readonly platform: DesktopPlatform;
 ```
 
 ```ts
-expect(desktop.platform).toBe('macos');
+expect(desktop.platform).toBe('macos'); // 'windows' on Windows
 ```
 
 #### `windows`
@@ -279,9 +348,12 @@ windows(): Promise<readonly DesktopWindow[]>;
 const windows = await desktop.windows();
 ```
 
-- It lists the windows of the copy of the app the engine launched, and none
-  while that app is not running.
+- It lists the windows of the copy of the app the engine launched or
+  [attached](#attach) to, and none while that app is not running.
 - The same window is the same object for as long as it stays open.
+- While a window is recorded or shared, macOS 27 puts a Window sharing
+  button, and a small window of its own, in its title bar. Neither is read:
+  the button is window chrome, and the window isn't listed.
 - [Windows](#windows-and-the-active-window) lists what a window can do.
 
 #### `waitForWindow`
@@ -349,7 +421,7 @@ await desktop.keyboard.type('hello');
 
 | Throws | When |
 | --- | --- |
-| `UNSUPPORTED_CAPABILITY` | `press`: the key is not in the press grammar, has no key on macOS (`Insert`, `+`, or a character such as `!` or `é`), or is a shortcut the engine refuses. |
+| `UNSUPPORTED_CAPABILITY` | `press`: the key is not in the press grammar, has no key on this OS (`Insert` on macOS, `+`, or a character such as `!` or `é`), needs the real keyboard on Windows while the app is in the background, or is a shortcut the engine refuses. |
 | `APP_NOT_OPEN` | `press` or `type`: the app is not running. Open it with `app.open()`. |
 | `ACTION_FAILED` | `press`: the app runs but has no window, or, without `physicalInput`, the active window is not the app's key window. Nothing was sent. |
 | `INVALID_ARGUMENT` | `type`: `text` is not a string. |
@@ -373,7 +445,8 @@ engine cannot list the app's processes, `closeApp()` throws `ENGINE_FAILURE`
 before it ends any of them; call it again. The app's quit handlers do not
 run: it does not save state or ask about unsaved changes as it would on Quit. To test what the app does on Quit,
 trigger Quit from the app's own controls; the engine refuses
-`ControlOrMeta+q`.
+`ControlOrMeta+q`. On a copy an `e2e mcp` session [attached](#attach) to,
+`closeApp()` throws `UNSUPPORTED_CAPABILITY` and the copy keeps running.
 
 #### Windows and the active window
 
@@ -402,13 +475,15 @@ expect(await main.isActive()).toBe(true);
 
 - Each method is a recorded step named `window.<method>`, bounded by
   `actionTimeout`.
-- `close()` presses the window's close button, so it fails on a window that
-  stays open to ask about unsaved changes. Closing a window that already
+- `close()` presses the window's close button (on Windows, it sends the
+  window's Close command), so it fails on a window that stays open to ask
+  about unsaved changes. Closing a window that already
   closed does nothing.
 - When the active window closes, `screen` reads the focused window again.
 - The Siri dialog macOS 27 can put over an app is read only when a test makes
   it active.
-- Windows on another macOS Space stay readable.
+- Windows on another macOS Space stay readable. On Windows, a window on
+  another virtual desktop is not listed.
 - [`DesktopWindow`](#types) has the declaration.
 
 | Throws | When |
@@ -435,6 +510,16 @@ background, like document-based apps, need `--headed` or
   retried.
 - `scrollTo(edge)` fails with `UNSUPPORTED_CAPABILITY`. Use
   `scrollUntilVisible` instead.
+- On Windows, the app's window stays inactive, with a grey title bar, and
+  your window keeps the foreground and the keyboard. Its window can still
+  sit above yours, where it opened. Controls that Windows serves through
+  its accessibility proxy (Win32 and .NET Framework Windows Forms) are driven
+  through their window messages and `IAccessible`. A few cases still go
+  through UI Automation, which brings the app's window forward: focusing an
+  element with no window of its own, focusing in an app that runs as
+  administrator, and scrolling a control that ignores scroll messages. Apps
+  that serve their own UI Automation (WPF, WinUI, .NET 8 Windows Forms) are
+  driven through UI Automation, which can bring them forward too.
 
 ### Physical input
 
@@ -459,25 +544,40 @@ window. Without `physicalInput`, a window made active with `activate()` that
 is not the key window gets none.
 
 - `press` supports named keys, letters, digits, and
-  ``, . / ; ' [ ] \ - = ` ``. `Insert` has no key on a Mac keyboard. Any
-  other character, like `!` or `é`, is rejected.
+  ``, . / ; ' [ ] \ - = ` ``. `Insert` has no key on a Mac keyboard, so
+  only Windows presses it. Any other character, like `!` or `é`, is
+  rejected.
+- `ControlOrMeta` is Command on macOS and Control on Windows. `Meta` is
+  Command on macOS and the Windows key on Windows.
 - The engine refuses shortcuts that quit, log out, force-quit, or lock the
-  session: `ControlOrMeta+q`, `ControlOrMeta+Alt+Escape`, and
-  `ControlOrMeta+Shift+Backspace`, with or without more modifiers. End the
-  app with [`desktop.closeApp()`](#closeapp).
+  session, and on Windows those that switch away from the app, with or
+  without more modifiers. End the app with [`desktop.closeApp()`](#closeapp).
+
+  | OS | Refused |
+  | --- | --- |
+  | macOS | `ControlOrMeta+q`, `ControlOrMeta+Alt+Escape`, `ControlOrMeta+Shift+Backspace` |
+  | Windows | Every shortcut with `Meta` (the Windows key), `Alt+F4`, `Alt+Tab`, `Alt+Escape`, `Control+Alt+Delete`, `Control+Shift+Escape` |
 - A capital letter alone types a capital, as `Shift+a` does. Under
   `ControlOrMeta`, `Meta`, `Control`, or `Alt` a letter's case does not matter, as on
   the web: `ControlOrMeta+A` is `ControlOrMeta+a`. Add `Shift` for a shortcut
   that takes it.
-- A shortcut's letter is the one on the Mac's keyboard layout, so
+- On macOS, a shortcut's letter is the one on the Mac's keyboard layout, so
   `ControlOrMeta+a` is Select All on AZERTY too. A shortcut with a digit or
   punctuation needs a layout that types it without Shift: on AZERTY,
   `ControlOrMeta+2` fails as unsupported.
-- Without `physicalInput`, a `ControlOrMeta` shortcut reaches only the app's
-  menu bar. A menu item's shortcut works, but one that the focused control or
-  the key window handles (Copy, Paste, Select All, a SwiftUI button's
-  `.keyboardShortcut`) does nothing, and `press` still succeeds. Use
+- On macOS without `physicalInput`, a `ControlOrMeta` shortcut reaches only
+  the app's menu bar. A menu item's shortcut works, but one that the focused
+  control or the key window handles (Copy, Paste, Select All, a SwiftUI
+  button's `.keyboardShortcut`) does nothing, and `press` still succeeds. Use
   `physicalInput: true` for those.
+- On Windows without `physicalInput`, keys and text go into the focused
+  control's message queue, so the app stays in the background. A shortcut
+  with a modifier needs the real keyboard, so it fails with
+  `UNSUPPORTED_CAPABILITY` and sends nothing, even when the app is in front.
+  The one exception is `Shift` with a letter, which goes as the capital
+  letter. With `physicalInput: true`, the app comes forward and the window is
+  checked just before the shortcut goes, so a window that comes to the front
+  in that moment can still get the whole shortcut.
 
 ### Select
 
@@ -531,22 +631,45 @@ Roles use the names the web uses: `textbox`, `checkbox`, `combobox`,
 | Text field | `textbox` |
 | Radio button | `radio` |
 | Disclosure control, menu button | `button` |
+| Toolbar search field with no room to show | `button`, named by macOS (`Search` in English): tap it to open the `textbox` |
 | Sheet, popover | `dialog` |
 | Outline | `tree` |
 | Stepper (incrementor) | `spinbutton` |
 | Table column | `columnheader` |
 | Web area | `document` |
 
-- A control's name is the one macOS accessibility gives it: its title, or its
-  accessibility label.
+On Windows the role comes from the UI Automation control type:
+
+| Control type | Role |
+| --- | --- |
+| Text | `text`, as on macOS; `heading` when it has a heading level |
+| Edit | `textbox` |
+| List | `listbox` when its items are picked, otherwise `list` |
+| List item | `option` |
+| Split button | `button` |
+| Data item | `row` |
+| Calendar, data grid | `grid` |
+| Pane, header | `group` |
+| Spinner | `spinbutton` |
+| Tree | `tree` |
+
+- The title bar and its buttons are left out, as macOS's window chrome is.
+- A menu, a drop-down list, or a tooltip the app shows is a window of its
+  own on Windows. A read of the window it belongs to includes it, as macOS
+  includes an open menu.
+
+- A control's name is the one the OS accessibility gives it: on macOS its
+  title or its accessibility label, on Windows its UI Automation `Name`.
 - A button's title is its name and its text, so `getByText('Sign in')` finds
   the button as well as any static text that reads the same.
   `getByRole('button', 'Sign in')` finds only the button.
 - `getByPlaceholder` is not supported: the engine names a field with no label
   by its placeholder, so find that field with
   `getByRole('textbox', 'Username')` or `getByLabel('Username')`.
-- `getByTestId` finds the control's `AXIdentifier` (`accessibilityIdentifier`
-  in AppKit, SwiftUI's `.accessibilityIdentifier`).
+- `getByTestId` finds the control's `AXIdentifier` on macOS
+  (`accessibilityIdentifier` in AppKit, SwiftUI's `.accessibilityIdentifier`)
+  and its `AutomationId` on Windows (a control's `Name` in Windows Forms,
+  `AutomationProperties.AutomationId` in WPF and WinUI).
 - `getByText` and `getByTestId` find the node that carries the text or the
   identifier, so `getByText('Item 40')` finds a row's label, not the row.
 
@@ -591,7 +714,7 @@ Each `DesktopOptions` member is declared in its
 [fixture](#the-desktop-fixture) entry.
 
 ```ts
-export type DesktopPlatform = 'macos';
+export type DesktopPlatform = 'macos' | 'windows';
 
 export interface DesktopWindow {
   title(): Promise<string>;

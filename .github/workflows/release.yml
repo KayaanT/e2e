@@ -28,7 +28,7 @@ jobs:
   # since a job's implicit success() covers every job above it, not only the
   # ones it names.
   nightly-due:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       actions: read
@@ -50,7 +50,8 @@ jobs:
           fi
 
   # The desktop engine's native driver for both Mac architectures, which the
-  # publishing job puts in `@e2e-dev/desktop-darwin-*`. Built on macOS, since
+  # publishing job puts in `@e2e-dev/desktop-darwin-*` (`native-windows`
+  # below builds the Windows one). Built on macOS, since
   # the publishing job must stay on a GitHub-hosted Linux runner. `release`
   # and `nightly` wait for it on every run, including one that only updates
   # the version pull request: whether a run publishes is known only inside
@@ -60,7 +61,7 @@ jobs:
     needs: nightly-due
     # A scheduled run with nothing to ship builds none: a failed build there would fail a night that publishes nothing.
     if: ${{ needs.nightly-due.outputs.skip != 'true' }}
-    runs-on: blacksmith-6vcpu-macos-26
+    runs-on: macos-26
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -92,11 +93,41 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # The driver for Windows x64, which the publishing job puts in
+  # `@e2e-dev/desktop-win32-x64`. Built and loaded on Windows, under the same
+  # rules as `native` above.
+  native-windows:
+    needs: nightly-due
+    if: ${{ needs.nightly-due.outputs.skip != 'true' }}
+    # GitHub-hosted: no Blacksmith label runs Windows.
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/rust-toolchain
+      - uses: ./.github/actions/node
+        with:
+          node-version: 26
+      - name: Build the driver
+        run: node scripts/native/build-native.ts desktop --target x86_64-pc-windows-msvc
+      - name: Load the addon
+        working-directory: packages/desktop
+        run: node -e "const status = require('./desktop.win32-x64.node').status(); if (typeof status.accessibility !== 'boolean') process.exit(1)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-native-windows
+          path: packages/desktop/desktop.win32-x64.node
+          if-no-files-found: error
+          retention-days: 1
+
   release:
-    needs: native
+    needs: [native, native-windows]
     if: ${{ github.event_name == 'push' }}
-    # GitHub-hosted, not Blacksmith: npm Trusted Publishing rejects OIDC
-    # tokens from self-hosted runners, and Blacksmith registers as one.
+    # Must stay GitHub-hosted: npm Trusted Publishing rejects OIDC tokens
+    # from self-hosted runners, third-party runner services included.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -125,9 +156,11 @@ jobs:
 
       # The driver goes into the platform packages, stamped with their
       # versions; on a run that only opens the release PR it is unused.
+      # Both builds' artifacts, the Mac's and the Windows one, into one directory.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: desktop-native
+          pattern: desktop-native*
+          merge-multiple: true
           # Outside the checkout: changesets/action commits every untracked file into the version pull request.
           path: ${{ runner.temp }}/desktop-native
       - name: Place the desktop driver
@@ -185,7 +218,7 @@ jobs:
   # workflow file. Nothing is committed; the version bump and the pinned peer
   # ranges stay in the job's checkout.
   nightly:
-    needs: [nightly-due, native]
+    needs: [nightly-due, native, native-windows]
     if: ${{ github.event_name != 'push' && needs.nightly-due.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -231,9 +264,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # Both builds' artifacts, the Mac's and the Windows one, into one directory.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: desktop-native
+          pattern: desktop-native*
+          merge-multiple: true
           # Outside the checkout: changesets/action commits every untracked file into the version pull request.
           path: ${{ runner.temp }}/desktop-native
       # After the version step, so the stamp names the snapshot version.

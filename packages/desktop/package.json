@@ -52,15 +52,16 @@
     "test:unit": "vitest run tests/unit"
   },
   "dependencies": {
-    "@napi-rs/image": "1.16.0"
+    "@swc/anyfiles-image": "0.2.2"
   },
   "optionalDependencies": {
     "@e2e-dev/desktop-darwin-arm64": "workspace:*",
-    "@e2e-dev/desktop-darwin-x64": "workspace:*"
+    "@e2e-dev/desktop-darwin-x64": "workspace:*",
+    "@e2e-dev/desktop-win32-x64": "workspace:*"
   },
   "peerDependencies": {
-    "@e2e-dev/core": ">=0.26.0 <1",
-    "e2e": ">=0.26.0 <1"
+    "@e2e-dev/core": ">=0.27.0 <1",
+    "e2e": ">=0.27.0 <1"
   },
   "peerDependenciesMeta": {
     "e2e": {

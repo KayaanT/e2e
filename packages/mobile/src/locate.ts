@@ -5,7 +5,15 @@
  * polling, strictness, and staleness stay with the runner.
  */
 
-import { EngineError, matchesText, shownText, type LocatorExpression, type SemanticQuery, type TextPattern } from '@e2e-dev/core/engine';
+import {
+  EngineError,
+  matchesText,
+  shownText,
+  type LocatorExpression,
+  type SemanticNode,
+  type SemanticQuery,
+  type TextPattern,
+} from '@e2e-dev/core/engine';
 import { isWithin, type ProjectedNode } from './nodes.ts';
 import type { MobilePlatform } from './options.ts';
 import { compileSelector } from './selector.ts';
@@ -54,8 +62,12 @@ export function resolveExpression(
       const picked = source[position];
       return picked === undefined ? [] : [picked];
     }
-    case 'selector':
-      return compileSelector(expression.selector, platform)(index);
+    case 'selector': {
+      const matcher = compileSelector(expression.selector, platform);
+      return matcher(
+        expression.scope === undefined ? index : descendantsOf(resolveExpression(expression.scope, index, platform), index),
+      );
+    }
     case 'frame':
       throw new EngineError('FRAME_NOT_FOUND', 'a device surface has no nested documents to scope a query into', {
         retryable: false,
@@ -120,6 +132,15 @@ function subtreeHasText(
 const STATE_KEYS = ['checked', 'disabled', 'selected', 'expanded', 'pressed'] as const;
 
 /**
+ * A node's value for a state a role query requires, as core's resolver reads
+ * it: a missing `expanded` stays missing, since a node that cannot expand is
+ * not collapsed either; the other states count a missing value as `false`.
+ */
+function roleState(node: SemanticNode, key: (typeof STATE_KEYS)[number]): boolean | undefined {
+  return key === 'expanded' ? node.states?.expanded : (node.states?.[key] ?? false);
+}
+
+/**
  * One node against one semantic query. Role queries skip hidden nodes, as a
  * browser's role query does; the other kinds
  * answer with every node and leave visibility to the action or assertion,
@@ -140,7 +161,7 @@ function matchesQuery(entry: ProjectedNode, query: SemanticQuery, withoutPackage
       const wanted = query.states ?? {};
       for (const key of STATE_KEYS) {
         const expected = wanted[key];
-        if (expected !== undefined && (node.states?.[key] ?? false) !== expected) return false;
+        if (expected !== undefined && roleState(node, key) !== expected) return false;
       }
       // A device tree reports no heading levels, so a level query matches nothing rather than everything.
       if (query.level !== undefined && node.level !== query.level) return false;

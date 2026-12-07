@@ -17,11 +17,23 @@
       "configDigest": "0000000000000000000000000000000000000000000000000000000000000000"
     },
     "environment": {
-      "ci": false,
       "trustNoticeShown": true,
       "os": "darwin",
       "arch": "arm64",
       "runtime": "node-26.4.0"
+    },
+    "git": {
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "branch": "main",
+      "dirty": false
+    },
+    "ci": {
+      "provider": "github-actions",
+      "runId": "12345678901",
+      "attempt": 2,
+      "job": "e2e",
+      "url": "https://github.com/acme/shop/actions/runs/12345678901",
+      "pullRequest": 42
     },
     "shard": {
       "index": 2,
@@ -655,6 +667,33 @@
           "cause": "todo",
           "reason": "todo"
         }
+      },
+      {
+        "id": "abababababababababababababababababababababababababababababababab",
+        "testId": "tests/example.e2e.ts::opens%20the%20developer%20tools",
+        "kind": "test",
+        "tags": [],
+        "declarationIndex": 6,
+        "titlePath": [
+          "opens the developer tools"
+        ],
+        "file": "tests/example.e2e.ts",
+        "source": {
+          "file": "tests/example.e2e.ts",
+          "line": 30,
+          "column": 1
+        },
+        "targetId": "web",
+        "platform": "web",
+        "agent": "default",
+        "repeat": 0,
+        "selected": false,
+        "status": "skipped",
+        "attempts": [],
+        "skip": {
+          "cause": "target-unavailable",
+          "reason": "test declares targets [devtools]"
+        }
       }
     ],
     "errors": [
@@ -673,7 +712,7 @@
       }
     ],
     "summary": {
-      "discovered": 6,
+      "discovered": 7,
       "selected": 4,
       "executed": 3,
       "passed": 1,
@@ -806,7 +845,7 @@
                   "cache": {
                     "mode": "missed",
                     "reason": "gap",
-                    "derived": "minted-token",
+                    "derived": "tool-output",
                     "replayedActions": 0,
                     "totalActions": 2
                   },

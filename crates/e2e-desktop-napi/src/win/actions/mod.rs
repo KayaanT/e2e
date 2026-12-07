@@ -1,0 +1,981 @@
+//! The actions a ref takes, through UI Automation's control patterns: a
+//! press is `Invoke`, a check box `Toggle`, a list item `SelectionItem`, a
+//! field `Value`. Keys and text go to the control's window as posted
+//! messages, or with physical input through the real keyboard; a point takes
+//! the real pointer. Every action states whether a failure sent anything
+//! (`failure::Delivery`).
+
+use super::hang;
+use super::input::{self, Combo, Pointer, Route};
+use super::uia::{self, Element, UIA_E_TIMEOUT};
+use super::window_list::{self, Rect};
+use crate::failure::{Failure, Outcome, codes};
+use crate::refs::{self, Entry};
+use crate::runs::{self, TypingRun};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, SetActiveWindow, SetFocus};
+use windows::Win32::UI::WindowsAndMessaging::{
+    BringWindowToTop, GWL_STYLE, GetDlgCtrlID, GetLastActivePopup, GetParent, GetScrollInfo, GetWindowLongW, IsChild, IsIconic, IsWindow, MSG, PM_NOREMOVE,
+    PeekMessageW, PostMessageW, SB_ENDSCROLL, SB_HORZ, SB_THUMBPOSITION, SB_VERT, SC_CLOSE, SCROLLINFO, SIF_ALL, SMTO_ABORTIFHUNG, SW_RESTORE,
+    SendMessageTimeoutW, SetForegroundWindow, ShowWindowAsync, WM_COMMAND, WM_CONTEXTMENU, WM_GETTEXT, WM_GETTEXTLENGTH, WM_HSCROLL, WM_SETTEXT, WM_SYSCOMMAND,
+    WM_VSCROLL, WS_SYSMENU, WindowFromPoint,
+};
+use windows::core::{BSTR, Interface, PCWSTR};
+
+mod pointer;
+mod select;
+
+pub use pointer::pointer_at;
+use pointer::pointer_on;
+use select::{notify_selection, parent, select};
+
+/// An action on a ref, in the macOS driver's vocabulary.
+pub enum Action {
+    Click,
+    DoubleClick,
+    RightClick,
+    Focus,
+    Clear,
+    Check(bool),
+    ScrollTo,
+    Hover,
+    SetValue(String),
+    SelectAll,
+    Select(String),
+    Scroll { direction: String, pages: f64 },
+    Type { text: String, physical: bool },
+}
+
+/// A sheet on the window a point was taken in. Windows has none: a dialog is a window of its own, which the point's
+/// window check tells apart.
+pub enum Sheet {
+    None,
+    Key(#[allow(dead_code)] String),
+    Unnamed,
+}
+
+/// The window a point was taken in, which must still take the click when it goes.
+pub struct PointTarget {
+    pub pid: i32,
+    pub window: u32,
+    /// Read on macOS only: on Windows a dialog over the window is a window of its own, which the point check tells apart.
+    #[allow(dead_code)]
+    pub sheet: Sheet,
+    /// The point is on a node with no ref: no control may be under it when the click goes.
+    pub content: bool,
+}
+
+/// How long an `Invoke` is waited for before it counts as delivered: a press that opens a modal dialog does not answer
+/// until the dialog closes.
+const INVOKE_WAIT: Duration = Duration::from_millis(1_500);
+
+/// How long an action's effect is watched for, at most.
+const EFFECT_WAIT: Duration = Duration::from_millis(1_500);
+
+/// How often it is looked for.
+const POLL: Duration = Duration::from_millis(30);
+
+/// How long an app is given to answer a message sent to it.
+const IDLE_WAIT_MS: u32 = 1_000;
+
+/// One action's run: its cancel mark and deadline, which every input it sends checks first.
+struct Guard {
+    run: TypingRun,
+    deadline: Instant,
+}
+
+impl Guard {
+    fn new(input_id: Option<u32>, deadline: Instant) -> Self {
+        Guard { run: TypingRun::start(input_id), deadline }
+    }
+
+    /// Fails, sending nothing, once the caller cancelled or the deadline passed.
+    fn go(&self, what: &str) -> Outcome<()> {
+        if self.run.cancelled() {
+            return Err(Failure::refused(codes::TIMEOUT, format!("{what}: the action was cancelled before its input was sent")));
+        }
+        if Instant::now() >= self.deadline {
+            return Err(Failure::refused(codes::TIMEOUT, format!("{what}: the action's time ran out before its input was sent")));
+        }
+        Ok(())
+    }
+}
+
+/// Polls `check` until it holds, `EFFECT_WAIT` passes, or the deadline does.
+fn until(deadline: Instant, mut check: impl FnMut() -> bool) -> bool {
+    let end = (Instant::now() + EFFECT_WAIT).min(deadline);
+    loop {
+        if check() {
+            return true;
+        }
+        if Instant::now() + POLL >= end {
+            return check();
+        }
+        sleep(POLL);
+    }
+}
+
+/// The entry a ref names, while its element still stands for a control.
+fn resolve(reference: &str) -> Outcome<Entry> {
+    let entry =
+        refs::get(reference).ok_or_else(|| Failure::refused(codes::STALE_REF, format!("{reference} is not a ref of a snapshot this driver still holds")))?;
+    entry.element.alive().map_err(|code| {
+        if uia::gone(code) {
+            Failure::refused(codes::STALE_REF, format!("{reference}: the element no longer exists"))
+        } else {
+            Failure::refused(codes::APP_UNRESPONSIVE, format!("{reference}: the app did not answer")).with_details(serde_json::json!({ "retryable": true }))
+        }
+    })?;
+    Ok(entry)
+}
+
+/// A control pattern of an element, or `None` when it does not offer it.
+fn pattern<T: Interface>(element: &Element, id: UIA_PATTERN_ID) -> Option<T> {
+    unsafe { element.raw().GetCurrentPatternAs::<T>(id) }.ok()
+}
+
+fn enabled(element: &Element) -> bool {
+    unsafe { element.raw().CurrentIsEnabled() }.map(|enabled| enabled.as_bool()).unwrap_or(true)
+}
+
+fn bounds(element: &Element) -> Option<Rect> {
+    let rect = unsafe { element.raw().CurrentBoundingRectangle() }.ok()?;
+    let rect = Rect::from_rect(rect);
+    (rect.width > 0.0 && rect.height > 0.0).then_some(rect)
+}
+
+/// Fails, sending nothing, for a disabled control.
+fn require_enabled(element: &Element, what: &str) -> Outcome<()> {
+    if enabled(element) { Ok(()) } else { Err(Failure::refused(codes::ACTION_FAILED, format!("{what}: the control is disabled"))) }
+}
+
+/// Runs one action on the element `reference` names.
+pub fn act(reference: &str, action: Action, input_id: Option<u32>, deadline: Instant) -> Outcome<()> {
+    let guard = Guard::new(input_id, deadline);
+    let entry = resolve(reference)?;
+    let element = &entry.element;
+    match action {
+        Action::Click => click(&entry, &guard),
+        Action::DoubleClick => pointer_on(&entry, Pointer::DoubleTap, &guard),
+        Action::Hover => pointer_on(&entry, Pointer::Hover, &guard),
+        Action::RightClick => right_click(&entry, &guard),
+        Action::Focus => {
+            require_enabled(element, "focus")?;
+            focus(element, &guard, "focus")
+        }
+        Action::Clear => set_text(element, "", &guard, "clear"),
+        Action::SetValue(text) => set_value(element, &text, &guard),
+        Action::Check(on) => check(element, on, &guard),
+        Action::ScrollTo => {
+            let scroll: IUIAutomationScrollItemPattern = pattern(element, UIA_ScrollItemPatternId)
+                .ok_or_else(|| Failure::refused(codes::ACTION_NOT_SUPPORTED, "the element cannot be scrolled into view"))?;
+            guard.go("scroll into view")?;
+            unsafe { scroll.ScrollIntoView() }.map_err(|error| uia::failed(&error, "scroll into view"))
+        }
+        Action::SelectAll => select_all(element, &guard),
+        Action::Select(option) => select(element, &option, &guard),
+        Action::Scroll { direction, pages } => scroll(element, &direction, pages, &guard),
+        Action::Type { text, physical } => type_into(&entry, &text, physical, &guard),
+    }
+}
+
+/// Gives a control the keyboard focus and waits until it holds it. A control that is a window of its own takes its
+/// thread's focus in place (`in_app`), which leaves its window behind the one in front; any other, or one whose app
+/// refuses that, goes through UI Automation's `SetFocus`. Either answers before the app has moved its focus, and a
+/// window activated first puts the focus back on the control it last had (Windows Forms' active control), so a read
+/// right after it can find the focus anywhere.
+fn focus(element: &Element, guard: &Guard, what: &str) -> Outcome<()> {
+    if holds_focus(element) {
+        return Ok(());
+    }
+    guard.go(what)?;
+    let moved = match element.native_window() {
+        Some(hwnd) => in_app(hwnd, guard.deadline, what, |hwnd| unsafe {
+            let _ = SetFocus(Some(hwnd));
+        })?,
+        None => false,
+    };
+    if !moved {
+        unsafe { element.raw().SetFocus() }.map_err(|error| uia::failed(&error, what))?;
+    }
+    if until(guard.deadline, || holds_focus(element)) {
+        Ok(())
+    } else {
+        Err(Failure::unconfirmed(codes::ACTION_FAILED, format!("{what}: the control did not take the keyboard focus")))
+    }
+}
+
+/// Runs a focus or activation call (`SetFocus`, `SetActiveWindow`) on a window of another app as that app's own thread
+/// would, without making its window the foreground one. UI Automation's `SetFocus` brings the control's window to the
+/// front first, which takes the foreground window and the keyboard from the app the user has in front. Windows' focus
+/// and activation calls act on the calling thread's input state only, so a thread of its own shares the app's input
+/// state for the call (`AttachThreadInput`): the window becomes the active one of its app, and the foreground window
+/// and the keyboard stay where they were. The call waits for the app to handle its focus messages, which an app that
+/// stopped responding never does, so it is not made for an app Windows reads as hung, and is waited for as long as a
+/// press is (`INVOKE_WAIT`, `hang::bounded`). A call still running then may yet reach the app: it fails as
+/// unresponsive and delivered, and the helper thread stays attached until the app answers, the only one for that app.
+/// False when the app's input state cannot be shared (an app that runs as administrator refuses it), and nothing was
+/// sent.
+fn in_app(hwnd: HWND, deadline: Instant, what: &str, call: fn(HWND)) -> Outcome<bool> {
+    let theirs = window_list::owner_thread(hwnd);
+    if theirs == 0 {
+        return Ok(false);
+    }
+    if hang::hung(hwnd) {
+        return Err(hang::unresponsive(format!("{what}: the app is not responding")));
+    }
+    let window = hwnd.0 as isize;
+    let wait = INVOKE_WAIT.min(deadline.saturating_duration_since(Instant::now()));
+    let attached = hang::bounded(hang::Kind::Focus, theirs as isize, wait, move || unsafe {
+        // A thread needs a message queue to share input state; peeking at it makes one.
+        let mut message = MSG::default();
+        let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
+        let ours = GetCurrentThreadId();
+        if !AttachThreadInput(ours, theirs, true).as_bool() {
+            return false;
+        }
+        call(HWND(window as *mut _));
+        let _ = AttachThreadInput(ours, theirs, false);
+        true
+    });
+    match attached {
+        hang::Bounded::Done(attached) => Ok(attached),
+        hang::Bounded::Busy => Err(hang::unresponsive(format!("{what}: the app has not yet answered an earlier focus change"))),
+        hang::Bounded::TimedOut => Err(hang::unresponsive(format!("{what}: the app did not answer the focus change in time")).delivered()),
+    }
+}
+
+/// Whether UI Automation serves an element through one of its own proxies, which run in this process: the MSAA proxy
+/// over a Windows Forms control on .NET Framework, or a proxy for a Win32 control. Their patterns bring the control's window to
+/// the front before they act (Windows then reports the control itself as the foreground window), so an action on such
+/// a control goes another way where one acts in place.
+fn proxied(element: &Element) -> bool {
+    unsafe { element.raw().CurrentProviderDescription() }.is_ok_and(|description| main_provider_is_proxy(&String::from_utf16_lossy(&description)))
+}
+
+/// Whether a provider description names one of UI Automation's own proxies as the element's main provider. The
+/// description names each provider with its module, as in `Main:Nested [pid:4872,providerId:0x11D02D2
+/// Main(parent link):Microsoft: MSAA Proxy (unmanaged:UIAutomationCore.DLL)]; Hwnd(parent link):Microsoft: HWND Proxy
+/// (unmanaged:uiautomationcore.dll)`: the first module after `Main` is the main provider's.
+fn main_provider_is_proxy(description: &str) -> bool {
+    let description = description.to_ascii_lowercase();
+    let Some(main) = description.find("main") else { return false };
+    let rest = &description[main..];
+    rest.match_indices('(')
+        .map(|(at, _)| &rest[at..])
+        .find(|module| module.starts_with("(unmanaged:") || module.starts_with("(managed:"))
+        .is_some_and(|module| module.starts_with("(unmanaged:uiautomationcore.dll)"))
+}
+
+/// The `IAccessible` of a control served by UI Automation's proxies, when it has a default action: what a press does.
+fn default_action(element: &Element) -> Option<IUIAutomationLegacyIAccessiblePattern> {
+    if !proxied(element) {
+        return None;
+    }
+    let legacy: IUIAutomationLegacyIAccessiblePattern = pattern(element, UIA_LegacyIAccessiblePatternId)?;
+    let action = unsafe { legacy.CurrentDefaultAction() }.ok()?;
+    (!action.is_empty()).then_some(legacy)
+}
+
+/// What the thread of a detached press did.
+enum Detached {
+    /// The control's pattern could not be read, and nothing was sent.
+    Unread(windows::core::Error),
+    /// The run was cancelled, or its time ran out, before the press was sent.
+    Held(Failure),
+    /// The press was sent, with its answer.
+    Sent(windows::core::Result<()>),
+}
+
+/// Runs a press on a thread of its own: `read` gets the control's pattern there, and `write` sends the press, once the
+/// run is checked again right before it (still not cancelled, its deadline not passed, its caller still waiting). The
+/// press is waited for up to `INVOKE_WAIT`. One still running then has reached the app: a press that opened a modal
+/// dialog answers only once the dialog closes, and the app goes on answering messages meanwhile, so it counts as
+/// done, as it does on macOS; an app that answers nothing more may be stuck in the press's handler, so the press is
+/// unconfirmed (`settled`). A wait that ends before the press was sent takes it back, so it never goes after its caller
+/// moved on.
+fn pressed<P: 'static>(
+    element: &Element,
+    window: HWND,
+    guard: &Guard,
+    read: impl FnOnce(&Element) -> windows::core::Result<P> + Send + 'static,
+    write: impl FnOnce(P) -> windows::core::Result<()> + Send + 'static,
+) -> Outcome<()> {
+    const WAITING: u8 = 0;
+    const SENT: u8 = 1;
+    const GIVEN_UP: u8 = 2;
+    let state = Arc::new(AtomicU8::new(WAITING));
+    let (sender, receiver) = mpsc::channel();
+    let (element_for_thread, theirs, run, deadline) = (element.clone(), Arc::clone(&state), guard.run.id(), guard.deadline);
+    std::thread::spawn(move || {
+        super::prepare_thread();
+        let pattern = match read(&element_for_thread) {
+            Ok(pattern) => pattern,
+            Err(error) => {
+                let _ = sender.send(Detached::Unread(error));
+                return;
+            }
+        };
+        let held = if runs::cancelled(run) {
+            Some(Failure::refused(codes::TIMEOUT, "click: the action was cancelled before its input was sent"))
+        } else if Instant::now() >= deadline {
+            Some(Failure::refused(codes::TIMEOUT, "click: the action's time ran out before its input was sent"))
+        } else if theirs.compare_exchange(WAITING, SENT, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+            // The caller stopped waiting and answered that nothing was sent.
+            return;
+        } else {
+            None
+        };
+        let _ = sender.send(match held {
+            Some(failure) => Detached::Held(failure),
+            None => Detached::Sent(write(pattern)),
+        });
+    });
+    let wait = INVOKE_WAIT.min(guard.deadline.saturating_duration_since(Instant::now()));
+    match receiver.recv_timeout(wait) {
+        Ok(Detached::Unread(error)) => Err(uia::refused(&error, "click")),
+        Ok(Detached::Held(failure)) => Err(failure),
+        Ok(Detached::Sent(Ok(()))) => Ok(()),
+        // The app did not answer the press in time: it has it.
+        Ok(Detached::Sent(Err(error))) if error.code() == UIA_E_TIMEOUT => settled(window, guard.deadline, "click", "the press"),
+        Ok(Detached::Sent(Err(error))) => Err(uia::failed(&error, "click")),
+        Err(_) => {
+            if state.compare_exchange(WAITING, GIVEN_UP, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+                // Sent, and still running: the app has it.
+                return settled(window, guard.deadline, "click", "the press");
+            }
+            if guard.run.cancelled() {
+                Err(Failure::refused(codes::TIMEOUT, "click: the action was cancelled before its input was sent"))
+            } else if Instant::now() >= guard.deadline {
+                Err(Failure::refused(codes::TIMEOUT, "click: the action's time ran out before its input was sent"))
+            } else {
+                Err(Failure::refused(codes::APP_UNRESPONSIVE, "click: the app did not answer before the press was sent")
+                    .with_details(serde_json::json!({ "retryable": true })))
+            }
+        }
+    }
+}
+
+/// Clicks a Win32 button with a posted `BM_CLICK`. A button in a window that is not its app's active one may ignore it,
+/// so that window is made the active one of its app first, in place (`in_app`), which leaves it behind the window in
+/// front. A hung app is not sent a click it would take only once it recovers.
+fn post_click(button: HWND, guard: &Guard) -> Outcome<()> {
+    const BM_CLICK: u32 = 0x00F5;
+    if hang::hung(button) {
+        return Err(hang::unresponsive("click: the app is not responding"));
+    }
+    guard.go("click")?;
+    let window = window_list::root(button);
+    let activated = window_list::active_window(window_list::owner_thread(window)) != Some(window)
+        && in_app(window, guard.deadline, "click", |window| unsafe {
+            let _ = SetActiveWindow(window);
+        })?;
+    // Activation waits for the app, which may outlast a cancel or the deadline.
+    guard.go("click").map_err(|failure| if activated { failure.delivered() } else { failure })?;
+    unsafe { PostMessageW(Some(button), BM_CLICK, WPARAM(0), LPARAM(0)) }.map_err(|error| {
+        let failure = Failure::refused(codes::ACTION_FAILED, format!("click: {}", error.message()));
+        if activated { failure.delivered() } else { failure }
+    })
+}
+
+/// Whether a window class is Windows' own button, which handles `BM_CLICK`: `Button`, or Windows Forms' subclass of it
+/// (`WindowsForms10.BUTTON.app.0.<id>`). Another class with "button" in its name may draw a button of its own and
+/// ignore the message.
+fn win32_button(class: &str) -> bool {
+    let class = class.to_ascii_lowercase();
+    class == "button" || (class.starts_with("windowsforms") && class.contains(".button."))
+}
+
+/// The outcome of input (`taken`, such as "the press") the app took and has not answered: done when its window closed
+/// (the input closed it) or the app still answers messages (a modal dialog it opened runs its own loop), else
+/// unconfirmed, as the app may be stuck in the input's handler. The app is asked within `deadline` only.
+fn settled(window: HWND, deadline: Instant, what: &str, taken: &str) -> Outcome<()> {
+    if !unsafe { IsWindow(Some(window)) }.as_bool() {
+        return Ok(());
+    }
+    let left = u32::try_from(deadline.saturating_duration_since(Instant::now()).as_millis()).unwrap_or(u32::MAX);
+    let wait = ANSWER_WAIT_MS.min(left);
+    if wait > 0 && hang::answers(window, wait) {
+        Ok(())
+    } else {
+        Err(Failure::unconfirmed(codes::APP_UNRESPONSIVE, format!("{what}: the app took {taken} and has answered nothing since")))
+    }
+}
+
+/// How long an app that took input is given to answer a message, to tell a modal dialog from a stuck handler.
+const ANSWER_WAIT_MS: u32 = 300;
+
+/// A press: a posted `BM_CLICK` on a Win32 button, `Invoke` on any other button, `Toggle` on a check box, `Select` on a list item or a tab, `Expand` or `Collapse` on
+/// a combo box or a menu with a submenu, else the control's default action.
+fn click(entry: &Entry, guard: &Guard) -> Outcome<()> {
+    let element = &entry.element;
+    require_enabled(element, "click")?;
+    let control_type = uia::current(element.raw(), UIA_ControlTypePropertyId).ok().and_then(|value| value.int()).map(UIA_CONTROLTYPE_ID);
+    // A tap on a text field puts the keyboard there.
+    if control_type == Some(UIA_EditControlTypeId) && unsafe { element.raw().CurrentIsKeyboardFocusable() }.is_ok_and(|focusable| focusable.as_bool()) {
+        return focus(element, guard, "click");
+    }
+    // A list item is chosen: a Win32 list's item also offers Invoke, which is its double click.
+    if control_type == Some(UIA_ListItemControlTypeId)
+        && let Some(item) = pattern::<IUIAutomationSelectionItemPattern>(element, UIA_SelectionItemPatternId)
+    {
+        guard.go("click")?;
+        choose(element, &item).map_err(|error| uia::failed(&error, "click"))?;
+        notify_selection(parent(element).as_ref());
+        return Ok(());
+    }
+    // A button that is a window of its own takes a posted `BM_CLICK`, as from a click on it, which leaves its window
+    // behind and is handled in the app's own time. A press through `IAccessible` or a pattern answers only once the app's
+    // click handler returns, which for one that opens a modal dialog is once the dialog closes; until then this
+    // driver's other calls to the app wait behind it, so the dialog could be neither read nor closed.
+    if control_type == Some(UIA_ButtonControlTypeId)
+        && let Some(hwnd) = element.native_window().filter(|hwnd| win32_button(&window_list::class_name(*hwnd)))
+    {
+        return post_click(hwnd, guard);
+    }
+    // A control UI Automation's proxies serve is pressed through its default action, which leaves its window behind.
+    if default_action(element).is_some() {
+        guard.go("click")?;
+        return pressed(
+            element,
+            window_list::handle(entry.window),
+            guard,
+            |element| unsafe { element.raw().GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId) },
+            |legacy| unsafe { legacy.DoDefaultAction() },
+        );
+    }
+    if pattern::<IUIAutomationInvokePattern>(element, UIA_InvokePatternId).is_some() {
+        guard.go("click")?;
+        return pressed(
+            element,
+            window_list::handle(entry.window),
+            guard,
+            |element| unsafe { element.raw().GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) },
+            |invoke| unsafe { invoke.Invoke() },
+        );
+    }
+    if let Some(toggle) = pattern::<IUIAutomationTogglePattern>(element, UIA_TogglePatternId) {
+        guard.go("click")?;
+        return unsafe { toggle.Toggle() }.map_err(|error| uia::failed(&error, "click"));
+    }
+    if let Some(item) = pattern::<IUIAutomationSelectionItemPattern>(element, UIA_SelectionItemPatternId) {
+        guard.go("click")?;
+        return choose(element, &item).map_err(|error| uia::failed(&error, "click"));
+    }
+    if let Some(expand) = pattern::<IUIAutomationExpandCollapsePattern>(element, UIA_ExpandCollapsePatternId) {
+        let state = unsafe { expand.CurrentExpandCollapseState() }.map_err(|error| uia::refused(&error, "click"))?;
+        guard.go("click")?;
+        let outcome = if state == ExpandCollapseState_Collapsed { unsafe { expand.Expand() } } else { unsafe { expand.Collapse() } };
+        return outcome.map_err(|error| uia::failed(&error, "click"));
+    }
+    if let Some(legacy) = pattern::<IUIAutomationLegacyIAccessiblePattern>(element, UIA_LegacyIAccessiblePatternId) {
+        let action = unsafe { legacy.CurrentDefaultAction() }.map(|action| String::from_utf16_lossy(&action)).unwrap_or_default();
+        if !action.is_empty() {
+            guard.go("click")?;
+            return unsafe { legacy.DoDefaultAction() }.map_err(|error| uia::failed(&error, "click"));
+        }
+    }
+    Err(Failure::refused(codes::ACTION_NOT_SUPPORTED, "the element takes no press"))
+}
+
+/// Selects an item, as a click on it does. An item UI Automation's proxies serve is selected through its `IAccessible`
+/// with `SELFLAG_TAKESELECTION`, which moves no focus, since their `Select` brings the list's window to the front
+/// first; it takes `Select` when its `IAccessible` cannot select.
+fn choose(element: &Element, item: &IUIAutomationSelectionItemPattern) -> windows::core::Result<()> {
+    if proxied(element)
+        && let Some(legacy) = pattern::<IUIAutomationLegacyIAccessiblePattern>(element, UIA_LegacyIAccessiblePatternId)
+        && unsafe { legacy.Select(SELFLAG_TAKESELECTION as i32) }.is_ok()
+    {
+        return Ok(());
+    }
+    unsafe { item.Select() }
+}
+
+/// A context menu asked of a control's own window, as a right click or the Menu key asks for it, at the control's
+/// center. A control with no window of its own (WPF, UWP) takes it only through the real pointer. The request is
+/// posted: when this returns it waits in the app's queue, and the menu shows once the app handles it, which the
+/// engine's reads poll for.
+fn right_click(entry: &Entry, guard: &Guard) -> Outcome<()> {
+    let element = &entry.element;
+    let hwnd = element
+        .native_window()
+        .ok_or_else(|| Failure::refused(codes::ACTION_NOT_SUPPORTED, "the control has no window of its own to ask for its context menu"))?;
+    let (x, y) = bounds(element).map(|rect| rect.center()).ok_or_else(|| Failure::refused(codes::ACTION_FAILED, "the control has no place on screen"))?;
+    guard.go("right click")?;
+    // A right click activates the window it lands in, and an app opens its menu from its active window (Windows Forms
+    // owns a context menu by it, and one opened with none is no popup of the window). The window is made the active one
+    // of its app, which leaves it behind the window in front.
+    let window = window_list::root(hwnd);
+    let activated = window_list::active_window(window_list::owner_thread(window)) != Some(window)
+        && in_app(window, guard.deadline, "right click", |window| unsafe {
+            let _ = SetActiveWindow(window);
+        })?;
+    // Activation waits for the app, which may outlast a cancel or the deadline.
+    guard.go("right click").map_err(|failure| if activated { failure.delivered() } else { failure })?;
+    let point = ((y as i32 as u32 & 0xFFFF) << 16) | (x as i32 as u32 & 0xFFFF);
+    unsafe { PostMessageW(Some(hwnd), WM_CONTEXTMENU, WPARAM(hwnd.0 as usize), LPARAM(point as i32 as isize)) }.map_err(|error| {
+        let failure = Failure::refused(codes::ACTION_FAILED, format!("right click: {}", error.message()));
+        if activated { failure.delivered() } else { failure }
+    })?;
+    Ok(())
+}
+
+/// Sets a text field's whole text through the Value pattern.
+fn set_text(element: &Element, text: &str, guard: &Guard, what: &str) -> Outcome<()> {
+    require_enabled(element, what)?;
+    let wide = super::text_arg(text, what)?;
+    let value: IUIAutomationValuePattern =
+        pattern(element, UIA_ValuePatternId).ok_or_else(|| Failure::refused(codes::ACTION_NOT_SUPPORTED, format!("{what}: the control holds no text")))?;
+    if unsafe { value.CurrentIsReadOnly() }.is_ok_and(|read_only| read_only.as_bool()) {
+        return Err(Failure::refused(codes::ACTION_FAILED, format!("{what}: the field is read-only")));
+    }
+    // A field UI Automation's proxies serve takes its text through its `IAccessible`, which leaves its window behind. It
+    // is focused first, in place, as their `SetValue` focuses it: a key pressed next goes to the field.
+    let legacy = proxied(element).then(|| pattern::<IUIAutomationLegacyIAccessiblePattern>(element, UIA_LegacyIAccessiblePatternId)).flatten();
+    guard.go(what)?;
+    match legacy {
+        Some(legacy) => {
+            if let Some(hwnd) = element.native_window() {
+                let focused = in_app(hwnd, guard.deadline, what, |hwnd| unsafe {
+                    let _ = SetFocus(Some(hwnd));
+                })?;
+                // Focusing waits for the app, which may outlast a cancel or the deadline.
+                guard.go(what).map_err(|failure| if focused { failure.delivered() } else { failure })?;
+            }
+            unsafe { legacy.SetValue(PCWSTR(wide.as_ptr())) }.map_err(|error| uia::failed(&error, what))
+        }
+        None => unsafe { value.SetValue(&BSTR::from(text)) }.map_err(|error| uia::failed(&error, what)),
+    }
+}
+
+/// Sets a value: a field's text, or a slider's or a spinner's number.
+fn set_value(element: &Element, text: &str, guard: &Guard) -> Outcome<()> {
+    if let Some(range) = pattern::<IUIAutomationRangeValuePattern>(element, UIA_RangeValuePatternId)
+        && pattern::<IUIAutomationValuePattern>(element, UIA_ValuePatternId)
+            .is_none_or(|value| unsafe { value.CurrentIsReadOnly() }.is_ok_and(|read_only| read_only.as_bool()))
+    {
+        let number: f64 = text.trim().parse().map_err(|_| Failure::refused(codes::INVALID_ARGS, format!("\"{text}\" is not a number the control takes")))?;
+        require_enabled(element, "set the value")?;
+        guard.go("set the value")?;
+        return unsafe { range.SetValue(number) }.map_err(|error| uia::failed(&error, "set the value"));
+    }
+    set_text(element, text, guard, "set the value")
+}
+
+/// Checks or unchecks a check box, toggling it until it shows the state asked for (a three-state box passes through
+/// its mixed state), or selects a radio button.
+fn check(element: &Element, on: bool, guard: &Guard) -> Outcome<()> {
+    require_enabled(element, "check")?;
+    if let Some(toggle) = pattern::<IUIAutomationTogglePattern>(element, UIA_TogglePatternId) {
+        let wanted = if on { ToggleState_On } else { ToggleState_Off };
+        // A box UI Automation's proxies serve toggles through its default action, which leaves its window behind.
+        let legacy = default_action(element);
+        let press = || match &legacy {
+            Some(legacy) => unsafe { legacy.DoDefaultAction() },
+            None => unsafe { toggle.Toggle() },
+        };
+        let read = || unsafe { toggle.CurrentToggleState() }.ok();
+        let mut state = unsafe { toggle.CurrentToggleState() }.map_err(|error| uia::refused(&error, "check"))?;
+        // A press moves the box one state on (a three-state box passes through its mixed state), so it takes up to
+        // three; each waits for the box to show its new state, and a press that changed nothing ends it.
+        for attempt in 0..3 {
+            if state == wanted {
+                return Ok(());
+            }
+            if attempt == 0 {
+                guard.go("check")?;
+            } else if guard.run.cancelled() || Instant::now() >= guard.deadline {
+                return Err(Failure::unconfirmed(codes::TIMEOUT, "check: the action was cancelled or ran out of time before the box showed its state"));
+            }
+            press().map_err(|error| if attempt == 0 { uia::failed(&error, "check") } else { uia::failed(&error, "check").delivered() })?;
+            let before = state;
+            let mut now = None;
+            if !until(guard.deadline, || {
+                now = read();
+                now.is_some_and(|now| now != before)
+            }) {
+                return Err(Failure::unconfirmed(codes::ACTION_FAILED, "check: the box did not change its state when pressed"));
+            }
+            state = now.unwrap_or(before);
+        }
+        if state == wanted {
+            return Ok(());
+        }
+        return Err(Failure::unconfirmed(codes::ACTION_FAILED, "the box did not take the state asked for"));
+    }
+    if let Some(item) = pattern::<IUIAutomationSelectionItemPattern>(element, UIA_SelectionItemPatternId) {
+        let selected = unsafe { item.CurrentIsSelected() }.map_err(|error| uia::refused(&error, "check"))?.as_bool();
+        if selected == on {
+            return Ok(());
+        }
+        if !on {
+            return Err(Failure::refused(codes::ACTION_NOT_SUPPORTED, "a radio button is unchecked by checking another"));
+        }
+        guard.go("check")?;
+        // A radio button UI Automation's proxies serve is pressed through its default action, which leaves its window behind.
+        if let Some(legacy) = default_action(element) {
+            return unsafe { legacy.DoDefaultAction() }.map_err(|error| uia::failed(&error, "check"));
+        }
+        return unsafe { item.Select() }.map_err(|error| uia::failed(&error, "check"));
+    }
+    Err(Failure::refused(codes::ACTION_NOT_SUPPORTED, "the element has no checked state"))
+}
+
+/// Selects a field's whole text: the Text pattern's document range, else an edit control's own message.
+fn select_all(element: &Element, guard: &Guard) -> Outcome<()> {
+    if let Some(text) = pattern::<IUIAutomationTextPattern>(element, UIA_TextPatternId) {
+        let range = unsafe { text.DocumentRange() }.map_err(|error| uia::refused(&error, "select all"))?;
+        guard.go("select all")?;
+        return unsafe { range.Select() }.map_err(|error| uia::failed(&error, "select all"));
+    }
+    if let Some(hwnd) = element.native_window()
+        && window_list::class_name(hwnd).to_ascii_lowercase().contains("edit")
+    {
+        const EM_SETSEL: u32 = 0x00B1;
+        guard.go("select all")?;
+        let mut result = 0usize;
+        let sent = unsafe { SendMessageTimeoutW(hwnd, EM_SETSEL, WPARAM(0), LPARAM(-1), SMTO_ABORTIFHUNG, IDLE_WAIT_MS, Some(&mut result)) };
+        return if sent.0 == 0 { Err(Failure::unconfirmed(codes::ACTION_FAILED, "the field did not answer the selection")) } else { Ok(()) };
+    }
+    Err(Failure::refused(codes::ACTION_NOT_SUPPORTED, "the control has no text to select"))
+}
+
+/// Sends a message to a control of another app and waits for its answer, or `None` when the app did not answer.
+fn ask(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> Option<isize> {
+    let mut result = 0usize;
+    let sent = unsafe { SendMessageTimeoutW(hwnd, message, WPARAM(wparam), LPARAM(lparam), SMTO_ABORTIFHUNG, IDLE_WAIT_MS, Some(&mut result)) };
+    (sent.0 != 0).then_some(result as isize)
+}
+
+/// Scrolls a container by `pages` of its view in `direction`, through the Scroll pattern.
+fn scroll(element: &Element, direction: &str, pages: f64, guard: &Guard) -> Outcome<()> {
+    let scroll: IUIAutomationScrollPattern =
+        pattern(element, UIA_ScrollPatternId).ok_or_else(|| Failure::refused(codes::ACTION_NOT_SUPPORTED, "the element does not scroll"))?;
+    let vertical = matches!(direction, "up" | "down");
+    let sign = if matches!(direction, "down" | "right") {
+        1.0
+    } else if matches!(direction, "up" | "left") {
+        -1.0
+    } else {
+        return Err(Failure::refused(codes::INVALID_ARGS, format!("no scroll direction \"{direction}\"")));
+    };
+    let read = |what: &str| {
+        Failure::refused(codes::APP_UNRESPONSIVE, format!("scroll: the app did not answer {what}")).with_details(serde_json::json!({ "retryable": true }))
+    };
+    let (scrollable, percent, view) = unsafe {
+        if vertical {
+            (
+                scroll.CurrentVerticallyScrollable().map_err(|_| read("whether it scrolls"))?,
+                scroll.CurrentVerticalScrollPercent().map_err(|_| read("where it is"))?,
+                scroll.CurrentVerticalViewSize().map_err(|_| read("its view"))?,
+            )
+        } else {
+            (
+                scroll.CurrentHorizontallyScrollable().map_err(|_| read("whether it scrolls"))?,
+                scroll.CurrentHorizontalScrollPercent().map_err(|_| read("where it is"))?,
+                scroll.CurrentHorizontalViewSize().map_err(|_| read("its view"))?,
+            )
+        }
+    };
+    if !scrollable.as_bool() {
+        return Err(Failure::refused(
+            codes::ACTION_NOT_SUPPORTED,
+            format!("the element does not scroll {}", if vertical { "vertically" } else { "horizontally" }),
+        ));
+    }
+    let target = scroll_target(percent, view, sign * pages);
+    guard.go("scroll")?;
+    if proxied(element)
+        && let Some(hwnd) = element.native_window()
+        && let Some(outcome) = scroll_in_place(hwnd, vertical, target)
+    {
+        return outcome;
+    }
+    let outcome = if vertical {
+        unsafe { scroll.SetScrollPercent(UIA_ScrollPatternNoScroll, target) }
+    } else {
+        unsafe { scroll.SetScrollPercent(target, UIA_ScrollPatternNoScroll) }
+    };
+    outcome.map_err(|error| uia::failed(&error, "scroll"))
+}
+
+/// Where a scroll by `pages` of the view ends, as a percent of the scrollable range. `ScrollPercent` runs over the range
+/// the content scrolls (the content less the view), and `ViewSize` is the view as a percent of the whole content, so a
+/// page is `view / (100 - view)` of the range, as macOS reckons a page against the content less the view. A view
+/// UI Automation does not report (no size, or the whole content) moves a quarter of the range per page.
+fn scroll_target(percent: f64, view: f64, pages: f64) -> f64 {
+    let page = if view > 0.0 && view < 100.0 { view / (100.0 - view) * 100.0 } else { 25.0 };
+    (percent + pages * page).clamp(0.0, 100.0)
+}
+
+/// Scrolls a control that is a window of its own to `percent` of its range with its own scroll messages, as the end
+/// of a drag of its scroll box does, which leaves its window behind: UI Automation's proxies bring the window to the
+/// front before they scroll. `None`, with nothing sent, when the window has no scroll bar of its own to read (one that
+/// is a control of its own) or a position the message cannot carry; `None` too when the control took the messages and
+/// stayed where it was, as one that reads the position only from a drag in progress does: the Scroll pattern scrolls
+/// those.
+fn scroll_in_place(hwnd: HWND, vertical: bool, percent: f64) -> Option<Outcome<()>> {
+    let bar = if vertical { SB_VERT } else { SB_HORZ };
+    let read = || {
+        let mut info = SCROLLINFO { cbSize: size_of::<SCROLLINFO>() as u32, fMask: SIF_ALL, ..Default::default() };
+        unsafe { GetScrollInfo(hwnd, bar, &mut info) }.ok().map(|()| info)
+    };
+    let info = read()?;
+    let span = (info.nMax - info.nMin + 1 - info.nPage as i32).max(0);
+    let position = info.nMin + (percent / 100.0 * f64::from(span)).round() as i32;
+    if !(0..=0xFFFF).contains(&position) {
+        return None;
+    }
+    if position == info.nPos {
+        return Some(Ok(()));
+    }
+    let message = if vertical { WM_VSCROLL } else { WM_HSCROLL };
+    for command in [SB_THUMBPOSITION.0 as usize | (position as usize) << 16, SB_ENDSCROLL.0 as usize] {
+        if ask(hwnd, message, command, 0).is_none() {
+            return Some(Err(Failure::unconfirmed(codes::ACTION_FAILED, "scroll: the control did not answer")));
+        }
+    }
+    read().is_some_and(|after| after.nPos != info.nPos).then_some(Ok(()))
+}
+
+/// Whether a control holds its app's keyboard focus. A control that is a window of its own holds it when its thread's
+/// focus is that window or one inside it (an editable combo box's field), which Windows keeps while the app is in the
+/// background; UI Automation's flag lags a focus change, so the control that just lost the focus still reads as
+/// holding it. Any other control holds it by UI Automation's flag.
+fn holds_focus(element: &Element) -> bool {
+    if let Some(hwnd) = element.native_window() {
+        return window_list::focus_window(window_list::owner_thread(hwnd)).is_some_and(|focus| focus == hwnd || unsafe { IsChild(hwnd, focus) }.as_bool());
+    }
+    unsafe { element.raw().CurrentHasKeyboardFocus() }.is_ok_and(|focused| focused.as_bool())
+}
+
+/// Types text into a control: it is focused first, then each key goes to the control's window (or the window that
+/// holds its thread's focus), or with physical input through the real keyboard into the window brought forward. Either
+/// way the keys are queued for the app when this returns, not yet handled; the engine's reads poll for the text.
+fn type_into(entry: &Entry, text: &str, physical: bool, guard: &Guard) -> Outcome<()> {
+    let element = &entry.element;
+    require_enabled(element, "type")?;
+    let window = window_list::find(entry.pid, entry.window)?;
+    if physical {
+        guard.go("type")?;
+        bring_forward(window, guard)?;
+    }
+    let focused_now = !holds_focus(element);
+    if focused_now {
+        focus(element, guard, "type")?;
+    }
+    let route = if physical {
+        Route::Physical
+    } else {
+        let target = element.native_window().or_else(|| window_list::focus_window(window_list::owner_thread(window))).unwrap_or(window);
+        Route::Window(target)
+    };
+    // Physical keys go to whatever app is in front, so each key goes only while the window is still in front. The focus
+    // read can wait on UI Automation, so the front window is read after it.
+    let still = || -> Outcome<()> {
+        if !holds_focus(element) {
+            Err(Failure::refused(codes::ACTION_FAILED, "type: the control lost the keyboard focus"))
+        } else if physical && !in_front(window) {
+            Err(Failure::refused(codes::ACTION_FAILED, "type: another window came to the front"))
+        } else {
+            Ok(())
+        }
+    };
+    input::type_text(text, route, &guard.run, guard.deadline, &still).map_err(|failure| if focused_now { failure.delivered() } else { failure })
+}
+
+/// Presses a key combo into a window. A key alone is posted to the control that holds the window's focus, which the
+/// app handles in the background, and so is a capital letter; any other combo with a modifier needs the keyboard's own
+/// state, so it goes only with physical input, through the real keyboard into the window brought forward. Without it,
+/// such a combo is refused even when the window happens to be in front, so a test does the same wherever it runs. `focused_ref` names a control that must still hold the focus when the key goes.
+/// The key is queued for the app when this returns, not yet handled; the engine's reads poll for its effect, as they
+/// do on macOS, where events posted to an app are handled later too.
+pub fn press(pid: i32, window: u32, combo: &str, physical: bool, focused_ref: Option<&str>, input_id: Option<u32>, deadline: Instant) -> Outcome<()> {
+    let guard = Guard::new(input_id, deadline);
+    let combo: Combo = input::parse_combo(combo)?;
+    let hwnd = window_list::find(pid, window)?;
+    let focused = focused_ref.map(resolve).transpose()?;
+    let lost_focus = || Failure::refused(codes::ACTION_FAILED, "press: the control no longer holds the keyboard focus");
+    if focused.as_ref().is_some_and(|entry| !holds_focus(&entry.element)) {
+        return Err(lost_focus());
+    }
+    if physical {
+        guard.go("press")?;
+        // Bringing the window forward activates it, which the app hears of: a failure after that may have reached it.
+        let moved = !in_front(hwnd);
+        bring_forward(hwnd, &guard)?;
+        let after = |failure: Failure| if moved { failure.delivered() } else { failure };
+        // Activation takes time, and the app's handler may move its focus: the focus, the front window, and the run are
+        // checked again right before the keys go, the run last, since the focus read can wait on UI Automation.
+        if focused.as_ref().is_some_and(|entry| !holds_focus(&entry.element)) {
+            return Err(after(lost_focus()));
+        }
+        if !in_front(hwnd) {
+            return Err(after(Failure::refused(codes::ACTION_FAILED, "press: another window came to the front")));
+        }
+        guard.go("press").map_err(after)?;
+        input::press_physical(&combo).map_err(after)?;
+    } else if combo.held() {
+        return Err(Failure::refused(
+            codes::ACTION_NOT_SUPPORTED,
+            "a key combo with a modifier (other than Shift with a letter) needs the real keyboard, which only desktop({ physicalInput: true }) uses",
+        ));
+    } else {
+        guard.go("press")?;
+        let target = window_list::focus_window(window_list::owner_thread(hwnd)).filter(|focus| window_list::root(*focus) == hwnd).unwrap_or(hwnd);
+        input::post_key(target, &combo)?;
+    }
+    Ok(())
+}
+
+/// Whether the window, or a window of its app it owns or is owned by, is the one in front, the one physical keys go to.
+fn in_front(hwnd: HWND) -> bool {
+    window_list::foreground().is_some_and(|foreground| window_list::root_owner(foreground) == window_list::root_owner(hwnd))
+}
+
+/// Brings a window forward and makes it the one keys go to, or fails. Nothing waits on an app with no time limit: a
+/// window Windows reads as hung is refused, a minimized one is restored without waiting for it (`ShowWindowAsync`), and the step
+/// that shares the front app's input state runs bounded (`hang::bounded`), since that app may not respond either. The
+/// run is checked between the steps; a failure after Windows was asked to bring the window forward may yet reach the
+/// app.
+fn bring_forward(hwnd: HWND, guard: &Guard) -> Outcome<()> {
+    const WHAT: &str = "bring the window forward";
+    if hang::hung(hwnd) {
+        return Err(hang::unresponsive(format!("{WHAT}: the app is not responding")));
+    }
+    let forward = || {
+        let foreground = window_list::foreground();
+        foreground == Some(hwnd)
+            || foreground.is_some_and(|foreground| window_list::root_owner(foreground) == hwnd || unsafe { GetLastActivePopup(hwnd) } == foreground)
+    };
+    let within = |wait: u64| (Instant::now() + Duration::from_millis(wait)).min(guard.deadline);
+    if unsafe { IsIconic(hwnd) }.as_bool() {
+        unsafe {
+            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+        }
+    }
+    if forward() {
+        return Ok(());
+    }
+    unsafe {
+        let _ = SetForegroundWindow(hwnd);
+    }
+    if !until(within(300), forward) {
+        guard.go(WHAT).map_err(Failure::delivered)?;
+        // Windows lets only the app in front give the foreground away. A thread that shares the front app's input
+        // state may, which is how a tool brings another app forward; calls made while it shares that state wait on the
+        // front app too.
+        let front = window_list::foreground();
+        if front.is_some_and(hang::hung) {
+            return Err(hang::unresponsive(format!("{WHAT}: the window in front is not responding, so it cannot give the foreground away")).delivered());
+        }
+        let theirs = front.map(window_list::owner_thread).unwrap_or(0);
+        let window = hwnd.0 as isize;
+        let wait = Duration::from_millis(1_000).min(guard.deadline.saturating_duration_since(Instant::now()));
+        let shared = hang::bounded(hang::Kind::Forward, 0, wait, move || unsafe {
+            let hwnd = HWND(window as *mut _);
+            let ours = GetCurrentThreadId();
+            // A thread needs a message queue to share input state; peeking at it makes one.
+            let mut message = MSG::default();
+            let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
+            let attached = theirs != 0 && theirs != ours && AttachThreadInput(ours, theirs, true).as_bool();
+            let _ = BringWindowToTop(hwnd);
+            let _ = SetForegroundWindow(hwnd);
+            if attached {
+                let _ = AttachThreadInput(ours, theirs, false);
+            }
+        });
+        match shared {
+            hang::Bounded::Done(()) => {}
+            hang::Bounded::Busy => {
+                return Err(hang::unresponsive(format!("{WHAT}: an earlier attempt still waits on an app that does not respond")).delivered());
+            }
+            hang::Bounded::TimedOut => return Err(hang::unresponsive(format!("{WHAT}: an app did not answer in time")).delivered()),
+        }
+    }
+    if !until(within(500), forward) {
+        guard.go(WHAT).map_err(Failure::delivered)?;
+        // UI Automation bounds its own calls (`uia::automation`'s timeouts).
+        if let Ok(automation) = uia::automation()
+            && let Ok(window) = unsafe { automation.ElementFromHandle(hwnd) }
+        {
+            let _ = unsafe { window.SetFocus() };
+        }
+    }
+    if until(within(500), forward) { Ok(()) } else { Err(Failure::refused(codes::ACTION_FAILED, "Windows did not bring the window forward")) }
+}
+
+/// Brings a window and its app forward.
+pub fn focus_window(pid: i32, window: u32, input_id: Option<u32>, deadline: Instant) -> Outcome<()> {
+    let guard = Guard::new(input_id, deadline);
+    let hwnd = window_list::find(pid, window)?;
+    guard.go("bring the window forward")?;
+    bring_forward(hwnd, &guard)
+}
+
+/// Closes a window as its close button does (the system menu's Close), and waits for it to go.
+pub fn close_window(pid: i32, window: u32, input_id: Option<u32>, deadline: Instant) -> Outcome<()> {
+    let guard = Guard::new(input_id, deadline);
+    guard.go("close the window")?;
+    let hwnd = window_list::find(pid, window)?;
+    if unsafe { GetWindowLongW(hwnd, GWL_STYLE) as u32 } & WS_SYSMENU.0 == 0 {
+        return Err(Failure::refused(codes::ACTION_NOT_SUPPORTED, "the window has no close button"));
+    }
+    if !unsafe { IsWindowEnabled(hwnd) }.as_bool() {
+        return Err(Failure::refused(codes::ACTION_FAILED, "the window is disabled, as it is while a dialog is open over it"));
+    }
+    unsafe { PostMessageW(Some(hwnd), WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0)) }
+        .map_err(|error| Failure::refused(codes::ACTION_FAILED, format!("close the window: {}", error.message())))?;
+    if until(guard.deadline, || window_list::closed(pid, window)) {
+        return Ok(());
+    }
+    Err(Failure::unconfirmed(codes::ACTION_FAILED, "the window stayed open after its close button was pressed; it may be asking to save its changes"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{main_provider_is_proxy, scroll_target, win32_button};
+
+    #[test]
+    fn posts_a_click_to_windows_own_button_classes_only() {
+        assert!(win32_button("Button"));
+        assert!(win32_button("WindowsForms10.BUTTON.app.0.141b42a_r6_ad1"));
+        assert!(!win32_button("MyCustomButton"));
+        assert!(!win32_button("ToolbarButtonHost"));
+    }
+
+    #[test]
+    fn scrolls_a_page_of_the_view_over_the_scrollable_range() {
+        // Content of 2000 px in a 1000 px view: the view is half the content, and one page is the whole range.
+        assert_eq!(scroll_target(0.0, 50.0, 1.0), 100.0);
+        // Content of 4000 px in a 1000 px view: a page is a third of the 3000 px range.
+        assert!((scroll_target(0.0, 25.0, 1.0) - 100.0 / 3.0).abs() < 1e-9);
+        assert!((scroll_target(50.0, 25.0, -0.5) - (50.0 - 50.0 / 3.0)).abs() < 1e-9);
+        assert_eq!(scroll_target(90.0, 25.0, 1.0), 100.0);
+        assert_eq!(scroll_target(10.0, 25.0, -1.0), 0.0);
+        assert_eq!(scroll_target(0.0, 0.0, 1.0), 25.0);
+    }
+
+    #[test]
+    fn names_ui_automations_own_proxies_as_the_main_provider() {
+        let msaa = "[pid:14632,providerId:0x11D02D2 Main:Nested [pid:4872,providerId:0x11D02D2 Main(parent link):Microsoft: MSAA Proxy (unmanaged:UIAutomationCore.DLL)]; Nonclient:Microsoft: Non-Client Proxy (unmanaged:uiautomationcore.dll); Hwnd(parent link):Microsoft: HWND Proxy (unmanaged:uiautomationcore.dll)]";
+        assert!(main_provider_is_proxy(msaa));
+        let win32 = "[pid:1,providerId:0x2 Main:Microsoft: Edit Proxy (unmanaged:uiautomationcore.dll); Hwnd(parent link):Microsoft: HWND Proxy (unmanaged:uiautomationcore.dll)]";
+        assert!(main_provider_is_proxy(win32));
+    }
+
+    #[test]
+    fn leaves_an_apps_own_provider_alone() {
+        let wpf = "[pid:1,providerId:0x2 Main:Nested [pid:3,providerId:0x2 Main:WPF (managed:PresentationCore.dll)]; Hwnd(parent link):Microsoft: HWND Proxy (unmanaged:uiautomationcore.dll)]";
+        assert!(!main_provider_is_proxy(wpf));
+        let native = "[pid:1,providerId:0x2 Main:Nested [pid:3,providerId:0x2 Main:(unmanaged:Notepad.exe)]; Hwnd(parent link):Microsoft: HWND Proxy (unmanaged:uiautomationcore.dll)]";
+        assert!(!main_provider_is_proxy(native));
+        assert!(!main_provider_is_proxy(""));
+    }
+}

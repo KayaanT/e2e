@@ -11,6 +11,7 @@ import type { E2EConfig } from '../../src/run-types.ts';
 import { HARNESS_TOOL_NAMES } from '@e2e-dev/core/lib/agent/action-names';
 import { FINDING_TOOL_NAME } from '../../src/explore/executor.ts';
 import { recordingTools } from '../../src/session-tools/recording.ts';
+import { stubEngine } from '../helpers/fake-engine.ts';
 
 const ROOT = '/tmp/e2e-agent-config-project';
 const BASE_ENV = { APP_URL: 'http://localhost:3000' } as NodeJS.ProcessEnv;
@@ -32,7 +33,7 @@ function resolve(
   env: NodeJS.ProcessEnv = BASE_ENV,
   cli?: CliOverrides,
 ) {
-  return resolveConfig({ targets: [{ name: 'web', platform: 'web' }], ...raw }, {
+  return resolveConfig({ targets: [{ name: 'web', engine: stubEngine('web') }], ...raw }, {
     projectRoot: ROOT,
     env,
     ...(cli === undefined ? {} : { cli }),
@@ -238,11 +239,15 @@ describe('the built-in agent options', () => {
     const plain = { description: 'raw', inputSchema: z.object({}), execute: async () => 'x' };
     expect(() => resolve({ agents: { default: { tools: { raw: plain } } } } as never)).toThrow(/^agents\.default\.tools\.raw was not created with defineTool/);
     expect(() => resolve({ agents: { default: { tools: [readOnlyTool()] } } } as never)).toThrow(/^agents\.default\.tools must be an object of tools by name/);
+    expect(() => resolve({ agents: { ux: { tools: { ['__proto__']: readOnlyTool() } } } })).toThrow('agents.ux.tools.__proto__: __proto__ cannot name a tool');
     for (const name of ['tap', 'observe', 'screenshot']) {
       expect(() => resolve({ agents: { ux: { tools: { [name]: readOnlyTool() } } } })).toThrow(
         `agents.ux.tools.${name}: the ${name} tool name is reserved for the agent's own tools`,
       );
     }
+    const factory = vi.fn(readOnlyTool);
+    expect(() => resolve({ agents: { ux: { tools: { tap: factory } } } })).toThrow("agents.ux.tools.tap: the tap tool name is reserved for the agent's own tools");
+    expect(factory).not.toHaveBeenCalled();
   });
 
   it('rejects the names of the tools the harness adds in an agent step, an e2e mcp session, and explore', () => {

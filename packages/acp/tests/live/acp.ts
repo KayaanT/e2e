@@ -43,7 +43,7 @@ const app = createServer((request, response) => {
   const login = (request.url ?? '').startsWith('/login');
   response.end(
     login
-      ? `<!doctype html><html><body><h1>Login</h1><label>Name<input id="name"></label><label>Password<input id="password" type="password"></label><button id="go">Sign in</button><p role="status" id="status"></p><script>document.getElementById("go").onclick = () => { document.getElementById("status").textContent = document.getElementById("password").value === ${JSON.stringify(password)} ? "Hello " + document.getElementById("name").value : "Invalid password"; };</script></body></html>`
+      ? `<!doctype html><html><body><h1>Login</h1><label>Name<input id="name"></label><label>Password<input id="password" type="password"></label><button id="go">Sign in</button><p role="status" id="status"></p><script>document.getElementById("go").onclick = () => { document.getElementById("status").textContent = document.getElementById("password").value === decodeURIComponent("${encodeURIComponent(password)}") ? "Hello " + document.getElementById("name").value : "Invalid password"; };</script></body></html>`
       : '<!doctype html><html><body><h1>Todos</h1><label>New todo<input id="name"></label><button id="add">Add</button><ul id="list"></ul><script>document.getElementById("add").onclick = () => { const li = document.createElement("li"); li.textContent = document.getElementById("name").value; document.getElementById("list").appendChild(li); };</script></body></html>',
   );
 });

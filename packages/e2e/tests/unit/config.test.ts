@@ -14,10 +14,11 @@ import { dot, junit, line, list } from '../../src/reporters.ts';
 import type { BuiltinReporter, E2EConfig, FinishedRun, Reporter, TestFilter } from '../../src/run-types.ts';
 import { snapshot } from '../helpers/snapshot.ts';
 import { invalid } from '../helpers/invalid.ts';
+import { stubEngine } from '../helpers/fake-engine.ts';
 
 const ROOT = '/tmp/e2e-config-project';
 const BASE_ENV = {} as NodeJS.ProcessEnv;
-const WEB = { name: 'web', platform: 'web' } as const;
+const WEB = { name: 'web', engine: stubEngine('web') } as const;
 const TARGETS = [WEB];
 
 /** The terminal stream a `list`, `dot`, or `line` reporter prints its summary rows to. */
@@ -37,7 +38,7 @@ function resolve(raw: Partial<E2EConfig>, env: NodeJS.ProcessEnv = BASE_ENV) {
 
 /** A minimal observing engine, the way web() or mobile() would drive a target. */
 function fakeEngine() {
-  return defineEngine({ name: 'fake', version: '1.0.0', spiVersion: 1, launchArgumentValues: true, observe: async () => snapshot([]) });
+  return defineEngine({ name: 'fake', version: '1.0.0', spiVersion: 1, platform: 'web', launchArgumentValues: true, observe: async () => snapshot([]) });
 }
 
 /** One web target on the fake engine declaring `app`. */
@@ -89,18 +90,32 @@ describe('resolveConfig', () => {
     }
   });
 
+  it('resolves ignoreSnapshots, the flag over the config, without invalidating recordings', () => {
+    const resolved = (config: Partial<E2EConfig>, cli: CliOverrides = {}): boolean =>
+      resolveConfig({ targets: TARGETS, ...config }, { projectRoot: ROOT, env: BASE_ENV, cli }).ignoreSnapshots;
+    expect(resolved({})).toBe(false);
+    expect(resolved({ ignoreSnapshots: true })).toBe(true);
+    expect(resolved({ ignoreSnapshots: false }, { ignoreSnapshots: true })).toBe(true);
+    expect(resolve({ ignoreSnapshots: true }).configDigest).toBe(resolve({}).configDigest);
+    for (const value of ['true', 1, null]) {
+      expect(() =>
+        resolveConfig(invalid({ targets: TARGETS, ignoreSnapshots: value }), { projectRoot: ROOT, env: BASE_ENV, cli: { ignoreSnapshots: true } }),
+      ).toThrow(/^ignoreSnapshots must be a boolean/);
+    }
+  });
+
   it('resolves fullyParallel for each target, the flag over the target over the config, without invalidating recordings', () => {
     const targets: Target[] = [
-      { name: 'plain', platform: 'web' },
-      { name: 'on', platform: 'web', fullyParallel: true },
-      { name: 'off', platform: 'web', fullyParallel: false },
+      { name: 'plain', engine: stubEngine('web') },
+      { name: 'on', engine: stubEngine('web'), fullyParallel: true },
+      { name: 'off', engine: stubEngine('web'), fullyParallel: false },
     ];
     const resolved = (config: Partial<E2EConfig>, cli: CliOverrides = {}): boolean[] =>
       resolveConfig({ targets, ...config }, { projectRoot: ROOT, env: BASE_ENV, cli }).targets.map((target) => target.fullyParallel);
     expect(resolved({})).toEqual([false, true, false]);
     expect(resolved({ fullyParallel: true })).toEqual([true, true, false]);
     expect(resolved({}, { fullyParallel: true })).toEqual([true, true, true]);
-    const plain: Target[] = ['plain', 'on', 'off'].map((name) => ({ name, platform: 'web' }));
+    const plain: Target[] = ['plain', 'on', 'off'].map((name) => ({ name, engine: stubEngine('web') }));
     expect(resolve({ targets, fullyParallel: true }).configDigest).toBe(resolve({ targets: plain }).configDigest);
     for (const value of ['true', 1, null]) {
       expect(() => resolve(invalid({ fullyParallel: value }))).toThrow(/^fullyParallel must be a boolean/);
@@ -169,6 +184,60 @@ describe('resolveConfig', () => {
     expect(() => resolve(invalid({ toPass: value }))).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message }));
   });
 
+  it('defaults each expect.toHaveScreenshot tolerance independently, and keeps it out of the config digest', () => {
+    const defaults = { threshold: 0.2, maxDiffPixels: undefined, maxDiffPixelRatio: undefined };
+    expect(resolve({}).toHaveScreenshot).toEqual(defaults);
+    expect(resolve({ expect: { toHaveScreenshot: {} } }).toHaveScreenshot).toEqual(defaults);
+    expect(resolve({ expect: { toHaveScreenshot: { maxDiffPixels: 0 } } }).toHaveScreenshot).toEqual({ ...defaults, maxDiffPixels: 0 });
+    const loose = resolve({ expect: { toHaveScreenshot: { threshold: 0, maxDiffPixels: 50, maxDiffPixelRatio: 1 } } });
+    expect(loose.toHaveScreenshot).toEqual({ threshold: 0, maxDiffPixels: 50, maxDiffPixelRatio: 1 });
+    expect(loose.configDigest).toBe(resolve({}).configDigest);
+  });
+
+  it.each([
+    { value: null, message: 'expect.toHaveScreenshot must be an object, got null' },
+    { value: 0.1, message: 'expect.toHaveScreenshot must be an object, got 0.1' },
+    { value: { treshold: 0.1 }, message: 'expect.toHaveScreenshot has unknown key "treshold"; did you mean "threshold"?' },
+    { value: { mask: [] }, message: 'expect.toHaveScreenshot has unknown key "mask"; expected one of threshold, maxDiffPixels, maxDiffPixelRatio' },
+    { value: { threshold: 1.5 }, message: 'expect.toHaveScreenshot.threshold must be a number from 0 to 1, got 1.5' },
+    { value: { threshold: '0.1' }, message: 'expect.toHaveScreenshot.threshold must be a number from 0 to 1, got "0.1"' },
+    { value: { maxDiffPixelRatio: -0.1 }, message: 'expect.toHaveScreenshot.maxDiffPixelRatio must be a number from 0 to 1, got -0.1' },
+    { value: { maxDiffPixelRatio: 1.5 }, message: 'expect.toHaveScreenshot.maxDiffPixelRatio must be a number from 0 to 1, got 1.5' },
+    { value: { maxDiffPixelRatio: Number.NaN }, message: 'expect.toHaveScreenshot.maxDiffPixelRatio must be a number from 0 to 1, got NaN' },
+    { value: { maxDiffPixels: 1.5 }, message: 'expect.toHaveScreenshot.maxDiffPixels must be a whole number of pixels, 0 or more, got 1.5' },
+    { value: { maxDiffPixels: -1 }, message: 'expect.toHaveScreenshot.maxDiffPixels must be a whole number of pixels, 0 or more, got -1' },
+  ])('refuses invalid expect.toHaveScreenshot config with "$message"', ({ value, message }) => {
+    expect(() => resolve(invalid({ expect: { toHaveScreenshot: value } }))).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message }));
+  });
+
+  it('reads timeout and toPass from expect as it reads their top-level spellings', () => {
+    const grouped = resolve({ expect: { timeout: 250, toPass: { timeout: 200 } } });
+    const flat = resolve({ assertionTimeout: 250, toPass: { timeout: 200 } });
+    expect(grouped.assertionTimeout).toBe(250);
+    expect(grouped.toPass).toEqual({ timeout: 200, intervals: [100, 250, 500, 1000] });
+    expect(grouped.configDigest).toBe(flat.configDigest);
+    expect(grouped.configDigest).not.toBe(resolve({}).configDigest);
+    expect(resolveConfig({ targets: TARGETS, expect: { timeout: 250 } }, { projectRoot: ROOT, env: BASE_ENV, cli: { assertionTimeout: 900 } }).assertionTimeout).toBe(900);
+  });
+
+  it.each([
+    { raw: { expect: { timeout: 250 }, assertionTimeout: 250 }, message: 'assertionTimeout and expect.timeout are both set; keep expect.timeout' },
+    { raw: { expect: { toPass: {} }, toPass: {} }, message: 'toPass and expect.toPass are both set; keep expect.toPass' },
+    { raw: { expect: { timeout: '5s' } }, message: 'expect.timeout must be a positive safe integer of milliseconds, got "5s"' },
+    { raw: { expect: { toPass: { tiemout: 200 } } }, message: 'expect.toPass has unknown key "tiemout"; did you mean "timeout"?' },
+    { raw: { expect: { toPass: { intervals: [0] } } }, message: 'expect.toPass.intervals[0] must be a positive safe integer of milliseconds, got 0' },
+  ])('refuses expect defaults with "$message"', ({ raw, message }) => {
+    expect(() => resolve(invalid(raw))).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message }));
+  });
+
+  it.each([
+    { value: null, message: 'expect must be an object, got null' },
+    { value: { toHaveScreenshots: {} }, message: 'expect has unknown key "toHaveScreenshots"; did you mean "toHaveScreenshot"?' },
+    { value: { assertionTimeout: 250 }, message: 'expect has unknown key "assertionTimeout"; expected one of timeout, toPass, toHaveScreenshot' },
+  ])('refuses invalid expect config with "$message"', ({ value, message }) => {
+    expect(() => resolve(invalid({ expect: value }))).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message }));
+  });
+
   it('validates tests as globs at resolution, not at collection', () => {
     /** The code and message of the error `resolve` throws for `raw`. */
     const failure = (raw: Partial<E2EConfig>): { code: string; message: string } => {
@@ -228,6 +297,31 @@ describe('resolveConfig', () => {
     }
   });
 
+  it('keeps snapshotPathTemplate as written, defaults it beside the test file, and leaves it out of the config digest', () => {
+    expect(resolve({}).snapshotPathTemplate).toBe('{testFilePath}-snapshots/{arg}-{target}-{platform}{ext}');
+    const moved = resolve({ snapshotPathTemplate: '__screenshots__/{testFileDir}/{testFileName}/{arg}.png' });
+    expect(moved.snapshotPathTemplate).toBe('__screenshots__/{testFileDir}/{testFileName}/{arg}.png');
+    expect(moved.configDigest).toBe(resolve({}).configDigest);
+    expect(resolve({ snapshotPathTemplate: '{testFileDir}/__screenshots__/{arg}{ext}' }).snapshotPathTemplate).toBe('{testFileDir}/__screenshots__/{arg}{ext}');
+  });
+
+  it.each([
+    { value: 42, message: 'snapshotPathTemplate must be a non-empty string, got 42' },
+    { value: ' ', message: 'snapshotPathTemplate must be a non-empty string, got " "' },
+    { value: '{testDir}/{arg}{ext}', message: 'snapshotPathTemplate has unknown token {testDir}; expected one of {testFilePath}, {testFileDir}, {testFileName}, {arg}, {target}, {platform}, {ext}' },
+    { value: '{platfrom}/{arg}{ext}', message: 'snapshotPathTemplate has unknown token {platfrom}; did you mean "platform"?' },
+    { value: 'shots/{testFileName}{ext}', message: "snapshotPathTemplate must contain {arg}, the screenshot's name, or every screenshot of a test file would share one file" },
+    { value: 'shots/{arg}', message: 'snapshotPathTemplate must end with {ext} or .png, got "shots/{arg}"' },
+    { value: '/shots/{arg}{ext}', message: 'snapshotPathTemplate must be a path inside the project, relative to its root, got "/shots/{arg}{ext}"' },
+    { value: '.{testFileDir}./{arg}{ext}', message: 'snapshotPathTemplate must be a path inside the project, relative to its root, got ".{testFileDir}./{arg}{ext}"' },
+    { value: 'shots/{target}:{arg}{ext}', message: 'snapshotPathTemplate must not contain <, >, :, ", |, ?, *, or a control character, which Windows refuses in a file name, got "shots/{target}:{arg}{ext}"' },
+    { value: 'C:\\shots\\{arg}{ext}', message: 'snapshotPathTemplate must not contain <, >, :, ", |, ?, *, or a control character, which Windows refuses in a file name, got "C:\\\\shots\\\\{arg}{ext}"' },
+    { value: '../shots/{arg}{ext}', message: 'snapshotPathTemplate must be a path inside the project, relative to its root, got "../shots/{arg}{ext}"' },
+    { value: 'shots/{target}/../../{arg}{ext}', message: 'snapshotPathTemplate must be a path inside the project, relative to its root, got "shots/{target}/../../{arg}{ext}"' },
+  ])('refuses invalid snapshotPathTemplate config with "$message"', ({ value, message }) => {
+    expect(() => resolve(invalid({ snapshotPathTemplate: value }))).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message }));
+  });
+
   it('applies the config bounds to CLI overrides too', () => {
     expect(() =>
       resolveConfig({ targets: TARGETS }, { projectRoot: ROOT, env: BASE_ENV, cli: { workers: 0 } }),
@@ -285,8 +379,6 @@ describe('resolveConfig', () => {
       /targets is required/,
     );
     expect(() => resolve({ targets: {} as never })).toThrow(/targets must be a non-empty array/);
-    const config = resolve({});
-    expect(config.targets[0]).toMatchObject({ name: 'web', platform: 'web', engine: undefined });
   });
 
   it('resolves the empty app for a target that declares none', () => {
@@ -412,68 +504,74 @@ describe('resolveConfig', () => {
     );
   });
 
-  it('defaults a target name to its platform', () => {
+  it("defaults a target name to its engine's platform", () => {
     const engine = fakeEngine();
-    expect(resolve({ targets: [{ platform: 'ios', engine }] }).targets[0]).toMatchObject({ name: 'ios', platform: 'ios', engine: protocolEngine(engine) });
-    expect(resolve({ targets: [{ platform: 'ios' }, { platform: 'android' }] }).targets.map((target) => target.name)).toEqual([
+    expect(resolve({ targets: [{ engine }] }).targets[0]).toMatchObject({ name: 'web', platform: 'web', engine: protocolEngine(engine) });
+    expect(resolve({ targets: [{ engine: stubEngine('ios') }, { engine: stubEngine('android') }] }).targets.map((target) => target.name)).toEqual([
       'ios',
       'android',
     ]);
   });
 
   it('validates target names and uniqueness, defaulted names included', () => {
-    expect(() => resolve({ targets: [{ name: 'bad name', platform: 'web' }] })).toThrow(
+    expect(() => resolve({ targets: [{ name: 'bad name', engine: stubEngine('web') }] })).toThrow(
       'invalid target name "bad name"; target names are limited to ASCII letters, numbers, "_", "-", and "."',
     );
-    expect(() => resolve({ targets: [{ platform: 'bad name' }] })).toThrow(
-      'invalid target name "bad name" (defaulted from the platform)',
+    expect(() => resolve({ targets: [{ engine: stubEngine('bad name') }] })).toThrow(
+      'invalid target name "bad name" (defaulted from the engine\'s platform)',
     );
     // `.` and `..` pass the alphabet and are path segments: a target named `..` would write beside `report.json`.
     for (const dots of ['.', '..', '...']) {
-      expect(() => resolve({ targets: [{ name: dots, platform: 'web' }] })).toThrow(
+      expect(() => resolve({ targets: [{ name: dots, engine: stubEngine('web') }] })).toThrow(
         `invalid target name "${dots}"; target names are limited to ASCII letters, numbers, "_", "-", and ".", and cannot be only dots`,
       );
     }
-    expect(resolve({ targets: [{ name: '.hidden', platform: 'web' }, { name: 'v1.2', platform: 'web' }] }).targets.map((target) => target.name)).toEqual(['.hidden', 'v1.2']);
+    expect(resolve({ targets: [{ name: '.hidden', engine: stubEngine('web') }, { name: 'v1.2', engine: stubEngine('web') }] }).targets.map((target) => target.name)).toEqual(['.hidden', 'v1.2']);
     expect(() =>
       resolve({
         targets: [
-          { name: 'web', platform: 'web' },
-          { name: 'web', platform: 'web' },
+          { name: 'web', engine: stubEngine('web') },
+          { name: 'web', engine: stubEngine('web') },
         ],
       }),
     ).toThrow(/duplicate target name "web"$/);
-    const hint = 'a target without a name is named after its platform, so name one of them';
-    expect(() => resolve({ targets: [{ platform: 'ios' }, { platform: 'ios' }] })).toThrow(`duplicate target name "ios"; ${hint}`);
-    expect(() => resolve({ targets: [{ name: 'web', platform: 'ios' }, { platform: 'web' }] })).toThrow(
+    const hint = "a target without a name is named after its engine's platform, so name one of them";
+    expect(() => resolve({ targets: [{ engine: stubEngine('ios') }, { engine: stubEngine('ios') }] })).toThrow(`duplicate target name "ios"; ${hint}`);
+    expect(() => resolve({ targets: [{ name: 'web', engine: stubEngine('ios') }, { engine: stubEngine('web') }] })).toThrow(
       `duplicate target name "web"; ${hint}`,
     );
-    expect(() => resolve({ targets: [{ platform: 'web' }, { name: 'web', platform: 'ios' }] })).toThrow(
+    expect(() => resolve({ targets: [{ engine: stubEngine('web') }, { name: 'web', engine: stubEngine('ios') }] })).toThrow(
       `duplicate target name "web"; ${hint}`,
     );
   });
 
   it('points at the entry when a target has no name to report under', () => {
-    expect(() => resolve({ targets: [{ engine: fakeEngine() }] } as never)).toThrow(
-      'targets[0] needs a platform: engine fake declares none; set platform on the target',
-    );
-    expect(() => resolve({ targets: [{ platform: 'ios', browser: 'x' }] } as never)).toThrow('targets[0] has unknown key "browser"');
-    expect(() => resolve({ targets: [{ name: 'ios' }] } as never)).toThrow(
-      'target "ios" needs a platform: it has no engine to inherit one from; set platform on the target',
+    expect(() => resolve({ targets: [{ engine: fakeEngine(), browser: 'x' }] } as never)).toThrow('targets[0] has unknown key "browser"');
+    expect(() => resolve({ targets: [{}] } as never)).toThrow(
+      'targets[0] needs an engine: name the one that drives it, such as web() from @e2e-dev/web, mobile({ platform }) from @e2e-dev/mobile, or your own defineEngine(...)',
     );
   });
 
-  it('inherits the platform the engine declares, and the name follows', () => {
+  it('takes the platform the engine declares, and the name follows', () => {
     const ios = defineEngine({ name: 'fake-ios', version: '1.0.0', spiVersion: 1, platform: 'ios' });
     expect(resolve({ targets: [{ engine: ios }] }).targets[0]).toMatchObject({ name: 'ios', platform: 'ios' });
     expect(resolve({ targets: [{ name: 'phone', engine: ios }] }).targets[0]).toMatchObject({ name: 'phone', platform: 'ios' });
-    expect(resolve({ targets: [{ platform: 'ios', engine: ios }] }).targets[0]).toMatchObject({ name: 'ios', platform: 'ios' });
   });
 
-  it('rejects a target platform that disagrees with its engine, and a target with no platform to inherit', () => {
+  it('points the config e2e init --engine none wrote, a platform and no engine, at an engine that carries the platform', () => {
+    expect(() => resolve({ targets: [{ name: 'default', platform: 'custom' }] } as never)).toThrow(
+      `target "default" needs an engine, and the engine sets the platform. For tests that do not drive a UI, use engine: defineEngine({ name: 'empty', version: '1.0.0', spiVersion: 1, platform: "custom" }) from e2e/engine`,
+    );
+  });
+
+  it('rejects a target without an engine, and a platform declared on the target', () => {
+    expect(() => resolve({ targets: [{ name: 'api' }] } as never)).toThrow(
+      'target "api" needs an engine: name the one that drives it, such as web() from @e2e-dev/web, mobile({ platform }) from @e2e-dev/mobile, or your own defineEngine(...)',
+    );
+    expect(() => resolve({ targets: [{ name: 'api', engine: undefined }] } as never)).toThrow('target "api" needs an engine');
     const ios = defineEngine({ name: 'fake-ios', version: '1.0.0', spiVersion: 1, platform: 'ios' });
-    expect(() => resolve({ targets: [{ name: 'phone', platform: 'iphone-17', engine: ios }] })).toThrow(
-      'target "phone" declares platform "iphone-17" but its engine fake-ios drives "ios"; drop the target\'s platform or make them agree',
+    expect(() => resolve({ targets: [{ name: 'phone', platform: 'ios', engine: ios }] } as never)).toThrow(
+      'target "phone" sets platform, which targets no longer accept. A target gets its platform from the engine, so delete platform here or declare it on the engine',
     );
   });
 
@@ -602,9 +700,6 @@ describe('resolveConfig', () => {
       "app.permissions must be 'all' or an object of permission name to grant, deny, or reset",
     );
     expect(() => resolve({ targets: [{ ...WEB, app: 'https://app.test' }] } as never)).toThrow('target "web" app must be an object');
-    expect(() => resolve({ targets: [{ ...WEB, app: { url: 'https://app.test' } }] })).toThrow(
-      'target "web" declares app without an engine',
-    );
     // A value read from the environment may be undefined: that is the key left out.
     expect(resolveApp({ bundleId: 'dev.shop.app', appPath: undefined, identity: undefined }).identity).toBe('dev.shop.app');
     expect(resolveApp({ bundleId: 'dev.shop.app', launchArguments: ['-e2e'], permissions: { camera: 'grant' } })).toMatchObject({
@@ -630,6 +725,7 @@ describe('resolveConfig', () => {
       name: 'granting',
       version: '1.0.0',
       spiVersion: 1,
+      platform: 'fake',
       grantsAllPermissions: true,
       validateApp(app) {
         seen.push(app);
@@ -639,7 +735,7 @@ describe('resolveConfig', () => {
     expect(target!.app.permissions).toBe('all');
     expect(seen).toEqual([{ bundleId: 'dev.shop.app', allPermissions: true }]);
     expect(engineAppInfo(target!.app)).toEqual({ bundleId: 'dev.shop.app', allPermissions: true });
-    expect(() => defineEngine({ name: 'bad', version: '1.0.0', spiVersion: 1, grantsAllPermissions: invalid<boolean>('yes') })).toThrow(
+    expect(() => defineEngine({ name: 'bad', version: '1.0.0', spiVersion: 1, platform: 'fake', grantsAllPermissions: invalid<boolean>('yes') })).toThrow(
       /grantsAllPermissions must be a boolean/,
     );
   });
@@ -705,6 +801,7 @@ describe('resolveConfig', () => {
       name: 'strict',
       version: '1.0.0',
       spiVersion: 1,
+      platform: 'fake',
       validateApp(app, { targetName }) {
         seen.push(app);
         if (app.url === undefined) throw new ConfigurationError('INVALID_CONFIG', `target "${targetName}" needs app.url`);
@@ -940,7 +1037,7 @@ describe('resolveConfig', () => {
 
   it('checks every secret an engine option holds against the configured secrets, never a credential', () => {
     const engine = (name: string) =>
-      defineEngine({ name: 'fake', version: '1.0.0', spiVersion: 1, observe: async () => snapshot([]), secrets: [secrets.get(name)] });
+      defineEngine({ name: 'fake', version: '1.0.0', spiVersion: 1, platform: 'fake', observe: async () => snapshot([]), secrets: [secrets.get(name)] });
     const declared = { secrets: { stagingPassword: 'staging-pass' }, credentials: { admin: { username: 'admin', password: 'admin-pass' } } };
     expect(() => resolve({ ...declared, targets: [{ ...WEB, engine: engine('stagingPassword') }] })).not.toThrow();
     for (const name of ['admin', 'admin.password']) {
@@ -963,7 +1060,7 @@ describe('resolveConfig', () => {
   });
 
   it('keeps an engine option\'s secret out of the config digest', () => {
-    const engine = defineEngine({ name: 'fake', version: '1.0.0', spiVersion: 1, observe: async () => snapshot([]), secrets: [secrets.get('key')] });
+    const engine = defineEngine({ name: 'fake', version: '1.0.0', spiVersion: 1, platform: 'fake', observe: async () => snapshot([]), secrets: [secrets.get('key')] });
     const digest = (value: string) => resolve({ secrets: { key: value }, targets: [{ ...WEB, engine }] }).configDigest;
     expect(digest('first-value')).toBe(digest('second-value'));
   });

@@ -49,13 +49,52 @@ await agent.act('seed the cart with SKU {sku}, then check out', {
 await expect(screen.getByText('Order confirmed')).toBeVisible();
 ```
 
+The agent reads at most 400 lines or 16 KiB of a tool's result and is told
+what was cut. A larger object result reaches it as JSON text cut at 16 KiB,
+unless the tool's `toModelOutput` renders it.
+
 <Note>
 Avoid naming a custom tool after built-in actions (`tap`, `screenshot`,
 `complete_step`, `locate`, `run_code`, `test_lines`, `start_recording`,
 `stop_recording`, or `report_finding`), because reserved names fail config
-validation. Always wrap tools with `defineTool`, and don't combine `tools`
-with a custom `executor`.
+validation. Always wrap tools with `defineTool`, and don't combine an
+agent's `tools` with a custom `executor`.
 </Note>
+
+Keep secret values out of a tool's definition. The agent reads
+`<secret:name>` in place of a value in the tool's description and in the
+`description`, `title` and `$comment` texts of its input schema. The rest of
+the definition, such as the name, field names, allowed values and examples,
+is sent as written. See
+[Where redaction stops](/reference/security#where-redaction-stops).
+
+## Pass a tool to one call
+
+To offer a tool to a single step, pass it in the `tools` of that
+`agent.act` call. It's available from `e2e` 0.27.0:
+
+```ts
+await agent.act('seed the cart with SKU {sku}, then check out', {
+  params: { sku: 'SHIRT-BLUE-M' },
+  tools: { seedCart },
+});
+```
+
+The agent gets these tools beside the configured ones for that call only. A
+tool here replaces a configured tool of the same name, a
+[service factory](#use-a-service-from-a-tool) included. Pass `defineTool`
+values here, not factories: a test reads services from its `services`
+fixture. A custom executor must
+[declare `tools: true`](/executors#what-the-executor-handles) to take them.
+
+A value the agent types after a tool returned it, or failed with it, is
+not [replayed](/cache#limits-and-gaps): that part of the step runs live
+on every run. Releases before `e2e` 0.27.0 replay the recorded value, and
+a recording they made still does. To record the step again, delete its
+file under the [cache directory](/reference/config#cache), or its entry in
+a custom `cache.store`. `npx e2e cache clear` deletes every file in the
+directory. Pass a value that stays the same between runs in `params`
+instead.
 
 ## Declare what a tool does
 
@@ -67,6 +106,80 @@ with a custom `executor`.
 | `mutates: false` | Read-only. Runs without an action slot and may observe the screen or read node properties. |
 | `platforms: ['ios', 'android']` | Offers the tool only on those platforms. Omit it to offer the tool on every target. |
 
+## Use a service from a tool
+
+To call a [service](/services) from a tool, make the `tools` entry a function.
+It's available from `e2e` 0.27.0. The function receives your config's
+`services` and returns the tool:
+
+```ts title="e2e.config.ts"
+import { defineConfig } from 'e2e';
+import { defineTool } from 'e2e/agent';
+import { web } from '@e2e-dev/web';
+import { gateway, tool } from 'ai';
+import { z } from 'zod';
+import { email } from './services/email.ts';
+
+export default defineConfig({
+  services: { email },
+  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  agents: {
+    default: {
+      model: gateway('openai/gpt-6-luna-fast'),
+      tools: {
+        readInbox: ({ services }) =>
+          defineTool(
+            tool({
+              description: 'Read the subjects of emails sent to an address',
+              inputSchema: z.object({ address: z.string() }),
+              execute: async ({ address }) =>
+                (await services.email.received(address)).map((message) => message.subject),
+            }),
+            { mutates: false },
+          ),
+      },
+    },
+  },
+});
+```
+
+Return the `defineTool` value synchronously and call the service inside
+`execute`. e2e may call the function more than once, so don't start anything or
+keep state in it.
+
+A step that calls a tool that reads `services` replays from the
+[cache](/cache#limits-and-gaps) only up to that call, so the agent runs the tool
+live and reads fresh data, even with `mutates: false`. Under `cache.strict`,
+that call fails the step with `REPLAY_MISSING`, as any gap does.
+
+Return only what the step needs, such as the subjects rather than the whole emails.
+Configured secrets are redacted from tool results wherever they match, but
+other service data reaches the model as plain text.
+
+<Accordion title="Define the tool in its own file">
+  Type the parameter with `ServiceValues` from `e2e` so `defineConfig` checks
+  that your config starts the services the tool reads:
+
+  ```ts title="tools/inbox.ts"
+  import type { ServiceValues } from 'e2e';
+  import { defineTool } from 'e2e/agent';
+  import { tool } from 'ai';
+  import { z } from 'zod';
+  import type { email } from '../services/email.ts';
+
+  export const readInbox = ({ services }: { services: ServiceValues<{ email: typeof email }> }) =>
+    defineTool(
+      tool({
+        description: 'Read the subjects of emails sent to an address',
+        inputSchema: z.object({ address: z.string() }),
+        execute: async ({ address }) =>
+          (await services.email.received(address)).map((message) => message.subject),
+      }),
+      { mutates: false },
+    );
+  ```
+</Accordion>
+
 ## Observe from a tool
 
 A read-only tool can observe the redacted screen through `getToolContext`.
@@ -74,7 +187,6 @@ This example saves a masked screenshot as report evidence when pixels are
 available:
 
 ```ts
-import { randomUUID } from 'node:crypto';
 import { defineTool, getToolContext } from 'e2e/agent';
 import { tool } from 'ai';
 import { z } from 'zod';
@@ -90,7 +202,7 @@ const captureEvidence = defineTool(
       if (pixels === undefined) {
         return { withheld: observation.pixelsWithheld ?? 'UNSUPPORTED_CAPABILITY' };
       }
-      const id = await context.attachScreenshot(pixels, `evidence-${randomUUID()}`);
+      const id = await context.attachScreenshot(pixels, 'evidence');
       return { evidence: id };
     },
   }),
@@ -104,7 +216,8 @@ const captureEvidence = defineTool(
 - In a `mutates: true` tool, `observe()` fails with `POLICY_DENIED`.
   Observe in a separate read-only tool.
 - `attachScreenshot(pixels, label)` adds the image to the step's artifacts
-  and returns its artifact id. A reused label overwrites the earlier image.
+  and returns its artifact id. A reused label gets a numbered file
+  (`evidence-2.png`).
 
 ## Read a node's computed style
 
@@ -144,8 +257,8 @@ Use `platforms` on a test to skip targets without style reads.
 
 ## Device toolkits
 
-`@e2e-dev/mobile` has a ready tool pack, `mobileTools`, with `open_app`,
-`swipe`, and `alert`. Spread it to add your own tools beside it:
+`@e2e-dev/mobile` has a ready tool pack, `mobileTools`, with `open_app`
+and `alert`. Spread it to add your own tools beside it:
 
 ```ts
 tools: { ...mobileTools(iphone, pixel), seedCart },

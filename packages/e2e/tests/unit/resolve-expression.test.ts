@@ -76,6 +76,18 @@ describe('resolveExpression', () => {
     expect(ids(query('role', 'listitem'))).toEqual(['about', 'scroller']);
   });
 
+  it('matches expanded: false on a collapsed node only, not on one that cannot expand', () => {
+    const controls = [
+      node('menu', { role: 'button', name: 'Menu', states: { expanded: false } }),
+      node('open', { role: 'button', name: 'Open', states: { expanded: true } }),
+      node('save', { role: 'button', name: 'Save' }),
+      node('bold', { role: 'button', name: 'Bold', states: { pressed: false } }),
+    ];
+    expect(ids(query('role', 'button', { states: { expanded: false } }), controls)).toEqual(['menu']);
+    expect(ids(query('role', 'button', { states: { expanded: true } }), controls)).toEqual(['open']);
+    expect(ids(query('role', 'button', { states: { pressed: false } }), controls)).toEqual(['menu', 'open', 'save', 'bold']);
+  });
+
   it('requires a heading level exactly, so a tree without levels answers nothing', () => {
     const headings = [node('h1', { role: 'heading', level: 1 }), node('h2', { role: 'heading', level: 2 }), node('h', { role: 'heading' })];
     expect(ids(query('role', 'heading', { level: 2 }), headings)).toEqual(['h2']);
@@ -292,6 +304,29 @@ describe('resolveExpression', () => {
     expect(seen).toEqual([['a1'], []]);
   });
 
+  it('hands a scoped selector the descendants of every scope match in one call, and refuses before resolving the scope without a hook', () => {
+    const seen: string[][] = [];
+    const all = (_selector: string, candidates: readonly SemanticNode[]): readonly SemanticNode[] => {
+      seen.push(candidates.map((candidate) => candidate.ref.id));
+      return candidates;
+    };
+    const lists = [
+      node('l1', { role: 'list', children: [node('a', {}), node('l2', { role: 'list', children: [node('b', {})] })] }),
+      node('c', {}),
+      node('l3', { role: 'list', children: [node('d', {})] }),
+    ];
+    const scoped = (scope: LocatorExpression): LocatorExpression => ({ kind: 'selector', selector: '*', scope });
+    // Nested scopes merge, so `b` is a candidate once; `c` and the scope matches themselves are none.
+    expect(resolveExpression(scoped(query('role', 'list')), lists, { selector: all }).map((match) => match.ref.id)).toEqual(['a', 'l2', 'b', 'd']);
+    expect(seen).toEqual([['a', 'l2', 'b', 'd']]);
+    // A scope that matches nothing still hands the hook its selector, so a malformed one fails.
+    expect(resolveExpression(scoped(query('role', 'table')), lists, { selector: all })).toEqual([]);
+    expect(seen.at(-1)).toEqual([]);
+    // A frame scope would throw FRAME_NOT_FOUND if it were resolved first.
+    const framed: LocatorExpression = { kind: 'frame', selector: 'iframe', source: query('role', 'list') };
+    expect(() => ids(scoped(framed), lists)).toThrowError(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY' }));
+  });
+
   it('rejects frames, since a semantic tree has no nested documents', () => {
     expect(() => ids({ kind: 'frame', selector: 'iframe', source: query('role', 'button') })).toThrowError(
       expect.objectContaining({ code: 'FRAME_NOT_FOUND', retryable: false }),
@@ -313,6 +348,9 @@ describe('expressionSelectors', () => {
     expect(expressionSelectors(expression)).toEqual(['#form', '.icon', '.spinner', 'button.primary']);
     // A selector named twice is listed once.
     expect(expressionSelectors({ kind: 'union', left: { kind: 'selector', selector: '#form' }, right: { kind: 'selector', selector: '#form' } })).toEqual(['#form']);
+    // A selector's scope is resolved before the selector, so its selectors come first.
+    const scoped: LocatorExpression = { kind: 'selector', selector: 'td.price', scope: { kind: 'filter', source: { kind: 'selector', selector: 'tr' }, has: { kind: 'selector', selector: '.grace' } } };
+    expect(expressionSelectors(scoped)).toEqual(['tr', '.grace', 'td.price']);
   });
 
   it('leaves out a frame, which the resolve refuses', () => {

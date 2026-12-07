@@ -1,0 +1,18 @@
+{
+  "documents": [
+    [
+      {"role":"document","name":"","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":-1},
+      {"role":"button","name":"Transparent","labels":null,"text":"Transparent","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":"box","parent":0},
+      {"role":"button","name":"Off screen","labels":null,"text":"Off screen","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":"box","parent":0},
+      {"role":"button","name":"Save draft","labels":null,"text":"Save","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":"box","parent":0},
+      {"role":"button","name":"Shown","labels":null,"text":"Shown","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":"box","parent":0}
+    ]
+  ],
+  "tree": [
+    {"depth":0,"role":"document","name":"","text":"","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":1,"role":"button","name":"Transparent","text":"Transparent","inputPurpose":"none","states":{},"attributes":{},"rect":"box","origin":"box"},
+    {"depth":1,"role":"button","name":"Off screen","text":"Off screen","inputPurpose":"none","states":{},"attributes":{},"rect":"box","origin":"box"},
+    {"depth":1,"role":"button","name":"Save draft","text":"Save","inputPurpose":"none","states":{},"attributes":{},"rect":"box","origin":"box"},
+    {"depth":1,"role":"button","name":"Shown","text":"Shown","inputPurpose":"none","states":{},"attributes":{},"rect":"box","origin":"box"}
+  ]
+}

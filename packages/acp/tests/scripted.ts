@@ -21,15 +21,22 @@ afterEach(() => {
 
 /** A scripted agent: one list of moves per prompt turn, and the log it writes. */
 export function scripted(turns: unknown[][] | Record<string, unknown[]>, extra: Partial<AcpOptions> = {}) {
-  const directory = mkdtempSync(join(tmpdir(), 'e2e-acp-test-'));
-  cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
-  const logFile = join(directory, 'agent.jsonl');
+  const { env, log } = scriptedAgent(turns);
   const executor = acp({
     command: process.execPath,
     args: [AGENT],
     ...extra,
-    env: { ACP_SCRIPT: JSON.stringify(turns), ACP_LOG: logFile, ...extra.env },
+    env: { ...env, ...extra.env },
   });
+  return { executor, log };
+}
+
+/** The environment and log for tests that start the scripted agent through another entry point. */
+export function scriptedAgent(turns: unknown[][] | Record<string, unknown[]>) {
+  const directory = mkdtempSync(join(tmpdir(), 'e2e-acp-test-'));
+  cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
+  const logFile = join(directory, 'agent.jsonl');
+  const env = { ACP_SCRIPT: JSON.stringify(turns), ACP_LOG: logFile };
   const log = (): Record<string, unknown>[] => {
     try {
       return readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>);
@@ -37,7 +44,7 @@ export function scripted(turns: unknown[][] | Record<string, unknown[]>, extra: 
       return [];
     }
   };
-  return { executor, log };
+  return { env, log };
 }
 
 export function attemptOf() {

@@ -37,7 +37,7 @@ export function getEnginePresets() {
     {
       id: 'web',
       label: 'Web',
-      hint: 'Playwright',
+      hint: 'Chrome, Firefox, WebKit',
       dependencies: siblingDependency('@e2e-dev/web'),
       imports: ["import { web } from '@e2e-dev/web';"],
       target: `{
@@ -71,8 +71,8 @@ test('app opens', ${options}async ({ app, browser }) => {
     },
     {
       id: 'mobile',
-      label: 'Mobile (iOS/Android)',
-      hint: 'agent-device',
+      label: 'Mobile',
+      hint: 'iOS, Android',
       dependencies: siblingDependency('@e2e-dev/mobile'),
       imports: ["import { mobile } from '@e2e-dev/mobile';"],
       targetComment: ios ? "Replace Settings with your app's bundle id." : "Replace com.android.settings with your app's package name.",
@@ -113,7 +113,7 @@ test('Settings opens', ${options}async ({ app, screen }) => {
     {
       id: 'electron',
       label: 'Electron',
-      hint: 'desktop app',
+      hint: 'macOS, Windows, Linux',
       dependencies: siblingDependency('@e2e-dev/electron'),
       imports: ["import { electron } from '@e2e-dev/electron';"],
       targetComment: "appPath is your app's directory or main script.",
@@ -142,8 +142,8 @@ test('app opens', ${options}async ({ app, electron }) => {
     },
     {
       id: 'desktop',
-      label: 'Desktop (macOS)',
-      hint: 'native app',
+      label: 'Desktop',
+      hint: 'macOS',
       host: 'darwin',
       dependencies: siblingDependency('@e2e-dev/desktop'),
       imports: ["import { desktop } from '@e2e-dev/desktop';"],

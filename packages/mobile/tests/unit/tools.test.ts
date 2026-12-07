@@ -13,14 +13,14 @@ describe('agent tool pack', () => {
     const ios = buildEngine(new AgentDeviceSurface({ platform: 'ios' }, () => fake.client));
     const android = buildEngine(new AgentDeviceSurface({ platform: 'android' }, () => fake.client));
     const tools = mobileTools(ios);
-    expect(Object.keys(tools).toSorted()).toEqual(['alert', 'open_app', 'swipe']);
+    expect(Object.keys(tools).toSorted()).toEqual(['alert', 'open_app']);
     for (const defined of Object.values(tools)) {
       expect(defined.annotations.platforms).toEqual(['ios']);
     }
     for (const defined of Object.values(mobileTools(ios, android))) {
       expect(defined.annotations.platforms).toEqual(['ios', 'android']);
     }
-    const foreign = defineEngine({ name: 'other', version: '1', spiVersion: 1 });
+    const foreign = defineEngine({ name: 'other', version: '1', spiVersion: 1, platform: 'other' });
     expect(() => mobileTools(foreign)).toThrowError(expect.objectContaining({ code: 'INVALID_STATE' }));
   });
 
@@ -55,11 +55,9 @@ describe('agent tool pack', () => {
     const attempt = (attemptId: string) => ({ attemptId, artifactsDir: '/tmp', signal: new AbortController().signal, resolveSecret: noSecrets, ...ignoreTrace });
     await android.startAttempt!(attempt('a1'));
     expect(await run('open_app', { app: 'Clock', relaunch: true })).toBe('Opened Clock.');
-    expect(await run('swipe', { from: { x: 300, y: 200 }, to: { x: 20, y: 200 } })).toMatch(/Swiped/);
     expect(await run('alert', { action: 'dismiss' })).toBe('Alert dismissed.');
     expect(androidFake.methods().slice(1)).toEqual([
       'apps.open',
-      'interactions.swipe',
       'command.alert',
     ]);
     expect(androidFake.lastArgs('apps.open')).toEqual({ app: 'Clock', platform: 'android', serial: 'emulator-5554', relaunch: true });
@@ -80,7 +78,7 @@ describe('agent tool pack', () => {
     const tools = tvTools(tv);
     expect(Object.keys(tools)).toEqual(['tv_remote']);
     expect(tools.tv_remote!.annotations).toEqual({ mutates: true, platforms: ['android'] });
-    const foreign = defineEngine({ name: 'other', version: '1', spiVersion: 1 });
+    const foreign = defineEngine({ name: 'other', version: '1', spiVersion: 1, platform: 'other' });
     expect(() => tvTools(foreign)).toThrowError(expect.objectContaining({ code: 'INVALID_STATE' }));
 
     await tv.init!({ runId: 'r', targetName: 'tv', projectRoot: '/project', app: {}, headed: false, workerSlot: 0, log: () => undefined, env: {}, signal: new AbortController().signal });
@@ -113,7 +111,7 @@ describe('agent tool pack', () => {
     const tools = foldTools(duo);
     expect(Object.keys(tools)).toEqual(['fold']);
     expect(tools.fold!.annotations).toEqual({ mutates: true, platforms: ['ios'] });
-    const foreign = defineEngine({ name: 'other', version: '1', spiVersion: 1 });
+    const foreign = defineEngine({ name: 'other', version: '1', spiVersion: 1, platform: 'other' });
     expect(() => foldTools(foreign)).toThrowError(expect.objectContaining({ code: 'INVALID_STATE' }));
 
     await duo.init!({ runId: 'r', targetName: 'ios', projectRoot: '/project', app: {}, headed: false, workerSlot: 0, log: () => undefined, env: {}, signal: new AbortController().signal });
@@ -158,7 +156,7 @@ describe('agent tool pack', () => {
     }
 
     expect(() => unstable_deviceSession(ios, android)).toThrowError(expect.objectContaining({ code: 'INVALID_STATE' }));
-    const foreign = defineEngine({ name: 'other', version: '1', spiVersion: 1 });
+    const foreign = defineEngine({ name: 'other', version: '1', spiVersion: 1, platform: 'other' });
     expect(() => unstable_deviceSession(foreign)).toThrowError(expect.objectContaining({ code: 'INVALID_STATE' }));
 
     await android.startAttempt!({ attemptId: 'a1', artifactsDir: '/tmp', signal: new AbortController().signal, resolveSecret: noSecrets, ...ignoreTrace });

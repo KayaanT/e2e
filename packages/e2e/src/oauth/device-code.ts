@@ -7,7 +7,7 @@
  */
 
 import { z } from 'zod';
-import { OAuthError, describeResponse, readJsonBody } from './errors.ts';
+import { OAuthError, describeResponse, readJsonBody, vendorText } from './errors.ts';
 import { parseTokens, positiveSeconds, postForm, type TokenResponse } from './token-endpoint.ts';
 import type { OAuthLoginCallbacks } from './types.ts';
 
@@ -171,8 +171,10 @@ export function rfc8628Flow(options: Rfc8628Options): Promise<TokenResponse> {
           return { status: 'denied' };
         case 'expired_token':
           return { status: 'expired' };
-        default:
-          throw new OAuthError('FLOW_FAILED', `${vendor} device login failed: ${error_description ?? error ?? response.status}`);
+        default: {
+          const reason = error_description ?? error;
+          throw new OAuthError('FLOW_FAILED', `${vendor} device login failed: ${reason === undefined ? response.status : vendorText(reason)}`);
+        }
       }
     },
   });

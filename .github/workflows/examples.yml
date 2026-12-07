@@ -51,7 +51,7 @@ jobs:
   # Every example job needs this one, so on a fork they all skip with it.
   pack:
     if: ${{ github.repository == 'e2e-inc/e2e' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
       # `missing` tells the summary a missing key, not the build, stopped the night.
@@ -92,6 +92,7 @@ jobs:
         run: |
           pnpm --filter @e2e-dev/core pack --out "$RUNNER_TEMP/packed/core.tgz"
           pnpm --filter e2e pack --out "$RUNNER_TEMP/packed/e2e.tgz"
+          pnpm --filter @e2e-dev/dom pack --out "$RUNNER_TEMP/packed/dom.tgz"
           pnpm --filter @e2e-dev/web pack --out "$RUNNER_TEMP/packed/web.tgz"
           pnpm --filter @e2e-dev/mobile pack --out "$RUNNER_TEMP/packed/mobile.tgz"
           pnpm --filter @e2e-dev/electron pack --out "$RUNNER_TEMP/packed/electron.tgz"
@@ -107,7 +108,7 @@ jobs:
   web:
     name: web ${{ matrix.id }}
     needs: pack
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -190,7 +191,7 @@ jobs:
   desktop:
     name: desktop ${{ matrix.id }}
     needs: pack
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -252,8 +253,8 @@ jobs:
   android:
     name: android ${{ matrix.id }}
     needs: pack
-    # x64 Blacksmith runners expose KVM, which the emulator needs.
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    # GitHub-hosted x64 Linux runners expose KVM, which the emulator needs.
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -310,8 +311,18 @@ jobs:
         if: ${{ matrix.toolchain == 'dotnet' }}
         with:
           dotnet-version: 10.0.x
+      # The macOS image ships the .NET 11 SDK, the one `dotnet` picks by
+      # default, and its workload manifests conflict with the .NET 10
+      # workloads; Linux images will follow. A
+      # global.json written here, not committed, keeps the example's folder on
+      # SDK 10 without pinning it for users.
+      - name: Pin the .NET SDK
+        if: ${{ matrix.toolchain == 'dotnet' }}
+        working-directory: ${{ matrix.project }}
+        run: &pin-dotnet-sdk dotnet new globaljson --sdk-version 10.0.100 --roll-forward latestFeature --force
       - name: MAUI workload
         if: ${{ matrix.toolchain == 'dotnet' }}
+        working-directory: ${{ matrix.project }}
         run: dotnet workload install maui-android
       - name: Enable KVM for the emulator
         run: |
@@ -351,9 +362,19 @@ jobs:
         env:
           BUILD: ${{ matrix.build }}
           APP: ${{ matrix.app }}
+        # Maven Central sometimes answers Gradle with 429 Too Many Requests;
+        # a build that failed on it gets one more try once the limit passes.
+        # A Gradle cache would not help: entries written once a night are
+        # evicted from the repository's full Actions cache by the next one.
         run: &build-app |
           set -euo pipefail
-          eval "$BUILD"
+          LOG="$RUNNER_TEMP/build.log"
+          if ! eval "$BUILD" 2>&1 | tee "$LOG"; then
+            grep -q 'Too Many Requests' "$LOG" || exit 1
+            echo "::warning::rate limited by a package repository; building again in 2 minutes"
+            sleep 120
+            eval "$BUILD"
+          fi
           # A glob in APP names the one file the build wrote.
           set -- $APP
           if [ "$#" -ne 1 ] || [ ! -e "$1" ]; then
@@ -421,10 +442,13 @@ jobs:
   ios:
     name: ios ${{ matrix.id }}
     needs: pack
-    runs-on: blacksmith-6vcpu-macos-26
+    runs-on: macos-26
     timeout-minutes: 75
     strategy:
       fail-fast: false
+      # The org gets five hosted Macs at once, and one push to a pull request
+      # or the merge queue takes two of them.
+      max-parallel: 1
       matrix:
         include:
           # Its macos target is run by hand only: the desktop engine needs
@@ -512,6 +536,10 @@ jobs:
         if: ${{ matrix.toolchain == 'dotnet' }}
         with:
           dotnet-version: 10.0.x
+      - name: Pin the .NET SDK
+        if: ${{ matrix.toolchain == 'dotnet' }}
+        working-directory: ${{ matrix.project }}
+        run: *pin-dotnet-sdk
       # Restore reads every target framework in the project, so an iOS build
       # still needs the Android workload on macOS (NETSDK1147 without it).
       # Workload set 10.0.402.1 binds iOS 27.1 and needs Xcode 27.1, which the
@@ -519,6 +547,7 @@ jobs:
       # default Xcode. Drop the pin once the image ships Xcode 27.1.
       - name: MAUI workload
         if: ${{ matrix.toolchain == 'dotnet' }}
+        working-directory: ${{ matrix.project }}
         run: dotnet workload install maui-ios maui-android --version 10.0.401
       - name: Install the packages
         id: setup
@@ -587,7 +616,7 @@ jobs:
   summary:
     needs: [pack, web, desktop, android, ios]
     if: ${{ always() && github.repository == 'e2e-inc/e2e' && inputs.agent-device-version == '' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read

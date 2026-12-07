@@ -77,6 +77,12 @@ export interface SubscriptionModel {
  * shape.
  */
 export interface CredentialStore {
+  /**
+   * Names the credentials source, so every store over it in the process
+   * shares one refresh and what it renewed; absent, the store object is its
+   * own source.
+   */
+  readonly sharedKey?: string;
   get(providerId: string): Promise<OAuthCredentials | undefined>;
   set(providerId: string, credentials: OAuthCredentials): Promise<void>;
   remove(providerId: string): Promise<void>;

@@ -140,9 +140,9 @@ describe('the TypeScript loader', () => {
     expect(output).toContain(`@oxc-transform/binding-${process.platform}-${process.arch}`);
   });
 
-  it('runs --version, --help, and a test that takes no screenshot without @napi-rs/image', async () => {
+  it('runs --version, --help, and a test that takes no screenshot without @swc/anyfiles-image', async () => {
     createProject({ type: 'module' });
-    const hook = "import { registerHooks } from 'node:module';\nregisterHooks({ resolve(specifier, context, nextResolve) {\n  if (specifier === '@napi-rs/image') throw new Error('Cannot find native binding. npm has a bug related to optional dependencies');\n  return nextResolve(specifier, context);\n} });\n";
+    const hook = "import { registerHooks } from 'node:module';\nregisterHooks({ resolve(specifier, context, nextResolve) {\n  if (specifier === '@swc/anyfiles-image') throw new Error('Cannot find native binding. npm has a bug related to optional dependencies');\n  return nextResolve(specifier, context);\n} });\n";
     write({
       'no-image.mjs': hook,
       'tests/plain.e2e.ts': "import { expect, test } from 'e2e';\n\ntest('runs', () => {\n  expect(1 as number).toBe(1);\n});\n",
@@ -190,7 +190,7 @@ describe('the TypeScript loader', () => {
   it('reloads an edited config graph and tsconfig.json on a graph load, and only the config file otherwise', async () => {
     createProject({ type: 'module' });
     write({
-      'e2e.config.ts': "import { targetName } from '@lib/config-helper';\nexport default { targets: [{ name: targetName, platform: 'test' }] };\n",
+      'e2e.config.ts': "import { defineEngine } from 'e2e/engine';\nimport { targetName } from '@lib/config-helper';\nexport default { targets: [{ name: targetName, engine: defineEngine({ name: 'local', version: '1.0.0', spiVersion: 1, platform: 'test' }) }] };\n",
       'lib/other.ts': "export const targetName = 'other';\n",
     });
     const configPath = path.join(dir, 'e2e.config.ts');
@@ -214,7 +214,7 @@ describe('nested TypeScript solution loading', () => {
       'tsconfig.json': JSON.stringify({ files: [], references: [{ path: 'configs/solution.json' }] }),
       'configs/solution.json': JSON.stringify({ files: [], references: [{ path: 'app.json' }] }),
       'configs/app.json': JSON.stringify({ compilerOptions: { baseUrl: '..', paths: { '@nested/*': ['lib/*'] } }, include: ['../*.ts', '../lib/*.ts'] }),
-      'e2e.config.ts': "import { targetName } from '@nested/config-helper'; export default { targets: [{ name: targetName, platform: 'test' }] };\n",
+      'e2e.config.ts': "import { defineEngine } from 'e2e/engine'; import { targetName } from '@nested/config-helper'; export default { targets: [{ name: targetName, engine: defineEngine({ name: 'local', version: '1.0.0', spiVersion: 1, platform: 'test' }) }] };\n",
     });
     const loaded = await loadConfigModule(path.join(dir, 'e2e.config.ts'), { graph: true });
     expect(loaded.targets?.[0]?.name).toBe('local');

@@ -6,6 +6,7 @@
     "exitCode": 4,
     "durationMs": -1,
     "shard": { "index": 0, "total": 3 },
+    "ci": { "provider": "", "attempt": 0 },
     "merge": {
       "shardDurationMs": -1,
       "shards": [
@@ -98,6 +99,16 @@
         "skip": {
           "cause": "fixme",
           "reason": "only a filtered test names the filter that left it out",
+          "filter": "areas"
+        }
+      },
+      {
+        "selected": false,
+        "status": "skipped",
+        "attempts": [],
+        "skip": {
+          "cause": "target-unavailable",
+          "reason": "test declares targets [devtools]",
           "filter": "areas"
         }
       }

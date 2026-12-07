@@ -6,7 +6,8 @@ import { promptCacheKey } from '@e2e-dev/core/lib/agent/model/provider-hints';
 import { createOAuthFetch } from '../../../src/oauth/fetch.ts';
 import { opencodeConsole } from '../../../src/oauth/opencode-console.ts';
 import { listModels } from '../../../src/oauth/models.ts';
-import { createOpencodeConsoleProvider } from '../../../src/oauth/providers/opencode-console.ts';
+import { createOpencodeConsoleProvider, opencodeConsoleRouteFor } from '../../../src/oauth/providers/opencode-console.ts';
+import { OAuthError } from '../../../src/oauth/errors.ts';
 import type { CodexCredentials } from '../../../src/oauth/providers/openai.ts';
 import { MemoryCredentialStore } from './helpers/store.ts';
 import { json, useServers, type Received } from '../../helpers/recording-server.ts';
@@ -230,6 +231,36 @@ describe('opencodeConsole()', () => {
   });
 
   it.each([
+    ['another host', 'https://inference.example.test/v1'],
+    ['a host that only ends like it', 'https://evilopencode.ai/v1'],
+    ['plain http', 'http://opencode.ai/inference/openai/v1'],
+  ])('refuses a workspace config that routes a model to %s, sending the login nowhere', async (_case, api) => {
+    const server = await workspace({ opencode: { ...config.config.provider.opencode, api } });
+    vendor(server, { 'opencode-console': login });
+    await expect(generateText({ model: opencodeConsole('glm-5.3'), prompt: 'hi', maxRetries: 0 })).rejects.toMatchObject({
+      code: 'MISCONFIGURED',
+      message: expect.stringContaining(`routes a model to ${new URL(api).origin}`),
+    });
+    expect(server.requests.map((request) => request.url)).toEqual(['/console/api/config']);
+  });
+
+  it('names the scheme of a route with no host', async () => {
+    const server = await workspace({ opencode: { ...config.config.provider.opencode, api: 'file:///etc/inference' } });
+    vendor(server, { 'opencode-console': login });
+    await expect(generateText({ model: opencodeConsole('glm-5.3'), prompt: 'hi', maxRetries: 0 })).rejects.toMatchObject({
+      code: 'MISCONFIGURED',
+      message: expect.stringContaining('routes a model to file:;'),
+    });
+  });
+
+  it('refuses to send a request off opencode.ai even when a route got past the config check', async () => {
+    const upstream = vi.fn(async () => new Response('{}'));
+    const provider = createOpencodeConsoleProvider();
+    await expect(provider.send!(new Request('https://inference.example.test/v1/chat/completions', { method: 'POST', body: '{}' }), login, upstream)).rejects.toMatchObject({ code: 'MISCONFIGURED' });
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it.each([
     ['answers an error', 503, { error: 'down' }],
     ['is of another shape', 200, { config: { provider: 'opencode' } }],
   ])('calls over chat when the config %s, and asks again on the next call', async (_case, status, unreadable) => {
@@ -249,6 +280,13 @@ describe('opencodeConsole()', () => {
     expect(api.requests.map((request) => request.url)).toEqual(['/console/api/config', '/inference/openai/v1/chat/completions', '/console/api/config', '/inference/anthropic/v1/messages']);
     const [fallback, routed] = inference(api.requests);
     expect(routed!.headers['x-opencode-session']).toBe(fallback!.headers['x-opencode-session']);
+  });
+
+  it('fails the call, not over to chat, when the login itself fails while the config is read', async () => {
+    const signal = new AbortController().signal;
+    const unsaved = new OAuthError('FLOW_FAILED', 'the renewed OpenCode Console login could not be saved (ENOSPC: no space left on device)');
+    await expect(opencodeConsoleRouteFor('claude-sonnet-5', async () => Promise.reject(unsaved), signal)).rejects.toBe(unsaved);
+    await expect(opencodeConsoleRouteFor('claude-sonnet-5', async () => Promise.reject(new TypeError('fetch failed')), signal)).resolves.toBeUndefined();
   });
 
   it('uses OPENCODE_API_KEY in place of the stored login, a key with no workspace header to send', async () => {

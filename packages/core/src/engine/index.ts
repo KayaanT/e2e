@@ -272,6 +272,13 @@ export interface EngineFixtureContext {
   attachViewport(viewport: { width: number; height: number; scale: number }): void;
   /** Mints a public locator from a raw expression (a platform selector, say). */
   locator(expression: LocatorExpression): Locator;
+  /**
+   * The expression behind a test's locator, to build a new one on (a
+   * platform selector scoped inside it, say). Throws `INVALID_LOCATOR`
+   * naming `api` for a value that is not an e2e locator, or one made by
+   * another target's screen or another engine session.
+   */
+  expressionOf(api: string, locator: Locator): LocatorExpression;
   /** Mints a screen scope whose every query is wrapped by `scope` (a nested document, say). */
   screen(scope: (expression: LocatorExpression) => LocatorExpression): Screen;
   /**
@@ -503,6 +510,15 @@ export interface EngineInitInfo extends EngineHostIdentity {
   readonly env: Readonly<Record<string, string | undefined>>;
   /** Whether the run asked for a visible surface (`--headed`). */
   readonly headed: boolean;
+  /**
+   * True when the worker serves a live session that a coding agent drives
+   * (`e2e mcp`), and never for a test run (`e2e run`, `openHost`, a
+   * `launch()` host, or an `e2e mcp` session that runs a test first,
+   * `open_session {test}`). An engine can offer a session what a test must not
+   * do, such as driving an app the user already has open. Absent from a
+   * harness older than this field: treat absent as a test run.
+   */
+  readonly liveSession?: boolean | undefined;
   /**
    * This worker's 0-based slot among the target's workers: the lowest slot
    * free when the worker was spawned, so a replacement worker takes over the
@@ -761,9 +777,9 @@ export interface Engine {
    * Platform label this engine drives (`web`, `ios`, `android`, or a label of
    * the engine's own). Tests filter on it through `platforms` and tool packs
    * are scoped by it; the harness attaches no meaning to any value. A target
-   * inherits it; a target that names a platform of its own must agree with it.
+   * inherits it.
    */
-  readonly platform?: string;
+  readonly platform: string;
   /**
    * The most workers this engine can serve at once for one target: one per
    * surface it drives concurrently (a device pool's size; 1 for a single
@@ -834,7 +850,7 @@ export interface Engine {
   /**
    * capability: pointer - requires observation. Performs one pointer action
    * at a viewport point, in the CSS pixels of `SemanticNode.rect`, with no
-   * node behind it: the agent's `tap_at`, `hover_at`, and `drag_at` verbs land
+   * node behind it: the agent's `tap_at`, `hover_at`, `drag_at`, and `swipe_at` verbs land
    * here with the point the model named in a screenshot (a shape on a canvas, a pin on
    * a map, a control in a system sheet or one the tree lists), and so do a test's
    * `screen.tapAt`, `screen.swipe({ from, to })`, and `tap({ position })`.
@@ -1019,7 +1035,7 @@ export interface EngineHandle<
   readonly [engineBrand]: true;
   readonly capabilities: ReadonlySet<EngineCapability>;
   readonly [engineFixtures]?: Fixtures;
-  readonly platform?: Platform;
+  readonly platform: Platform;
   readonly isolation?: Isolation;
 }
 

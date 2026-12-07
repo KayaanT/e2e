@@ -1,0 +1,146 @@
+---
+title: Laporan HTML
+description: "Gunakan reporter HTML e2e untuk melihat error, langkah, screenshot, dan video setiap tes dalam satu halaman per eksekusi, lalu bagikan dari CI."
+keywords: [report, html, reporter, artifacts, video]
+---
+
+Laporan HTML menampilkan seluruh eksekusi dalam satu halaman: semua tes dikelompokkan
+berdasarkan file, beserta percobaan, error, langkah, screenshot, dan videonya.
+Laporan dapat dibuka langsung dari disk tanpa server, jadi Anda bisa
+menyimpannya sebagai artefak CI dan membukanya nanti.
+
+![Halaman eksekusi pada laporan HTML e2e: lima tes dikelompokkan berdasarkan file, tiga lulus, satu tidak stabil, dan satu gagal.](/images/html-report/run.png)
+
+## Tambahkan reporter
+
+Instal `@e2e-dev/html-reporter`:
+
+<CodeGroup>
+```bash npm
+npm install --save-dev @e2e-dev/html-reporter
+```
+
+```bash pnpm
+pnpm add -D @e2e-dev/html-reporter
+```
+
+```bash bun
+bun add -d @e2e-dev/html-reporter
+```
+</CodeGroup>
+
+Tambahkan reporter ini ke `reporters` di samping `list`, lalu rekam video
+setiap tes yang gagal agar dapat diputar dari laporan:
+
+```ts title="e2e.config.ts"
+import type { E2EConfig } from 'e2e';
+import { web } from '@e2e-dev/web';
+import { htmlReporter } from '@e2e-dev/html-reporter';
+
+export default {
+  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  reporters: ['list', htmlReporter()],
+  video: 'retain-on-failure',
+} satisfies E2EConfig;
+```
+
+Tanpa `video`, atau jika engine tidak dapat merekam, laporan tetap menampilkan
+error dan langkah, serta screenshot saat kegagalan jika engine mengambilnya.
+Lihat [`video`](/reference/config#video) untuk mode perekaman lainnya.
+
+## Buka laporan
+
+Setelah eksekusi membuat laporan, e2e menyimpan `.e2e/report.html` di direktori
+yang sama dan mencetak lokasinya di bawah ringkasan:
+
+```text
+      Tests  1 failed | 3 passed | 1 flaky (5)
+HTML report  .e2e/report.html
+```
+
+Buka file tersebut di browser, atau jalankan `e2e report` untuk membuka laporan
+terakhir:
+
+<CodeGroup>
+```bash npm
+npx e2e report
+```
+
+```bash pnpm
+pnpm exec e2e report
+```
+
+```bash bun
+bunx e2e report
+```
+</CodeGroup>
+
+Halaman eksekusi mengurutkan tes berdasarkan file, dengan hasil terburuk lebih dulu.
+Gunakan tab status dan kotak pencarian untuk mempersempit daftar. Pencarian
+mencocokkan judul tes, nama file, dan tag. Eksekusi dengan beberapa target juga
+memiliki satu tab untuk setiap target.
+
+## Periksa tes yang gagal
+
+Pilih tes untuk membuka halamannya.
+
+![Tes yang gagal dalam laporan HTML e2e: teks yang diharapkan dan diterima, serta video yang dijeda pada langkah yang gagal.](/images/html-report/failed-test.png)
+
+- **Percobaan.** Tes yang diulang memiliki tab untuk setiap percobaan, sehingga
+  tes yang tidak stabil tetap menyimpan bukti dari percobaan yang gagal.
+- **Error.** Menampilkan kegagalan, hal yang diharapkan, dan tampilan aplikasi.
+  Tombol **copy prompt** menyalin informasi untuk coding agent, termasuk
+  langkah dan lokasi halaman trace, screenshot, serta video yang tersedia.
+- **Video.** Setiap langkah tertaut ke bagian yang sesuai dalam rekaman.
+- **Langkah.** Buka sebuah langkah untuk melihat kode tes di sekitarnya.
+- **Saat gagal.** Screenshot dan struktur layar yang dilihat oleh langkah
+  yang gagal.
+
+Secara default, tes yang gagal atau tidak stabil juga mendapat
+[halaman trace](/debugging#open-the-trace-page) Markdown dengan bukti yang sama
+agar dapat dibaca agent.
+
+## Bagikan dari CI
+
+Secara default, halaman menautkan screenshot dan video dari `.e2e/results/`.
+Unggah laporan dan direktori tersebut sebagai satu artefak agar tautannya tetap
+berfungsi:
+
+```yaml title=".github/workflows/e2e.yml"
+- name: Upload HTML report
+  if: ${{ !cancelled() }}
+  uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+  with:
+    name: e2e-html-report
+    path: |
+      .e2e/report.html
+      .e2e/results
+    retention-days: 7
+```
+
+Unduh artefak, ekstrak isinya, lalu buka `report.html`.
+
+<Warning>
+Video tidak menyamarkan apa pun, jadi kata sandi yang diketik terlihat jelas.
+Periksa video sebelum membagikan artefak atau halaman yang menyertakannya.
+Lihat [Yang masih dapat bocor](/security#what-can-still-leak).
+</Warning>
+
+Untuk membagikan satu file saja, setel `htmlReporter({ media: 'embed' })`.
+Halaman akan menyimpan screenshot dan video di dalamnya, sehingga ukurannya
+bertambah seiring setiap rekaman. Video yang disimpan oleh layanan browser
+atau perangkat ter-host tetap berupa tautan. `media: 'none'` menghilangkan
+media agar halaman hanya berisi teks dan berukuran kecil.
+[`htmlReporter()`](/reference/reporters#htmlreporter) mencantumkan semua opsi.
+
+## Selanjutnya
+
+<CardGroup cols={2}>
+  <Card title="Debug eksekusi" icon="bug" href="/debugging">
+    Halaman trace, menjalankan ulang tes dengan browser terlihat, dan menelusuri
+    langkah demi langkah.
+  </Card>
+  <Card title="GitHub Actions" icon="/images/integrations/github-actions.svg" href="/ci/github-actions">
+    Alur kerja lengkap untuk menjalankan tes dan mengunggah hasilnya.
+  </Card>
+</CardGroup>

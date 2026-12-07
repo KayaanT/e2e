@@ -61,8 +61,7 @@
     "test:unit": "vitest run tests/unit"
   },
   "dependencies": {
-    "@napi-rs/image": "1.16.0",
-    "pixelmatch": "8.0.0",
+    "@swc/anyfiles-image": "0.2.2",
     "zod": "4.6.7"
   },
   "peerDependencies": {
@@ -75,7 +74,7 @@
   },
   "devDependencies": {
     "@types/node": "26.6.11",
-    "ai": "7.0.186",
+    "ai": "7.1.1",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
   },

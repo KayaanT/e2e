@@ -3,8 +3,9 @@ description: >-
   Installs an example's dependencies with e2e, @e2e-dev/web,
   @e2e-dev/mobile, @e2e-dev/electron, and @e2e-dev/desktop swapped for the tarballs the examples workflow packed from
   main, so the example runs this checkout's packages instead of the npm
-  releases its package.json names. @e2e-dev/core, which they all build on, comes
-  from its tarball through an override, since e2e names its exact snapshot.
+  releases its package.json names. @e2e-dev/core, which they all build on, and
+  @e2e-dev/dom, which @e2e-dev/web reads a page with, come from their tarballs
+  through overrides, since their dependents name an exact snapshot.
 
 inputs:
   agent-device-version:
@@ -46,7 +47,7 @@ runs:
               console.log(`${name}: ${manifest[field][name]}`);
             }
           }
-          manifest.overrides = { ...manifest.overrides, "@e2e-dev/core": `file:${process.env.PACKED}/core.tgz` };
+          manifest.overrides = { ...manifest.overrides, "@e2e-dev/core": `file:${process.env.PACKED}/core.tgz`, "@e2e-dev/dom": `file:${process.env.PACKED}/dom.tgz` };
           fs.writeFileSync("package.json", `${JSON.stringify(manifest, null, 2)}\n`);
         '
         if [ -n "$AGENT_DEVICE_VERSION" ]; then

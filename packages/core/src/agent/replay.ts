@@ -12,7 +12,7 @@
  * divergence.
  */
 
-import { isRelocatableDescriptor, MAIN_LIST_SHARE, relocateDescriptor, type RelocationFailure, type RelocationResult } from '../cache/relocate.ts';
+import { isRelocatableDescriptor, MAIN_LIST_SHARE, matchedTierRank, relocateDescriptor, relocationGroupCounter, type RelocationFailure, type RelocationResult } from '../cache/relocate.ts';
 import {
   isNodeAction,
   isTapActionName,
@@ -26,7 +26,7 @@ import {
 import type { SemanticNode, ViewportPoint } from '../engine/surface.ts';
 import type { RedactedNode } from './observation.ts';
 import { hasCause } from '../internal/errors.ts';
-import { containsPoint, type Box } from '../internal/geometry.ts';
+import { clampToViewport, containsPoint, type Box } from '../internal/geometry.ts';
 import { sleep } from '../internal/time.ts';
 import type { ScrollDirection } from '../types.ts';
 import {
@@ -144,6 +144,8 @@ type PlannedCall =
   | { readonly kind: 'scrollUntil'; readonly text: string; readonly direction: ScrollDirection; readonly list?: ScrolledList }
   /** A bare point, placed the way `placePoint` places one, then acted on through its point verb. */
   | { readonly kind: 'point'; readonly end: PointEnd; readonly viewport: TraceViewport; readonly invoke: PointInvoke }
+  /** A swipe between two bare points: the start placed the way `placePoint` places one, the end moved with it. */
+  | { readonly kind: 'pointSwipe'; readonly from: PointEnd; readonly to: ViewportPoint; readonly viewport: TraceViewport }
   /** A drag between two bare points, each end placed the way `placePoint` places one. */
   | { readonly kind: 'pointDrag'; readonly from: PointEnd; readonly to: PointEnd; readonly viewport: TraceViewport };
 
@@ -253,6 +255,8 @@ function planCall(action: RecordedAction, actions: ExecutorActions): PlannedCall
         viewport: action.viewport,
         invoke: (point) => actions[action.name](point),
       };
+    case 'swipeAt':
+      return { kind: 'pointSwipe', from: pointEnd(action.from), to: action.to.point, viewport: action.viewport };
     case 'dragAt':
       return {
         kind: 'pointDrag',
@@ -378,6 +382,14 @@ export async function replayTrace(
           await host.actions.dragAt(placed.from, placed.to);
           break;
         }
+        case 'pointSwipe': {
+          // A swipe is its start and its path: the end moves by as much as the start did, wherever it lands.
+          const placed = await placePoint(host, planned.from, planned.viewport, look);
+          if (placed.kind === 'failed') return stop(placed.failure, undefined, placed.why);
+          const start = planned.from.point;
+          await host.actions.swipeAt(placed.point, { x: planned.to.x + placed.point.x - start.x, y: planned.to.y + placed.point.y - start.y });
+          break;
+        }
       }
     } catch (cause) {
       if (isReplayFatal(cause, host.signal)) throw cause;
@@ -440,32 +452,58 @@ const END_WAIT_POLL_MS = 1_000;
 /** Step clock kept back from that wait, so a hand-off still has room to act. */
 const END_WAIT_RESERVE_MS = 20_000;
 
-/** Relocates one descriptor against the settling screen, looking again while `retryable` says the failure may pass. */
+/**
+ * Relocates one descriptor against the settling screen, looking again while
+ * `retryable` says the failure may pass. A caller that needs more of the
+ * node than its id says so in `usable` (a point needs a place in the node's
+ * box, `placePoint`): a node listed before it is usable is still loading.
+ */
 async function relocate(
   host: ReplayHost,
   descriptor: TraceTargetDescriptor,
   look: Look,
+  usable: (found: Found) => boolean = () => true,
 ): Promise<Relocated> {
   let last: Relocated = { kind: 'failed', failure: 'target-not-found' };
   let refused = false;
+  let waitingForBox = false;
+  let held: number | undefined;
   const settled = await pollSettled(host, (screen): Relocated | undefined => {
-    const result = relocateDescriptor(descriptor, screen.nodes);
+    const rank = matchedTierRank(descriptor, screen.nodes);
+    const result = heldToTier(relocateDescriptor(descriptor, screen.nodes), held, rank);
+    held = strongerTier(held, rank);
     if (result.kind === 'failed') {
       // Keep the refusal while looking for the recorded test id. Later looks
       // can show more twins or none, and neither justifies a fallback.
       refused ||= result.failure === 'target-ambiguous' && result.twinLeft === true;
+      // A new look-alike cannot stand in for the unique control we saw without
+      // a usable box. A twin refusal is no such look-alike: the recorded test
+      // id is gone from this look and may come back.
+      if (waitingForBox && !refused && result.failure === 'target-ambiguous') {
+        last = result;
+        return descriptor.position === undefined ? last : undefined;
+      }
       const failed = refused && result.failure === 'target-ambiguous' ? { ...result, twinLeft: true as const } : result;
       if (failed.failure === 'target-ambiguous') last = { ...failed, screen };
       else if (!refused) last = failed;
       return retryable(failed, descriptor) ? undefined : last;
     }
     const node = screen.nodes.get(result.id);
-    return node === undefined ? undefined : { ...result, node };
+    const found = node === undefined ? undefined : { ...result, node, screen };
+    if (found !== undefined && usable(found)) return found;
+    waitingForBox ||= found !== undefined;
+    // The look-alikes of an earlier look no longer stand for a node this one found.
+    if (!refused) last = { kind: 'failed', failure: 'target-not-found' };
+    return undefined;
   }, look);
   return settled ?? last;
 }
 
-/** Both ends of a drag as one look found them, and whether an end refused as a twin is still not found on it. */
+/**
+ * Both ends of a drag as one look found them, and whether an end refused as
+ * a twin is still not found on it. An endpoint refused because its group lost
+ * a control leaves its slot empty.
+ */
 interface Ends {
   readonly screen: SemanticScreen;
   readonly ends: readonly [Relocated | undefined, Relocated | undefined];
@@ -480,37 +518,152 @@ interface Ends {
  * the next. An end with no descriptor (a bare point) needs no finding. Waits
  * like `relocate` does, judging the source first as main did, so a source
  * still loading is waited for whatever the destination shows. Each end keeps
- * its twin refusal on later looks, as `relocate` does. Returns the last look
- * judged; nothing when no look could be read.
+ * its twin refusal on later looks, as `relocate` does.
+ *
+ * A drag between points passes `places`, which says whether an end's point
+ * has a place in what a look found of it (`placeWithin`). An end listed
+ * before its point can be placed (mounted hidden, with no box yet, or
+ * outside the viewport) is still loading, whichever look it turns up on,
+ * and is waited for like one that is not listed. An endpoint its point picks
+ * out of look-alikes, or that is found alone, can wait for the other end.
+ *
+ * Nothing tells two same-named controls apart across looks: an engine may
+ * renumber its nodes, so the guard (`pointGroupGuard`) works by counts, as the
+ * `twinLeft` refusal does. An end found alone stops the drag once a look-alike
+ * is listed beside it, shown or not, since the newcomer may sit under the
+ * recorded point; it may leave and come back meanwhile, as a unique control
+ * may on a single look. A group the point picks from stops the drag when it
+ * gains or loses a visible candidate, or when the end is re-found where its
+ * point cannot be placed: a control that joins may be the one under the
+ * point, and one that leaves may have been the end. So it stops on purpose
+ * when a look-alike mounts anywhere on screen, and when a twin stays listed
+ * but goes hidden. It cannot see a source and a twin that swap places at the
+ * same count; the recorded point then picks the twin, as it does among
+ * look-alikes on a single look (`placeWithin`).
+ * Returns the last look judged; nothing when no look could be read.
  */
 async function relocateEnds(
   host: ReplayHost,
   source: TraceTargetDescriptor | undefined,
   destination: TraceTargetDescriptor | undefined,
   look: Look,
+  places?: { readonly source: (relocated: Relocated) => boolean; readonly destination: (relocated: Relocated) => boolean },
 ): Promise<Ends | undefined> {
   const refused = new Set<TraceTargetDescriptor>();
   let latest: Ends | undefined;
+  const guardSource = pointGroupGuard(source, places?.source);
+  const guardDestination = pointGroupGuard(destination, places?.destination);
+  const waitingForBox = new Set<TraceTargetDescriptor>();
+  const held = new Map<TraceTargetDescriptor, number>();
   const judge = (descriptor: TraceTargetDescriptor, screen: SemanticScreen): { readonly relocated: Relocated; readonly wait: boolean } => {
-    const result = relocateDescriptor(descriptor, screen.nodes);
+    const rank = matchedTierRank(descriptor, screen.nodes);
+    const result = heldToTier(relocateDescriptor(descriptor, screen.nodes), held.get(descriptor), rank);
+    const strongest = strongerTier(held.get(descriptor), rank);
+    if (strongest !== undefined) held.set(descriptor, strongest);
     if (result.kind === 'found') {
       const node = screen.nodes.get(result.id);
-      return node === undefined ? { relocated: { kind: 'failed', failure: 'target-not-found' }, wait: true } : { relocated: { ...result, node }, wait: false };
+      if (node === undefined) return { relocated: { kind: 'failed', failure: 'target-not-found' }, wait: true };
+      return { relocated: { ...result, node, screen }, wait: false };
     }
     if (result.failure === 'target-ambiguous' && result.twinLeft === true) refused.add(descriptor);
+    // A twin refusal keeps looking for the recorded test id, also for an end found without a usable box.
+    if (result.failure === 'target-ambiguous' && !refused.has(descriptor) && waitingForBox.has(descriptor)) {
+      return { relocated: result, wait: descriptor.position !== undefined };
+    }
     const marked = refused.has(descriptor) && result.failure === 'target-ambiguous' ? { ...result, twinLeft: true as const } : result;
     return { relocated: marked.failure === 'target-ambiguous' ? { ...marked, screen } : marked, wait: retryable(marked, descriptor) };
   };
-  const settled = await pollSettled(host, (screen) => {
-    const from = source === undefined ? undefined : judge(source, screen);
-    const to = destination === undefined ? undefined : judge(destination, screen);
+  const unplaced = (judged: ReturnType<typeof judge> | undefined, placed: ((relocated: Relocated) => boolean) | undefined) =>
+    placed !== undefined && judged?.relocated.kind === 'found' && !placed(judged.relocated);
+  const settled = await pollSettled<Ends>(host, (screen) => {
+    const listedSource = source === undefined ? undefined : judge(source, screen);
+    const listedDestination = destination === undefined ? undefined : judge(destination, screen);
+    const from = unplaced(listedSource, places?.source) ? STILL_LOADING : listedSource;
+    const to = unplaced(listedDestination, places?.destination) ? STILL_LOADING : listedDestination;
+    if (source !== undefined && from === STILL_LOADING) waitingForBox.add(source);
+    if (destination !== undefined && to === STILL_LOADING) waitingForBox.add(destination);
+    // A drop target found without a usable box that now has a look-alike, with no recorded position to pick between them.
+    const destinationLostIdentity = destination !== undefined && destination.position === undefined
+      && waitingForBox.has(destination) && !refused.has(destination)
+      && to?.relocated.kind === 'failed' && to.relocated.failure === 'target-ambiguous';
+    // A listed source still loading does not hold the drag past a drop target no wait can settle, as an unlisted one does.
+    const destinationUnsettled = from === STILL_LOADING && to !== undefined && !to.wait
+      && to.relocated.kind === 'failed' && places?.destination(to.relocated) !== true;
+    const waitingForDestination = from?.relocated.kind === 'failed' && to?.wait === true
+      && places?.source(from.relocated) === true && !places.destination(to.relocated);
+    const wait = from?.relocated.kind === 'failed' ? from.wait || waitingForDestination : to?.wait === true;
+    if (destinationLostIdentity || destinationUnsettled
+      || guardSource(screen, from?.relocated, from === STILL_LOADING, wait)
+      || guardDestination(screen, to?.relocated, to === STILL_LOADING, wait)) {
+      return { screen, ends: [undefined, undefined], refused: true };
+    }
     const unresolved = (descriptor: TraceTargetDescriptor | undefined, judged: typeof from) =>
       descriptor !== undefined && refused.has(descriptor) && judged?.relocated.kind === 'failed';
     latest = { screen, ends: [from?.relocated, to?.relocated], refused: unresolved(source, from) || unresolved(destination, to) };
-    const first = [from, to].find((judged) => judged?.relocated.kind === 'failed');
-    return first?.wait === true ? undefined : latest;
+    return wait ? undefined : latest;
   }, look);
   return settled ?? latest;
+}
+
+/**
+ * Once a point distinguishes twins, a later look must still contain the group
+ * it picked from, no larger and no smaller. An end found alone must stay
+ * alone: it may leave and come back while the other end loads, as a unique
+ * control does on a single look, but a look-alike listed beside it may be the
+ * one under the recorded point.
+ */
+function pointGroupGuard(descriptor: TraceTargetDescriptor | undefined, places: ((relocated: Relocated) => boolean) | undefined) {
+  let countGroup: ReturnType<typeof relocationGroupCounter>;
+  let previousCount = 0;
+  let startedAlone = false;
+  return (screen: SemanticScreen, end: Relocated | undefined, unplaced: boolean, waiting: boolean): boolean => {
+    const placeable = (node: RedactedNode | undefined): boolean => {
+      const box = visibleBox(node);
+      if (box === undefined) return false;
+      // The first whole pixel inside the box must still be available in this viewport.
+      const first = { x: Math.ceil(box.x), y: Math.ceil(box.y) };
+      return containsPoint(box, clampToViewport(first, screen.viewport));
+    };
+    if (countGroup === undefined) {
+      const picked = end?.kind === 'found' || (end?.kind === 'failed' && end.failure === 'target-ambiguous');
+      if (!waiting || descriptor === undefined || descriptor.position !== undefined || !picked || !places?.(end)) return false;
+      countGroup = relocationGroupCounter(descriptor, screen.nodes);
+      if (countGroup === undefined) return false;
+      startedAlone = end?.kind === 'found';
+      previousCount = countGroup(screen.nodes, placeable);
+      return false;
+    }
+    // Any look-alike listed beside it, shown or not, may have taken its place; a twin refusal keeps looking for the recorded test id.
+    if (startedAlone) return end?.kind === 'failed' && end.failure === 'target-ambiguous' && end.twinLeft !== true;
+    const count = countGroup(screen.nodes, placeable);
+    const lost = unplaced || count !== previousCount;
+    previousCount = count;
+    return lost;
+  };
+}
+
+/** An end a look lists but cannot place a point in yet: not found on this look, and worth another. */
+const STILL_LOADING = { relocated: { kind: 'failed', failure: 'target-not-found' }, wait: true } as const;
+
+/**
+ * Holds a waiting end to the strongest tier any look matched it on
+ * (`matchedTierRank`), found or among several: a test id a look showed holds
+ * the wait to it, even when an earlier look matched by name only. Matches on
+ * a weaker tier (the same name without the recorded test id) are controls a
+ * look told apart from it, one or several, so they are refused like twins of
+ * the recorded node: the wait keeps looking for the end and hands off at its
+ * cap. A match on the held tier or a stronger one passes as it is.
+ */
+function heldToTier(result: RelocationResult, held: number | undefined, rank: number | undefined): RelocationResult {
+  if (held === undefined || rank === undefined || rank <= held) return result;
+  if (result.kind === 'found') return { kind: 'failed', failure: 'target-ambiguous', candidates: [result.id], twinLeft: true };
+  return result.failure === 'target-ambiguous' ? { ...result, twinLeft: true } : result;
+}
+
+/** The stronger of a held tier rank and this look's, lower being stricter. */
+function strongerTier(held: number | undefined, rank: number | undefined): number | undefined {
+  if (rank === undefined) return held;
+  return held === undefined ? rank : Math.min(held, rank);
 }
 
 /** Why a drag's ends could not both be found: a twin refusal while its end is still missing, else the first end that failed. */
@@ -537,11 +690,20 @@ function retryable(result: Extract<RelocationResult, { kind: 'failed' }>, descri
   return result.twinLeft === true || descriptor.position !== undefined;
 }
 
-/** A relocation with the node it found, or with the screen its look-alikes are on, for a replay that needs boxes. */
+/** A relocation with the node it found and the screen that lists it. */
+type Found = Extract<RelocationResult, { kind: 'found' }> & { readonly node: RedactedNode; readonly screen: SemanticScreen };
+
+/**
+ * A relocation with the node it found, or with the screen its look-alikes are
+ * on, for a replay that needs boxes. An ambiguous result leaves `screen` out
+ * on purpose when a unique control seen without a usable box gains a
+ * look-alike (`relocate`, `relocateEnds`): with no screen, `placeWithin` lets
+ * the recorded point pick none of them.
+ */
 type Relocated =
-  | (Extract<RelocationResult, { kind: 'found' }> & { readonly node: RedactedNode })
+  | Found
   | Extract<RelocationResult, { failure: 'target-not-found' }>
-  | (Extract<RelocationResult, { failure: 'target-ambiguous' }> & { readonly screen: SemanticScreen });
+  | (Extract<RelocationResult, { failure: 'target-ambiguous' }> & { readonly screen?: SemanticScreen });
 
 /**
  * Where one recorded bare point lands on the live screen: inside its
@@ -569,8 +731,9 @@ async function placePoint(
     }
     return { kind: 'placed', point: end.point };
   }
-  const relocated = await relocate(host, end.within.descriptor, look);
-  const at = placeWithin(relocated, { ...end.within, point: end.point, viewport });
+  const planned = { ...end.within, point: end.point, viewport };
+  const relocated = await relocate(host, end.within.descriptor, look, (found) => placeWithin(found, planned) !== undefined);
+  const at = placeWithin(relocated, planned);
   if (at === undefined) return { kind: 'failed', failure: relocated.kind === 'failed' ? relocated.failure : 'target-not-found' };
   return { kind: 'placed', point: at };
 }
@@ -590,7 +753,12 @@ async function placePoints(
   | { readonly kind: 'placed'; readonly from: ViewportPoint; readonly to: ViewportPoint }
   | { readonly kind: 'failed'; readonly failure: ReplayHandOffReason; readonly why?: string }
 > {
-  const ends = await relocateEnds(host, from.within?.descriptor, to.within?.descriptor, look);
+  const place = (end: PointEnd, relocated: Relocated | undefined): ViewportPoint | undefined =>
+    end.within === undefined || relocated === undefined ? undefined : placeWithin(relocated, { ...end.within, point: end.point, viewport });
+  const ends = await relocateEnds(host, from.within?.descriptor, to.within?.descriptor, look, {
+    source: (relocated) => place(from, relocated) !== undefined,
+    destination: (relocated) => place(to, relocated) !== undefined,
+  });
   if (ends === undefined) return { kind: 'failed', failure: from.within === undefined ? 'action-failed' : 'target-not-found' };
   const { width, height } = ends.screen.viewport;
   const points: ViewportPoint[] = [];
@@ -603,7 +771,7 @@ async function placePoints(
       continue;
     }
     const relocated = ends.ends[index];
-    const at = relocated === undefined ? undefined : placeWithin(relocated, { ...end.within, point: end.point, viewport });
+    const at = place(end, relocated);
     if (at === undefined) return { kind: 'failed', failure: ends.refused ? 'target-ambiguous' : relocated?.kind === 'failed' ? relocated.failure : 'target-not-found' };
     points.push(at);
   }
@@ -613,32 +781,50 @@ async function placePoints(
 
 /**
  * Where a recorded point lands on the live screen: its place inside the
- * re-found node's box, or among the visible look-alikes inside the one that
- * contains the recorded point on a viewport of the recorded size, as the hit
- * test that recorded it skipped
- * hidden nodes. Undefined when the node is gone or has no box, or the point
- * settles nothing: tapping the bare point could press whatever now sits there.
+ * re-found node's visible box, or among the visible look-alikes inside the
+ * one that contains the recorded point on a viewport of the recorded size.
+ * Only a visible box holds a point, as the hit test that recorded it
+ * (`hitTest`) skipped hidden nodes. The point verbs keep a point inside the
+ * viewport (`clampToViewport`), so a box holds a point only where the kept
+ * point still lies in it: a node wholly outside the viewport would be acted
+ * on at the viewport's edge. Undefined when the node is gone, hidden, has
+ * no box or lies outside the viewport, or the point settles nothing:
+ * tapping the bare point could press whatever now sits there.
  */
 function placeWithin(
   relocated: Relocated,
   planned: { readonly fx: number; readonly fy: number; readonly point: ViewportPoint; readonly viewport: TraceViewport },
 ): ViewportPoint | undefined {
-  const inside = (box: Box): ViewportPoint => ({ x: box.x + planned.fx * box.width, y: box.y + planned.fy * box.height });
+  const inside = (box: Box, live: TraceViewport): ViewportPoint | undefined => {
+    const at = { x: box.x + planned.fx * box.width, y: box.y + planned.fy * box.height };
+    const kept = clampToViewport(at, live);
+    return containsPoint(box, kept) ? at : undefined;
+  };
   if (relocated.kind === 'found') {
-    const box = usableBox(relocated.node.rect);
-    return box === undefined ? undefined : inside(box);
+    const box = visibleBox(relocated.node);
+    return box === undefined ? undefined : inside(box, relocated.screen.viewport);
   }
   // A named match refused as a twin of the recorded node is no choice to
   // settle: the point may sit on the twin.
-  if (relocated.failure !== 'target-ambiguous' || relocated.twinLeft === true) return undefined;
+  if (relocated.failure !== 'target-ambiguous' || relocated.twinLeft === true || relocated.screen === undefined) return undefined;
   const { viewport, nodes } = relocated.screen;
   if (viewport.width !== planned.viewport.width || viewport.height !== planned.viewport.height) return undefined;
-  const containing = relocated.candidates
-    .map((id) => nodes.get(id))
-    .filter((node): node is RedactedNode => node !== undefined && node.states?.hidden !== true)
-    .map((node) => usableBox(node.rect))
-    .filter((box): box is Box => box !== undefined && containsPoint(box, planned.point));
-  if (containing.length === 1) return inside(containing[0]!);
+  const boxes = relocated.candidates.map((id) => visibleBox(nodes.get(id)));
+  const containing = boxes.filter((box): box is Box => box !== undefined && containsPoint(box, planned.point));
+  if (containing.length === 1) {
+    const picked = containing[0]!;
+    const at = inside(picked, viewport);
+    if (at === undefined) return undefined;
+    // The pixel sent must land in the picked look-alike alone. Another one
+    // there may be drawn on top, even one whose box lies inside the picked
+    // box: the tree carries no ancestry to call it a child. In an unchanged
+    // layout the pixel is the recorded point, which lies in no other box.
+    const kept = clampToViewport(at, viewport);
+    // The picked box comes from this same list, so it is skipped whether or
+    // not the box lookup copies a node's rect.
+    const overlapped = boxes.some((box) => box !== undefined && box !== picked && containsPoint(box, kept));
+    return overlapped ? undefined : at;
+  }
   // Several look-alikes hold the point and nest: a host view and the view
   // inside it, a group inside a group, an anonymous container among its
   // kind. Whichever of them is the recorded node, the recorded point on a
@@ -662,6 +848,11 @@ function containsBox(outer: Box, inner: Box): boolean {
     inner.x + inner.width <= outer.x + outer.width &&
     inner.y + inner.height <= outer.y + outer.height
   );
+}
+
+/** The box a recorded point can land in: the node's own, while the node shows. */
+function visibleBox(node: RedactedNode | undefined): Box | undefined {
+  return node?.states?.hidden === true ? undefined : usableBox(node?.rect);
 }
 
 function usableBox(rect: SemanticNode['rect']): Box | undefined {

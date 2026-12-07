@@ -15,7 +15,7 @@ import { EngineSessions, type EngineSessionsOptions } from './engine-sessions.ts
 import type { AppProcesses } from './managed-process.ts';
 import { outputLayout } from './output.ts';
 import type { ProcessPool } from './process-pool.ts';
-import { PreparedEngines, recordingNotices, startDeclaredProcesses, validateEngine } from './provision.ts';
+import { PreparedEngines, recordingNotices, startDeclaredProcesses, validateEngine, type ProcessHooks } from './provision.ts';
 import { processSecrets } from './secrecy.ts';
 import { SessionStore } from './sessions.ts';
 import {
@@ -36,7 +36,7 @@ export interface StandaloneHostOptions {
    * the `services` fixture. Empty unless set.
    */
   readonly services?: Readonly<Record<string, unknown>> | undefined;
-  readonly notice?: (target: string, message: string) => void;
+  readonly notice?: (target: string, message: string, level?: 'info' | 'warning') => void;
   readonly debug?: DebugTrace;
 }
 
@@ -53,6 +53,8 @@ export interface WorkerPolicy<Sessions extends EngineSessions = EngineSessions, 
   readonly claimsEngine: boolean;
   /** Whether the worker holds the process secret registry, which the test runner's `secrets` read. */
   readonly holdsRegistry: boolean;
+  /** Whether the worker serves a live `e2e mcp` session, which its engine is told; see `EngineInitInfo.liveSession`. */
+  readonly liveSession?: boolean;
   /** The worker's engine sessions, given where its results go. */
   sessions(options: EngineSessionsOptions & { readonly artifactsRoot: string }): Sessions;
 }
@@ -80,13 +82,12 @@ function owners(): WeakSet<object> {
 }
 
 /** No host may drive an engine instance another host owns. */
-function refuseOwnedEngine(engine: object | undefined): void {
-  if (engine !== undefined && owners().has(engine)) throw new InfrastructureError('WORKER_PROTOCOL', 'the engine instance already belongs to an e2e host');
+function refuseOwnedEngine(engine: object): void {
+  if (owners().has(engine)) throw new InfrastructureError('WORKER_PROTOCOL', 'the engine instance already belongs to an e2e host');
 }
 
 /** A hosted worker owns its engine from before prepare until its teardown settles cleanly. */
-function claimEngine(engine: object | undefined): () => void {
-  if (engine === undefined) return () => undefined;
+function claimEngine(engine: object): () => void {
   owners().add(engine);
   return () => owners().delete(engine);
 }
@@ -116,8 +117,8 @@ export async function openWorker<Sessions extends EngineSessions, Extra>(
   const hostEnd = new AbortController();
   const signal = AbortSignal.any([options.signal, hostEnd.signal]);
   const debug = options.debug ?? new DebugTrace(false);
-  const notice = (targetName: string, message: string): void => {
-    options.notice?.(processSecrets.redact(targetName), processSecrets.redact(message));
+  const notice = (targetName: string, message: string, level?: 'info' | 'warning'): void => {
+    options.notice?.(processSecrets.redact(targetName), processSecrets.redact(message), level);
   };
   const runId = uuidv7();
   const grade = validateEngine(target);
@@ -160,7 +161,13 @@ export async function openWorker<Sessions extends EngineSessions, Extra>(
     const prepared = await engines.prepare(target, 1, {
       runId, hostId: options.hostId, projectRoot: config.projectRoot, env: options.env, signal, headed: options.headed, notice,
     });
-    const hooks = { ci: config.ci, env: options.env, notice: (message: string) => notice('app', message) };
+    const hooks: ProcessHooks = {
+      ci: config.ci,
+      env: options.env,
+      notice: (message: string) => notice('app', message),
+      // A session on the dead process fails its next step; the notice says why, with recent output when the command sets `log`.
+      commandExited: (_targets, cause) => notice('app', cause.message, 'warning'),
+    };
 
     processes = await startDeclaredProcesses([target], config.projectRoot, hooks, signal, debug, { services: options.services, pool: options.processes });
 
@@ -170,7 +177,7 @@ export async function openWorker<Sessions extends EngineSessions, Extra>(
 
     executor = policy.sessions({
       config, target, runId, hostId: options.hostId, artifactsRoot: layout.results, sessionStore,
-      headed: options.headed, workerSlot: 0, env: { ...prepared?.env, ...options.env },
+      headed: options.headed, ...(policy.liveSession === true ? { liveSession: true } : {}), workerSlot: 0, env: { ...prepared?.env, ...options.env },
       interruptSignal: signal, debug, services: options.services,
       events: { onNotice: (message) => notice(target.name, message) },
     });

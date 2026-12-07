@@ -1,5 +1,6 @@
 /** The attempt secret ledger: live registration and rotation-safe redaction. */
 
+import { inspect } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { SecretLedger, StreamRedactor } from '@e2e-dev/core/lib/internal/redact';
 import { redactResult, textResult } from '../../src/session-tools/tools.ts';
@@ -70,6 +71,56 @@ describe('encoded forms', () => {
     expect(quoted.redact('it&#039;s &lt;ok&gt;')).toBe('<secret:quoted>');
     expect(quoted.redact('it&#x27;s &#x3c;ok&#x3E;')).toBe('<secret:quoted>');
     expect(quoted.redact('it&apos;s &lt;ok&gt;')).toBe('<secret:quoted>');
+  });
+
+  it('redacts a value as util.inspect prints it, once and inside a JSON string', () => {
+    for (const secret of ['pa\'ss"wo`rd123', 'abc\x07defgh', 'abc\x7fdef\x9fgh', 'tab\tand\vfeed']) {
+      const password = new SecretLedger([['pw', secret]]);
+      const printed = inspect({ pw: secret, [secret]: 1 });
+      expect(printed).not.toContain(secret);
+      expect(password.redact(printed)).toBe("{ pw: '<secret:pw>', '<secret:pw>': 1 }");
+      expect(password.redact(JSON.stringify({ message: printed }))).not.toMatch(/pa|abc|tab/);
+    }
+  });
+
+  it('redacts a long multi-line value that util.inspect continues over lines, at any depth', () => {
+    const pem = `-----BEGIN PRIVATE KEY-----\n${'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC'.repeat(3)}\n${'x'.repeat(70)}\n-----END PRIVATE KEY-----`;
+    const key = new SecretLedger([['key', pem]]);
+    for (const value of [{ pem }, { deep: { deeper: [{ pem }] } }, [`'${pem}`], [`'"${pem}`]]) {
+      const printed = inspect(value, { depth: 8 });
+      expect(printed).toContain(' +\n');
+      for (const text of [printed, JSON.stringify({ stdout: printed })]) {
+        const redacted = key.redact(text);
+        expect(redacted).toContain('<secret:key>');
+        expect(redacted).not.toMatch(/BEGIN|MIIE|xxxx|END/);
+      }
+    }
+    // 70 levels of nesting indent the continued lines by more than any fixed width would allow for.
+    let nested: unknown = { pem };
+    for (let level = 0; level < 70; level += 1) nested = { nested };
+    const deep = inspect(nested, { depth: Infinity });
+    expect(deep).toMatch(/ \+\n {140,}'/);
+    expect(key.redact(deep)).not.toMatch(/BEGIN|MIIE|xxxx|END/);
+    // Written a few characters at a time, a stream releases nothing of it either.
+    let wide: unknown = { pem };
+    for (let level = 0; level < 400; level += 1) wide = { wide };
+    const written = `before ${inspect(wide, { depth: Infinity })} after`;
+    for (const size of [1, 7, 4096]) {
+      const stream = new StreamRedactor(key);
+      let out = '';
+      for (let at = 0; at < written.length; at += size) out += stream.push(written.slice(at, at + size));
+      expect(out + stream.flush()).toBe(key.redact(written));
+    }
+    // Spaces that continue no string are passed on, not kept until the end.
+    const spaces = new StreamRedactor(key);
+    let passed = 0;
+    for (let piece = 0; piece < 50; piece += 1) passed += spaces.push(' '.repeat(4096)).length;
+    expect(50 * 4096 - passed).toBeLessThan(key.maxFormLength);
+    // Nor are the spaces after a ` +` and a line break that end no string.
+    const sum = new StreamRedactor(key);
+    passed = sum.push('total = a +\n').length;
+    for (let piece = 0; piece < 50; piece += 1) passed += sum.push(' '.repeat(4096)).length;
+    expect(50 * 4096 - passed).toBeLessThan(key.maxFormLength);
   });
 
   it('redacts \\uXXXX JSON escapes in either hex case, once and twice quoted', () => {
@@ -607,4 +658,93 @@ describe('StreamRedactor', () => {
       expect(stream.flush()).toBe(name.slice(15));
     });
   });
+
+  describe('a known marker already in the stream', () => {
+    /** What `text` streams to when it arrives in two writes, cut after `split` characters. */
+    const streamed = (registered: SecretLedger, text: string, split: number): string => {
+      const stream = new StreamRedactor(registered);
+      return stream.push(text.slice(0, split)) + stream.push(text.slice(split)) + stream.flush();
+    };
+
+    // `>Zabcd` matches `>zabcd` across the end of `<secret:a>` and the start of `b`, which `redact` never reads.
+    it('keeps the cut out of a marker a value starting with > runs into', () => {
+      const registered = new SecretLedger([['a', '>Zabcd'], ['b', 'zabcdefgh1']]);
+      const text = '<secret:a>zabcdefgh1 (end)';
+      const stream = new StreamRedactor(registered);
+      expect(stream.push(text) + stream.flush()).toBe('<secret:a><secret:b> (end)');
+      expect(registered.redact(text)).toBe('<secret:a><secret:b> (end)');
+    });
+
+    it('lets a finished line through at once when a name holds a line break but no marker can run into the line', () => {
+      const stream = new StreamRedactor(new SecretLedger([['team\nname', '0123456789']]));
+      expect(stream.push('READY\n')).toBe('READY\n');
+    });
+
+    // Each shape streams wrong on main at some split; every split must redact to what the whole text does.
+    it.each([
+      {
+        shape: 'a name with spaces, longer than the held tail, before a value starting with >',
+        entries: [['api key with long name', '>Zabcd'], ['c', 'zabcdefgh1']],
+        text: 'xxxxx <secret:api key with long name>zabcdefgh1 tail tail',
+      },
+      {
+        shape: 'a marker starting inside a complete one redact picks first',
+        entries: [['x<secret:a', 'outerpass'], [`a>${'q'.repeat(30)}`, 'unusedpass'], ['b', 'q>Zab1x']],
+        text: `<secret:x<secret:a>${'q'.repeat(30)}>Zab1x tail tail tail`,
+      },
+      {
+        shape: 'a longer marker starting where a complete shorter one does',
+        entries: [['a', 'abcdef1'], [`a>${'Q'.repeat(20)}`, 'abcdefghijk2'], ['c', 'QQ>Xyz'], ['d', 'Xyzsecret9']],
+        text: `<secret:a>${'Q'.repeat(20)}>Xyzsecret9 tail tail tail`,
+      },
+      {
+        shape: 'an unfinished marker around a complete one',
+        entries: [['s', 'AAAAAA'], ['a', 'xxxxxx'], ['AAAAAA<secret:a>z', 'yyyyyy']],
+        text: 'qqq<secret:AAAAAA<secret:a>z>qqq',
+      },
+      {
+        shape: 'a name holding a line break',
+        entries: [['line\nbreak', '>Zabcd'], ['b', 'zabcdefgh1']],
+        text: 'pad\n<secret:line\nbreak>zabcdefgh1 tail',
+      },
+    ])('redacts every two-write split like the whole text: $shape', ({ entries, text }) => {
+      const registered = new SecretLedger(entries.map(([name, value]) => [name!, value!] as const));
+      for (let split = 1; split < text.length; split += 1) {
+        expect(streamed(registered, text, split), `split at ${split}`).toBe(registered.redact(text));
+      }
+    });
+
+    it.each([
+      ['a', 'b'],
+      ['api key with long name', 'clé<1>'],
+      ['line\nbreak', 'b'],
+      ['x<secret:a', `a>${'q'.repeat(30)}`],
+    ])('redacts any chunking of text with markers named %j and %j in it to what the whole text redacts to', (a, b) => {
+      const registered = new SecretLedger([[a, '>Zabcd'], [b, 'zabcdefgh1']]);
+      const parts = [`<secret:${a}>`, `<secret:${b}>`, `<secret:${a}`, `<secret:${b}`, '>Zabcd', 'zabcdefgh1', '>', '<', 'z', 'ab', ' ', '\n', '<secret:'];
+      const random = seeded(1423);
+      for (let run = 0; run < 500; run += 1) {
+        const text = Array.from({ length: 1 + Math.floor(random() * 12) }, () => parts[Math.floor(random() * parts.length)]).join('');
+        const stream = new StreamRedactor(registered);
+        let out = '';
+        for (let at = 0; at < text.length;) {
+          const size = 1 + Math.floor(random() * 24);
+          out += stream.push(text.slice(at, at + size));
+          at += size;
+        }
+        expect(out + stream.flush(), JSON.stringify(text)).toBe(registered.redact(text));
+      }
+    });
+  });
 });
+
+/** A small seeded PRNG (mulberry32), so a failing chunking reproduces. */
+function seeded(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}

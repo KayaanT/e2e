@@ -4,7 +4,8 @@ import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { StepExecutor, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
-import { createAgent } from '@e2e-dev/core/agent';
+import { createAgent, defineTool } from '@e2e-dev/core/agent';
+import { z } from 'zod';
 import { launch, SessionState, type Host, type Session } from '@e2e-dev/core';
 import { defineEngine, ENGINE_SPI_VERSION } from '@e2e-dev/core/engine';
 import { publishAttempt } from '@e2e-dev/core/lib/expect/attempt';
@@ -142,6 +143,7 @@ describe('e2e/core', { timeout: 60_000 }, () => {
     // `prepare`, `init`, and `finish` of one host see one token.
     const seen: (string | undefined)[] = [];
     const opened = await host(defineEngine({
+      platform: 'fake',
       name: 'hooks', version: '1', spiVersion: ENGINE_SPI_VERSION,
       async prepare(info) { seen.push(info.hostId); },
       async init(info) { seen.push(info.hostId); },
@@ -159,7 +161,7 @@ describe('e2e/core', { timeout: 60_000 }, () => {
       `import { launch } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core'))};`,
       `import { defineEngine, ENGINE_SPI_VERSION } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};`,
       `let id;`,
-      `const engine = defineEngine({ name: 'fake', version: '1', spiVersion: ENGINE_SPI_VERSION, init(info) { id = info.hostId; }, startAttempt() {}, endAttempt() {}, dispose() {} });`,
+      `const engine = defineEngine({ name: 'fake', version: '1', spiVersion: ENGINE_SPI_VERSION, platform: 'fake', init(info) { id = info.hostId; }, startAttempt() {}, endAttempt() {}, dispose() {} });`,
       `const opened = await launch(engine, { cwd: ${JSON.stringify(dir)}, env: {}, handleSignals: false });`,
       `await opened.close();`,
       `parentPort.postMessage(id);`,
@@ -440,6 +442,17 @@ describe('e2e/core', { timeout: 60_000 }, () => {
   });
 
   describe('createAgent', () => {
+    it('refuses a tool factory, since a program starts no services for one to read', async () => {
+      const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP });
+      const session = await opened.newSession();
+      const lookup = defineTool({ inputSchema: z.object({}), execute: async () => 'found' }, { mutates: false });
+      expect(() => createAgent(session, { tools: { lookup: () => lookup } } as never)).toThrow(expect.objectContaining({
+        code: 'INVALID_CONFIG',
+        message: expect.stringContaining('createAgent.tools.lookup'),
+      }));
+      await session.close();
+    });
+
     it('records a flow under its cacheKey and replays it with no model', async () => {
       const brain = scripted();
       const cacheDir = path.join(dir, 'cache');

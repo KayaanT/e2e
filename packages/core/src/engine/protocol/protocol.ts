@@ -28,8 +28,12 @@ export interface OperationMethod {
   readonly member: string;
   /** The member's arguments, named as the params carry them; `operation` is its `OperationContext`. */
   readonly args: readonly string[];
-  /** A result that is not plain JSON: a snapshot's pixels cross as base64, a screenshot may cross as its bytes. */
-  readonly result?: 'snapshot' | 'screenshot';
+  /**
+   * A result the client decodes rather than passes through: a snapshot's
+   * pixels cross as base64, a screenshot may cross as its bytes, and a
+   * video's file paths are checked against the attempt's directory.
+   */
+  readonly result?: 'snapshot' | 'screenshot' | 'video';
 }
 
 /** A method that carries one lifecycle hook, whose single argument is an info or cleanup object. */
@@ -61,7 +65,7 @@ export const METHODS = {
   'state/restore': operation('state.restore', ['state', 'operation']),
   'artifacts/screenshot': operation('artifacts.screenshot', ['label', 'operation', 'options'], 'screenshot'),
   'artifacts/startVideo': operation('artifacts.startVideo', ['operation']),
-  'artifacts/stopVideo': operation('artifacts.stopVideo', ['operation']),
+  'artifacts/stopVideo': operation('artifacts.stopVideo', ['operation'], 'video'),
   'session/open': operation('session.open', ['url', 'operation']),
   'session/openLink': operation('session.openLink', ['url', 'operation']),
   'session/back': operation('session.back', ['operation']),
@@ -107,7 +111,7 @@ export interface EngineManifest {
   readonly name: string;
   readonly version: string;
   readonly spiVersion: EngineSpiVersion;
-  readonly platform?: string;
+  readonly platform: string;
   readonly workers?: number;
   /** The engine methods the server answers; a method left out is a capability the engine lacks. */
   readonly methods: readonly EngineMethod[];

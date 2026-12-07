@@ -94,6 +94,22 @@ export function readyBlockers(pr: Candidate): string[] {
   const blockers = staleReasons(pr);
   if (pr.mergeable === 'UNKNOWN') blockers.push(`GitHub is still computing whether it merges cleanly; comment \`${READY_COMMAND}\` again in a minute`);
   if (pr.labels.includes(COMPLIANCE_LABEL)) blockers.push(`the \`${COMPLIANCE_LABEL}\` label is still on`);
+  blockers.push(...ciBlockers(pr));
+  // A review thread is never cleared by the author alone and unseen: it has to
+  // be resolved, and one somebody else opened needs the author's reply before
+  // the author resolves it.
+  const unresolved = pr.threads.filter(({ isResolved }) => !isResolved);
+  if (unresolved.length > 0) blockers.push(`${unresolved.length} unresolved review thread(s): ${linked(unresolved)}`);
+  const silenced = pr.threads.filter(
+    ({ isResolved, resolvedBy, authors }) => isResolved && resolvedBy === pr.author && !authors.includes(pr.author),
+  );
+  if (silenced.length > 0) blockers.push(`${silenced.length} review thread(s) you resolved without a reply: ${linked(silenced)}`);
+  return blockers;
+}
+
+/** Why CI on the head is not green yet; empty once every check and workflow run passed. */
+function ciBlockers(pr: Pick<Candidate, 'checks' | 'runs'>): string[] {
+  const blockers: string[] = [];
   const failing: Check[] = [];
   const pending: Check[] = [];
   for (const check of pr.checks) {
@@ -111,15 +127,6 @@ export function readyBlockers(pr: Candidate): string[] {
   if (held.length > 0) blockers.push(`${held.length} workflow run(s) waiting for a maintainer to approve them, so CI has not run on the latest commit`);
   if (done.length < pr.runs.length) blockers.push(`${pr.runs.length - done.length} workflow run(s) still running`);
   if (broken.length > 0) blockers.push(`${broken.length} workflow run(s) did not pass`);
-  // A review thread is never cleared by the author alone and unseen: it has to
-  // be resolved, and one somebody else opened needs the author's reply before
-  // the author resolves it.
-  const unresolved = pr.threads.filter(({ isResolved }) => !isResolved);
-  if (unresolved.length > 0) blockers.push(`${unresolved.length} unresolved review thread(s): ${linked(unresolved)}`);
-  const silenced = pr.threads.filter(
-    ({ isResolved, resolvedBy, authors }) => isResolved && resolvedBy === pr.author && !authors.includes(pr.author),
-  );
-  if (silenced.length > 0) blockers.push(`${silenced.length} review thread(s) you resolved without a reply: ${linked(silenced)}`);
   return blockers;
 }
 

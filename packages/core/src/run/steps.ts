@@ -119,7 +119,9 @@ export interface StepModelInfo {
  * How the trace cache participated in one agent step. `self-finalized` means
  * the full trace replayed and the step passed with zero model calls;
  * `agent-concluded` means a replayed prefix handed the step to the executor;
- * `missed` means the executor ran the step from the top.
+ * `missed` means the executor ran the step from the top, or under
+ * `cache.strict` that the step failed without reaching the executor
+ * (`replayedActions` says how far a replay got).
  */
 export interface StepCacheInfo {
   mode: 'self-finalized' | 'agent-concluded' | 'missed';
@@ -1257,6 +1259,10 @@ export class StepRecorder {
     this.runsInside(group, new Promise<void>((resolve) => { ended = resolve; }));
     this.publishStart(record);
     return {
+      id: record.id,
+      attachArtifact: (artifactId) => {
+        record.artifacts.push(artifactId);
+      },
       tell: (progress) => {
         if (progress.phase === 'event') this.push(record, progress.event);
         else this.publish(record, progress);

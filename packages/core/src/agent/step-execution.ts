@@ -28,7 +28,11 @@ export function createStepExecution(runtime: AgentContext, options: StepExecutio
   const queue = new OperationQueue();
   const feed = new ObservationFeed(runtime, accounting, queue, {
     ...options.observation,
-    instructionBytes: tokenUpperBound(options.actions.instruction),
+    // The opening message carries the params beside the instruction, and
+    // every turn resends it; a judgment counts them the same way (`Invocation`).
+    instructionBytes:
+      tokenUpperBound(options.actions.instruction) +
+      (options.actions.params === undefined ? 0 : tokenUpperBound(JSON.stringify(options.actions.params))),
   });
   const dispatcher = new ActionDispatcher(runtime, accounting, feed, queue, options.actions);
   const bindings: StepExecutionBindings = {
@@ -38,7 +42,17 @@ export function createStepExecution(runtime: AgentContext, options: StepExecutio
       actionsUsed: () => accounting.metrics.actionSteps,
       remainingMs: () => accounting.remainingMs(),
       recordModelCall: (usage) => accounting.recordModelCall(usage),
-      runTool: (call, body) => dispatcher.runTool(call, body),
+      runTool: async (call, body) => {
+        try {
+          const output = await dispatcher.runTool(call, body);
+          feed.noteToolOutput(output);
+          return output;
+        } catch (error) {
+          // The loop hands a failure to the model as text, so a value in it is read like a result.
+          feed.noteToolOutput(error instanceof Error ? error.message : error);
+          throw error;
+        }
+      },
     },
     observe: (observeOptions) => feed.observe(observeOptions),
     read: (target, readOptions) => feed.read(target, readOptions),

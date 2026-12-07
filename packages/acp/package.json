@@ -1,7 +1,7 @@
 {
   "name": "@e2e-dev/acp",
   "version": "0.1.5",
-  "description": "Run e2e agent steps on a coding agent you already use (Claude Code, Codex, Cursor, ...) over the Agent Client Protocol",
+  "description": "Run e2e agent steps on a coding agent you already use (Claude Code, Codex, Devin, Cursor, ...) over the Agent Client Protocol",
   "keywords": [
     "e2e",
     "end-to-end",
@@ -11,6 +11,7 @@
     "agent-client-protocol",
     "claude-code",
     "codex",
+    "devin",
     "cursor"
   ],
   "license": "Apache-2.0",
@@ -46,7 +47,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "2.12.0",
+    "@agentclientprotocol/sdk": "2.12.1",
     "@modelcontextprotocol/server": "2.4.0",
     "zod": "4.6.7"
   },

@@ -37,6 +37,9 @@ describe.each(schemas)('%s schema', (name) => {
         expect.arrayContaining([
           expect.objectContaining({ instancePath: '/run/durationMs', keyword: 'minimum' }),
           expect.objectContaining({ instancePath: '/run/shard/index', keyword: 'minimum' }),
+          expect.objectContaining({ instancePath: '/run/ci/provider', keyword: 'minLength' }),
+          expect.objectContaining({ instancePath: '/run/ci', keyword: 'dependentRequired' }),
+          expect.objectContaining({ instancePath: '/run/ci/attempt', keyword: 'minimum' }),
           expect.objectContaining({ instancePath: '/run/merge/shardDurationMs', keyword: 'minimum' }),
           expect.objectContaining({ instancePath: '/run/merge/shards/0/index', keyword: 'minimum' }),
           expect.objectContaining({ instancePath: '/run/results/0/skip/otherShard', keyword: 'const' }),
@@ -45,6 +48,18 @@ describe.each(schemas)('%s schema', (name) => {
       );
     }
   });
+
+  if (name === 'doctor-v1') {
+    it('rejects the invalid fixture for an unknown status and a target without its engine', () => {
+      expect(validate(readJson('fixtures', 'doctor-v1.invalid.json'))).toBe(false);
+      expect(validate.errors).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ instancePath: '/checks/0/status', keyword: 'enum' }),
+          expect.objectContaining({ instancePath: '/checks/1/targets/0', keyword: 'required', params: { missingProperty: 'engine' } }),
+        ]),
+      );
+    });
+  }
 
   if (name === 'engine-manifest-v1') {
     it('accepts a web manifest declaring payload uploads', () => {
@@ -57,17 +72,18 @@ describe.each(schemas)('%s schema', (name) => {
 
     it('rejects the duplicate payload action specifically', () => {
       expect(validate({
-        name: 'web', version: '0.1.0', spiVersion: 1,
+        name: 'web', version: '0.1.0', spiVersion: 1, platform: 'web',
         methods: ['engine/observe', 'engine/perform'],
         actions: ['setInputFiles', 'setInputFilePayloads', 'setInputFilePayloads'],
       })).toBe(false);
       expect(validate.errors).toEqual([expect.objectContaining({ instancePath: '/actions', keyword: 'uniqueItems' })]);
     });
 
-    it('rejects the invalid fixture for viewportIntersection without engine/observe, a non-boolean fileApps or fullPageScreenshots, and an unknown action kind', () => {
+    it('rejects the invalid fixture for a missing platform, viewportIntersection without engine/observe, a non-boolean fileApps or fullPageScreenshots, and an unknown action kind', () => {
       expect(validate(readJson('fixtures', 'engine-manifest-v1.invalid.json'))).toBe(false);
       expect(validate.errors).toEqual(
         expect.arrayContaining([
+          expect.objectContaining({ instancePath: '', keyword: 'required', params: { missingProperty: 'platform' } }),
           expect.objectContaining({ instancePath: '/methods', keyword: 'contains' }),
           expect.objectContaining({ instancePath: '/fileApps', keyword: 'type' }),
           expect.objectContaining({ instancePath: '/fullPageScreenshots', keyword: 'type' }),
@@ -279,6 +295,27 @@ describe.each(schemas)('%s schema', (name) => {
       expect(validate(report)).toBe(true);
       skip.cause = 'broken';
       expect(validate(report)).toBe(false);
+    });
+
+    it('takes target-unavailable as the skip cause of an unselected result, and never with a filter', () => {
+      const report = readJson('fixtures', 'report-v1.valid.json') as {
+        run: { results: { selected: boolean; skip?: Record<string, unknown> }[] };
+      };
+      const offTarget = report.run.results.find((result) => result.skip?.['cause'] === 'target-unavailable')!;
+      expect(offTarget).toMatchObject({ selected: false, status: 'skipped', attempts: [] });
+      expect(validate(report)).toBe(true);
+      offTarget.skip!['filter'] = 'areas';
+      expect(validate(report)).toBe(false);
+
+      const invalid = readJson('fixtures', 'report-v1.invalid.json') as {
+        run: { results: { skip?: Record<string, unknown> }[] };
+      };
+      const index = invalid.run.results.findIndex((result) => result.skip?.['cause'] === 'target-unavailable');
+      expect(invalid.run.results[index]!.skip).toMatchObject({ filter: 'areas' });
+      validate(invalid);
+      expect(validate.errors).toEqual(
+        expect.arrayContaining([expect.objectContaining({ instancePath: `/run/results/${index}/skip/cause`, keyword: 'const' })]),
+      );
     });
 
     it('takes todo as a skip cause only on a plain test result with no attempts', () => {

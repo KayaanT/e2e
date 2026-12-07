@@ -9,8 +9,10 @@ import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import type { Protocol } from 'devtools-protocol';
 import { Deadline, EngineError, pollCondition, raceAbort, TestError, type EngineAppInfo, type EngineAttemptContext, type OperationContext } from '@e2e-dev/core/engine';
+import { holdNewWindows, startWithReaderScripts } from './devtools.ts';
 import { answerWithin, Budget } from './budget.ts';
 import type { Connection, Session } from './cdp/connection.ts';
+import { HeldInput } from './cdp/input.ts';
 import { consoleText } from './console-text.ts';
 import type { DialogRouter } from './dialogs.ts';
 import type { ElectronMainModule } from './fixtures.ts';
@@ -95,6 +97,7 @@ interface RunningApp {
   /** Decides `main` as undefined: the app will open no inspector. */
   readonly withoutMain: () => void;
   readonly pages: Map<string, PageTarget>;
+  readonly held: HeldInput;
 }
 
 /** Where one launched app's events go: the attempt that launched it, for as long as that app is the running one. */
@@ -276,11 +279,11 @@ export class AppProcess {
     // Node keeps a finished process alive for its inspector's client: let go, or the app never exits.
     process.onWaitingForInspector(() => void connected.then((client) => client?.close()));
     void process.exited.then(() => connected.then((client) => client?.close()));
-    return { process, main, withoutMain, pages: new Map() };
+    return { process, main, withoutMain, pages: new Map(), held: new HeldInput() };
   }
 
   /**
-   * Follows one launched app: its page targets attached and registered as
+   * Follows one launched app: its page targets, attached as they appear, registered as
    * windows once they answer, its logs sent to the attempt that launched it,
    * and its own quit noticed. Its logs stop once another launch replaced it,
    * so an app slow to die never writes into a later attempt; what it logs
@@ -299,35 +302,28 @@ export class AppProcess {
       },
       current,
     };
-    /** The targets being attached right now; one that is destroyed meanwhile is taken out. */
-    const attaching = new Set<string>();
-    const attach = async (info: Protocol.Target.TargetInfo): Promise<void> => {
+    const adopt = async (info: Protocol.Target.TargetInfo, sessionId: string): Promise<void> => {
+      const session = app.process.browser.session(sessionId);
       // A window or a view is a page target; workers, and the browser itself, are not windows.
-      if (info.type !== 'page' || app.pages.has(info.targetId) || attaching.has(info.targetId)) return;
-      attaching.add(info.targetId);
-      let sessionId: string;
-      try {
-        ({ sessionId } = await root.send('Target.attachToTarget', { targetId: info.targetId, flatten: true }));
-      } catch (cause) {
-        attaching.delete(info.targetId);
-        throw cause;
+      if (info.type !== 'page' || app.pages.has(info.targetId)) {
+        session.send('Runtime.runIfWaitingForDebugger').catch(() => undefined);
+        return;
       }
-      // A target that went away while it was being attached was never a window.
-      if (!attaching.delete(info.targetId)) return;
-      const page = new PageTarget(info.targetId, app.process.browser.session(sessionId), info.url, info.openerId === undefined ? undefined : app.pages.get(info.openerId));
+      const page = new PageTarget(info.targetId, session, info.url, info.openerId === undefined ? undefined : app.pages.get(info.openerId), app.held);
       app.pages.set(info.targetId, page);
       // A window that has loaded nothing has no renderer and never answers: it becomes a window once it does.
       await this.follow(page, report, app.process.browser);
       if (current() && !page.isClosed()) this.windows.add(page);
     };
-    root.on('Target.targetCreated', ({ targetInfo }) => void attach(targetInfo).catch(() => undefined));
+    root.on('Target.attachedToTarget', ({ sessionId, targetInfo }) => void adopt(targetInfo, sessionId).catch(() => undefined));
     root.on('Target.targetInfoChanged', ({ targetInfo }) => app.pages.get(targetInfo.targetId)?.navigated(targetInfo.url));
     root.on('Target.targetDestroyed', ({ targetId }) => {
-      attaching.delete(targetId);
       app.pages.get(targetId)?.emit('close');
       app.pages.delete(targetId);
     });
     void root.send('Target.setDiscoverTargets', { discover: true }).catch(() => undefined);
+    // Each new window waits, before its first document runs a script, for the scripts the reader depends on (`follow`).
+    void holdNewWindows(root).catch(() => undefined);
     void app.process.exited.then((exit) => {
       for (const page of app.pages.values()) page.emit('close');
       app.pages.clear();
@@ -400,6 +396,8 @@ export class AppProcess {
       navigatedTo(url);
     });
     followOtherRenderers(page, session, browser);
+    // The window was held for the scripts (`watch`).
+    startWithReaderScripts(session);
     const enabled = session.send('Page.enable');
     for (const start of [
       session.send('Page.getFrameTree').then(({ frameTree }) => {
@@ -724,10 +722,15 @@ export function launchEnv(runEnv: Readonly<Record<string, string | undefined>>, 
   };
   for (const [key, value] of Object.entries(runEnv)) {
     const name = key.toUpperCase();
-    if (value !== undefined && (INHERITED_ENV.has(name) || name.startsWith('LC_'))) set(key, value);
+    if (value !== undefined && validEnvName(key) && (INHERITED_ENV.has(name) || name.startsWith('LC_'))) set(key, value);
   }
-  for (const layer of layers) for (const [key, value] of Object.entries(layer)) if (!REFUSED_ENV.has(key.toUpperCase())) set(key, value);
+  for (const layer of layers) for (const [key, value] of Object.entries(layer)) if (validEnvName(key) && !REFUSED_ENV.has(key.toUpperCase())) set(key, value);
   return env;
+}
+
+/** Whether a string is a variable name `spawn` will not split into another variable. */
+function validEnvName(key: string): boolean {
+  return key !== '' && !key.includes('=');
 }
 
 /** The variables of the run's environment an app is started with, by their upper-case names. */

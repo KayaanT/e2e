@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   check:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -97,7 +97,7 @@ jobs:
   # shards.
   testbed:
     name: testbed (${{ matrix.part }})
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -141,7 +141,7 @@ jobs:
         run: pnpm --filter @e2e-dev/testbed test:scroll
 
   test:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     # A leg takes about two minutes, and a browser install that misses its
     # cache up to 14 more (.github/actions/chromium).
     timeout-minutes: 25
@@ -185,6 +185,14 @@ jobs:
         uses: ./.github/actions/chromium
         with:
           only-shell: false
+      # The golden observations read every page on Firefox too, on the build
+      # the bidi engine pins and downloads into its cache directory.
+      - name: Restore the bidi engine's Firefox
+        if: ${{ matrix.suite == 'web' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/e2e-bidi
+          key: bidi-firefox-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/bidi/src/install/builds.ts') }}
       # Each leg runs one or two of the root `test:*` scripts, which
       # `pnpm test` runs one after another, so the legs and `pnpm test` name
       # the same packages. `runner n/8` is a shard of e2e's suite: its integration
@@ -209,7 +217,9 @@ jobs:
             'runner '*)
               pnpm run test:runner --shard="${SUITE#runner }" ;;
             web)
-              pnpm run test:web ;;
+              pnpm run test:web
+              # The electron intake opens a window, which needs a display.
+              xvfb-run --auto-servernum pnpm run test:dom ;;
             'desktop launch wait')
               pnpm run test:desktop -t "^$LAUNCH_WAIT" ;;
             'desktop and mobile')
@@ -226,7 +236,7 @@ jobs:
   # (packages/e2e/tests/integration/bun-runtime.test.ts): the floor
   # runtime.ts names, and the newest release. Vitest itself runs on Node.js.
   bun:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -255,7 +265,7 @@ jobs:
   # A new user's first install of the packed packages, which pnpm 11 and
   # later fail on any dependency build script (scripts/install-smoke.ts).
   install:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -283,7 +293,7 @@ jobs:
   # a minute to pick a job up, so one after another they finished three
   # minutes after the run began.
   crates:
-    runs-on: blacksmith-6vcpu-macos-26
+    runs-on: macos-26
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -298,7 +308,7 @@ jobs:
   # checksum-verified rustup-init when the image has none; the toolchain is
   # pinned in the root rust-toolchain.toml.
   native:
-    runs-on: blacksmith-6vcpu-macos-26
+    runs-on: macos-26
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -334,12 +344,45 @@ jobs:
           REQUIRE_DESKTOP_NATIVE: '1'
         run: pnpm --filter @e2e-dev/core run build && pnpm --filter @e2e-dev/desktop exec vitest run tests/unit/driver.test.ts
 
+  # The desktop driver on Windows: the crate's own checks there (its Windows
+  # backend compiles nowhere else), the addon built through the release's
+  # script and loaded through the engine, and the Windows Forms testbed
+  # driven in the background. GitHub-hosted, as electron-windows is: no
+  # Blacksmith label runs Windows.
+  native-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@9fd676a19091d4595eefd76e4bd31c97133911f1 # v4.2.0
+      - uses: ./.github/actions/node
+        with:
+          node-version: 26
+          cache: pnpm
+      - uses: ./.github/actions/rust-toolchain
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - uses: ./.github/actions/workspace-install
+      - run: node scripts/native/build-native.ts desktop --target x86_64-pc-windows-msvc
+      - name: Build
+        run: pnpm --filter @e2e-dev/core --filter e2e --filter @e2e-dev/desktop run build
+      - name: Load the addon through the engine
+        env:
+          REQUIRE_DESKTOP_NATIVE: '1'
+        run: pnpm --filter @e2e-dev/desktop exec vitest run tests/unit/driver.test.ts
+      - name: Windows testbed
+        working-directory: apps/desktop-testbed
+        run: pnpm build:app:windows && pnpm test:windows
+
   # The Electron engine on its testbed app. Electron has no headless mode, so
   # the app runs under a virtual display. One job per suite: each takes over
   # a minute, and neither needs the other.
   electron:
     name: electron (${{ matrix.suite }})
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -359,7 +402,7 @@ jobs:
       - name: Install Chromium's system packages
         uses: ./.github/actions/chromium
       - name: Build
-        run: pnpm --filter @e2e-dev/core --filter e2e --filter @e2e-dev/electron run build
+        run: pnpm --filter @e2e-dev/core --filter @e2e-dev/dom --filter e2e --filter @e2e-dev/electron run build
       # The engine's own launches and page-side code on real Electron windows.
       - name: Electron integration tests
         if: ${{ matrix.suite == 'integration' }}
@@ -393,7 +436,7 @@ jobs:
         with:
           agent-device-version: ${{ inputs.agent-device-version }}
       - name: Build
-        run: pnpm --filter @e2e-dev/core --filter e2e --filter @e2e-dev/electron run build
+        run: pnpm --filter @e2e-dev/core --filter @e2e-dev/dom --filter e2e --filter @e2e-dev/electron run build
       - name: Electron unit tests
         if: ${{ matrix.suite == 'integration' }}
         run: pnpm --filter @e2e-dev/electron test
@@ -410,9 +453,9 @@ jobs:
   # passes (the change cannot reach it); a failed or cancelled one fails it.
   gate:
     name: spec gate
-    needs: [check, testbed, test, bun, install, crates, native, electron, electron-windows]
+    needs: [check, testbed, test, bun, install, crates, native, native-windows, electron, electron-windows]
     if: ${{ always() }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require every job to pass or skip

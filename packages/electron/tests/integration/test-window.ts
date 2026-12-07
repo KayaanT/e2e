@@ -34,11 +34,12 @@ export interface TestWindow {
   close(): Promise<void>;
 }
 
-export async function openTestWindow(): Promise<TestWindow> {
+/** `switches` are Chromium switches for this launch, beside the engine's own. */
+export async function openTestWindow(switches: readonly string[] = []): Promise<TestWindow> {
   const directory = mkdtempSync(path.join(tmpdir(), 'e2e-electron-test-'));
   writeFileSync(path.join(directory, 'main.js'), MAIN);
   writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ name: 'test-window', main: 'main.js' }));
-  const app = new ElectronProcess({ executable: electronBinary(), args: [`--user-data-dir=${path.join(directory, 'data')}`, directory], cwd: directory, env: launchEnvironment() });
+  const app = new ElectronProcess({ executable: electronBinary(), args: [`--user-data-dir=${path.join(directory, 'data')}`, ...switches, directory], cwd: directory, env: launchEnvironment() });
   const { root } = app.browser;
 
   const stop = async (): Promise<void> => {

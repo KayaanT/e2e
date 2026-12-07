@@ -172,8 +172,8 @@ export interface Electron extends Expectable<ElectronExpectation> {
   /**
    * A locator for a CSS selector in the window `screen` reads, for an element
    * no role, label, text, or test id names. It matches in the window's
-   * document and in each open shadow root, one root at a time, and never
-   * enters a frame.
+   * document and in each shadow root (an open one, or a closed one a script
+   * attached), one root at a time, and never enters a frame.
    */
   locator(selector: string): Locator;
 }

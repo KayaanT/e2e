@@ -286,7 +286,7 @@ const local = createOpenResponses({
       group: 'Community',
       packages: ['@openrouter/ai-sdk-provider'],
       code: "import { openrouter } from '@openrouter/ai-sdk-provider';",
-      model: "openrouter('openai/gpt-6-luna-fast')",
+      model: "openrouter('openai/gpt-6-luna')",
       env: ['OPENROUTER_API_KEY'],
       docs: 'https://ai-sdk.dev/providers/community-providers/openrouter',
     },

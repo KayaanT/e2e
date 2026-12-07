@@ -161,8 +161,9 @@ async function pickProvider(io: CliIo, message: string, stored: Map<ProviderId, 
   return choice as ProviderId;
 }
 
-/** One line to the user, styled when there is a terminal. */
-function say(io: CliIo, kind: 'success' | 'info' | 'error', message: string): void {
+/** One line to the user, styled when there is a terminal. Vendor text can reach it, so terminal controls are stripped. */
+function say(io: CliIo, kind: 'success' | 'info' | 'error', text: string): void {
+  const message = sanitizeText(text);
   if (!io.isTTY) {
     (kind === 'error' ? io.stderr : io.stdout).write(`${message}\n`);
     return;
@@ -177,8 +178,9 @@ async function report(io: CliIo, run: () => Promise<number | undefined>): Promis
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : String(cause);
     if (cause instanceof OAuthError && cause.code === 'CANCELLED') {
-      if (io.isTTY) clack.cancel(message);
-      else io.stderr.write(`${message}\n`);
+      const text = sanitizeText(message);
+      if (io.isTTY) clack.cancel(text);
+      else io.stderr.write(`${text}\n`);
       return 130;
     }
     say(io, 'error', message);
@@ -214,6 +216,11 @@ function describeExpiry(expires: number | undefined): string {
   return expires <= Date.now() ? 'signed in, token expired (refreshes on the next call)' : `signed in, token valid until ${new Date(expires).toLocaleString()}`;
 }
 
+/** Vendor text printed as one line: controls stripped and line breaks folded, so it can't add a line that passes for ours. */
+function oneLine(text: string): string {
+  return sanitizeText(text).replace(/\s*\n\s*/g, ' ');
+}
+
 /** Clack prompts around a login flow; plain lines when there is no terminal. */
 function terminalCallbacks(providerName: string, io: CliIo, signal: AbortSignal) {
   const spinner = io.isTTY ? clack.spinner() : undefined;
@@ -222,14 +229,18 @@ function terminalCallbacks(providerName: string, io: CliIo, signal: AbortSignal)
   const callbacks: OAuthLoginCallbacks = {
     signal,
     onAuth(info) {
+      // A device flow's URL, code, and instructions come from the vendor's answer. The URL is printed as the browser opener reads it, so the two never differ.
+      const url = oneLine(URL.parse(info.url)?.href ?? info.url);
+      const userCode = info.userCode === undefined ? undefined : oneLine(info.userCode);
+      const instructions = oneLine(info.instructions);
       // The URL gets a line of its own with no guide: clack.note would wrap it and border each piece, and a leading bar rides along with a line copy.
       if (io.isTTY) {
-        clack.log.step(`Opening your browser. If it does not open, use this link${info.userCode === undefined ? '' : ' and enter the code'}:`);
-        clack.log.message(info.url, { withGuide: false, spacing: 0 });
-        if (info.userCode !== undefined) clack.log.message(`Code: ${pc.bold(info.userCode)}`);
-        clack.log.message(pc.dim(info.instructions));
+        clack.log.step(`Opening your browser. If it does not open, use this link${userCode === undefined ? '' : ' and enter the code'}:`);
+        clack.log.message(url, { withGuide: false, spacing: 0 });
+        if (userCode !== undefined) clack.log.message(`Code: ${pc.bold(userCode)}`);
+        clack.log.message(pc.dim(instructions));
       } else {
-        io.stdout.write(`${info.url}\n${info.userCode === undefined ? '' : `Code: ${info.userCode}\n`}${info.instructions}\n`);
+        io.stdout.write(`${url}\n${userCode === undefined ? '' : `Code: ${userCode}\n`}${instructions}\n`);
       }
       (io.openUrl ?? openInBrowser)(info.url);
       spinner?.start('Waiting for the sign-in to finish');

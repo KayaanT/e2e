@@ -8,66 +8,10 @@ use crate::failure::{Failure, Outcome, codes};
 use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, EventField};
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::CGPoint;
-use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
 use std::thread::sleep;
 use std::time::Duration;
 
-/// How far behind the newest run a leftover cancel mark is dropped.
-const STALE_IDS: u32 = 4096;
-
-/// The typing runs by the id their caller gave (from `next_input_id`), each marked once it is cancelled.
-static TYPING: Mutex<Option<HashMap<u32, bool>>> = Mutex::new(None);
-
-/// The last input id handed out: one counter for the process, which every Node worker thread that loads the addon shares,
-/// as it shares the registry below.
-static LAST_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-/// A fresh input id, never 0, wrapping past `u32::MAX`.
-pub fn next_input_id() -> u32 {
-    loop {
-        let id = LAST_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_add(1);
-        if id != 0 {
-            return id;
-        }
-    }
-}
-
-/// Marks the input run `id` cancelled: it sends nothing more. A cancel that comes before the run starts holds too.
-pub fn cancel_input(id: u32) {
-    TYPING.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(HashMap::new).insert(id, true);
-}
-
-/// One input run (an action, or the text it types), registered while it lives so `cancel_input` can reach it.
-pub struct TypingRun(Option<u32>);
-
-impl TypingRun {
-    pub fn start(id: Option<u32>) -> Self {
-        if let Some(id) = id {
-            let mut guard = TYPING.lock().unwrap_or_else(PoisonError::into_inner);
-            let runs = guard.get_or_insert_with(HashMap::new);
-            // A cancel that came after its run ended left a mark; ids only grow, so marks far behind this one go. A newer id
-            // stays whatever order the runs start in: its cancel may have come before it started.
-            runs.retain(|other, _| *other >= id || id - *other < STALE_IDS);
-            runs.entry(id).or_insert(false);
-        }
-        TypingRun(id)
-    }
-
-    pub fn cancelled(&self) -> bool {
-        self.0.is_some_and(|id| TYPING.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|runs| runs.get(&id).copied()).unwrap_or(false))
-    }
-}
-
-impl Drop for TypingRun {
-    fn drop(&mut self) {
-        if let Some(id) = self.0
-            && let Some(runs) = TYPING.lock().unwrap_or_else(PoisonError::into_inner).as_mut()
-        {
-            runs.remove(&id);
-        }
-    }
-}
+pub use crate::runs::TypingRun;
 
 /// Where an event goes.
 #[derive(Clone, Copy)]
@@ -211,6 +155,11 @@ pub struct Combo {
 fn adds_shift(character: char, flags: CGEventFlags) -> bool {
     character.is_ascii_uppercase()
         && !flags.intersects(CGEventFlags::CGEventFlagCommand | CGEventFlags::CGEventFlagControl | CGEventFlags::CGEventFlagAlternate)
+}
+
+/// Checks that a key combo can be pressed on this Mac's keyboard layout, and sends nothing.
+pub fn check_combo(combo: &str) -> Outcome<()> {
+    parse_combo(combo).map(|_| ())
 }
 
 /// Parses `cmd+shift+a`: modifiers, then one key (`adds_shift` says when a capital letter adds Shift).
@@ -435,19 +384,9 @@ pub fn pointer(x: f64, y: f64, action: Pointer, proceed: &dyn Fn(i64) -> Outcome
 
 #[cfg(test)]
 mod tests {
-    use super::{Piece, TypingRun, cancel_input, parse_combo, pieces};
+    use super::{Piece, TypingRun, parse_combo, pieces};
+    use crate::runs::cancel_input;
     use core_graphics::event::CGEventFlags;
-
-    #[test]
-    fn hands_out_input_ids_no_two_threads_share() {
-        let threads: Vec<_> = (0..4).map(|_| std::thread::spawn(|| (0..1000).map(|_| super::next_input_id()).collect::<Vec<_>>())).collect();
-        let mut ids: Vec<u32> = threads.into_iter().flat_map(|thread| thread.join().expect("the thread ran")).collect();
-        let count = ids.len();
-        ids.sort_unstable();
-        ids.dedup();
-        assert_eq!(ids.len(), count);
-        assert!(!ids.contains(&0));
-    }
 
     fn text(units: &Piece) -> String {
         match units {
@@ -509,15 +448,6 @@ mod tests {
         assert!(!super::adds_shift('A', CGEventFlags::CGEventFlagControl));
         assert!(!super::adds_shift('A', CGEventFlags::CGEventFlagAlternate));
         assert!(!super::adds_shift('a', CGEventFlags::CGEventFlagNull));
-    }
-
-    #[test]
-    fn keeps_a_cancel_that_came_before_its_run_while_an_older_run_starts() {
-        cancel_input(1_000_021);
-        let older = TypingRun::start(Some(1_000_020));
-        let cancelled = TypingRun::start(Some(1_000_021));
-        assert!(!older.cancelled());
-        assert!(cancelled.cancelled());
     }
 
     #[test]

@@ -6,7 +6,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -145,6 +145,52 @@ describe('createAttemptArtifacts with an ArtifactStore', () => {
     expect(record.sha256).toBeDefined();
   });
 
+  it('hands the store the file path, and the deprecated bytes still read the file', async () => {
+    const seen: { file: string; size: number; bytes: string }[] = [];
+    const artifacts = createAttemptArtifacts({
+      artifactsRoot: root(),
+      segments: ['web', 't', 'attempt-0'],
+      attemptId: 'a',
+      store: {
+        put: async (artifact) => {
+          seen.push({ file: artifact.file, size: readFileSync(artifact.file).byteLength, bytes: Buffer.from(artifact.bytes).toString('utf8') });
+          return { ref: 'r' };
+        },
+      },
+    });
+    writeFileSync(path.join(artifacts.dir, 'video.webm'), 'webm bytes');
+    artifacts.sink.register('video', 'video.webm');
+    await artifacts.settle();
+    expect(seen).toEqual([{ file: path.join(artifacts.dir, 'video.webm'), size: 10, bytes: 'webm bytes' }]);
+    expect(artifacts.records[0]!.ref).toBe('r');
+  });
+
+  it('stops waiting for a store call past its time, aborts its signal, and records no ref', async () => {
+    const signals: AbortSignal[] = [];
+    const hang = (signal: AbortSignal): Promise<never> => {
+      signals.push(signal);
+      return new Promise<never>(() => undefined);
+    };
+    const artifacts = createAttemptArtifacts({
+      artifactsRoot: root(),
+      segments: ['web', 't', 'attempt-0'],
+      attemptId: 'a',
+      storeTimeoutMs: 50,
+      store: {
+        put: (_artifact, { signal }) => hang(signal),
+        putLink: (_link, { signal }) => hang(signal),
+      },
+    });
+    writeFileSync(path.join(artifacts.dir, 'shot.png'), 'x');
+    artifacts.sink.register('screenshot', 'shot.png');
+    artifacts.sink.link('https://provider.test/video.mp4', { mediaType: 'video/mp4', startedAt: '2026-09-09T10:00:00.000Z' });
+    await artifacts.settle();
+    expect(signals).toHaveLength(2);
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+    expect(artifacts.records.map((record) => record.ref)).toEqual([undefined, undefined]);
+    expect(artifacts.records[0]!.path).toBe('web/t/attempt-0/shot.png');
+  });
+
   it('ignores an empty ref and never records a missing file', async () => {
     const artifacts = createAttemptArtifacts({
       artifactsRoot: root(),
@@ -160,6 +206,35 @@ describe('createAttemptArtifacts with an ArtifactStore', () => {
     expect(artifacts.records[0]!.path).toBeDefined();
     expect(artifacts.records[1]!.path).toBeUndefined();
     expect(artifacts.records[1]!.ref).toBeUndefined();
+  });
+
+  it('refuses a path outside the attempt directory before reading it or handing it to the store', async () => {
+    const store = capturing();
+    const artifactsRoot = root();
+    const artifacts = createAttemptArtifacts({ artifactsRoot, segments: ['web', 'test-1', 'attempt-0'], attemptId: 'att-1', store });
+    const outside = path.join(artifactsRoot, 'outside.webm');
+    writeFileSync(outside, 'not the attempt\'s');
+    symlinkSync(outside, path.join(artifacts.dir, 'linked.webm'));
+    // `../attempt-0/video.webm` climbs out and back: the file is inside, but the report path would not be.
+    mkdirSync(path.join(artifacts.dir, 'video'));
+    writeFileSync(path.join(artifacts.dir, 'video', 'one.webm'), 'inside');
+    for (const escaping of ['../../../outside.webm', outside, 'linked.webm', '../attempt-0/video/one.webm', '', '.', 'video/one.webm\0']) {
+      expect(() => artifacts.sink.register('video', escaping), escaping).toThrow(expect.objectContaining({ code: 'ENGINE_FAILURE' }));
+    }
+    await artifacts.settle();
+    expect(artifacts.records).toEqual([]);
+    expect(store.puts).toEqual([]);
+  });
+
+  it('reports an artifact under its normalized path', async () => {
+    const store = capturing();
+    const artifacts = createAttemptArtifacts({ artifactsRoot: root(), segments: ['web', 'test-1', 'attempt-0'], attemptId: 'att-1', store });
+    mkdirSync(path.join(artifacts.dir, 'video'));
+    writeFileSync(path.join(artifacts.dir, 'video', 'one.webm'), 'inside');
+    artifacts.sink.register('video', './video/../video/one.webm');
+    await artifacts.settle();
+    expect(artifacts.records[0]?.path).toBe('web/test-1/attempt-0/video/one.webm');
+    expect(store.puts[0]?.path).toBe('web/test-1/attempt-0/video/one.webm');
   });
 
   it('without a store measures by streaming and records no ref', async () => {

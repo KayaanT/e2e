@@ -94,9 +94,9 @@ export async function windowReadable(operation: OperationContext, launched: Laun
   }
   // The open's own budget ran out first: that is a timeout, not a window that cannot be read.
   if (budgetBound) throw new EngineError('OPERATION_TIMEOUT', `${app} launched, but the open ran out of time before its window could be read`, { retryable: false });
-  // A locked screen hides every window from accessibility: neither read tells it from an app with no window, so macOS is asked.
+  // A locked screen hides every window from accessibility: neither read tells it from an app with no window, so the OS is asked.
   if (launched.screenLocked() === true) {
-    throw new EngineError('ENGINE_FAILURE', `${app} launched, but the Mac's screen is locked, so no window can be read through accessibility; unlock it and run again`, { retryable: false });
+    throw new EngineError('ENGINE_FAILURE', `${app} launched, but the screen is locked, so no window can be read through accessibility; unlock it and run again`, { retryable: false });
   }
   if (!sawWindow && listedNone && !launched.foreground) {
     throw new EngineError(

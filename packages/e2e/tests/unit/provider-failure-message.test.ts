@@ -36,9 +36,9 @@ async function thrownBy(model: ReturnType<typeof rejectingModel>): Promise<unkno
 
 /** A real fixture graph with an in-memory engine and no runner process. */
 function runtime(overrides: Partial<E2EConfig>) {
-  const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, observe: async () => snapshot([]) });
+  const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom', observe: async () => snapshot([]) });
   const config = resolveConfig(
-    { targets: [{ name: 'fake', platform: 'custom', engine }], cache: 'off', ...overrides },
+    { targets: [{ name: 'fake', engine }], cache: 'off', ...overrides },
     { projectRoot: process.cwd(), env: {} },
   );
   const signal = new AbortController().signal;
@@ -111,6 +111,13 @@ describe('providerFailureMessage', () => {
       code: 'MODEL_PROVIDER_FAILED',
       message: 'the model provider failed: HTTP 502: <html>bad gateway</html>',
     });
+  });
+
+  it('fails a throttled step as a provider failure, even when the 429 says "too many tokens"', async () => {
+    const body = '{"error":{"message":"Too many tokens, please wait before trying again."}}';
+    const { fixtures } = runtime({ agents: { default: { model: rejectingModel(429, body) } } });
+
+    await expect(fixtures.agent.act('open the page')).rejects.toMatchObject({ code: 'MODEL_PROVIDER_FAILED' });
   });
 
   it('names the status and the body in a failed judgment', async () => {

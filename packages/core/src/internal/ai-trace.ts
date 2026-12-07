@@ -611,10 +611,41 @@ function binaryNote(bytes: number): string {
   return `[binary ${bytes} bytes omitted]`;
 }
 
-/** JSON with binary views omitted and text redacted after toJSON has exposed its serialized value. */
+/**
+ * Whether a value is what `Buffer.prototype.toJSON` produces. The AI SDK keeps
+ * JSON-normalized copies of tool results (the step's response messages and the
+ * next request's prompt), where a Buffer is already this plain object.
+ */
+function serializedBufferBytes(value: unknown): number | undefined {
+  if (value === null || typeof value !== 'object') return undefined;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return undefined;
+  const keys = Reflect.ownKeys(value);
+  if (keys.length !== 2 || !keys.includes('type') || !keys.includes('data')) return undefined;
+  // Read descriptors, not properties, so no accessor runs here. A hole or an accessor element has no value.
+  const own = (holder: object, key: PropertyKey): unknown => Object.getOwnPropertyDescriptor(holder, key)?.value;
+  const data = own(value, 'data');
+  if (own(value, 'type') !== 'Buffer' || !Array.isArray(data)) return undefined;
+  for (let index = 0; index < data.length; index += 1) {
+    const byte = own(data, index);
+    if (typeof byte !== 'number' || !Number.isInteger(byte) || byte < 0 || byte > 255) return undefined;
+  }
+  return data.length;
+}
+
+/**
+ * JSON with binary views omitted and text redacted after toJSON has exposed
+ * its serialized value. Binary is checked on that value: a typed array or
+ * `ArrayBuffer` (including one another object's toJSON returns), and the
+ * plain `{ type: 'Buffer', data: [...] }` that a Node `Buffer`'s toJSON
+ * produces and the AI SDK keeps in its JSON copies. The property is not read
+ * again, so an accessor runs once, as without a replacer.
+ */
 export function stringify(value: unknown, redact: (text: string) => string = text => text): string {
-  return JSON.stringify(value, (_key, current: unknown) => {
+  return JSON.stringify(value, (_key: string, current: unknown) => {
     if (current instanceof ArrayBuffer || ArrayBuffer.isView(current)) return binaryNote(current.byteLength);
+    const serialized = serializedBufferBytes(current);
+    if (serialized !== undefined) return binaryNote(serialized);
     if (typeof current === 'string') return redact(current);
     if (typeof current === 'bigint') return redact(current.toString());
     if (current !== null && typeof current === 'object' && !Array.isArray(current)) {

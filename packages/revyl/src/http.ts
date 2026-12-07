@@ -35,7 +35,7 @@ export class RevylApi {
   readonly #apiKey: string;
 
   constructor(credentials: RevylCredentials) {
-    this.#apiUrl = (credentials.apiUrl ?? DEFAULT_API_URL).replace(/[/]+$/, '');
+    this.#apiUrl = (credentials.apiUrl ?? DEFAULT_API_URL).replace(/(?<![/])[/]+$/, '');
     this.#apiKey = credentials.apiKey;
   }
 

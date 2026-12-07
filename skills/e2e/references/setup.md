@@ -55,10 +55,10 @@ code 2. From an agent's shell, run `npx e2e init --yes` when its defaults fit
 (web engine, Vercel AI Gateway, the skill in `.agents/skills/` with a pointer
 line in `AGENTS.md` and `CLAUDE.md`, MCP registration, no dependency install),
 then install the dependencies. A flag per question overrides one default
-(`--engine web,mobile`, `--gateway`, `--endpoint`, `--skills`, `--mcp`,
+(`--engine web,mobile`, `--gateway`, `--endpoint`, `--model`, `--skills`, `--mcp`,
 `--ci`, `--install`); `npx e2e init --help` lists the values. When the client
-already has the e2e plugin, pass `--skills none`, and in Codex and Cursor
-`--mcp none` too, since the plugin gives both.
+already has the e2e plugin, pass `--skills none --mcp none`, since the
+plugin gives both.
 
 Init adds dependencies and a `test:e2e` script to `package.json`, writes
 `e2e.config.ts` and `tests/example.e2e.ts`, updates `.gitignore`, and leaves
@@ -136,10 +136,8 @@ export default {
 } satisfies E2EConfig;
 ```
 
-- `targets` is required and each UI target names its engine (`web()`,
-  `mobile()`, `desktop()`); there is no default engine. A tools-only target
-  (agent tools and `request` calls to absolute URLs) may omit `engine` and
-  must set `platform`.
+- `targets` is required. Each target names its engine (`web()`,
+  `mobile()`, `desktop()`). There is no default engine.
 - A string `password` or secret is checked at load (6+ code points): set
   `ADMIN_PASSWORD` or `E2E_USER_ADMIN_PASSWORD` first, or defer to fill time
   with `() => process.env.ADMIN_PASSWORD ?? ''`. Other sensitive values go
@@ -335,6 +333,14 @@ export default {
 - `selectOption`, `setInputFiles`, `scrollIntoView`, `secondaryTap`, and
   `modifiers` are `UNSUPPORTED_CAPABILITY` on a device. `setNetwork('offline')`
   and `setAirplaneMode(true)` are Android only.
+- `press` on a device takes `Enter`, `Space`, `Backspace`, or one character;
+  `Tab`, other named keys, and modifiers are `UNSUPPORTED_CAPABILITY`. With
+  no locator for the field, `device.keyboard.type(text)` and
+  `device.keyboard.press(key)` go to whatever field holds focus. `Backspace`
+  is `UNSUPPORTED_CAPABILITY` on a control that is not an enabled, editable
+  text field, on an Android device from BrowserStack, TestMu AI, or Revyl, and
+  on Revyl iOS, where typing into the focused field fails at all: use
+  `fill()` with the shorter text there.
 - A node the soft keyboard covers is hidden, so `toBeVisible()` fails and a
   tap fails `ACTION_FAILED` naming the cover: dismiss the keyboard or scroll
   the target clear.

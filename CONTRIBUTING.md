@@ -86,13 +86,20 @@ removes the label.
 The PR description is the source of truth for the change. Reviewers read it
 before the diff, so it follows the template:
 
-- `## What`: the change as a user or caller meets it.
-- `## Why`: the problem that led to it.
-- `## How it works`: numbered steps a reviewer can follow through the diff.
-- `## Verified`: evidence that it works. The command you ran and what you
-  saw; `main` beside your branch for a fix; the `pnpm bench:ab` table for a
-  speedup; a `pnpm record:terminal` recording when the terminal output or UI
-  changes.
+- `## Why`: the problem that led to it, in plain words, for someone who
+  has not seen this code.
+- `## What`: new or changed API as a code sample, then what behaves
+  differently for existing users, one line each.
+- `## How it works`: one sentence with a `file:line` for a small fix, a
+  `<details>` fold for more.
+- `## Verified`: what you saw when you ran it, in up to three bullets, with
+  the commands and output in a fold; `main` beside your branch for a fix;
+  the `pnpm bench:ab` output for a speedup or a runner, agent, or engine
+  change; a `pnpm record:terminal`
+  recording when the terminal output or UI changes.
+
+Keep it to at most 180 words outside code and folds, and do not list what the
+diff touches.
 
 Keep it true to the latest commit: when a push changes the behavior, the
 scope, or a number, edit the description too.
@@ -287,7 +294,7 @@ is public, npm also attaches provenance automatically: the "built and signed
 on GitHub Actions" badge on npmjs (skipped while the repository is private).
 npm has no org-wide setting for this; every package is connected one by one.
 The `release` job must stay on a GitHub-hosted runner: npm rejects OIDC
-tokens from self-hosted runners, Blacksmith included.
+tokens from self-hosted runners, third-party runner services included.
 
 When adding a new public package:
 
@@ -338,8 +345,10 @@ git checkout -- packages .changeset
 The first script writes a changeset that bumps every public package, versions
 them as `<next version>-canary-<datetime>`, and builds, the desktop engine's
 native driver for both Mac architectures included: run it on a Mac with
-[rustup](https://rustup.rs) installed. The second publishes
-with `--tag canary`; it is a separate step because npm's two-factor prompt
+[rustup](https://rustup.rs) installed. A Mac cannot build the Windows driver:
+build it on Windows and copy it into `packages/desktop/npm/win32-x64` with its
+`.build.json`, or the second script stops before it publishes anything. The
+second publishes with `--tag canary`; it is a separate step because npm's two-factor prompt
 (a hardware key, for instance) has to be answered at the terminal. Bumping all
 of them together is what keeps the engines installable: their peer ranges are
 rewritten to the runner's exact canary version, and `init` pins the engine

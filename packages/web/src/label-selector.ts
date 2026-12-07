@@ -11,7 +11,7 @@
  */
 
 import { CLOSED_SHADOW_HELPERS_SOURCE } from './closed-shadow.ts';
-import { readSemanticsFunction } from './in-page/read-semantics.ts';
+import { readSemanticsFunction } from '@e2e-dev/dom';
 
 /** Playwright selector engine name; `e2e-label=<json>` matches the controls one exact label names. */
 export const EXACT_LABEL_SELECTOR_ENGINE = 'e2e-label';

@@ -50,9 +50,11 @@ A Playwright key such as `testDir`, `baseURL`, `use`, `webServer`, or
 | `projects` | `targets`, one engine instance each |
 | `testDir`, `testMatch`, `testIgnore` | `tests`, globs from the project root; a leading `!` excludes |
 | `retries`, `workers`, `timeout` | the same names, with [other defaults](#defaults-that-differ); `workers` is an integer |
-| `expect.timeout`, `use.actionTimeout`, `globalTimeout` | `assertionTimeout`, `actionTimeout`, `maxDuration`; the `maxDuration` clock starts with the tests, not app startup |
-| `expect.toPass` | Top-level [`toPass`](/reference/config#topass) |
+| `expect.timeout`, `use.actionTimeout`, `globalTimeout` | `expect.timeout`, `actionTimeout`, `maxDuration`; the `maxDuration` clock starts with the tests, not app startup. `expect` is available from `e2e` 0.27.0; earlier releases take `assertionTimeout` |
+| `expect.toPass` | [`expect.toPass`](/reference/config#expect-topass), available from `e2e` 0.27.0; earlier releases take a top-level `toPass` |
+| `snapshotPathTemplate`, `snapshotDir` | [`snapshotPathTemplate`](/reference/config#snapshotpathtemplate), from the project root; `{target}` for `{projectName}`, and no `{testDir}`, `{snapshotDir}`, or `{testName}`. Available from `e2e` 0.27.0 |
 | `maxFailures`, `use.headless: false` | `--max-failures <n>` and `--headed` on the CLI |
+| `ignoreSnapshots` | the same, see [`ignoreSnapshots`](/reference/config#ignoresnapshots), available from `e2e` 0.27.0; earlier releases skip visual tests with a tag and `--exclude-tag` |
 | `reporter`, `outputDir` | `reporters: ['list', 'junit', htmlReporter()]`, with `htmlReporter` from `@e2e-dev/html-reporter`; also `dot`, `line`, `json`, `markdown`, and `ctrf`; `output`, default `.e2e` |
 | `use.viewport`, `deviceScaleFactor`, `locale`, `timezoneId`, `colorScheme`, `reducedMotion`, `userAgent`, `testIdAttribute` | the same keys in `web({ ... })` |
 | `use.browserName`, `httpCredentials`, `extraHTTPHeaders` | `web({ browser, basicAuth, headers })`; `basicAuth` and `headers` apply to the app's origin only, [`credentialOrigins`](/reference/web#credentialorigins) adds more |
@@ -134,6 +136,7 @@ run only in a browser, so a test that uses it declares
 | `getByAltText(alt)` | `getByRole('image', alt)` |
 | `filter({ hasText, hasNotText, has, hasNot })`, `first()`, `last()`, `nth(i)`, `count()`, `or()`, `all()` | the same |
 | `page.locator(selector)`, `page.frameLocator(selector)` | the same on `browser`; CSS, `xpath=`, and `>>` chains work |
+| `locator.locator(selector)` | `browser.locator(selector, { within: locator })`, available from `e2e` 0.27.0 and `@e2e-dev/web` 0.17.3; a `getBy*` query chains on the locator itself, and earlier releases take one selector such as `'.card >> .close'` |
 | `page.click(selector)`, `page.fill(selector, value)`, `page.waitForSelector(selector)` | `browser.locator(selector).tap()`, `.fill(value)`, `.waitFor()` |
 
 </Accordion>
@@ -162,8 +165,8 @@ run only in a browser, so a test that uses it declares
 | `.not` on a locator or `expect(page)` matcher | the same on a locator or `expect(browser)` matcher: it passes on the first read that satisfies the negation |
 | `toHaveId(id)`, `toContainClass(name)` | `toHaveAttribute('id', id)`, `toHaveAttribute('class', RegExp)` |
 | `expect(page).toHaveURL()`, `toHaveTitle()` | `expect(browser).toHaveURL()`, `toHaveTitle()` |
-| `expect(page).toHaveScreenshot()`, `expect(locator).toHaveScreenshot()` | `expect(screen).toHaveScreenshot()`, which takes `{ fullPage, clip }`, and the locator form, see [Visual comparison](/visual-testing) |
-| `expect(value)` with `toBe()`, `toEqual()`, `toMatchObject()`, `toContain()`, `toHaveLength()`, `toHaveProperty()`, `toMatch()`, and the truthiness and number matchers | the same, see [value matchers](/reference/expect#value-matchers) |
+| `expect(page).toHaveScreenshot()`, `expect(locator).toHaveScreenshot()` | `expect(screen).toHaveScreenshot()`, which takes `{ fullPage, clip }`, and the locator form, see [Visual comparison](/visual-testing). The options are available from `e2e` 0.27.0, and `fullPage` also needs `@e2e-dev/web` 0.17.3 or `@e2e-dev/electron` 0.1.2 |
+| `expect(value)` with `toBe()`, `toEqual()`, `toStrictEqual()`, `toMatchObject()`, `toContain()`, `toContainEqual()`, `toHaveLength()`, `toHaveProperty()`, `toMatch()`, `toBeInstanceOf()`, `toThrow()`, `.resolves`, `.rejects`, `expect.closeTo()`, and the truthiness and number matchers | the same, see [value matchers](/reference/expect#value-matchers). `toContain()` on a collection compares items by deep equality, as `toContainEqual()` does. `toBeNaN()` is `toBe(NaN)`. `toStrictEqual()`, `toContainEqual()`, `toBeInstanceOf()`, `toThrow()`, `.resolves`, `.rejects`, and `expect.closeTo()` are available from `e2e` 0.27.0 |
 | `expect(locator, 'message')`, `expect(page, 'message').toHaveScreenshot()`, `expect(value, 'message')` | the same, `expect(screen, 'message')` for the page; the message opens the failure, see [locator matchers](/reference/expect#locator-matchers) |
 | `expect.any()`, `anything()`, `objectContaining()`, `arrayContaining()`, `stringMatching()`, `stringContaining()`, `expect.poll()`, `expect.soft()` | the same |
 | `expect.poll(read, { intervals })` | the same. See [Polling a value](/reference/expect#polling-a-value) |
@@ -178,7 +181,7 @@ run only in a browser, so a test that uses it declares
 | `page.goto(path)` | `app.open(path)`; `browser.goto(url, { waitUntil, timeout })` for the options |
 | `page.goBack()`, `goForward()`, `reload()`, `url()`, `title()`, `setViewportSize()` | `browser.back()`, `forward()`, `reload()`, `url()`, `title()`, `setViewport()` |
 | `page.waitForURL(url)` | `browser.waitForURL(url)` with a glob, a `RegExp`, or an exact URL |
-| `page.screenshot({ fullPage, clip })` | `app.screenshot(label, { fullPage, clip })`, attached to the report; `fullPage` on web and Electron only |
+| `page.screenshot({ fullPage, clip })` | `app.screenshot(label, { fullPage, clip })`, attached to the report; `fullPage` on web and Electron only. The options are available from `e2e` 0.27.0, and `fullPage` also needs `@e2e-dev/web` 0.17.3 or `@e2e-dev/electron` 0.1.2 |
 | `locator.screenshot()` | `locator.screenshot(label)`, the part of the match inside the viewport, attached to the report |
 | A fresh `context` for each test | the same for each attempt; `app.restart()` recreates it, `app.clearState()` also clears storage |
 
@@ -304,10 +307,8 @@ purpose. Use the workaround, or keep the test in Playwright.
 
 | Playwright | Use today |
 | --- | --- |
-| `snapshotPathTemplate`, `ignoreSnapshots` | Screenshots sit beside the test file; a tag and `--exclude-tag` to skip visual tests |
 | `expect.configure()` | `{ timeout }` on each call |
 | `@axe-core/playwright` | axe-core through `browser.addInitScript({ path: 'node_modules/axe-core/axe.min.js' })`, then `axe.run()` in `browser.evaluate` |
-| `.resolves`, `.rejects`, `toThrow()`, `toStrictEqual()`, `toContainEqual()`, `toBeInstanceOf()`, `expect.closeTo()` | `await` first, or catch the error and assert on it; `toEqual`; `toContain`, which compares by deep equality; `toBeCloseTo` |
 | `expect.extend()` | An async helper that calls `expect` |
 
 </Accordion>
@@ -374,7 +375,6 @@ purpose. Use the workaround, or keep the test in Playwright.
 | `page.goto('data:...')`, `'file://...'` | `route.fulfill({ body, contentType: 'text/html' })` on an app URL. Only `http` and `https` open |
 | `getByRole(role, { includeHidden })` | `browser.locator('role=button[include-hidden=true]')`. A role query follows the accessibility tree |
 | `--grep @smoke` for a tag, a regex positional, `file:line:column` | `--tag smoke`; a glob or a bare name; `file:line` |
-| `locator.locator(selector)` | A `screen` query inside the scope, such as `card.getByRole('button', { name: 'Close' })`, or one `browser.locator` selector, such as `'.card >> .close'` |
 | `getByTitle()` | `browser.locator('[title="Close"]')`. A title is a DOM attribute, so it has no `screen` query |
 | `page.waitForLoadState()` | An assertion on what the next page shows. A navigation waits for `load`, and each action and assertion waits for its node |
 | `npx playwright codegen`, the Inspector | [`npx e2e mcp`](/coding-agents#let-the-agent-use-the-app) lets a coding agent drive the app while it writes the test; `screen.debug()` prints the tree |
@@ -426,7 +426,7 @@ purpose. Use the workaround, or keep the test in Playwright.
 | --- | --- | --- |
 | Test timeout | 30 s | 120 s, `timeout` |
 | Action timeout | none | 30 s, `actionTimeout` |
-| Expect timeout | 5 s | 5 s, `assertionTimeout` |
+| Expect timeout | 5 s | 5 s, `expect.timeout` |
 | Navigation timeout | none | 120 s, the test budget |
 | Retries | 0 | 1 in CI, 0 locally |
 | Workers | half the CPU cores | 1 in CI, half the CPU cores locally |

@@ -68,8 +68,10 @@ Full reference: docs/reference/cli.mdx.
 Entries live under `.e2e/cache/` by default, one file per key. `e2e cache
 ls` lists them, `stats` sums them, `clear` deletes them; with a custom
 `cache.store` these file-store commands refuse (exit 2). `--no-cache` turns the cache
-off for one run; `--strict-cache` fails a step whose committed recording no
-longer replays (`REPLAY_STALE`) instead of calling the model.
+off for one run; with `--strict-cache`, `agent.act` never calls the model: a
+recording that no longer replays fails (`REPLAY_STALE`), and so does a step
+with no replayable recording (`REPLAY_MISSING`). `--strict-cache` with
+`--no-cache` is `INVALID_CONFIG` (exit 2).
 
 Full reference: docs/cache.mdx.
 
@@ -134,6 +136,10 @@ and `describe.only` fail with `ONLY_IN_CI`, and the replay cache is
 - `--changed-since <ref>` runs the configured `filters` (such as
   `decisionFilter` from `@e2e-dev/decision`) on a pull request; never pass
   it on `pull_request_target`.
+- `--since-last-run` is the local loop after each edit. With nothing
+  changed since the last run with the flag, only the tests that have not
+  passed yet run. After any file change, every test runs again; it calls no
+  `filters`. Run `npx e2e run` once, without it, before you finish.
 - With `--shard i/n`, give each shard its own `--output` and upload the
   whole directory; `npx e2e merge-reports <shard dirs> --output <dir>`
   builds one report for the matrix. To rerun one shard's failures first,

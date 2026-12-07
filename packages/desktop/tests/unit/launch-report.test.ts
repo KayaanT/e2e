@@ -46,10 +46,10 @@ describe('handOffClause', () => {
   it('names one running copy, and several as several', () => {
     const [first, second] = [standIn(), standIn()];
     expect(handOffClause(': ', [first])).toBe(
-      `: a copy of it was already running (process ${first}), and an app that runs one copy at a time hands the launch to that copy and exits. If this app does, quit the running copy first: the engine drives only a copy it launched`,
+      `: a copy of it was already running (process ${first}), and an app that runs one copy at a time hands the launch to that copy and exits. If this app does, quit the running copy first, or work in it from an e2e mcp session with desktop({ attach: true }): otherwise the engine drives only a copy it launched`,
     );
     expect(handOffClause('; ', [first, second])).toBe(
-      `; copies of it were already running (processes ${first}, ${second}), and an app that runs one copy at a time hands the launch to a running copy and exits. If this app does, quit the running copies first: the engine drives only a copy it launched`,
+      `; copies of it were already running (processes ${first}, ${second}), and an app that runs one copy at a time hands the launch to a running copy and exits. If this app does, quit the running copies first, or work in one from an e2e mcp session with desktop({ attach: true }): otherwise the engine drives only a copy it launched`,
     );
     expect(handOffClause(': ', [])).toBe('');
   });

@@ -22,13 +22,30 @@ const TokenResponseSchema = z.looseObject({
 
 export type TokenResponse = z.infer<typeof TokenResponseSchema>;
 
-export async function postForm(url: string, params: Record<string, string>, signal?: AbortSignal): Promise<Response> {
-  return fetch(url, {
+/**
+ * POSTs a body that carries a credential: a refresh token, a code and its
+ * verifier, a device code. A redirect is refused, not followed: a 307 or 308
+ * would send the body again to whatever host the answer names, and token
+ * endpoints have no redirect semantics (RFC 6749).
+ */
+export async function postCredential(url: string, contentType: string, body: string, signal?: AbortSignal): Promise<Response> {
+  const response = await fetch(url, {
     method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json', 'user-agent': USER_AGENT },
-    body: new URLSearchParams(params),
+    headers: { 'content-type': contentType, accept: 'application/json', 'user-agent': USER_AGENT },
+    body,
+    redirect: 'manual',
     ...(signal === undefined ? {} : { signal }),
   });
+  if (response.status >= 300 && response.status < 400) {
+    await response.body?.cancel();
+    throw new OAuthError('FLOW_FAILED', `${new URL(url).origin} answered a token request with a redirect (${response.status}), which was not followed`);
+  }
+  return response;
+}
+
+/** POSTs a grant as a form, the way RFC 6749 token endpoints take it. */
+export function postForm(url: string, params: Record<string, string>, signal?: AbortSignal): Promise<Response> {
+  return postCredential(url, 'application/x-www-form-urlencoded', new URLSearchParams(params).toString(), signal);
 }
 
 /**

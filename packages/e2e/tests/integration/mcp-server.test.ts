@@ -27,7 +27,7 @@ const CLI = path.join(PACKAGE_ROOT, 'dist', 'cli', 'bin.js');
 // base config has it: each session must still get an engine of its own.
 const TARGETS = `import { web } from '@e2e-dev/web';
 
-export const targets = [{ name: 'web', platform: 'web', engine: web(), app: { url: process.env.APP_URL! } }];
+export const targets = [{ name: 'web', engine: web(), app: { url: process.env.APP_URL! } }];
 `;
 
 const CONFIG = `import type { E2EConfig } from 'e2e';
@@ -60,6 +60,7 @@ export default {
 const KIOSK = `import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 export const kiosk = createFakeEngine({
+  platform: 'kiosk',
   tree: { ref: { id: 'root', revision: '' }, role: 'root', children: [
     { ref: { id: 'k-1', revision: '' }, role: 'button', name: 'Start order', states: { hidden: false } },
     { ref: { id: 'k-2', revision: '' }, role: 'textbox', name: 'Table', states: { hidden: false } },
@@ -89,7 +90,7 @@ import { targets } from './targets.ts';
 import { kiosk } from './kiosk.ts';
 
 export default {
-  targets: [...targets, { name: 'kiosk', platform: 'kiosk', engine: kiosk.engine }],
+  targets: [...targets, { name: 'kiosk', engine: kiosk.engine }],
   agents: { default: {
     tools: {
       seed_data: defineTool(
@@ -202,6 +203,8 @@ describe('e2e mcp', { timeout: 120_000 }, () => {
     expect(callTool.description).toContain('call {tool: "tap", args: {target: "n42"}, session: "<id>"}');
     expect(callTool.inputSchema).toMatchObject({ type: 'object', required: ['tool'] });
     expect(tools.find((tool) => tool.name === 'tools')?.annotations).toMatchObject({ readOnlyHint: true });
+    // Only `tools` stays closed-world: open_session, call, and close_session (via teardown hooks and provider release) reach the app; an omitted hint would mean true.
+    expect(Object.fromEntries(tools.map((tool) => [tool.name, tool.annotations?.openWorldHint]))).toEqual({ open_session: true, tools: false, call: true, close_session: true });
     expect(tools.find((tool) => tool.name === 'open_session')?.inputSchema).toMatchObject({ properties: { target: {}, config: {}, headed: { type: 'boolean' } } });
     expect(client.getInstructions()).toContain('call {tool, args} runs one of those tools');
     expect(client.getInstructions()).toContain('Several sessions can be open at once');

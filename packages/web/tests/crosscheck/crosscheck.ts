@@ -12,8 +12,7 @@
 
 import type { Browser, Page } from 'playwright-core';
 import type { SemanticNode } from '@e2e-dev/core/engine';
-import { CLOSED_SHADOW_ROOTS_INIT_SCRIPT } from '../../src/closed-shadow.ts';
-import { MODAL_ORDER_INIT_SCRIPT } from '../../src/modal-dialogs.ts';
+import { installReaderScripts } from '../../src/document-scripts.ts';
 import { captureDocument } from '../../src/observation.ts';
 import { Published } from '../helpers/published.ts';
 
@@ -48,7 +47,7 @@ const ARIA_ROLE: Readonly<Record<string, string>> = { image: 'img' };
 
 /**
  * Roles the tree names from content where accname, Chrome, and Playwright
- * leave them unnamed (`NAME_FROM_CONTENT_ROLES` in `src/in-page/read-semantics.ts`):
+ * leave them unnamed (`NAME_FROM_CONTENT_ROLES` in `@e2e-dev/dom`):
  * a list row or a status message is read by what it says.
  */
 const ENGINE_NAMED_ROLES = new Set(['listitem', 'status', 'alert']);
@@ -101,7 +100,7 @@ const INTERACTIVE_CHROME_ROLES = new Set([
 
 /**
  * Icon-font glyphs, private-use code points, which the tree drops from a
- * name (`ICON_GLYPHS` in `src/in-page/read-semantics.ts`) and the engine's
+ * name (`ICON_GLYPHS` in `@e2e-dev/dom`) and the engine's
  * role locator tolerates (`glyphTolerantName` in `src/locators.ts`). Removed
  * from Chrome's name before it is compared, and allowed around the words of
  * the name `getByRole` is asked for.
@@ -144,8 +143,7 @@ function describe(role: string, name: string): string {
  */
 export async function openCheckPage(browser: Browser): Promise<Page> {
   const context = await browser.newContext();
-  await context.addInitScript(CLOSED_SHADOW_ROOTS_INIT_SCRIPT);
-  await context.addInitScript(MODAL_ORDER_INIT_SCRIPT);
+  await installReaderScripts(context);
   const start = Date.now();
   await context.clock.install({ time: start });
   await context.clock.pauseAt(start);

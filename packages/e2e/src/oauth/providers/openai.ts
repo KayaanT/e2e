@@ -8,14 +8,13 @@
  */
 
 import { z } from 'zod';
-import { USER_AGENT } from '@e2e-dev/core/lib/internal/client-identity';
 import { startCallbackServer, type CallbackAnswer, type CallbackServer } from '../callback-server.ts';
 import { runDeviceFlow } from '../device-code.ts';
-import { OAuthError, describeResponse, readJsonBody } from '../errors.ts';
+import { OAuthError, describeResponse, readJsonBody, vendorText } from '../errors.ts';
 import { decodeJwtPayload } from '../jwt.ts';
 import { generatePkce, randomState } from '../pkce.ts';
 import { foldResponsesStream } from '../sse.ts';
-import { expiryFrom, requestTokens, type TokenResponse } from '../token-endpoint.ts';
+import { expiryFrom, postCredential, requestTokens, type TokenResponse } from '../token-endpoint.ts';
 import type { FetchFunction, OAuthCredentials, OAuthLoginCallbacks, OAuthProvider, SubscriptionModel } from '../types.ts';
 
 /** The public OAuth client of the Codex CLI, which every third-party harness signs in through. */
@@ -192,14 +191,15 @@ async function browserLogin(callbacks: OAuthLoginCallbacks, flow: BrowserLogin):
     state,
     originator: flow.originator,
   }).toString();
-  callbacks.onAuth({
-    url: url.toString(),
-    instructions:
-      server === undefined
-        ? `Port ${flow.callbackPort} is in use, so the browser cannot return here: sign in, then paste the URL the browser lands on.`
-        : 'Sign in in the browser; this terminal continues when the browser returns, or asks for the URL it landed on.',
-  });
+  // Inside the try, so the server closes whatever the callback throws.
   try {
+    callbacks.onAuth({
+      url: url.toString(),
+      instructions:
+        server === undefined
+          ? `Port ${flow.callbackPort} is in use, so the browser cannot return here: sign in, then paste the URL the browser lands on.`
+          : 'Sign in in the browser; this terminal continues when the browser returns, or asks for the URL it landed on.',
+    });
     const code = server === undefined ? await pasteCode(callbacks, state) : await answerOrPaste(server, callbacks, state, flow.timeoutMs);
     if (code === undefined) throw new OAuthError('FLOW_FAILED', 'no authorization code was received');
     callbacks.onProgress?.('Exchanging the code for tokens');
@@ -221,7 +221,7 @@ async function answerOrPaste(server: CallbackServer, callbacks: OAuthLoginCallba
   if ('error' in answer) {
     throw answer.error === 'access_denied'
       ? new OAuthError('CANCELLED', 'the sign-in was declined in the browser')
-      : new OAuthError('FLOW_FAILED', `ChatGPT refused the sign-in: ${answer.error}`);
+      : new OAuthError('FLOW_FAILED', `ChatGPT refused the sign-in: ${vendorText(answer.error)}`);
   }
   return answer.code;
 }
@@ -249,8 +249,7 @@ const DeviceGrantSchema = z.object({
 
 /** The Codex CLI's device login: OpenAI's own user-code endpoints, pending until the user enters the code. */
 function deviceLogin(callbacks: OAuthLoginCallbacks, issuer: string, timeoutMs: number): Promise<TokenResponse> {
-  const json = (url: string, body: unknown, signal?: AbortSignal) =>
-    fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': USER_AGENT }, body: JSON.stringify(body), ...(signal === undefined ? {} : { signal }) });
+  const json = (url: string, body: unknown, signal?: AbortSignal) => postCredential(url, 'application/json', JSON.stringify(body), signal);
   return runDeviceFlow<TokenResponse>({
     callbacks,
     async start(signal) {

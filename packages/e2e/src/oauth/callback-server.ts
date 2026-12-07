@@ -36,12 +36,15 @@ export async function startCallbackServer(options: CallbackServerOptions): Promi
     };
   });
 
+  // Anything on the machine can reach the port, so no request may throw out of the listener: Node would end the login with it.
   const server: Server = createServer((request, response) => {
-    const url = new URL(request.url ?? '/', `http://${host}:${options.port}`);
     const reply = (status: number, heading: string, message: string): void => {
       response.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       response.end(renderPage(options.productName, heading, message));
     };
+    // A target such as `//[` reads as an authority with an invalid host, which the URL parser refuses.
+    const url = URL.parse(request.url ?? '/', `http://${host}:${options.port}`);
+    if (url === null) return reply(400, 'Bad request', 'This address is not part of the login.');
     if (url.pathname !== options.path) return reply(404, 'Not found', 'This address is not part of the login.');
     // The state binds the answer to this attempt; anything else on the port is ignored.
     if (url.searchParams.get('state') !== options.state) return reply(400, 'Login failed', 'The state does not match this login attempt.');

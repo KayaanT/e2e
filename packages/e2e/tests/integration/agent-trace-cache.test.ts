@@ -233,6 +233,30 @@ describe('trace cache: unconfirmed traces are withheld and poisoned entries evic
     expect(records.at(-1)!.calls).toBe(0);
     expect(readdirSync(cacheDir(project))).toHaveLength(0);
   }, 240_000);
+
+  it('keeps a recording whose only check is a screenshot comparison the run ignores', async () => {
+    project?.cleanup();
+    project = createProject({
+      'tests/act.e2e.ts': `import { test, expect } from 'e2e';
+
+test('checked by a screenshot alone', async ({ app, agent, screen }) => {
+  await app.open();
+  await agent.act('increment the counter twice');
+  await expect(screen).toHaveScreenshot('counter.png');
+});
+`,
+    });
+    const ignoring = () => {
+      const base = options();
+      return { ...base, config: { ...base.config, ignoreSnapshots: true } };
+    };
+    expect((await runExisting(project, ignoring())).exitCode).toBe(0);
+    expect(readdirSync(cacheDir(project))).toHaveLength(1);
+    // The replay is still checked by nothing else, and its entry stays.
+    expect((await runExisting(project, ignoring())).exitCode).toBe(0);
+    expect(records.at(-1)!.calls).toBe(0);
+    expect(readdirSync(cacheDir(project))).toHaveLength(1);
+  }, 240_000);
 });
 
 const PROVIDER_DOWN_ASSERT_SUITE = `import { test } from 'e2e';
@@ -451,7 +475,7 @@ describe('trace cache: an engine-independent executor is not gated by the cache'
       const outcome = await runExisting(project, {
         appUrl: FAKE_APP_URL,
         config: {
-          targets: [{ name: 'toy', platform: 'web', engine }],
+          targets: [{ name: 'toy', engine }],
           cache: 'read-write',
           agents: {
             default: {
@@ -624,14 +648,38 @@ describe('trace cache: --strict-cache never writes the cache', () => {
     }
   }, 180_000);
 
-  it('runs a never-recorded step live without recording it', async () => {
+  it('fails a never-recorded step with REPLAY_MISSING on every attempt, without running or recording it', async () => {
     const project = createProject({ 'tests/act.e2e.ts': SUITE });
     try {
       const strict: ExecutorRecord = { calls: 0, prefixes: [] };
       const outcome = await runExisting(project, options(strict, true));
-      expect(outcome.exitCode).toBe(0);
-      expect(strict.calls).toBe(1);
+      expect(outcome.exitCode).toBe(2);
+      expect(strict.calls).toBe(0);
+      const { attempts } = resultByTitle(outcome, 'cached step increments twice');
+      // A configuration failure: no retry can record what is missing.
+      expect(attempts).toHaveLength(1);
+      const step = attempts[0]!.steps.find((s) => s.api === 'agent.act')!;
+      expect(step.error?.code).toBe('REPLAY_MISSING');
+      expect(step.error?.message).toContain('this step has no recording, and cache.strict hands no step to the agent; record it with a read-write run without --strict-cache and commit the new entry under .e2e/cache');
+      expect(step.cache).toMatchObject({ mode: 'missed', reason: 'no-entry', replayedActions: 0 });
       expect(existsSync(cacheDir(project))).toBe(false);
+    } finally {
+      project.cleanup();
+    }
+  }, 180_000);
+
+  it('fails the step of an executor that declares cache off, without running it', async () => {
+    const project = createProject({ 'tests/act.e2e.ts': SUITE });
+    try {
+      const record: ExecutorRecord = { calls: 0, prefixes: [] };
+      const base = options(record, true);
+      const uncached = { ...base, config: { ...base.config, agents: { default: { executor: { ...twoTapExecutor(record), cache: 'off' as const } } } } };
+      const outcome = await runExisting(project, uncached);
+      expect(outcome.exitCode).toBe(2);
+      expect(record.calls).toBe(0);
+      const step = resultByTitle(outcome, 'cached step increments twice').attempts[0]!.steps.find((s) => s.api === 'agent.act')!;
+      expect(step.error?.code).toBe('REPLAY_MISSING');
+      expect(step.error?.message).toContain(`executor "two-tap-executor" declares cache: 'off'`);
     } finally {
       project.cleanup();
     }

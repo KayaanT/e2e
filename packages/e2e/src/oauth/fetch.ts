@@ -12,6 +12,7 @@
 import { registerProviderKey } from '@e2e-dev/core/lib/run/secrecy';
 import { withAbort } from '@e2e-dev/core/lib/internal/time';
 import { OAuthError, describeResponse } from './errors.ts';
+import { sameLogin } from './store.ts';
 import type { CredentialStore, FetchFunction, OAuthCredentials, OAuthProvider } from './types.ts';
 
 export interface OAuthFetchOptions {
@@ -29,25 +30,35 @@ const REFRESH_SKEW_MS = 120_000;
 const ROTATION_WAIT_MS = 500;
 const ROTATION_ATTEMPTS = 4;
 
+/** Credentials renewed for this process that the source does not hold, and the stored login they stand in for. */
+interface Renewed {
+  readonly credentials: OAuthCredentials;
+  readonly over: OAuthCredentials;
+}
+
 /**
  * Per credentials source: the refresh in flight, and credentials renewed for
- * this process when the source could not keep them (the environment store).
- * Stores over the same file share one entry, so separate model instances
+ * this process when the source could not keep them (the environment store,
+ * or a file write that failed after the vendor rotated the token). Stores
+ * with the same `sharedKey` share one entry, so separate model instances
  * never race each other's refresh.
  */
 interface SharedState {
   readonly refreshing: Map<string, Promise<OAuthCredentials>>;
-  readonly renewed: Map<string, OAuthCredentials>;
+  readonly renewed: Map<string, Renewed>;
 }
 const byObject = new WeakMap<CredentialStore, SharedState>();
-const byPath = new Map<string, SharedState>();
+const byKey = new Map<string, SharedState>();
 
 function sharedState(store: CredentialStore): SharedState {
-  const path = (store as { readonly path?: unknown }).path;
-  const map: { get(key: never): SharedState | undefined; set(key: never, value: SharedState): unknown } = typeof path === 'string' ? byPath : byObject;
-  const key = (typeof path === 'string' ? path : store) as never;
-  let state = map.get(key);
-  if (state === undefined) map.set(key, (state = { refreshing: new Map(), renewed: new Map() }));
+  const fresh = (): SharedState => ({ refreshing: new Map(), renewed: new Map() });
+  if (store.sharedKey === undefined) {
+    const state = byObject.get(store) ?? fresh();
+    byObject.set(store, state);
+    return state;
+  }
+  const state = byKey.get(store.sharedKey) ?? fresh();
+  byKey.set(store.sharedKey, state);
   return state;
 }
 
@@ -61,15 +72,28 @@ export function createOAuthFetch<Credentials extends OAuthCredentials>(
   const remedy = options.loginHint ?? 'sign in again';
 
   async function current(): Promise<Credentials> {
-    const stored = await store.get(provider.id);
+    let before = shared.renewed.get(provider.id);
+    let stored = await store.get(provider.id);
+    let kept = shared.renewed.get(provider.id);
+    // A login renewed while the store answered can't be weighed against that answer, which may be older or newer: read again.
+    while (kept !== before) {
+      before = kept;
+      stored = await store.get(provider.id);
+      kept = shared.renewed.get(provider.id);
+    }
+    // What this process renewed wins while the source still holds the login it stands in for; a login or logout meanwhile wins over it.
+    if (kept !== undefined) {
+      if (sameLogin(stored, kept.over)) return known(kept.credentials as Credentials);
+      shared.renewed.delete(provider.id);
+    }
     if (stored === undefined) {
       throw new OAuthError(
         'NOT_LOGGED_IN',
         `no ${provider.name} login is stored${options.loginHint === undefined ? '' : `; ${options.loginHint}`}`,
       );
     }
-    // What this process renewed wins over a source that could not keep it; the store holds this provider's own shape.
-    return known((shared.renewed.get(provider.id) ?? stored) as Credentials);
+    // The store holds this provider's own shape.
+    return known(stored as Credentials);
   }
 
   /** `credentials`, once the run redacts them like a provider key: before a token is sent anywhere, to the vendor's API or its token endpoint, an answer that quotes it back is covered. */
@@ -79,14 +103,25 @@ export function createOAuthFetch<Credentials extends OAuthCredentials>(
     return credentials;
   }
 
-  /** Stores what `sent` was renewed to, unless a login or logout replaced `sent` meanwhile. */
+  /**
+   * Stores what `sent` was renewed to, unless a login or logout replaced the
+   * stored login meanwhile. The vendor has already rotated `sent`, so when the
+   * store cannot take `renewed`, this process keeps it rather than lose the
+   * login; a failed write still fails the call, since every other process
+   * reads the rotated token from the file.
+   */
   async function persist(sent: Credentials, renewed: Credentials): Promise<void> {
+    const kept = shared.renewed.get(provider.id);
+    // When `sent` was itself kept in memory, the store still holds the login it stood in for.
+    const stored = kept !== undefined && sameLogin(sent, kept.credentials) ? kept.over : sent;
     try {
-      await store.replace(provider.id, sent, renewed);
+      await store.replace(provider.id, stored, renewed);
       shared.renewed.delete(provider.id);
     } catch (cause) {
-      if (!(cause instanceof OAuthError && cause.code === 'MISCONFIGURED')) throw cause;
-      shared.renewed.set(provider.id, renewed);
+      shared.renewed.set(provider.id, { credentials: renewed, over: stored });
+      if (cause instanceof OAuthError && cause.code === 'MISCONFIGURED') return;
+      const reason = cause instanceof Error ? cause.message : String(cause);
+      throw new OAuthError('FLOW_FAILED', `the renewed ${provider.name} login could not be saved (${reason}); this process keeps using it, other processes have to ${remedy}`, { cause });
     }
   }
 

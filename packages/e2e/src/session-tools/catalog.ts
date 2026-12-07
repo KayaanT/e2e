@@ -2,7 +2,7 @@
  * The catalog of a live session: every tool `call` can run, as AI SDK tools.
  * `observe` shows the whole screen, the grammar is what the target's engine
  * honors, `screenshot` (which also saves a file when given a path) and the
- * point tools (`tap_at`, `hover_at`, `drag_at`, `type_at`, `press_at`,
+ * point tools (`tap_at`, `hover_at`, `drag_at`, `swipe_at`, `type_at`, `press_at`,
  * `select_at`) among it, `locate` tries a semantic
  * locator the way a test would, `run_code` runs JavaScript whose test lines run on
  * the session's fixtures, `test_lines` returns the test line every action
@@ -28,6 +28,7 @@ import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 import type { LocatorExpression, SemanticNode, TargetSession } from '@e2e-dev/core/lib/engine/surface';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 import { relativeToProjectRoot } from '@e2e-dev/core/lib/internal/paths';
+import { artifactFile } from '@e2e-dev/core/lib/run/artifacts';
 import { describeExpression, roleQuery, testIdQuery, textQuery } from '@e2e-dev/core/lib/locator/expression';
 import type { LocatorEngine } from '@e2e-dev/core/lib/locator/engine';
 import type { AgentTool, Role } from '@e2e-dev/core/lib/types';
@@ -132,7 +133,7 @@ export function createSessionCatalog(options: CatalogOptions): SessionCatalog {
   const readOnly = new Set(['observe', 'locate', 'test_lines', 'screenshot']);
   const project: ToolSet = {};
   for (const [name, tool] of Object.entries(createProjectTools(context, defined))) {
-    if (name in builtIn) {
+    if (Object.hasOwn(builtIn, name)) {
       options.warn(`project tool "${name}" is not served over MCP: the name belongs to a built-in session tool`);
       continue;
     }
@@ -163,7 +164,7 @@ async function saveScreenshot(
     throw new ConfigurationError('POLICY_DENIED', 'screenshot paths cannot contain a secret value');
   }
 
-  const source = path.join(
+  const source = artifactFile(
     attemptDir,
     await options.session.artifacts.screenshot(
       path.basename(destination, path.extname(destination)),
@@ -177,15 +178,16 @@ async function saveScreenshot(
 }
 
 /**
- * The session's `observe`: the whole screen, every time. Action results
- * report what changed since the last screen, as they do
- * for the testing agent; a coding agent that asks to look wants everything,
- * and the presenter takes that screen as the new baseline for later changes.
+ * The session's `observe`: the whole screen, every time, folded as the
+ * session's presenter folds it. Action results report what changed since the
+ * last screen, as they do for the testing agent; a coding agent that asks to
+ * look wants the whole screen, and the presenter takes it as the new
+ * baseline for later changes.
  */
 function fullObserveTool(context: Pick<StepExecutorContext, 'observe'>, screen: Pick<ScreenPresenter, 'initial'>): ToolSet[string] {
   return {
     description:
-      'Look at the whole current screen: every node with its id, role, name, and state. Action results report only what changed since the last screen; call this to list everything, or after waiting for something in progress.',
+      'Look at the whole current screen: each node with its id, role, name, and state. On a large screen, hidden nodes and long runs of like nodes are counted on one line each; read those with run_code. Action results report only what changed since the last screen; call this to see the whole screen again, or after waiting for something in progress.',
     inputSchema: z.object({}).strict(),
     execute: async () => screen.initial(await context.observe()),
   };

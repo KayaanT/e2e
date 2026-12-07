@@ -3,7 +3,7 @@
 import { chromium } from 'playwright-core';
 import { expect, it } from 'vitest';
 import { captureDocument, type DocumentHost } from '../../src/observation.ts';
-import type { readDocumentSemanticsFunction } from '../../src/read-node.ts';
+import type { readDocumentSemanticsFunction } from '@e2e-dev/dom';
 import { Published } from '../helpers/published.ts';
 
 it('collects captured metadata while published element handles stay actionable', async () => {

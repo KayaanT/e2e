@@ -17,10 +17,12 @@ import type { E2EConfig } from '../../src/run-types.ts';
 import { installFakeLoopModel } from '../helpers/fake-loop-model.ts';
 import { extracted, fakeCalls, installFakeModel, judgment, notFound } from '../helpers/fake-model.ts';
 import { snapshot } from '../helpers/snapshot.ts';
+import { locatorInternals } from '@e2e-dev/core/lib/locator/screen';
+import type { Locator, Screen } from '@e2e-dev/core/lib/types';
 
 /** A real fixture graph with an in-memory engine and no runner process or model provider. */
 function runtime(engine: EngineHandle, overrides: Partial<E2EConfig> = {}, app?: TargetApp) {
-  const config = resolveConfig({ targets: [{ name: 'fake', platform: 'custom', engine, ...(app === undefined ? {} : { app }) }], cache: 'off', ...overrides }, {
+  const config = resolveConfig({ targets: [{ name: 'fake', engine, ...(app === undefined ? {} : { app }) }], cache: 'off', ...overrides }, {
     projectRoot: process.cwd(), env: {},
   });
   const signal = new AbortController().signal;
@@ -37,7 +39,7 @@ function runtime(engine: EngineHandle, overrides: Partial<E2EConfig> = {}, app?:
   return { fixtures, steps, config, registerArtifact };
 }
 
-const empty = () => defineEngine({ name: 'fake', version: '1', spiVersion: 1, observe: async () => snapshot([]) });
+const empty = () => defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom', observe: async () => snapshot([]) });
 
 describe('explicit screenshot secrecy', () => {
   it.each(['static', 'provider'] as const)('captures before and after a %s secret fill, with the secret kept out of the steps', async (source) => {
@@ -45,6 +47,7 @@ describe('explicit screenshot secrecy', () => {
     const screenshot = vi.fn(async () => 'screenshots/evidence.png');
     let filled: string | undefined;
     const engine = defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1,
       observe: async () => snapshot([{ ref: { id: 'echo', revision: '' }, role: 'status', text: filled ?? '' }]),
       locate: async () => [{ ref: { id: 'password', revision: '' }, role: 'textbox', states: { secure: true } }],
@@ -78,6 +81,7 @@ describe('explicit screenshot secrecy', () => {
   it('still captures when a credential provider fails before supplying a secret', async () => {
     const screenshot = vi.fn(async () => 'screenshots/evidence.png');
     const { fixtures, config, registerArtifact } = runtime(defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1, artifacts: { screenshot },
     }), {
       credentials: { member: { username: 'ada', password: async () => '' } },
@@ -101,6 +105,7 @@ describe('explicit screenshot secrecy', () => {
   ])('refuses a provider value under 6 code points (%s, %s) at fill time with the unavailable code', async (value) => {
     const screenshot = vi.fn(async () => 'screenshots/evidence.png');
     const { fixtures, config } = runtime(defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1, artifacts: { screenshot },
     }), {
       credentials: { member: { username: 'ada', password: async () => value } },
@@ -124,6 +129,7 @@ describe('generic secrets', () => {
     let filled: string | undefined;
     const screenshot = vi.fn(async () => 'screenshots/evidence.png');
     const engine = defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1,
       observe: async () => snapshot([{ ref: { id: 'echo', revision: '' }, role: 'status', text: filled ?? '' }]),
       locate: async () => [{ ref: { id: 'key', revision: '' }, role: 'textbox', name: 'API key' }],
@@ -148,6 +154,7 @@ describe('generic secrets', () => {
   it('fills a secret on a target without a site, such as a device whose URL is only a cache anchor', async () => {
     let filled: string | undefined;
     const engine = defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1,
       observe: async () => snapshot([], { location: 'app://device/com.example.app/Sign%20In' }),
       locate: async () => [{ ref: { id: 'key', revision: '' }, role: 'textbox', name: 'API key' }],
@@ -167,6 +174,7 @@ describe('generic secrets', () => {
   it('a deterministic fill is not gated by origin: a third-party sign-in page', async () => {
     let filled: string | undefined;
     const engine = defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1,
       observe: async () => snapshot([], { location: 'https://accounts.idp.test/' }),
       locate: async () => [{ ref: { id: 'key', revision: '' }, role: 'textbox', name: 'API key' }],
@@ -210,7 +218,7 @@ describe('explicit fixture operations', () => {
       get value(): number { return this.#value; }
     }
     const counter = new Counter();
-    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, fixtures: {
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom', fixtures: {
       counter: (context) => context.fixture('counter', counter, { increment: { kind: 'resource' } }),
     } });
     const { fixtures, steps } = runtime(engine);
@@ -244,7 +252,7 @@ describe('explicit fixture operations', () => {
       set counter(value: Counter) { this.#counter = value; }
     }
     const original = new Gadget();
-    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, fixtures: {
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom', fixtures: {
       gadget: (context) => context.fixture('gadget', original, {
         counter: { increment: { kind: 'resource' } },
         plain: {},
@@ -267,6 +275,7 @@ describe('explicit fixture operations', () => {
   it('opens the step before invoking a method, preserves sync accessors, and verifies contributed assertions', async () => {
     const accessor = () => ({ direct: true });
     const engine = defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1,
       fixtures: {
         gadget: (context) => context.fixture('gadget', context.expectable({
@@ -293,8 +302,24 @@ describe('explicit fixture operations', () => {
     expect(steps.all().map((step) => step.status)).toEqual(['passed', 'failed', 'passed']);
   });
 
+  it('reads the expression behind a locator of this screen, and refuses anything else naming the api', () => {
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom', observe: async () => snapshot([]), fixtures: {
+      gadget: (context) => context.fixture('gadget', { expressionOf: (locator: Locator) => context.expressionOf('gadget.scope', locator) }, {}),
+    } });
+    const { fixtures } = runtime(engine);
+    const { gadget, screen } = fixtures as unknown as { gadget: { expressionOf(locator: unknown): unknown }; screen: Screen };
+    const row = screen.getByRole('row');
+    expect(gadget.expressionOf(row)).toBe(locatorInternals(row)?.expression);
+    expect(() => gadget.expressionOf({})).toThrowError(expect.objectContaining({ code: 'INVALID_LOCATOR', message: 'gadget.scope requires an e2e locator' }));
+    const other = runtime(engine).fixtures as unknown as { screen: Screen };
+    expect(() => gadget.expressionOf(other.screen.getByRole('row'))).toThrowError(
+      expect.objectContaining({ code: 'INVALID_LOCATOR', message: expect.stringContaining('gadget.scope requires a locator made by this screen') }),
+    );
+  });
+
   it('maps an EngineError a contributed method throws onto the runner taxonomy, and leaves other errors as thrown', async () => {
     const engine = defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1,
       fixtures: {
         gadget: (context) => context.fixture('gadget', {
@@ -316,7 +341,7 @@ describe('explicit fixture operations', () => {
   });
 
   it('rejects a factory that returns a surface it did not declare through context.fixture', () => {
-    const engine = defineEngine({ name: 'undeclared', version: '1', spiVersion: 1, fixtures: {
+    const engine = defineEngine({ name: 'undeclared', version: '1', spiVersion: 1, platform: 'custom', fixtures: {
       gadget: () => ({ async capture() {} }),
     } });
     const { fixtures } = runtime(engine);
@@ -327,7 +352,7 @@ describe('explicit fixture operations', () => {
 
   it('rejects a factory that returns a surface another fixture declared', () => {
     let shared: object | undefined;
-    const engine = defineEngine({ name: 'aliased', version: '1', spiVersion: 1, fixtures: {
+    const engine = defineEngine({ name: 'aliased', version: '1', spiVersion: 1, platform: 'custom', fixtures: {
       gadget: (context) => {
         shared = context.fixture('gadget', { async capture() {} }, { capture: { kind: 'resource' } });
         return shared;
@@ -379,6 +404,7 @@ describe('model reasoning on step events', () => {
 
 describe('agent.extract', () => {
   const todos = () => defineEngine({
+    platform: 'custom',
     name: 'fake', version: '1', spiVersion: 1,
     observe: async () => snapshot(['Buy milk', 'Walk the dog', 'Ship it'].map((text, index) => ({
       ref: { id: `todo-${index}`, revision: '' }, role: 'listitem', text,
@@ -456,7 +482,7 @@ describe('project tool dispatch', () => {
 
   it('serializes grammar actions with project mutations and records failed tools accurately', async () => {
     const order: string[] = [];
-    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1,
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom',
       observe: async () => snapshot([{ ref: { id: 'button', revision: '' }, role: 'button' }]),
       actions: LOCATOR_ACTION_KINDS,
       perform: async () => { order.push('tap'); },
@@ -482,7 +508,7 @@ describe('project tool dispatch', () => {
 
   it('gives read-only tools the guarded observation capability', async () => {
     let path: string | undefined;
-    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1,
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom',
       observe: async () => snapshot([], { location: 'app://device/settings/general' }),
     });
     const model = installFakeLoopModel(({ turn }) => turn === 1
@@ -502,7 +528,7 @@ describe('project tool dispatch', () => {
   it('reads only requested style values, redacts secrets, and uses no action slot', async () => {
     const sentinel = 'style-secret-2718';
     const read = vi.fn(async () => ({ color: sentinel, opacity: '0.5', content: sentinel }));
-    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1,
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom',
       observe: async () => snapshot([{ ref: { id: 'message', revision: '' }, role: 'status', text: 'Error' }]),
       readStyle: read,
     });
@@ -538,7 +564,7 @@ describe('project tool dispatch', () => {
 
   it('denies property reads inside a mutating project tool before reaching the engine', async () => {
     const read = vi.fn(async () => ({ color: 'red' }));
-    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, observe: async () => snapshot([]), readStyle: read });
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom', observe: async () => snapshot([]), readStyle: read });
     let failure: unknown;
     const model = installFakeLoopModel(({ turn }) => turn === 1
       ? [{ toolName: 'inspect', input: {} }]
@@ -556,7 +582,7 @@ describe('project tool dispatch', () => {
   it('refuses missing and old observation ids and reads behind queued observations', async () => {
     let generation = 0;
     const read = vi.fn(async () => ({ color: 'red' }));
-    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1,
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom',
       observe: async () => snapshot([{ ref: { id: `message-${++generation}`, revision: '' }, role: 'status', text: 'Error' }]), readStyle: read,
     });
     const failures: unknown[] = [];
@@ -578,7 +604,7 @@ describe('project tool dispatch', () => {
 
   it('denies reads on an engine without readStyle', async () => {
     let failure: unknown;
-    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1,
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom',
       observe: async () => snapshot([{ ref: { id: 'message', revision: '' }, role: 'status' }]),
     });
     const executor: StepExecutor = { name: 'test', async runStep(context) {
@@ -599,7 +625,7 @@ describe('project tool dispatch', () => {
       if (expires === 'after') clock.mockReturnValue(past);
       return { color: 'rgb(255, 0, 0)' };
     });
-    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1,
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom',
       observe: async () => snapshot([{ ref: { id: 'message', revision: '' }, role: 'status' }]), readStyle,
     });
     const executor: StepExecutor = { name: 'test', async runStep(context) {
@@ -630,7 +656,7 @@ describe('project tool dispatch', () => {
     const clock = vi.spyOn(Date, 'now');
     let rejectsAt = 0;
     let failure: unknown;
-    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1,
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom',
       observe: async () => snapshot([{ ref: { id: 'message', revision: '' }, role: 'status' }]),
       readStyle: async () => {
         clock.mockReturnValue(rejectsAt);
@@ -656,7 +682,7 @@ describe('project tool dispatch', () => {
 
   it('fails closed when the engine omits a requested property', async () => {
     let failure: unknown;
-    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1,
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom',
       observe: async () => snapshot([{ ref: { id: 'message', revision: '' }, role: 'status' }]),
       readStyle: async () => ({}),
     });
@@ -675,7 +701,7 @@ describe('project tool dispatch', () => {
     let value: unknown;
     let failure: unknown;
     const read = vi.fn(async () => ({ opacity: '0.5' }));
-    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1,
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom',
       observe: async () => snapshot([{ ref: { id: 'message', revision: '' }, role: 'status' }]), readStyle: read,
     });
     const executor: StepExecutor = { name: 'test', async runStep(context) {
@@ -699,7 +725,7 @@ describe('project tool dispatch', () => {
   it("hands an executor the engine's measured keyboard state, and nothing when the engine measured none", async () => {
     const measured: (boolean | undefined)[] = [];
     let reported: boolean | undefined;
-    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1,
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom',
       observe: async () => snapshot([], reported === undefined ? {} : { keyboardVisible: reported }),
     });
     const executor: StepExecutor = { name: 'test', async runStep(context) {
@@ -722,6 +748,7 @@ describe('press key grammar', () => {
     const locates: number[] = [];
     const performed: string[] = [];
     const engine = defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1,
       observe: async () => snapshot([{ ref: { id: 'field', revision: '' }, role: 'textbox', name: 'Name' }]),
       locate: async () => { locates.push(1); return [{ ref: { id: 'field', revision: '' }, role: 'textbox', name: 'Name' }]; },
@@ -782,6 +809,7 @@ describe('app steering hooks', () => {
   function steerable(app: TargetApp) {
     const calls: string[] = [];
     const engine = defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1,
       observe: async () => snapshot([]),
       session: {
@@ -827,6 +855,7 @@ describe('app steering hooks', () => {
   function device(pinned = true, links = true) {
     const calls: string[] = [];
     const engine = defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1,
       observe: async () => snapshot([]),
       session: {
@@ -876,6 +905,7 @@ describe('app steering hooks', () => {
   it("app.open() keeps the engine's own reason it cannot launch", async () => {
     const reason = 'launching the app needs the build installed first with device.installApp()';
     const engine = defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1,
       observe: async () => snapshot([]),
       session: { restart: async () => { throw new EngineError('UNSUPPORTED_CAPABILITY', reason, { retryable: false }); } },
@@ -899,6 +929,7 @@ describe('coordinate input', () => {
       ...(options.hidden === true ? { states: { hidden: true } } : {}),
     };
     const engine = defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1,
       observe: async () => { observes.push(1); return snapshot([node]); },
       locate: async () => { locates.push(1); return [node]; },
@@ -993,6 +1024,7 @@ describe('coordinate input', () => {
     const locates: number[] = [];
     const observes: number[] = [];
     const engine = defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1,
       observe: async () => { observes.push(1); return snapshot([]); },
       locate: async () => { locates.push(1); return [{ ref: { id: 'pad', revision: '' }, role: 'img', name: 'Pad', rect: box }]; },
@@ -1088,7 +1120,7 @@ describe('assert evidence under a custom executor', () => {
     runStep: async () => ({ status: 'passed', summary: 'holds' }),
   };
   const engineWith = (screenshot: () => Promise<string>) =>
-    defineEngine({ name: 'fake', version: '1', spiVersion: 1, observe: async () => snapshot([]), artifacts: { screenshot } });
+    defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom', observe: async () => snapshot([]), artifacts: { screenshot } });
 
   it('attaches the screenshot the engine delivers after the verdict', async () => {
     const screenshot = vi.fn(async () => 'screenshots/assert.png');

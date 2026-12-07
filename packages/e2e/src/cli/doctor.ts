@@ -76,7 +76,7 @@ export interface DoctorCheck {
   /** `config`: the config file. */
   readonly path?: string;
   /** `config`: every target the config declares, or the ones `--target` named. */
-  readonly targets?: readonly { readonly name: string; readonly platform: string; readonly engine?: string }[];
+  readonly targets?: readonly { readonly name: string; readonly platform: string; readonly engine: string }[];
   /** `model`: the agent's model. */
   readonly model?: DoctorModel;
   /** `model`: the agent's judgment model, when it is not `model`. */
@@ -140,7 +140,7 @@ export async function doctor(options: DoctorOptions): Promise<DoctorReport> {
     id: 'config',
     status: 'pass',
     ...(config.configPath === undefined ? {} : { path: config.configPath }),
-    targets: targets.map((target) => ({ name: target.name, platform: target.platform, ...(target.engine === undefined ? {} : { engine: target.engine.name }) })),
+    targets: targets.map((target) => ({ name: target.name, platform: target.platform, engine: target.engine.name })),
   });
   for (const target of targets) {
     if (options.signal.aborted) return doctorReport(options.version, checks);
@@ -192,7 +192,6 @@ async function loadConfig(options: DoctorOptions): Promise<ResolvedConfig> {
 /** What the target's engine reports through its `doctor` hook, each finding under the target. */
 async function engineChecks(target: ResolvedTarget, config: ResolvedConfig, options: DoctorOptions): Promise<DoctorCheck[]> {
   const engine = target.engine;
-  if (engine === undefined) return [];
   if (engine.doctor === undefined) {
     return [{ id: 'engine', status: 'skip', target: target.name, message: `engine "${engine.name}" has no doctor checks` }];
   }
@@ -350,7 +349,7 @@ async function modelCheck(
   const unset = [...new Set(roles.flatMap((entry) => unsetGatewayKey(entry.model) ?? []))];
   if (unset.length > 0) {
     return result('warn', {
-      message: `${unset.join('; ')}: agent steps that call the model fail with MODEL_PROVIDER_FAILED, unless the model signs in another way; --check-model calls it`,
+      message: `${unset.join('; ')}: agent steps that call the model fail with MODEL_UNAVAILABLE, unless the model signs in another way; --check-model calls it`,
     });
   }
   return result('unknown', { message: 'the model reads its own credential; --check-model calls it' });
@@ -441,7 +440,7 @@ function describe(check: DoctorCheck): string {
   const scope = check.target !== undefined ? `[${check.target}] ` : check.agent !== undefined ? `[${check.agent}] ` : '';
   const parts: string[] = [];
   if (check.path !== undefined) parts.push(check.path);
-  if (check.targets !== undefined) parts.push(`targets: ${check.targets.map((target) => `${target.name} (${target.engine ?? target.platform})`).join(', ')}`);
+  if (check.targets !== undefined) parts.push(`targets: ${check.targets.map((target) => `${target.name} (${target.engine})`).join(', ')}`);
   if (check.model !== undefined) parts.push(modelLabel({ provider: check.model.provider, id: check.model.modelId }));
   if (check.judge !== undefined) parts.push(`judge ${modelLabel({ provider: check.judge.provider, id: check.judge.modelId })}`);
   if (check.executor !== undefined && (check.model !== undefined || check.judge !== undefined)) parts.push(`executor ${check.executor}`);

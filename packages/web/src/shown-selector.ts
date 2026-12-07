@@ -8,8 +8,7 @@
  * paints nothing.
  */
 
-import { readSemanticsFunction } from './in-page/read-semantics.ts';
-import { SECURE_FIELD_SELECTOR } from './read-node.ts';
+import { readSemanticsFunction, SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
 
 /** Playwright selector engine name; `e2e-shown=` resolves to the query root when it reads as shown. */
 export const SHOWN_SELECTOR_ENGINE = 'e2e-shown';

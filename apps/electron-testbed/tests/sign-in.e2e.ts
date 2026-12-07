@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { Transformer } from '@napi-rs/image';
+import { decodeSync } from '@swc/anyfiles-image';
 import { test } from '@e2e-dev/electron';
 import { credentials, expect } from 'e2e';
 
@@ -107,6 +107,15 @@ test.describe('sign-in window', () => {
     await expect(screen.getByTestId('username')).toHaveValue('');
   });
 
+  test('fills and checks the control a label\'s text names, as web() does', async ({ screen }) => {
+    await screen.getByText('Invite code').fill('XYZ-1');
+    await expect(screen.getByTestId('invite')).toHaveValue('XYZ-1');
+    await screen.getByText('Remember me').check();
+    await expect(screen.getByRole('checkbox', 'Remember me')).toBeChecked();
+    await screen.getByText('Remember me').uncheck();
+    await expect(screen.getByRole('checkbox', 'Remember me')).not.toBeChecked();
+  });
+
   test('fills a field that swallows key presses, since fill sends none, and clears it with a Delete key, as web() does', async ({ screen }) => {
     const invite = screen.getByTestId('invite');
     await invite.fill('ABC-123');
@@ -196,6 +205,10 @@ test.describe('sign-in window', () => {
     await expect(screen.getByTestId('attachment-name')).toHaveText('settings.html');
     const missing = await attachment.setInputFiles('app/no-such-file.txt').then(() => undefined, (error: unknown) => error);
     expect(missing).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    // A directory is no file to an input without webkitdirectory, though the DevTools protocol would attach it as one named after it.
+    const directory = await attachment.setInputFiles('app').then(() => undefined, (error: unknown) => error);
+    expect(directory).toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringMatching(/takes no directory/) });
+    await expect(screen.getByTestId('attachment-name')).toHaveText('settings.html');
   });
 
   test('passes the launch arguments to the app', async ({ screen }) => {
@@ -470,9 +483,7 @@ interface Image {
 }
 
 function decode(png: Uint8Array): Image {
-  const transformer = new Transformer(png);
-  const { width, height } = transformer.metadataSync();
-  const pixels = transformer.rawPixelsSync();
+  const { width, height, data: pixels } = decodeSync(png);
   return { width, pixels, channels: pixels.length / (width * height) };
 }
 

@@ -49,6 +49,11 @@ await agent.act('seed the cart with SKU {sku}, then check out', {
 await expect(screen.getByText('Order confirmed')).toBeVisible();
 ```
 
+Agent membaca maksimal 400 baris atau 16 KiB dari hasil tool, lalu diberi tahu
+bagian yang dipotong. Hasil berupa objek yang lebih besar akan diteruskan
+sebagai teks JSON yang dipotong pada 16 KiB, kecuali tool merendernya melalui
+`toModelOutput`.
+
 <Note>
 Hindari menamai tool kustom dengan nama tindakan bawaan (`tap`, `screenshot`,
 `complete_step`, `locate`, `run_code`, `test_lines`, `start_recording`,
@@ -56,6 +61,28 @@ Hindari menamai tool kustom dengan nama tindakan bawaan (`tap`, `screenshot`,
 membuat validasi konfigurasi gagal. Selalu bungkus tool dengan `defineTool`,
 dan jangan gabungkan `tools` dengan `executor` kustom.
 </Note>
+
+## Berikan tool untuk satu panggilan
+
+Untuk menawarkan tool hanya pada satu langkah, berikan tool tersebut di
+`tools` pada pemanggilan `agent.act`:
+
+```ts
+await agent.act('seed the cart with SKU {sku}, then check out', {
+  params: { sku: 'SHIRT-BLUE-M' },
+  tools: { seedCart },
+});
+```
+
+Agent menerima tool tersebut bersama tool yang dikonfigurasi, hanya untuk
+panggilan itu. Tool di sini menggantikan tool terkonfigurasi dengan nama yang
+sama. Executor kustom harus [menyatakan `tools: true`](/executors#what-the-executor-handles)
+agar dapat menggunakannya.
+
+Nilai yang diketik agent setelah tool mengembalikannya atau gagal dengannya
+tidak [diputar ulang](/cache#limits-and-gaps): bagian langkah itu dijalankan
+langsung pada setiap run. Berikan nilai yang tetap sama antar-run melalui
+`params`.
 
 ## Nyatakan fungsi tool
 
@@ -74,7 +101,6 @@ Tool hanya-baca dapat mengamati layar yang sudah disamarkan melalui
 bukti laporan ketika piksel tersedia:
 
 ```ts
-import { randomUUID } from 'node:crypto';
 import { defineTool, getToolContext } from 'e2e/agent';
 import { tool } from 'ai';
 import { z } from 'zod';
@@ -90,7 +116,7 @@ const captureEvidence = defineTool(
       if (pixels === undefined) {
         return { withheld: observation.pixelsWithheld ?? 'UNSUPPORTED_CAPABILITY' };
       }
-      const id = await context.attachScreenshot(pixels, `evidence-${randomUUID()}`);
+      const id = await context.attachScreenshot(pixels, 'evidence');
       return { evidence: id };
     },
   }),
@@ -104,8 +130,8 @@ const captureEvidence = defineTool(
 - Pada tool `mutates: true`, `observe()` gagal dengan `POLICY_DENIED`.
   Lakukan pengamatan di tool hanya-baca yang terpisah.
 - `attachScreenshot(pixels, label)` menambahkan gambar ke artefak langkah dan
-  mengembalikan ID artefaknya. Label yang dipakai ulang menimpa gambar
-  sebelumnya.
+  mengembalikan ID artefaknya. Label yang dipakai ulang akan mendapat nama file
+  bernomor (`evidence-2.png`).
 
 ## Baca gaya terhitung sebuah node
 
@@ -147,8 +173,8 @@ mendukung pembacaan gaya.
 
 ## Toolkit perangkat
 
-`@e2e-dev/mobile` memiliki paket tool siap pakai, `mobileTools`, berisi
-`open_app`, `swipe`, dan `alert`. Sebarkan (spread) untuk menambahkan tool
+`@e2e-dev/mobile` memiliki paket tool siap pakai, `mobileTools`, yang berisi
+`open_app` dan `alert`. Sebarkan (spread) untuk menambahkan tool
 Anda sendiri di sampingnya:
 
 ```ts

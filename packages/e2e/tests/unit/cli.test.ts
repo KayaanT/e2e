@@ -276,6 +276,11 @@ describe('e2e run argument parsing', () => {
     expect(options.lastFailed).toBe(true);
   });
 
+  it('maps --since-last-run to sinceLastRun', async () => {
+    await invoke('run', '--since-last-run');
+    expect(lastRunOptions()).toMatchObject({ sinceLastRun: true });
+  });
+
   it('maps --changed-since to changedSince, which needs a ref', async () => {
     await invoke('run', 'tests/a.e2e.ts', '--changed-since', 'origin/main');
     expect(lastRunOptions()).toMatchObject({ files: ['tests/a.e2e.ts'], changedSince: 'origin/main' });
@@ -449,6 +454,14 @@ describe('e2e run argument parsing', () => {
     expect(runMock).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(2);
     expect(written(stderrSpy)).toContain("option '--device <name>' argument '   ' is invalid. must name a simulator, emulator, or phone");
+  });
+
+  it('passes --ignore-snapshots on, and leaves it unset without the flag', async () => {
+    await invoke('run', '--ignore-snapshots');
+    expect(lastRunOptions().ignoreSnapshots).toBe(true);
+    runMock.mockClear();
+    await invoke('run');
+    expect(lastRunOptions().ignoreSnapshots).toBeUndefined();
   });
 
   it('passes --fully-parallel on, and leaves it unset without the flag', async () => {
@@ -751,17 +764,17 @@ describe('e2e init argument parsing', () => {
   });
 
   it('reads none as no location, and --no-install as declining the install', async () => {
-    await invoke('init', '--engine', 'none', '--gateway', 'none', '--skills', 'none', '--mcp', 'none', '--no-install');
+    await invoke('init', '--gateway', 'none', '--skills', 'none', '--mcp', 'none', '--no-install');
     expect(initMock).toHaveBeenCalledExactlyOnceWith(
       process.cwd(),
-      expect.objectContaining({ engines: [], gateway: 'none', skills: [], mcp: [], install: false }),
+      expect.objectContaining({ gateway: 'none', skills: [], mcp: [], install: false }),
     );
   });
 
   it.each([
-    [['--engine', 'playwright'], 'error: --engine: unknown engine "playwright"; expected web, mobile, electron, desktop, none'],
-    [['--engine', 'web,none'], 'error: --engine: none cannot be combined with other values'],
-    [['--gateway', 'anthropic'], 'Allowed choices are vercel, openrouter, openai-compatible, chatgpt, copilot, opencode-console, grok, none.'],
+    [['--engine', 'playwright'], 'error: --engine: unknown engine "playwright"; expected web, mobile, electron, desktop'],
+    [['--engine', 'none'], 'error: --engine: unknown engine "none"; expected web, mobile, electron, desktop'],
+    [['--gateway', 'anthropic'], 'Allowed choices are vercel, openrouter, openai-compatible, claude-code, codex, chatgpt, copilot, opencode-console, grok, none.'],
     [['--example'], 'error: --example without a name asks which example, and --yes skips the prompts; name one of with-vite'],
     [['--example', 'my-app'], 'unknown example "my-app"; expected with-vite'],
     [['--example', 'my-app'], 'A directory goes before --example'],
@@ -835,7 +848,10 @@ describe('e2e explore without a config', () => {
   it('goes on to explore once init is ready', async () => {
     terminal(true);
     initMock.mockImplementation(async () => {
-      writeFileSync(path.join(dir, 'e2e.config.ts'), "export default { targets: [{ name: 'local', platform: 'test' }] };\n");
+      writeFileSync(
+        path.join(dir, 'e2e.config.ts'),
+        `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { targets: [{ name: 'local', engine: defineEngine({ name: 'stub', version: '1.0.0', spiVersion: 1, platform: 'test' }) }] };\n`,
+      );
       return { ...initOutcome(0), ready: true };
     });
     await invoke('explore');
@@ -861,7 +877,10 @@ describe('e2e explore without a config', () => {
 
   it('leaves a project with a config alone', async () => {
     terminal(true);
-    writeFileSync(path.join(dir, 'e2e.config.ts'), "export default { targets: [{ name: 'local', platform: 'test' }] };\n");
+    writeFileSync(
+      path.join(dir, 'e2e.config.ts'),
+      `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { targets: [{ name: 'local', engine: defineEngine({ name: 'local', version: '1.0.0', spiVersion: 1, platform: 'test' }) }] };\n`,
+    );
     await invoke('explore');
     expect(initMock).not.toHaveBeenCalled();
   });
@@ -916,6 +935,7 @@ describe('e2e --version and --help', () => {
       '--grep',
       '--grep-invert',
       '--changed-since',
+      '--since-last-run',
       '--last-failed',
       '--shard',
       '--pass-with-no-tests',
@@ -930,6 +950,7 @@ describe('e2e --version and --help', () => {
       '--max-failures',
       '--max-duration',
       '--repeat-each',
+      '--ignore-snapshots',
       '--no-cache',
       '--strict-cache',
       '-u',
@@ -1360,7 +1381,7 @@ describe('e2e telemetry', () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'e2e-cli-telemetry-config-'));
     try {
       const off = path.join(dir, 'e2e.config.mjs');
-      writeFileSync(off, "export default { telemetry: false, targets: [{ name: 'web', platform: 'web' }] };\n");
+      writeFileSync(off, `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { telemetry: false, targets: [{ name: 'web', engine: defineEngine({ name: 'stub', version: '1.0.0', spiVersion: 1, platform: 'web' }) }] };\n`);
       await invoke('doctor', '--config', off, '--json');
       expect(written(stderrSpy)).not.toContain('e2e collects anonymous usage telemetry');
       expect(printedEvents()).toEqual([]);

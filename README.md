@@ -42,9 +42,9 @@ on a commit. e2e can run that suite with no model call:
   WebKit through Playwright.
 - An `agent.act` step that a later assertion verifies records its actions.
   Commit the recordings in `.e2e/cache/` and CI replays them with no model
-  call. With `npx e2e run --strict-cache`, a recording that no longer
-  matches the app fails the step, and no model takes over. A step that was
-  never recorded, or whose recording has a gap, still runs live.
+  call. With `npx e2e run --strict-cache`, `agent.act` never calls a model:
+  a step with no recording, an incomplete one, or one that no longer matches
+  the app fails.
 - `expect(locator)` calls no model. With the built-in agent, `agent.assert`,
   `agent.waitFor`, and `agent.extract` call the model on every run.
 
@@ -94,7 +94,7 @@ every tool.
 | [`@e2e-dev/core`](https://e2e.com/docs/core) | Drives a browser, a device, or a Mac app from your own program, with an optional agent and no test runner. `e2e` is built on it. |
 | [`@e2e-dev/web`](https://www.npmjs.com/package/@e2e-dev/web) | Browser engine: Chromium, Firefox, and WebKit through Playwright. |
 | [`@e2e-dev/mobile`](https://www.npmjs.com/package/@e2e-dev/mobile) | iOS and Android engine: simulators and emulators through agent-device. |
-| [`@e2e-dev/desktop`](https://www.npmjs.com/package/@e2e-dev/desktop) | Desktop engine, experimental: native apps on macOS through its own Rust accessibility driver. |
+| [`@e2e-dev/desktop`](https://www.npmjs.com/package/@e2e-dev/desktop) | Desktop engine, experimental: native apps on macOS and Windows through its own Rust accessibility driver. |
 | [`@e2e-dev/electron`](https://e2e.com/docs/electron) | Electron engine, experimental: an Electron app's windows through Chromium's accessibility tree. |
 | [`@e2e-dev/decision`](https://e2e.com/docs/decision-models) | Decision-model executors for bounded semantic actions and assertions, and `decisionFilter()`, which leaves out the tests a pull request is unlikely to affect. |
 | [`@e2e-dev/acp`](https://e2e.com/docs/subscriptions#use-your-coding-agent) | Runs agent steps on your own coding agent (Claude Code or Codex) over the Agent Client Protocol. |

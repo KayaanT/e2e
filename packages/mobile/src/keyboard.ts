@@ -1,9 +1,10 @@
-/** Whether the soft keyboard is up, and where the keyboard-dismissing drag may start on a screen without pressing anything. */
+/** Whether the soft keyboard is up, where the keyboard-dismissing drag may start on a screen without pressing anything, and what a pressed key sends to the focused field. */
 
 import type { CaptureSnapshotResult } from 'agent-device';
-import type { ViewportSize } from '@e2e-dev/core/engine';
+import { KEY_NAMES, parseKey, type SemanticNode, type ViewportSize } from '@e2e-dev/core/engine';
 import { keyboardOnScreen, SCREEN_KINDS, type ProjectedSnapshot } from './nodes.ts';
-import type { Point, Rect } from './support.ts';
+import type { AgentDeviceClient } from './options.ts';
+import { unsupported, type Point, type Rect } from './support.ts';
 
 /**
  * Roles no drag starts on, whether or not their children are listed: the
@@ -168,4 +169,74 @@ export function keyboardShownIn(capture: KeyboardCapture, truncated: boolean): b
     code: 'UNSUPPORTED_CAPABILITY',
     message: `${CANNOT_TELL} the tree shows no keyboard drawn on screen, and agent-device did not prove the keyboard absent: ${reading}`,
   };
+}
+
+/** What one pressed key sends: agent-device's keyboard Enter, text typed into the focused field, or the delete key typed as `\b`. */
+export type SoftKey = { readonly kind: 'enter' } | { readonly kind: 'delete' } | { readonly kind: 'text'; readonly text: string };
+
+/**
+ * One key of the contract grammar on a touch surface. `Enter` submits
+ * through the soft keyboard. `Space`, a single character, and `Backspace`
+ * are typed into the focused field: agent-device types a `\b` as the delete
+ * key, through XCUITest on iOS and as `KEYCODE_DEL` on Android, the same
+ * text its own Maestro `eraseText` sends. agent-device exposes no other key
+ * event, so modifiers and the other named keys (`Escape`, `Tab`, `Delete`,
+ * the arrows) have nothing to land on and are refused before anything is sent.
+ */
+export function softKey(key: string): SoftKey {
+  const parsed = parseKey(key);
+  if (parsed === undefined) {
+    throw unsupported(`"${key}" is not a key: press takes one key in the form [Modifier+]...Key, a named key (${KEY_NAMES.join(', ')}) or one character`);
+  }
+  if (parsed.modifiers.length > 0) {
+    throw unsupported(`agent-device cannot hold ${parsed.modifiers.join('+')} on a device surface; press the key alone`);
+  }
+  if (parsed.key.kind === 'char') return { kind: 'text', text: parsed.key.char };
+  switch (parsed.key.name) {
+    case 'Enter':
+      return { kind: 'enter' };
+    case 'Space':
+      return { kind: 'text', text: ' ' };
+    case 'Backspace':
+      return { kind: 'delete' };
+    default:
+      throw unsupported(
+        `agent-device cannot press ${parsed.key.name} on a device surface; only Enter, Space, Backspace, and single characters reach the soft keyboard`,
+      );
+  }
+}
+
+/**
+ * Whether a press focuses this node before its key goes out: a node `fill`
+ * also types into (`takesText`, an unclassified iOS field included), except
+ * a `combobox` the platform does not say takes text, which is a picker.
+ * Anything else is pressed where focus already is.
+ */
+export function typesIntoNode(field: { readonly node: SemanticNode; readonly takesText: boolean }): boolean {
+  return field.takesText && (field.node.role !== 'combobox' || field.node.states?.readonly === false);
+}
+
+/**
+ * Whether Backspace may go to this node once it holds focus: a field by role
+ * (`textbox`, `searchbox`, or an editable `combobox`). An unclassified iOS
+ * `other` that `fill` takes is left out: it is as often a container of text
+ * as a drawn field, a tap on a container leaves focus where it was, and the
+ * delete would land in that field.
+ */
+export function deletesFromNode(node: SemanticNode): boolean {
+  return node.role === 'textbox' || node.role === 'searchbox' || (node.role === 'combobox' && node.states?.readonly === false);
+}
+
+/** A node's role, with the state that kept a press from reaching its text. */
+export function describeField(node: SemanticNode): string {
+  const role = node.role ?? 'unknown';
+  if (node.states?.disabled === true) return `a disabled ${role}`;
+  if (node.states?.readonly === true) return `a read-only ${role}`;
+  return role;
+}
+
+/** Sends a {@link softKey} to whatever holds focus. */
+export function sendSoftKey(client: AgentDeviceClient, key: SoftKey): Promise<unknown> {
+  if (key.kind === 'enter') return client.command.keyboard({ action: 'enter' });
+  return client.interactions.type({ text: key.kind === 'delete' ? '\b' : key.text });
 }

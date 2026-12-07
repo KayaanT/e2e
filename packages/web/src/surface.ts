@@ -61,20 +61,20 @@ import { DialogRouter } from './dialogs.ts';
 import { missingLibrariesMessage } from './host-libraries.ts';
 import { browserCheck, ensureBrowsersInstalled, missingBrowserLibraries } from './install.ts';
 import { applyPostSteps, frameSelectors, projectExpression } from './locators.ts';
-import { contentBox, frameContentInset, placeBoxInFrame, ROOT_NODE_ID, toSemanticNode } from './observation.ts';
+import { ROOT_NODE_ID } from './observation.ts';
 import { captureObservation } from './observation-capture.ts';
 import { maskOptions, secureFieldMasks } from './observe.ts';
 import { clipOutsidePage, regionOptions } from './screenshot-region.ts';
 import { SHOWN_SELECTOR } from './shown-selector.ts';
 import { withHiddenCaret } from './screenshot-caret.ts';
 import { withOperationDeadline, type OperationBound } from './operation-budget.ts';
-import { CLOSED_SHADOW_ROOTS_INIT_SCRIPT, CLOSED_SHADOW_ROOTS_KEY } from './closed-shadow.ts';
+import { CLOSED_SHADOW_ROOTS_KEY } from './closed-shadow.ts';
+import { installReaderScripts } from './document-scripts.ts';
 import { scrollToEdge } from './scroll-to.ts';
-import { MODAL_ORDER_INIT_SCRIPT } from './modal-dialogs.ts';
 import { ConfiguredInitScripts, type WebInitScript } from './init-scripts.ts';
 import type { WebMedia } from './media.ts';
 import { applyClockCall, readClockNow, type ClockCall, type ClockHost } from './clock.ts';
-import { SECURE_FIELD_SELECTOR, type RawNodeData } from './read-node.ts';
+import { locatedNode, readSemanticsFunction, SECURE_FIELD_SELECTOR, type LocatedFrame, type RawNodeData } from '@e2e-dev/dom';
 import { readSelector, takeReadsFunction } from './read-selector.ts';
 import { credentialOrigins, httpCredentials, installConfiguredHeaders, lowercaseNames, configuredHeadersFor } from './protected-app.ts';
 import { RefRegistry } from './refs.ts';
@@ -623,8 +623,7 @@ export class PlaywrightSurface {
         ...(this.headers === undefined ? {} : { serviceWorkers: 'block' as const }),
       },
       configure: async (target) => {
-        await target.addInitScript(CLOSED_SHADOW_ROOTS_INIT_SCRIPT);
-        await target.addInitScript(MODAL_ORDER_INIT_SCRIPT);
+        await installReaderScripts(target);
         // A fresh context has no document yet, so a clock call only registers the clock's script and its log.
         for (const setup of documentSetup) {
           if ('script' in setup) await target.addInitScript(setup.script);
@@ -1245,7 +1244,7 @@ export class PlaywrightSurface {
       const id = refs.storeLocated(
         pinned === undefined ? { kind: 'locator', locator } : { kind: 'element', element: pinned },
       );
-      return inFrame(toSemanticNode({ id, revision: '' }, raw), frame.box);
+      return locatedNode({ id, revision: '' }, raw, frame.box);
     });
   }
 
@@ -1396,7 +1395,7 @@ export class PlaywrightSurface {
    * state, read in the document around it, so a cross-origin frame reads too.
    * Every node in a hidden frame is hidden, and so are the frames under it.
    */
-  private async frameOf(expression: LocatorExpression): Promise<{ box: Rect | null | undefined; hidden: boolean }> {
+  private async frameOf(expression: LocatorExpression): Promise<{ box: LocatedFrame; hidden: boolean }> {
     let scope: Page | FrameLocator = this.requirePage();
     let element: Locator | undefined;
     let hidden = false;
@@ -1424,7 +1423,13 @@ export class PlaywrightSurface {
     if (element === undefined) return { box: undefined, hidden };
     try {
       const border = await element.boundingBox();
-      return { box: border === null ? null : contentBox(border, await element.evaluate(frameContentInset)), hidden };
+      if (border === null) return { box: null, hidden };
+      const inset = await element.evaluate(readSemanticsFunction<{ kind: 'frameInset' }>, {
+        testIdAttribute: this.testIdAttribute,
+        secureFieldSelector: SECURE_FIELD_SELECTOR,
+        mode: { kind: 'frameInset' as const },
+      });
+      return { box: { border, inset }, hidden };
     } catch (cause) {
       throw translatePwError(cause, 'frame resolution');
     }
@@ -1656,18 +1661,6 @@ function frameOf(request: Request): Frame | undefined {
   }
 }
 
-type Rect = NonNullable<SemanticNode['rect']>;
-
-/**
- * A located node in the top-level viewport's space, as the observation tree
- * reports it: its box shifted by the frame's and clipped to it, and dropped
- * when the frame has no box or the node lies outside it.
- */
-function inFrame(node: SemanticNode, frame: Rect | null | undefined): SemanticNode {
-  if (frame === undefined || node.rect === undefined) return node;
-  const { rect, origin, ...rest } = node;
-  return frame === null ? rest : { ...rest, ...placeBoxInFrame(rect, origin, frame) };
-}
 
 /**
  * The in-page half of `viewportIntersection`: one `IntersectionObserver`

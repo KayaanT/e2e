@@ -76,7 +76,7 @@ the other old app options are `INVALID_CONFIG` naming their key under `app`.
 | `snapshot` | `'full'` (default, includes static text) or `'interactive'` (actionable nodes only). |
 | `settle` | Milliseconds the UI must hold still after an agent action before the agent observes again, default `150`; `false` skips the wait. A test's steps do not settle, except `device.back()`; `expect` verifies their outcome. |
 | `transition` | For a test's steps: milliseconds a control that appeared or moved with the last action gets to finish arriving before it is acted on, default `500`. Unmoved controls are acted on immediately only when keyboard visibility is unchanged. Opening or closing the keyboard also uses the remaining budget. Screen swipes in tests wait out the remaining budget before scrolling. |
-| `videoTouches` | For recordings the mobile engine makes (not a device provider's own recording), whether the video draws agent-device's touch indicator where a test tapped, default `true`. `false` records the plain screen and skips drawing the indicator after the recording stops, which on a hosted daemon can outlast `cleanupTimeout`. |
+| `videoTouches` | For recordings the mobile engine makes (not a device provider's own recording), whether the video draws agent-device's touch indicator where a test tapped, default `false`. `true` draws it while every recorded attempt's video stops, which counts against `cleanupTimeout`. |
 
 Every optional `mobile()` value also accepts `undefined`, so a config passes
 `device: process.env.E2E_DEVICE` straight through, with no conditional
@@ -93,7 +93,9 @@ spread.
   matches.
 - **Actions**: tap, double tap, long press, fill, clear, check/uncheck (when
   the tree exposes the checked state, as switches do on both platforms),
-  focus on editable fields, `Enter`, single-character keys, swipe within a node, drag.
+  focus on editable fields, `Enter`, single-character keys, and `Backspace` on an
+  enabled, editable text field (not on an Android device from BrowserStack,
+  TestMu AI, or Revyl, or on Revyl iOS), swipe within a node, drag.
   `selectOption`, `setInputFiles`, `scrollIntoView`, `secondaryTap`,
   `modifiers` on `tap` or `doubleTap`, focus on a control, and other keys fail with
   `UNSUPPORTED_CAPABILITY`.
@@ -141,7 +143,8 @@ Methods: `setNetwork`, `setAirplaneMode`, `setPermission`, `setLocation`,
 `enrollBiometrics`, `installApp`, `uninstallApp`, `isAppInstalled`,
 `openApp`, `openLink`, `closeApp`, `clearKeychain`, `foregroundApp`, `home`,
 `back`, `pressRemote`, `pressButton`, `shake`, `lock`, `unlock`, `alert`,
-`dismissKeyboard`, `isKeyboardShown`, `clipboard`, `setClipboard`, and the
+`dismissKeyboard`, `isKeyboardShown`, `clipboard`, `setClipboard`,
+`keyboard.type` and `keyboard.press` for the focused field, and the
 `locator` accessor.
 
 `device.unstable_raw` is the raw driver session, for what the methods do not
@@ -170,9 +173,9 @@ never a link; `openLink` opens one, under the navigation rule.
 
 ## Agent tools
 
-`@e2e-dev/mobile/tools` exports `mobileTools(...engines)`: `open_app`,
-`swipe` (free-form, in logical pixels), and `alert` (accept or dismiss a
-system alert). It takes at least one engine. Pass every device engine the
+`@e2e-dev/mobile/tools` exports `mobileTools(...engines)`: `open_app`
+and `alert` (accept or dismiss a system alert). A swipe between two points is
+the agent's built-in `swipe_at`. It takes at least one engine. Pass every device engine the
 config declares: tool names are fixed, so two packs cannot be merged, and the
 pack dispatches each call to the engine whose attempt is running. Tools are
 scoped to the platforms of those engines, so a suite that mixes web and device

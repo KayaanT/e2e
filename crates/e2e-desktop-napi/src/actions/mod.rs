@@ -800,7 +800,7 @@ mod tests {
         // Ids near the input tests' ids: tests share one registry, and a run 4096 ids past another drops that one's mark.
         let set =
             |id: u32, deadline: Instant| super::CURRENT.with(|current| *current.borrow_mut() = Some((crate::input::TypingRun::start(Some(id)), deadline)));
-        crate::input::cancel_input(1_000_031);
+        crate::runs::cancel_input(1_000_031);
         set(1_000_031, later());
         assert!(super::go("press").is_err());
         set(1_000_032, Instant::now());
@@ -841,7 +841,7 @@ mod tests {
 
     #[test]
     fn brings_no_window_forward_once_the_call_was_cancelled() {
-        crate::input::cancel_input(1_000_039);
+        crate::runs::cancel_input(1_000_039);
         // No such process: past the guard, the window lookup would answer APP_NOT_FOUND or WINDOW_NOT_FOUND instead.
         let failure = super::focus_window(-1, 1, Some(1_000_039), later()).expect_err("cancelled first");
         assert_eq!((failure.code, failure.delivery), (crate::failure::codes::TIMEOUT, crate::failure::Delivery::NotDelivered));
@@ -856,7 +856,7 @@ mod tests {
         let outcome = super::guarded(Some(1_000_051), later(), || {
             scan(vec![1, 2, 3], "read the list's rows", 1, |_| {
                 read.set(read.get() + 1);
-                crate::input::cancel_input(1_000_051);
+                crate::runs::cancel_input(1_000_051);
                 Ok(false)
             })
         });
@@ -888,7 +888,7 @@ mod tests {
         assert!(!super::cancelled(), "no action runs");
         let during = |id: u32, deadline: Instant| super::guarded(Some(id), deadline, || Ok(super::cancelled())).expect("the check fails nothing");
         assert!(!during(1_000_037, Instant::now()), "a deadline that passed is no cancel");
-        crate::input::cancel_input(1_000_038);
+        crate::runs::cancel_input(1_000_038);
         assert!(during(1_000_038, later()));
     }
 
@@ -897,7 +897,7 @@ mod tests {
         use super::Aim;
         let outcome = super::guarded(Some(1_000_034), later(), || {
             super::still_aimed(|| {
-                crate::input::cancel_input(1_000_034);
+                crate::runs::cancel_input(1_000_034);
                 Ok(Aim::Target)
             })
         });

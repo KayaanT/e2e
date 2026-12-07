@@ -60,7 +60,7 @@ const { engine } = createFakeEngine({
 });
 
 export default {
-  targets: [{ name: 'fake', platform: 'fake', engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine, app: FAKE_APP }],
   secrets: { password: '${PASSWORD}' },
   credentials: { buyer: { username: 'buyer@example.test', password: '${CREDENTIAL_PASSWORD}' } },
   agents: {
@@ -355,6 +355,7 @@ describe('MCP attachments to held tests', { timeout: 60_000 }, () => {
               opening: {
                 target: 'fake',
                 platform: 'fake',
+                engine: { name: 'fake', version: '1.0.0' },
                 headed: false,
                 projectTools: [],
                 summary: '',
@@ -745,6 +746,42 @@ export default {
     expect(ran.isError, ran.text).toBe(false);
     expect(ran.text).toContain('{"url":"http://inbox.test","length":8}');
     expect(readFileSync(path.join(dir, 'events.log'), 'utf8')).toBe('record attached\n');
+
+    expect(e2e(dir, 'run', '--step', 'next').status).toBe(0);
+    expect(await held.exited).toBe(0);
+  });
+
+  it("calls an agent tool built from the config's services in an attached session, in the run's process", async () => {
+    const config = `import { appendFileSync } from 'node:fs';
+${CONFIG.replace('export default {', `const inbox = {
+  async *start() {
+    yield {
+      url: 'http://inbox.test',
+      record: (what: string) => {
+        appendFileSync('events.log', 'record ' + what + '\\n');
+
+        return what.length;
+      },
+    };
+  },
+};
+
+export default {
+  services: { inbox },`).replace('      tools: {', `      tools: {
+        inbox_record: ({ services }) => defineTool({
+          description: 'Records a line in the inbox.',
+          inputSchema: z.object({ what: z.string() }),
+          execute: async ({ what }) => services.inbox.url + ' ' + await services.inbox.record(what),
+        }, { mutates: false }),`)}`;
+
+    const dir = project(`await screen.pause(); ${STEP}`, config);
+    const held = await pause(dir);
+    const { client } = await mcp(dir);
+    const attached = await openSession(client, { attach: held.id });
+
+    expect(await toolNames(client, attached.session)).toContain('inbox_record');
+    expect(await invoke(client, 'call', { tool: 'inbox_record', args: { what: 'tool' } })).toEqual({ text: 'http://inbox.test 4', isError: false });
+    expect(readFileSync(path.join(dir, 'events.log'), 'utf8')).toBe('record tool\n');
 
     expect(e2e(dir, 'run', '--step', 'next').status).toBe(0);
     expect(await held.exited).toBe(0);

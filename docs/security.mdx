@@ -72,9 +72,12 @@ app commands run with your operating-system permissions, unsandboxed. Run
 untrusted pull request code in an external sandbox with no secrets or write
 tokens.
 
-A macOS app that [`@e2e-dev/desktop`](/desktop) launches gets only a few
-variables of the run's environment, such as `HOME` and `PATH`, so your
-secrets and model keys never reach it.
+An app that [`@e2e-dev/desktop`](/desktop) launches gets only a few
+variables of the run's environment, such as `HOME` and `PATH` on macOS or
+`SystemRoot` and `PATH` on Windows, so your secrets and model keys never
+reach it. With [`attach`](/reference/desktop#attach), an `e2e mcp` session
+drives the copy you already run, so the model reads your documents and
+accounts there.
 
 ## What leaves your computer
 

@@ -75,7 +75,7 @@ export interface SemanticQuery {
   readonly states?: Readonly<
     Partial<Record<'checked' | 'disabled' | 'selected' | 'expanded' | 'pressed', boolean>>
   >;
-  /** Heading level a role query requires; matches `SemanticNode.level` exactly. */
+  /** Level a role query requires; matches `SemanticNode.level` exactly. */
   readonly level?: number;
   /**
    * When true, an engine MUST exclude every match whose `states.hidden` would
@@ -92,6 +92,17 @@ export interface SemanticQuery {
  * selector string (CSS or XPath on a document platform, a predicate on a
  * device platform); `frame` scopes a query inside one nested document;
  * `union` matches either side, each node once, in document order.
+ *
+ * A `selector` with a `scope` runs from each node the scope matches, the way
+ * the platform chains one selector after another (Playwright's
+ * `scope.locator(selector)` on a document platform), each match once. The
+ * order is the platform's: Playwright returns the matches under the first
+ * scope match, then the new ones under the next. A position inside the
+ * selector (Playwright's `>> nth=`) picks from those combined matches, not
+ * from each scope match's. A tree-only resolver (`resolveExpression`)
+ * answers it over the scope's descendants, in document order, and
+ * `expressionSelectors` lists the scope's selectors too. An engine that resolves expressions itself must honor `scope`:
+ * ignoring it matches the whole screen.
  */
 export type LocatorExpression =
   | {
@@ -115,6 +126,7 @@ export type LocatorExpression =
   | {
       readonly kind: 'selector';
       readonly selector: string;
+      readonly scope?: LocatorExpression;
     }
   | {
       readonly kind: 'frame';
@@ -177,6 +189,12 @@ export interface SemanticNode {
   /**
    * Boolean states the platform reports. `pressed` is a toggle button's
    * pressed state; `secure` marks a field whose value is never observed.
+   * `expanded` is present only when the platform reports an expand state:
+   * absent means the node cannot expand or its platform does not say (the
+   * mobile engine reads it only from React Native's iOS accessibility
+   * value, so an Android spinner has none), never that it is collapsed, so
+   * a role query's `expanded: false` skips it, as Playwright's role
+   * selector does.
    * `readonly` is present only on a node that has a read-only state, as
    * Playwright's `getReadonly` decides on the web (an input, textarea, or
    * select by its `readonly` attribute, an element whose ARIA role takes
@@ -207,7 +225,7 @@ export interface SemanticNode {
       >
     >
   >;
-  /** Heading level of a heading node (`1` through `6` on a document platform); absent elsewhere. */
+  /** Level of a heading node (`1` through `6` for a heading tag), or the one a list item, row, or tree item states; absent elsewhere. */
   readonly level?: number;
   /** Platform attributes, what `getAttribute` reads. */
   readonly attributes?: Readonly<Record<string, string>>;

@@ -9,8 +9,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { readSemanticsFunction } from './in-page/read-semantics.ts';
-import type { RawNodeData } from './read-node.ts';
+import { readSemanticsFunction, type RawNodeData } from '@e2e-dev/dom';
 
 /** Playwright selector engine name; `e2e-read=<json>` reads every match under one locate's token. */
 export const READ_SELECTOR_ENGINE = 'e2e-read';

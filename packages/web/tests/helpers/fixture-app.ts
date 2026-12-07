@@ -324,6 +324,38 @@ const ROWS = `<!doctype html>
 </html>`;
 
 /**
+ * Placeholders whose whitespace differs from the text a person reads: a
+ * doubled space, a trailing space, a line break, and characters a selector or
+ * a RegExp treats specially. A query string matches them after whitespace
+ * normalization, as every other engine compares them.
+ */
+const PLACEHOLDERS = `<!doctype html>
+<html>
+<head><title>Fixture Placeholders</title></head>
+<body>
+<h1>Placeholders</h1>
+<input data-testid="doubled" placeholder="Search  products">
+<input data-testid="lower" placeholder="search products">
+<input data-testid="search" placeholder="Search">
+<input data-testid="trailing" placeholder="Email ">
+<textarea data-testid="broken" placeholder="Line one
+Line two"></textarea>
+<input data-testid="quoted" placeholder="Say &quot;hi&quot; &gt;&gt; now">
+<input data-testid="special" placeholder="a/b (c) [d]*">
+<input data-testid="backslashes" placeholder="a\\\\&quot;b &#39;c\\\\&#39; d\\\\&#96;">
+<input data-testid="one-backslash" placeholder="a\\&quot;b &#39;c\\&#39; d\\&#96;">
+<input data-testid="adjacent-double" placeholder="Example: {&quot;name&quot;:&quot;&quot;}">
+<input data-testid="adjacent-single" placeholder="e.g. 5&#39; 10&#39;&#39;">
+<input data-testid="sharp-s" placeholder="PLZ / STRAẞE">
+<input data-testid="kelvin" placeholder="Scale &#x212A;">
+<input data-testid="deseret" placeholder="&#x10400;">
+<input data-testid="empty" placeholder="">
+<input data-testid="spaces" placeholder="   ">
+<input data-testid="long-spaces-x" placeholder="${' '.repeat(30_000)}x">
+</body>
+</html>`;
+
+/**
  * Styled by the media features the browser reports, and recording what a
  * script in the head read before first paint, so a test can tell an emulation
  * the page loaded with from one applied after.
@@ -437,6 +469,7 @@ const PAGES: Readonly<Record<string, string>> = {
   '/state': STATE,
   '/twins': TWINS,
   '/rows': ROWS,
+  '/placeholders': PLACEHOLDERS,
   '/media': MEDIA,
   '/pwa': PWA,
   '/clock': CLOCK,

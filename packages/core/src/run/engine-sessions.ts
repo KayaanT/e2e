@@ -5,7 +5,6 @@
  */
 
 import { rm } from 'node:fs/promises';
-import path from 'node:path';
 import type { EngineDisposeContext, EngineSnapshot, EngineState, ResolveSecretOptions } from '../engine/index.ts';
 import type { TargetSession, OperationContext, VideoSegment } from '../engine/surface.ts';
 import type { ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
@@ -24,6 +23,7 @@ import { targetIdentity, type SessionIdentity, type SessionStore } from './sessi
 import { EngineError } from '../engine/contract.ts';
 import { hostedVideoUrl } from '../engine/recording.ts';
 import { sessionRecordings } from './recordings.ts';
+import { artifactFile } from './artifacts.ts';
 
 /** What a worker's engine sessions need: the target, its config, and the worker's place in the run. */
 export interface EngineSessionsOptions {
@@ -34,6 +34,8 @@ export interface EngineSessionsOptions {
   readonly hostId?: string | undefined;
   readonly sessionStore: SessionStore;
   readonly headed: boolean;
+  /** Whether the worker serves a live `e2e mcp` session; see `EngineInitInfo.liveSession`. */
+  readonly liveSession?: boolean | undefined;
   /** This worker's slot among the target's workers; see `EngineInitInfo.workerSlot`. */
   readonly workerSlot: number;
   /** This worker's environment; see `EngineInitInfo.env`. */
@@ -93,6 +95,7 @@ export class EngineSessions {
   protected readonly sessionIdentity: SessionIdentity;
   /** Resolves once the engine's init hook completed for this worker. */
   private engineReady: Promise<void> | undefined;
+  private engineInitFailed = false;
 
   constructor(protected readonly options: EngineSessionsOptions) {
     this.target = options.target;
@@ -123,7 +126,7 @@ export class EngineSessions {
    */
   initEngineOnce(): Promise<void> {
     const engine = this.target.engine;
-    const init = engine?.init?.bind(engine);
+    const init = engine.init?.bind(engine);
     if (init === undefined) return Promise.resolve();
     // Memoized for the worker's lifetime, failure included: an engine that
     // could not boot fails every attempt on this worker with the same cause
@@ -131,7 +134,7 @@ export class EngineSessions {
     // attempt, so it aborts on worker interrupt, not on one test's deadline.
     this.engineReady ??= this.debug.time('engine.init', () =>
       this.lifecycle(
-        `initializing engine ${engine?.name ?? 'none'}`,
+        `initializing engine ${engine.name}`,
         this.config.launchTimeout,
         'LAUNCH_TIMEOUT',
         this.interruptSignal,
@@ -144,13 +147,26 @@ export class EngineSessions {
             app: engineAppInfo(this.target.app),
             env: this.options.env,
             headed: this.options.headed,
+            ...(this.options.liveSession === true ? { liveSession: true } : {}),
             workerSlot: this.options.workerSlot,
             signal,
             log: (line) => this.options.events?.onNotice?.(`${this.target.name} worker ${String(this.options.workerSlot)}: ${line}`),
           }),
       ),
     );
+    this.engineReady.catch(() => {
+      this.engineInitFailed = true;
+    });
     return this.engineReady;
+  }
+
+  /**
+   * Whether another attempt on this worker can end differently. False once
+   * the engine failed to boot: the failure is memoized, so a retry would only
+   * record it again.
+   */
+  get canRetry(): boolean {
+    return !this.engineInitFailed;
   }
 
   /**
@@ -182,7 +198,7 @@ export class EngineSessions {
    * connection, so the engine has nothing of it to release.
    */
   async dispose(options: Pick<EngineDisposeContext, 'reuseSignal'> = {}): Promise<void> {
-    const disposeEngine = this.target.engine?.dispose?.bind(this.target.engine);
+    const disposeEngine = this.target.engine.dispose?.bind(this.target.engine);
     if (disposeEngine === undefined) return;
     try {
       await this.lifecycle(
@@ -218,7 +234,7 @@ export class EngineSessions {
     // before any per-attempt isolation opens, so a misconfigured session never
     // orphans a started attempt.
     const sessionName = plan.session;
-    if (sessionName !== undefined && engine?.state === undefined) {
+    if (sessionName !== undefined && engine.state === undefined) {
       throw new ConfigurationError(
         'UNSUPPORTED_CAPABILITY',
         `target "${this.target.name}" has no engine state capability for session restore`,
@@ -231,10 +247,10 @@ export class EngineSessions {
     const launchOp = (launchSignal: AbortSignal) =>
       this.op(attemptId, this.config.launchTimeout, launchSignal);
     try {
-      const startAttempt = engine?.startAttempt?.bind(engine);
+      const startAttempt = engine.startAttempt?.bind(engine);
       if (startAttempt !== undefined) {
         await this.debug.time('session.launch', () =>
-          launch(`starting an attempt on engine ${engine?.name ?? 'none'}`, (launchSignal) =>
+          launch(`starting an attempt on engine ${engine.name}`, (launchSignal) =>
             startAttempt({
               attemptId,
               artifactsDir,
@@ -287,11 +303,11 @@ export class EngineSessions {
    */
   private async resolveEngineSecret(session: TargetSession, secret: Secret, options?: ResolveSecretOptions): Promise<string> {
     const engine = this.target.engine;
-    if (!isSecret(secret) || !(engine?.secrets ?? []).some((declared) => declared.name === secret.name)) {
+    if (!isSecret(secret) || !(engine.secrets ?? []).some((declared) => declared.name === secret.name)) {
       const name = isSecret(secret) ? `"${secret.name}"` : 'a value that is not a secrets.get() handle';
       throw new ConfigurationError(
         'SECRET_UNAVAILABLE',
-        `engine ${engine?.name ?? 'none'} asked for secret ${name}, which it did not declare in its secrets`,
+        `engine ${engine.name} asked for secret ${name}, which it did not declare in its secrets`,
       );
     }
     const ledger = sessionLedger(session, this.config.allSecrets);
@@ -346,9 +362,8 @@ export class EngineSessions {
         const segments = await recordings.stopAttemptVideo(operation);
         // Recorded so a failure could be looked at; a pass has nothing to show.
         if (!keeps(video.keep, record.status)) {
-          await Promise.all(
-            segments.flatMap((segment) => ('path' in segment ? [rm(path.join(artifactSink.dir, segment.path), { force: true })] : [])),
-          );
+          const files = segments.flatMap((segment) => ('path' in segment ? [artifactFile(artifactSink.dir, segment.path)] : []));
+          await Promise.all(files.map((file) => rm(file, { force: true })));
           return;
         }
         registerVideos(artifactSink, segments);

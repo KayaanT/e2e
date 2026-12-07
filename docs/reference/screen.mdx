@@ -66,7 +66,16 @@ screen.getByRole('heading', /welcome/i, { level: 1 });
 The accessible name goes second, a string or a `RegExp`, with the other
 options after it. The object form, `{ name: 'Save' }`, is the same query.
 The options are [`RoleOptions`](#types): `pressed` is the pressed state of
-a toggle button, and `level` is a heading level, 1 through 6.
+a toggle button, and `level` is a heading level, 1 through 6, or the
+`aria-level` of a list item, row, or tree item.
+`expanded: false` matches a collapsed node, such as a closed menu button;
+a node with no reported expanded state, because it cannot expand or its
+platform does not say (an Android spinner on the mobile engine), matches
+neither `expanded: true` nor `expanded: false`, though
+[`.not.toBeExpanded()`](/reference/expect#tobechecked-tobeselected-and-tobeexpanded)
+passes on it. A missing `checked`, `disabled`, `selected`, or `pressed`
+state counts as `false` (on the web engine, Playwright rejects `checked`,
+`selected`, or `pressed` on roles that do not support them).
 For visible content inside an unlabelled list item or status, filter by
 text, for example `screen.getByRole('listitem').filter({ hasText: 'Invoice 42' })`.
 
@@ -184,6 +193,12 @@ getByPlaceholder(text: TextMatch, options?: TextMatchOptions): Locator;
 ```ts
 await screen.getByPlaceholder('Search memory...').fill('launch');
 ```
+
+<Note>
+On the web engine, a `RegExp` tests the raw `placeholder` attribute rather than
+its whitespace-normalized text, and `{ exact: false }` folds case with Unicode
+`RegExp` (`iu`) rules rather than `toLowerCase()`.
+</Note>
 
 #### `getByText`
 
@@ -514,7 +529,9 @@ scrollUntilVisible(
 
 ```ts
 await screen.scrollUntilVisible(screen.getByRole('button', 'Accept'));
-await screen.getByTestId('feed').scrollUntilVisible(row);
+
+const feed = screen.getByTestId('feed');
+await feed.scrollUntilVisible(feed.getByText('Design review'));
 ```
 
 | Option | Type | Default |

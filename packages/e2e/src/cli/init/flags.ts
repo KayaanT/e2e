@@ -7,7 +7,7 @@ import { SKILL_LOCATIONS } from './agent-skill.ts';
 import { CI_IDS, MCP_LOCATIONS } from './choices.ts';
 import { getEnginePresets, type EngineId } from './engines.ts';
 import { EXAMPLES, findExample } from './examples.ts';
-import { GATEWAYS, validateEndpoint } from './gateways.ts';
+import { GATEWAYS, LINE_BREAK, validateEndpoint } from './gateways.ts';
 
 /** The values commander parses the init flags to, before {@link checkInitFlags}. */
 export type InitFlagValues = Omit<InitOptions, 'directory' | 'interactive' | 'engines' | 'skills' | 'mcp'> & {
@@ -30,7 +30,7 @@ export function addInitOptions(command: Command): Command {
         `start from an example app downloaded from GitHub: ${EXAMPLE_IDS}; without a name, pick one from the list`,
       ).argParser(parseExample),
     )
-    .option('--engine <ids>', `engines for a new config, comma-separated: ${ENGINE_IDS.join(', ')}, or none`, parseNames('engine'))
+    .option('--engine <ids>', `engines for a new config, comma-separated: ${ENGINE_IDS.join(', ')}`, parseNames('engine'))
     .addOption(
       new Option('--gateway <id>', 'model gateway for agent steps in a new config; none for deterministic tests only').choices([
         ...GATEWAYS.map((gateway) => gateway.id),
@@ -42,6 +42,7 @@ export function addInitOptions(command: Command): Command {
         .argParser(parseEndpoint)
         .implies({ gateway: 'openai-compatible' }),
     )
+    .option('--model <id>', 'model id for the gateway, such as openai/gpt-6-luna-fast; the gateway\'s default when omitted', parseModel)
     .option('--skills <dirs>', `where to install the agent skill and point AGENTS.md or CLAUDE.md at it, comma-separated: ${SKILL_DIRS.join(', ')}, or none for neither`, parseNames('skill directory'))
     .option('--mcp <files>', `where to register the MCP server, comma-separated: ${MCP_FILES.join(', ')}, or none`, parseNames('MCP config file'))
     .addOption(
@@ -65,7 +66,7 @@ export function checkInitFlags(options: InitFlagValues, command: Command): Omit<
     command.error(`error: --example without a name asks which example, and --yes skips the prompts; name one of ${EXAMPLE_IDS}`, { exitCode: 2 });
   }
   if (options.example !== undefined) {
-    const conflicts = (['engine', 'gateway', 'endpoint'] as const).filter((flag) => options[flag] !== undefined);
+    const conflicts = (['engine', 'gateway', 'endpoint', 'model'] as const).filter((flag) => options[flag] !== undefined);
     if (conflicts.length > 0) {
       command.error(`error: an example brings its own e2e.config.ts; drop ${conflicts.map((flag) => `--${flag}`).join(', ')}`, { exitCode: 2 });
     }
@@ -73,18 +74,20 @@ export function checkInitFlags(options: InitFlagValues, command: Command): Omit<
   const { engine, skills, mcp, ...rest } = options;
   return {
     ...rest,
-    ...(engine === undefined ? {} : { engines: checkNames(command, '--engine', 'engine', engine, ENGINE_IDS) }),
-    ...(skills === undefined ? {} : { skills: checkNames(command, '--skills', 'skill directory', skills, SKILL_DIRS) }),
-    ...(mcp === undefined ? {} : { mcp: checkNames(command, '--mcp', 'MCP config file', mcp, MCP_FILES) }),
+    ...(engine === undefined ? {} : { engines: checkNames(command, '--engine', 'engine', engine, ENGINE_IDS, false) }),
+    ...(skills === undefined ? {} : { skills: checkNames(command, '--skills', 'skill directory', skills, SKILL_DIRS, true) }),
+    ...(mcp === undefined ? {} : { mcp: checkNames(command, '--mcp', 'MCP config file', mcp, MCP_FILES, true) }),
   };
 }
 
 /**
  * What an `--engine`, `--skills`, or `--mcp` list names: known values, each
- * once, or none for `none` alone. Anything else exits 2 with the valid values.
+ * once, or none for `none` alone where `takesNone` (every target needs an
+ * engine, so `--engine` takes no `none`). Anything else exits 2 with the
+ * valid values.
  */
-function checkNames<Name extends string>(command: Command, flag: string, noun: string, names: readonly string[], known: readonly Name[]): Name[] {
-  if (names.includes('none')) {
+function checkNames<Name extends string>(command: Command, flag: string, noun: string, names: readonly string[], known: readonly Name[], takesNone: boolean): Name[] {
+  if (takesNone && names.includes('none')) {
     if (names.length > 1) command.error(`error: ${flag}: none cannot be combined with other values`, { exitCode: 2 });
     return [];
   }
@@ -92,7 +95,7 @@ function checkNames<Name extends string>(command: Command, flag: string, noun: s
   const isKnown = (name: string): name is Name => (known as readonly string[]).includes(name);
   const unknown = locations.find((name) => !isKnown(name));
   if (unknown !== undefined) {
-    command.error(`error: ${flag}: unknown ${noun} "${unknown}"; expected ${[...known, 'none'].join(', ')}`, { exitCode: 2 });
+    command.error(`error: ${flag}: unknown ${noun} "${unknown}"; expected ${[...known, ...(takesNone ? ['none'] : [])].join(', ')}`, { exitCode: 2 });
   }
   return [...new Set(locations.filter(isKnown))];
 }
@@ -120,4 +123,11 @@ function parseEndpoint(value: string): string {
   const problem = validateEndpoint(value);
   if (problem !== undefined) throw new InvalidArgumentError(problem);
   return value;
+}
+
+/** The `--model` id, trimmed; it is written into the config as a one-line string. */
+function parseModel(value: string): string {
+  const id = value.trim();
+  if (id === '' || LINE_BREAK.test(id)) throw new InvalidArgumentError('expected a model id on one line');
+  return id;
 }

@@ -3,7 +3,8 @@
  * it in as many ways as there are providers, and a gateway forwards their
  * words; the patterns below are the ones seen in the wild (ported from the
  * pi agent harness, which collected them across twenty providers), plus the
- * HTTP 413 some of them answer with instead of a message.
+ * HTTP 413 some of them answer with instead of a message. An HTTP 429 is a
+ * rate limit whatever the text says.
  *
  * The runner reacts to an overflow differently from any other provider
  * failure: the request was too big, so a smaller request can still succeed,
@@ -13,6 +14,7 @@
 const OVERFLOW_PATTERNS: readonly RegExp[] = [
   /prompt is too long/i, // Anthropic
   /request_too_large/i, // Anthropic (HTTP 413)
+  /exceed context limit/i, // Anthropic: input plus max_tokens over the window, the input alone fits
   /input is too long for requested model/i, // Amazon Bedrock
   /exceeds the context window/i, // OpenAI
   /exceeds (?:the )?(?:model'?s )?maximum context length(?: of [\d,]+ tokens?|\s*\([\d,]+\))/i, // OpenAI-compatible proxies
@@ -39,7 +41,7 @@ const OVERFLOW_PATTERNS: readonly RegExp[] = [
 
 /** Failures that mention tokens without being an overflow: throttling and its cousins. */
 const NON_OVERFLOW_PATTERNS: readonly RegExp[] = [
-  /throttl/i, // Amazon Bedrock: "ThrottlingException: Too many tokens, please wait…"
+  /throttl/i, // a status-less wrapper or streamed text that names a throttle; a 429 status is vetoed before these run
   /service unavailable/i,
   /rate limit/i,
   /too many requests/i,
@@ -53,29 +55,45 @@ const MAX_CAUSE_DEPTH = 8;
  * window. Reads the message, the HTTP status, and the raw response body of
  * the error and of everything it wraps (`cause`, or the last attempt of a
  * spent retry chain), so a gateway or retry wrapper does not hide the
- * provider's words.
+ * provider's words. An HTTP 429 anywhere in that chain rules an overflow out:
+ * Bedrock's Converse API answers a throttle with a 429 whose message is only
+ * "Too many tokens, please wait before trying again.", the exception name
+ * being in a header, and a retry wrapper repeats that message in its own.
  */
 export function isContextOverflow(error: unknown): boolean {
+  const chain = causeChain(error);
+  if (chain.some((link) => statusOf(link) === 429)) return false;
+  return chain.some(describesOverflow);
+}
+
+/** The error and what it wraps, outermost first, up to `MAX_CAUSE_DEPTH` objects. */
+function causeChain(error: unknown): object[] {
+  const chain: object[] = [];
   let current: unknown = error;
-  for (let depth = 0; depth < MAX_CAUSE_DEPTH && current !== undefined && current !== null; depth += 1) {
-    if (describesOverflow(current)) return true;
-    if (typeof current !== 'object') return false;
+  for (let depth = 0; depth < MAX_CAUSE_DEPTH && typeof current === 'object' && current !== null; depth += 1) {
+    chain.push(current);
     const wrapper = current as { cause?: unknown; lastError?: unknown };
     current = wrapper.cause ?? wrapper.lastError;
   }
-  return false;
+  return chain;
+}
+
+/** The HTTP status an error carries, as `statusCode` (AI SDK) or `status`. */
+function statusOf(error: object): unknown {
+  const record = error as { statusCode?: unknown; status?: unknown };
+  return record.statusCode ?? record.status;
 }
 
 /**
  * One error object, read on its own. HTTP 413 is an overflow whatever the
- * text says. A text field counts when it matches an overflow pattern and no
- * throttling pattern; the veto is per field, so a wrapper's "rate limit"
- * message cannot hide the provider's "prompt is too long" in the body.
+ * text says, unless a 429 elsewhere in the chain has already ruled it out.
+ * A text field counts when it matches an overflow pattern and no throttling
+ * pattern; the veto is per field, so a wrapper's "rate limit" message cannot
+ * hide the provider's "prompt is too long" in the body.
  */
-function describesOverflow(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false;
-  const record = error as { message?: unknown; statusCode?: unknown; status?: unknown; responseBody?: unknown };
-  if ((record.statusCode ?? record.status) === 413) return true;
+function describesOverflow(error: object): boolean {
+  if (statusOf(error) === 413) return true;
+  const record = error as { message?: unknown; responseBody?: unknown };
   return [record.message, record.responseBody].some(
     (text) =>
       typeof text === 'string' &&

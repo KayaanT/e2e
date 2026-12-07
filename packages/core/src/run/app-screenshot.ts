@@ -1,13 +1,13 @@
 /** `app.screenshot()`: the engine's screenshot of the viewport or the whole page, cut to a clip when the call gives one. */
 
 import { rmSync } from 'node:fs';
-import path from 'node:path';
 import { describeValue } from '../config/validate.ts';
 import { TestError } from '../internal/errors.ts';
 import type { ImageBox } from '../internal/image.ts';
 import { isPlainObject, rejectUnknownOptions } from '../internal/options.ts';
 import { clipOutsideViewport, cutScreenshotFile, describeClip, parseScreenshotRegion, type ScreenshotRegion } from '../internal/screenshot-region.ts';
 import type { LocatorEngine } from '../locator/engine.ts';
+import { artifactFile } from './artifacts.ts';
 
 /** One checked `app.screenshot()` call. */
 export interface AppScreenshotCall {
@@ -60,10 +60,10 @@ export async function captureAppScreenshot(engine: LocatorEngine, artifactsDir: 
   const viewport = await engine.viewport(engine.deadline());
   if (!overlapsViewport(clip, viewport)) throw clipOutsideViewport(API, clip, viewport);
   const relative = await artifacts.screenshot(label, engine.operation());
-  const file = path.join(artifactsDir, relative);
+  const file = artifactFile(artifactsDir, relative);
   let kept = false;
   try {
-    if (!cutScreenshotFile(file, viewport.width, clip, `${API} with a clip`)) {
+    if (!(await cutScreenshotFile(file, viewport.width, clip, `${API} with a clip`, engine.signal))) {
       throw new TestError('INVALID_ARGUMENT', `${API} clip ${describeClip(clip)} covers less than one pixel of the screenshot; give it a larger width and height`);
     }
     kept = true;

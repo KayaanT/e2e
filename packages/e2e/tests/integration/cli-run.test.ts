@@ -30,7 +30,7 @@ import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
 
 export default {
   tests: 'tests/**/*.e2e.ts',
-  targets: [{ name: 'fake', platform: 'fake', engine: createFakeEngine(${behavior}).engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine: createFakeEngine(${behavior}).engine, app: FAKE_APP }],
   workers: 1,
   cache: 'off',${extra}
 } satisfies E2EConfig;
@@ -133,6 +133,21 @@ test('x', async () => { if (!existsSync('x-ready')) throw new Error('x failed');
     const folded = historyOf(fixtureProject);
     expect(folded.run).toMatchObject({ status: 'passed', exitCode: 0, summary: { failed: 0 } });
     expect(folded.run.results.map((row) => [row.titlePath.at(-1), row.status, row.attempts.length])).toEqual([['x', 'flaky', 3]]);
+  });
+
+  it('names the CI run on a report the config failed to load, without a provider key it quotes', () => {
+    const key = 'gw-ci-name-key-5f3a9c';
+    const ran = cli({ 'e2e.config.ts': 'export default { targets: [] };\n' }, ['run', '--reporter', 'json'], {
+      CI: 'true', GITHUB_ACTIONS: '', GITLAB_CI: 'true', CI_PIPELINE_ID: '991', CI_JOB_NAME: `e2e ${key}`,
+      CI_PIPELINE_URL: `https://ci.example/p/991?token=${key}`, CI_MERGE_REQUEST_IID: '', AI_GATEWAY_API_KEY: key,
+    });
+    expect(ran.exitCode, ran.output).toBe(2);
+    const report = JSON.parse(ran.stdout) as Report1Document;
+    assertValidReport(report);
+    expect(report.run.errors[0]).toMatchObject({ phase: 'config' });
+    expect(report.run.ci).toMatchObject({ provider: 'gitlab', runId: '991' });
+    expect(report.run.ci?.job).toMatch(/^e2e /);
+    expect(ran.output).not.toContain(key);
   });
 
   it('exits 3 when a worker dies under a test', () => {
@@ -415,6 +430,42 @@ test('second', () => { console.log('test log'); });
     expect(list.stdout).toMatch(reason);
     expect(timesNamed(list.output)).toBe(1);
   });
+});
+
+function exploreConfig(log: string, settings: string): string {
+  return `import { json } from 'e2e/reporters';
+import { extracted, installFakeModel } from '../../helpers/fake-model.ts';
+import { installFakeLoopModel } from '../../helpers/fake-loop-model.ts';
+${log}
+let plans = 0;
+` + fakeConfig('{}', `
+  agents: { default: {
+    model: installFakeLoopModel(() => [{ toolName: 'complete_step', input: { status: 'passed', summary: 'Checked the app.' } }]),
+    judge: installFakeModel(() => extracted(++plans === 1
+      ? { decision: 'step', title: 'Home', instruction: 'Check the home screen', summary: '' }
+      : { decision: 'finish', title: '', instruction: '', summary: 'The home screen passed its check.' })),
+  } },
+  ${settings}
+`);
+}
+
+it.each([
+  { source: 'CLI', configured: "'list'", flags: ['--reporter', 'json'] },
+  { source: 'config', configured: 'json()', flags: [] },
+])('writes only the JSON report to stdout during explore ($source reporter selection)', ({ configured, flags }) => {
+  const config = exploreConfig(
+    "console.log('loading config: fixture-token');",
+    `secrets: { token: 'fixture-token' },
+    reporters: [${configured}, { name: 'audit', onSummary() { console.log('audit summary'); } }],`,
+  );
+  const { exitCode, stdout, stderr } = cli({ 'e2e.config.ts': config }, ['explore', 'Check the app', ...flags]);
+  expect(exitCode, stderr).toBe(0);
+  const report = JSON.parse(stdout) as Report1Document;
+  assertValidReport(report);
+  expect(report.run.explore?.ended).toBe('finished');
+  expect(stderr).toMatch(/^loading config: <secret:token>$/mu);
+  expect(stderr).toMatch(/^audit summary$/mu);
+  expect(stdout + stderr).not.toContain('fixture-token');
 });
 
 describe('fixture rules through the CLI', () => {

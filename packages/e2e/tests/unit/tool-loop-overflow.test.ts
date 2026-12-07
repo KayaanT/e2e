@@ -21,7 +21,7 @@ runAgentStepsOnFakeTime();
 /** A real fixture graph with an in-memory engine and no runner process or model provider. */
 function runtime(engine: EngineHandle, overrides: Partial<E2EConfig> = {}) {
   const config = resolveConfig(
-    { targets: [{ name: 'fake', platform: 'custom', engine }], cache: 'off', ...overrides },
+    { targets: [{ name: 'fake', engine }], cache: 'off', ...overrides },
     { projectRoot: process.cwd(), env: {} },
   );
   const signal = new AbortController().signal;
@@ -44,7 +44,7 @@ function runtime(engine: EngineHandle, overrides: Partial<E2EConfig> = {}) {
   return { fixtures, steps };
 }
 
-const engine = () => defineEngine({ name: 'fake', version: '1', spiVersion: 1, observe: async () => snapshot([]) });
+const engine = () => defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom', observe: async () => snapshot([]) });
 
 /** A screen whose text is far longer than the overflow clip, as a dense page is. */
 const bigScreen = () =>
@@ -52,6 +52,7 @@ const bigScreen = () =>
     name: 'fake',
     version: '1',
     spiVersion: 1,
+    platform: 'custom',
     observe: async () =>
       snapshot(Array.from({ length: 600 }, (_, i) => ({ ref: { id: `n${String(i)}`, revision: '' }, role: 'text', name: `row ${String(i)} ${'x'.repeat(40)}` }))),
   });
@@ -62,6 +63,7 @@ const changingBigScreen = (variant: () => number) =>
     name: 'fake',
     version: '1',
     spiVersion: 1,
+    platform: 'custom',
     observe: async (_context, options) =>
       snapshot(
         Array.from({ length: 600 }, (_, i) => ({
@@ -199,4 +201,27 @@ it('fails an overflow as inconclusive without shrinking the history when inconcl
   const { fixtures } = runtime(bigScreen(), { agents: { default: { model, executor } } });
   await expect(fixtures.agent.assert('inspect the evidence')).rejects.toMatchObject({ code: 'ASSERTION_INCONCLUSIVE' });
   expect(loopCalls).toHaveLength(1);
+});
+
+describe('act observation budget', () => {
+  /** The bytes of the opening screen one act step on the big screen sends under a 20,000-token ceiling. */
+  async function openingScreenBytes(instruction: string, params?: Record<string, string>): Promise<number> {
+    const model = installFakeLoopModel(() => [{ toolName: 'complete_step', input: { status: 'passed', summary: 'read the rows' } }]);
+    const { fixtures, steps } = runtime(bigScreen(), { agents: { default: { model, maxInputTokens: 20_000 } } });
+    await fixtures.agent.act(instruction, params === undefined ? {} : { params });
+    return steps.all()[0]!.metrics!.observationBytes;
+  }
+
+  it('cuts the screen by the step params every turn resends, as it does by the instruction', async () => {
+    const filler = 'y'.repeat(6_000);
+    const plain = await openingScreenBytes('read the rows');
+    const longInstruction = await openingScreenBytes(`read the rows ${filler}`);
+    const longParams = await openingScreenBytes('read the rows', { note: filler });
+
+    expect(longInstruction).toBeLessThan(plain - 5_000);
+    // Equal-sized text costs the screen the same whether it rides the
+    // instruction or the params; the two differ by the JSON wrapping and the
+    // line the cut lands on.
+    expect(Math.abs(longParams - longInstruction)).toBeLessThan(100);
+  });
 });

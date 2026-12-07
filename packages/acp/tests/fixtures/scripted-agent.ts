@@ -12,7 +12,9 @@
  * each turn reports. With `ACP_HANG_INIT` set, the agent never answers
  * `initialize`; with `ACP_IMAGES=1` it takes images in a prompt and logs
  * their types; with `ACP_AUTH_REQUIRED=1` it refuses `session/new` as
- * not signed in, and with `ACP_PROMPT_AUTH_REQUIRED=1` every prompt.
+ * not signed in, and with `ACP_PROMPT_AUTH_REQUIRED=1` every prompt. With
+ * `ACP_SESSION_ERROR` set, it refuses `session/new` with that message and
+ * Devin's shared error code for authentication and application errors.
  */
 
 import { spawn } from 'node:child_process';
@@ -30,23 +32,33 @@ import {
   type Usage,
 } from '@agentclientprotocol/sdk/unstable';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 
 type Move =
   /** `on` picks the target id: the newest screen line that contains it. */
   | { readonly call: string; readonly on?: string; readonly args?: Record<string, unknown> }
   /** Calls sent at once, the way an agent batches parallel tool calls. */
   | { readonly batch: readonly { readonly call: string; readonly args?: Record<string, unknown> }[] }
-  /** `requestMeta` goes on the permission request only; `status` is reported for the call after the answer. */
+  /** `requestMeta` goes on the request only. */
   | {
       readonly own: string;
+      readonly name?: string;
       readonly kind?: string;
       readonly rawInput?: Record<string, unknown>;
       readonly meta?: Record<string, unknown>;
       readonly requestMeta?: Record<string, unknown>;
-      readonly status?: 'completed';
+      readonly startsBeforePermission?: boolean;
+      readonly status?: 'completed' | 'failed';
     }
   /** `in_progress` leaves the tool running for the rest of the turn. */
-  | { readonly ran: string; readonly kind?: string; readonly status?: 'completed' | 'failed' | 'in_progress' }
+  | {
+      readonly ran: string;
+      readonly kind?: string;
+      readonly status?: 'completed' | 'failed' | 'in_progress';
+      readonly rawInput?: unknown;
+      readonly meta?: Record<string, unknown>;
+      readonly updateMeta?: Record<string, unknown>;
+    }
   | { readonly say: string }
   | { readonly fail: string }
   | { readonly refuse: true }
@@ -55,7 +67,7 @@ type Move =
   | { readonly ignoreCancel: true };
 
 /** Moves per turn in order, or per step: the moves of the first key the prompt contains. */
-const script = JSON.parse(process.env['ACP_SCRIPT'] ?? '[]') as Move[][] | Record<string, Move[]>;
+let script: Move[][] | Record<string, Move[]> = [];
 const movesFor = (prompt: string, index: number): Move[] =>
   Array.isArray(script) ? (script[index] ?? []) : (Object.entries(script).find(([key]) => prompt.includes(key))?.[1] ?? []);
 const log = (entry: unknown) => {
@@ -203,7 +215,7 @@ agent()
     process.env['ACP_HANG_INIT'] === undefined
       ? {
           protocolVersion: PROTOCOL_VERSION,
-          agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { close: {} }, ...(process.env['ACP_IMAGES'] === '1' ? { promptCapabilities: { image: true } } : {}) },
+          agentCapabilities: { ...(process.env['ACP_STDIO_ONLY'] === '1' ? {} : { mcpCapabilities: { http: true } }), sessionCapabilities: { close: {} }, ...(process.env['ACP_IMAGES'] === '1' ? { promptCapabilities: { image: true } } : {}) },
           agentInfo: { name: 'scripted-agent', version: '1' },
           authMethods: [],
         }
@@ -211,11 +223,20 @@ agent()
   )
   .onRequest(methods.agent.session.new, async ({ params }) => {
     if (process.env['ACP_AUTH_REQUIRED'] === '1') throw new RequestError(-32000, 'Authentication required');
-    const server = params.mcpServers[0] as Extract<McpServer, { type: 'http' }>;
+    const sessionError = process.env['ACP_SESSION_ERROR'];
+    if (sessionError !== undefined) throw new RequestError(-32000, sessionError);
+    const server = params.mcpServers[0]!;
+    // Tests can refer to the injected server by name in a call, its inputs, or metadata.
+    script = JSON.parse((process.env['ACP_SCRIPT'] ?? '[]').replaceAll('{server}', server.name)) as typeof script;
+    const transport = 'command' in server
+      ? new StdioClientTransport({ command: server.command, args: server.args, env: Object.fromEntries(server.env.map(({ name, value }) => [name, value])) })
+      : new StreamableHTTPClientTransport(new URL((server as Extract<McpServer, { type: 'http' }>).url));
     mcp = new Client({ name: 'scripted-agent', version: '1' });
-    await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url)));
+    await mcp.connect(transport);
+    if (transport instanceof StdioClientTransport) log({ relayPid: transport.pid });
     const { tools } = await mcp.listTools();
-    log({ session: { cwd: params.cwd, server: server.name, meta: params._meta ?? null, tools: tools.map((tool) => tool.name), readOnly: tools.filter((tool) => tool.annotations?.readOnlyHint === true).map((tool) => tool.name) } });
+    log({ session: { cwd: params.cwd, server: server.name, meta: params._meta ?? null, tools: tools.map((tool) => tool.name), descriptions: Object.fromEntries(tools.map((tool) => [tool.name, tool.description])), readOnly: tools.filter((tool) => tool.annotations?.readOnlyHint === true).map((tool) => tool.name), closedWorld: tools.filter((tool) => tool.annotations?.openWorldHint === false).map((tool) => tool.name) } });
+    const model = process.env['ACP_CURRENT_MODEL'] ?? 'fast';
     return {
       sessionId: 's1',
       configOptions: [
@@ -224,8 +245,8 @@ agent()
           name: 'Model',
           category: 'model',
           type: 'select',
-          currentValue: 'fast',
-          options: [
+          currentValue: model,
+          options: model === '' ? [] : [
             { value: 'fast', name: 'Fast' },
             { value: 'slow', name: 'Slow' },
           ],
@@ -260,6 +281,8 @@ agent()
   })
   .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
     if (process.env['ACP_PROMPT_AUTH_REQUIRED'] === '1') throw new RequestError(-32000, 'Authentication required');
+    const promptError = process.env['ACP_PROMPT_ERROR'];
+    if (promptError !== undefined) throw new RequestError(-32000, promptError);
     const text = params.prompt.map((block) => (block.type === 'text' ? block.text : '')).join('\n');
     log({ prompt: text });
     const images = params.prompt.filter((block) => block.type === 'image').map((block) => (block.type === 'image' ? block.mimeType : ''));
@@ -272,33 +295,52 @@ agent()
       } else if ('fail' in move) {
         throw RequestError.internalError({ message: move.fail });
       } else if ('own' in move) {
+        const { own: title, name } = move;
         const toolCall = {
-          toolCallId: `own-${turn}-${move.own}`,
-          title: move.own,
+          toolCallId: `own-${turn}-${title}`,
+          title,
+          ...(name === undefined ? {} : { name }),
           ...(move.kind === undefined ? {} : { kind: move.kind as 'execute' }),
           ...(move.rawInput === undefined ? {} : { rawInput: move.rawInput }),
           ...(move.meta === undefined ? {} : { _meta: move.meta }),
         };
-        await client.notify(methods.client.session.update, { sessionId: 's1', update: { sessionUpdate: 'tool_call', ...toolCall } });
+        await client.notify(methods.client.session.update, {
+          sessionId: 's1',
+          update: { sessionUpdate: 'tool_call', ...toolCall, ...(move.startsBeforePermission === true ? { status: 'in_progress' } : {}) },
+        });
         const answer: RequestPermissionResponse = await client.request(methods.client.session.requestPermission, {
           sessionId: 's1',
-          toolCall,
+          toolCall: { ...toolCall, ...(move.startsBeforePermission === true ? { status: 'pending' } : {}) },
           ...(move.requestMeta === undefined ? {} : { _meta: move.requestMeta }),
           options: [
             { optionId: 'yes', name: 'Allow', kind: 'allow_once' },
             { optionId: 'no', name: 'Reject', kind: 'reject_once' },
           ],
         });
-        log({ permission: move.own, outcome: answer.outcome });
+        log({ permission: title, outcome: answer.outcome });
         if (move.status !== undefined) {
           await client.notify(methods.client.session.update, { sessionId: 's1', update: { sessionUpdate: 'tool_call_update', toolCallId: toolCall.toolCallId, status: move.status } });
         }
       } else if ('ran' in move) {
-        // A tool of the agent's own that runs without asking.
+        // A tool that runs without asking. It can report a failure in its first update.
         const toolCallId = `ran-${turn}-${move.ran}`;
-        await client.notify(methods.client.session.update, { sessionId: 's1', update: { sessionUpdate: 'tool_call', toolCallId, title: move.ran, kind: (move.kind ?? 'read') as 'read', status: 'in_progress' } });
-        if (move.status !== 'in_progress') {
-          await client.notify(methods.client.session.update, { sessionId: 's1', update: { sessionUpdate: 'tool_call_update', toolCallId, status: move.status ?? 'completed' } });
+        await client.notify(methods.client.session.update, {
+          sessionId: 's1',
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId,
+            title: move.ran,
+            kind: (move.kind ?? 'read') as 'read',
+            status: move.status === 'failed' ? 'failed' : 'in_progress',
+            ...(move.rawInput === undefined ? {} : { rawInput: move.rawInput }),
+            ...(move.meta === undefined ? {} : { _meta: move.meta }),
+          },
+        });
+        if (move.status === undefined || move.status === 'completed') {
+          await client.notify(methods.client.session.update, {
+            sessionId: 's1',
+            update: { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', ...(move.updateMeta === undefined ? {} : { _meta: move.updateMeta }) },
+          });
         }
         log({ ran: move.ran });
       } else if ('batch' in move) {

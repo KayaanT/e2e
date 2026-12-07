@@ -29,12 +29,12 @@ export type WindowTitle = (page: PageTarget) => Promise<string | undefined>;
 
 /**
  * The node id a window's node carries: the window's serial, which of its
- * documents the node was read in, and the node's backend id. `generation` is
- * the page's when the read began, not when the id is made: a navigation may
- * have landed in between.
+ * documents the node was read in, and the id the reader stamped on its
+ * element. `generation` is the page's when the read began, not when the id is
+ * made: a navigation may have landed in between.
  */
-export function nodeId(window: AppWindow, generation: number, backendNodeId: number): string {
-  return `${window.serial}.${generation}.${backendNodeId}`;
+export function nodeId(window: AppWindow, generation: number, id: string): string {
+  return `${window.serial}.${generation}.${id}`;
 }
 
 export class Windows {
@@ -145,14 +145,14 @@ export class Windows {
     return window;
   }
 
-  /** The window and backend node a ref names, or a stale error when it is gone or from another window. */
-  bind(ref: NodeRef): { readonly window: AppWindow; readonly backendNodeId: number } {
-    const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(ref.id);
+  /** The window a ref names and its node's id in that window's document, or a stale error when it is gone or from another window. */
+  bind(ref: NodeRef): { readonly window: AppWindow; readonly node: string } {
+    const match = /^(\d+)\.(\d+)\.(n\d+)$/.exec(ref.id);
     if (match === null) throw stale(`node ${ref.id} is not a node of this app`);
     const window = this.current();
     if (window === undefined || window.serial !== Number(match[1])) throw stale(`node ${ref.id} is in a window that is not shown now`);
     if (window.page.generation !== Number(match[2])) throw stale(`node ${ref.id} is in a document the window no longer shows`);
-    return { window, backendNodeId: Number(match[3]) };
+    return { window, node: match[3]! };
   }
 
   /** Shows the open window at `index`. */

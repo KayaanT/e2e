@@ -99,7 +99,7 @@ trust, over a channel you trust: `socketTransport` doesn't encrypt.
 
 | Throws | When |
 | --- | --- |
-| `INVALID_CONFIG` | The manifest is malformed: an unknown method, a method listed twice, or members `defineEngine` rejects, such as `keyboard/type` without `keyboard/press`, `engine/perform` without `actions`, or `engine/perform` without `engine/observe`. |
+| `INVALID_CONFIG` | The manifest is malformed: an unknown method, a method listed twice, or members `defineEngine` rejects, such as a missing `platform`, `keyboard/type` without `keyboard/press`, `engine/perform` without `actions`, or `engine/perform` without `engine/observe`. |
 | `ENGINE_FAILURE` | The server's manifest differs, or the connection closes mid-call. The message carries the transport's diagnostics, such as the server's last stderr lines. |
 
 ### `serveEngine`
@@ -304,7 +304,7 @@ export interface EngineManifest {
   readonly name: string;
   readonly version: string;
   readonly spiVersion: 1;
-  readonly platform?: string;
+  readonly platform: string;
   readonly workers?: number;
   readonly methods: readonly EngineMethod[];
   readonly actions?: readonly LocatorActionKind[];
@@ -373,6 +373,14 @@ Bytes that arrive once `lifecycle/endAttempt` has been sent for the attempt
 that asked, or after that attempt has ended, are dropped, and the call fails
 with `INVALID_STATE`.
 Observation pixels cross the same way: `pixels.data` is base64. File payload buffers also cross as base64 in `engine/perform`; engines receive them as `Uint8Array` bytes.
+
+A `path` a server returns, from `artifacts/screenshot` or in a segment from
+`artifacts/stopVideo`, must name a file under the artifact directory of the
+attempt that asked. One that is absolute, climbs above that directory with
+`..`, or leads out through a symbolic link fails the call with
+`ENGINE_FAILURE`, and so does a `stopVideo` answer that is not a list of
+`{ path, startedAt }` files and `{ url, mediaType, startedAt }` links. A path
+returned with no attempt started fails with `INVALID_STATE`.
 
 `screens` in `lifecycle/startAttempt` says whether the attempt keeps a
 trace, which is when the server may send `attempt/screen`.

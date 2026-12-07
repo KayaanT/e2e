@@ -1,8 +1,9 @@
 /**
  * Writes the notices of the crates a native addon links into its platform
- * packages, `packages/desktop/npm/darwin-*\/THIRD_PARTY_LICENSES.md` for the
- * desktop driver. The addon is a static library of them, and their licenses
- * (MIT, Apache-2.0, and the like) ask that their notices go with every copy.
+ * packages, `packages/desktop/npm/<platform>/THIRD_PARTY_LICENSES.md` for the
+ * desktop driver, each resolved for its own target. The addon is a static
+ * library of them, and their licenses (MIT, Apache-2.0, and the like) ask
+ * that their notices go with every copy.
  *
  * Usage: `node scripts/native/native-licenses.ts <addon> [--check]`, or
  * `pnpm --filter @e2e-dev/desktop licenses:native` for the desktop driver.
@@ -46,31 +47,39 @@ const addon = findAddon(positionals[0]);
 const crate = addon.crateDir;
 /** License texts of repositories whose crates publish none of their own, by `<owner>/<repo>` (`licenses/README.md` in the crate). */
 const vendored = path.join(crate, 'licenses');
-const outputs = Object.values(addon.targets).map((platform) => path.join(platformPackageDir(addon, platform), 'THIRD_PARTY_LICENSES.md'));
-
 const run = cargo(crate);
-// Resolved for the targets the platform packages ship, so a crate only another OS links (`windows-link`) is not listed.
-const platforms = Object.keys(addon.targets).flatMap((target) => ['--filter-platform', target]);
-const metadata = JSON.parse(
-  execFileSync(run.file, [...run.prefix, 'metadata', '--format-version', '1', '--locked', ...platforms], {
-    cwd: crate,
-    encoding: 'utf8',
-    env: run.env,
-    maxBuffer: 64 * 1024 * 1024,
-  }),
-) as Metadata;
-const text = notices(linked(metadata, path.join(crate, 'Cargo.toml')));
+
+/**
+ * The notices one platform package ships: resolved for that package's target alone, so a crate only another OS links
+ * (`windows` in a Mac build, `core-foundation` in a Windows one) is not listed.
+ */
+function noticesFor(target: string): string {
+  const metadata = JSON.parse(
+    execFileSync(run.file, [...run.prefix, 'metadata', '--format-version', '1', '--locked', '--filter-platform', target], {
+      cwd: crate,
+      encoding: 'utf8',
+      env: run.env,
+      maxBuffer: 64 * 1024 * 1024,
+    }),
+  ) as Metadata;
+  return notices(linked(metadata, path.join(crate, 'Cargo.toml')));
+}
+
+const outputs = Object.entries(addon.targets).map(([target, platform]) => ({
+  file: path.join(platformPackageDir(addon, platform), 'THIRD_PARTY_LICENSES.md'),
+  text: noticesFor(target),
+}));
 
 if (values.check === true) {
-  const stale = outputs.filter((file) => !existsSync(file) || readFileSync(file, 'utf8') !== text);
+  const stale = outputs.filter(({ file, text }) => !existsSync(file) || readFileSync(file, 'utf8') !== text);
   if (stale.length > 0) {
-    console.error(`stale: ${stale.map((file) => path.relative(ROOT, file)).join(', ')}; run node scripts/native/native-licenses.ts ${addon.name}`);
+    console.error(`stale: ${stale.map(({ file }) => path.relative(ROOT, file)).join(', ')}; run node scripts/native/native-licenses.ts ${addon.name}`);
     process.exit(1);
   }
   console.log('third-party licenses are current');
 } else {
-  for (const file of outputs) writeFileSync(file, text);
-  console.log(`wrote ${outputs.map((file) => path.relative(ROOT, file)).join(', ')}`);
+  for (const { file, text } of outputs) writeFileSync(file, text);
+  console.log(`wrote ${outputs.map(({ file }) => path.relative(ROOT, file)).join(', ')}`);
 }
 
 /**
