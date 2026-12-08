@@ -1402,7 +1402,8 @@ The replay cache anchors on the [`location`](#capabilities) a device reports,
 `com.apple.Preferences / General` replays only when Settings is on General
 again. Where a simulator's tree is read through the accessibility service, as
 on [Revyl](/integrations/revyl), it has no navigation bar, and the screen
-title is the first heading in the top third of the screen.
+title is its first drawn heading, when that heading starts in the top third
+of the screen.
 
 ```ts
 await app.open();

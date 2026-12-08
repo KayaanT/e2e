@@ -901,10 +901,12 @@ export function screenRoot(roots: readonly SemanticNode[], viewport: ViewportSiz
  * toolbar's own label, else the first text inside it. A toolbar's resource id
  * is never a title. An iOS tree read through the accessibility service (IDB,
  * as Revyl's simulators report it) has no navigation bar: there the title is
- * the first `Heading` in the top third of the screen, where the title sits,
- * an element XCTest never reports. Undefined when the screen has no title,
- * which is the honest answer for a launch screen, a full-screen sheet, or
- * Android's Settings home.
+ * its first heading ({@link titleHeading}), an element XCTest never reports.
+ * The snapshot's viewport is the screen its frames are measured against; a
+ * caller passes none when the frames are not screen positions, and then no
+ * heading is read. Undefined when the screen has no title, which is the
+ * honest answer for a launch screen, a full-screen sheet, or Android's
+ * Settings home.
  */
 export function screenTitle(snapshot: ProjectedSnapshot): string | undefined {
   // Whitespace is not a title. Trimming stays here: nonEmpty feeds every node's name.
@@ -912,11 +914,7 @@ export function screenTitle(snapshot: ProjectedSnapshot): string | undefined {
   const bar =
     snapshot.index.find((entry) => entry.kind === 'navigation-bar') ??
     snapshot.index.find((entry) => ANDROID_TITLE_IDS.some((suffix) => entry.raw.identifier?.endsWith(suffix) === true));
-  if (bar === undefined) {
-    const band = snapshot.viewport === undefined ? 0 : snapshot.viewport.height / 3;
-    const heading = snapshot.index.find((entry) => entry.kind === 'heading' && textOf(entry.raw.label) !== undefined && entry.raw.rect !== undefined && entry.raw.rect.y >= 0 && entry.raw.rect.y < band);
-    return heading?.raw.label;
-  }
+  if (bar === undefined) return titleHeading(snapshot)?.raw.label;
   if (bar.kind === 'navigation-bar') {
     const identifier = textOf(bar.raw.identifier);
     const shown =
@@ -928,6 +926,47 @@ export function screenTitle(snapshot: ProjectedSnapshot): string | undefined {
   if (label !== undefined) return label;
   const text = snapshot.index.find((entry) => entry.node.role === 'text' && textOf(entry.raw.label) !== undefined && isWithin(entry, bar));
   return text?.raw.label;
+}
+
+/**
+ * The heading that titles an iOS screen with no navigation bar: the first
+ * drawn heading in tree order, when it starts in the top third of the
+ * screen. The first, not the first in that band: once a scroll moves the
+ * title above the screen, the subtitle heading under it is no title, so the
+ * screen is untitled until the title comes back. A heading hidden from the
+ * user, without a frame, or beside the screen (a carousel's other page) is
+ * not drawn on it, a web page's headings are its content, and an Android
+ * node whose class happens to end in `Heading` is not one at all.
+ */
+function titleHeading(snapshot: ProjectedSnapshot): ProjectedNode | undefined {
+  const { viewport } = snapshot;
+  if (viewport === undefined) return undefined;
+  const first = snapshot.index.find((entry) => {
+    const { rect, label } = entry.raw;
+    return (
+      entry.kind === 'heading' &&
+      !isAndroidClass(entry.raw.type) &&
+      label !== undefined &&
+      label.trim() !== '' &&
+      entry.node.states?.hidden !== true &&
+      rect !== undefined &&
+      rect.width > 0 &&
+      rect.height > 0 &&
+      rect.x < viewport.width &&
+      rect.x + rect.width > 0 &&
+      !insideWebView(entry)
+    );
+  });
+  const top = first?.raw.rect?.y;
+  return top !== undefined && top >= 0 && top < viewport.height / 3 ? first : undefined;
+}
+
+/** True when `entry` sits inside a web view, whose headings belong to the page. */
+function insideWebView(entry: ProjectedNode): boolean {
+  for (let current = entry.parent; current !== undefined; current = current.parent) {
+    if (current.kind === 'web-view') return true;
+  }
+  return false;
 }
 
 /** True when `entry` is a strict descendant of `ancestor`. */

@@ -764,6 +764,30 @@ describe('snapshot projection', () => {
     expect(screenTitle(project([...nodes.filter((node) => node.type !== 'Heading'), { ref: 'e9', index: 8, parentIndex: 0, depth: 1, type: 'StaticText', label: 'General', heading: true, rect: { x: 40, y: 241, width: 80, height: 26 } }]))).toBeUndefined();
   });
 
+  it('reads no heading title once a scroll moves the title above the screen, even with the subtitle heading still in the top band', () => {
+    const nodes = JSON.parse(readFileSync(path.join(import.meta.dirname, '../fixtures/revyl-ios-settings-general.json'), 'utf8')) as RawNode[];
+    const scrolledBy = (offset: number) => screenTitle(project(nodes.map((node) => (node.parentIndex === 2 ? { ...node, rect: { ...node.rect!, y: node.rect!.y - offset } } : node))));
+
+    expect([0, 100, 200].map(scrolledBy)).toEqual(['General', 'General', 'General']);
+    expect([245, 250, 300].map(scrolledBy)).toEqual([undefined, undefined, undefined]);
+  });
+
+  it('takes no heading title from a heading that is not drawn on the screen, sits in a web page, or is an Android class, nor without screen positions', () => {
+    const nodes = JSON.parse(readFileSync(path.join(import.meta.dirname, '../fixtures/revyl-ios-settings-general.json'), 'utf8')) as RawNode[];
+    const before = (heading: RawNode) => [nodes[0]!, nodes[1]!, nodes[2]!, { index: 8, parentIndex: 2, depth: 2, type: 'Heading', ...heading }, ...nodes.slice(3)];
+    const titleWith = (heading: RawNode) => screenTitle(project(before(heading)));
+
+    expect(titleWith({ ref: 'h1', label: 'Hidden', visibleToUser: false, rect: { x: 40, y: 120, width: 80, height: 26 } })).toBe('General');
+    expect(titleWith({ ref: 'h1', label: 'Zero', rect: { x: 40, y: 120, width: 0, height: 0 } })).toBe('General');
+    expect(titleWith({ ref: 'h1', label: 'Beside', rect: { x: 480, y: 120, width: 80, height: 26 } })).toBe('General');
+    expect(titleWith({ ref: 'h1', label: 'Behind', rect: { x: -120, y: 120, width: 80, height: 26 } })).toBe('General');
+    expect(titleWith({ ref: 'h1', label: '   ', rect: { x: 40, y: 120, width: 80, height: 26 } })).toBe('General');
+    expect(titleWith({ ref: 'h1', label: 'Android', type: 'com.example.widgets.Heading', rect: { x: 40, y: 120, width: 80, height: 26 } })).toBe('General');
+    const inPage = [...nodes.slice(0, 3), { ref: 'w1', index: 8, parentIndex: 2, depth: 2, type: 'WebView', rect: { x: 0, y: 100, width: 440, height: 800 } }, { ref: 'w2', index: 9, parentIndex: 8, depth: 3, type: 'Heading', label: 'Article H1', rect: { x: 20, y: 120, width: 300, height: 30 } }, ...nodes.slice(3)];
+    expect(screenTitle(project(inPage))).toBe('General');
+    expect(screenTitle({ ...project(nodes), viewport: undefined })).toBeUndefined();
+  });
+
   it("never reads an Android toolbar's resource id as its title", () => {
     const untitled = project([{ ref: 'e1', type: 'android.view.ViewGroup', identifier: 'com.example:id/toolbar' }]);
     expect(screenTitle(untitled)).toBeUndefined();

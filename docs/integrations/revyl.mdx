@@ -243,14 +243,16 @@ Unknown or invalid options fail config load with `INVALID_CONFIG`.
   could. If the run itself dies, Revyl ends each session after
   `idleTimeoutSeconds` without activity.
 
-
 ## Replay cache on Revyl
 
 The [replay cache](/cache) works on Revyl's browsers, iOS simulators, and
-Android emulators as it does locally. Entries are stored in the project's
-`.e2e/cache` on the runner and keyed by the target and its engine, not by the
-Revyl session or device. A run on a fresh device replays what an earlier run
-recorded, with no model calls.
+Android emulators as it does locally. Entries stay on the runner, in
+`.e2e/cache` unless you set another directory or a custom `cache.store`, and
+are keyed by the target and its engine, not by the Revyl session or device. A
+run on a fresh device replays the `agent.act` steps an earlier run recorded,
+with no model calls, when each step starts where it was recorded; a step that
+doesn't hands off to the model. `agent.assert`, `agent.waitFor`, and
+`agent.extract` always call the model.
 
 ```ts
 await app.open();
@@ -265,6 +267,8 @@ await expect(screen.getByText('About').first()).toBeVisible();
   across deploys.
 - On a device, a step replays only on the screen it was recorded on, named by
   the app and its [screen title](/reference/mobile#replay-cache-on-a-device).
+  Screens of one app that have no title share a name, so the start check
+  doesn't tell them apart.
 
 ## Next
 
