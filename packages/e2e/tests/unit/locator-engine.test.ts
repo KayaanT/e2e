@@ -117,7 +117,7 @@ function makeEngine(script: ScreenScript, options: { actionTimeout?: number; bud
         return { intersects: true, ratio: 1 };
       },
   } as unknown as TargetSession;
-  const engine = new LocatorEngine({
+  const engine = LocatorEngine.create({
     session,
     budget: options.budget ?? new AttemptBudget(new AbortController().signal, new Deadline(30_000)),
     runId: 'run-1',
@@ -728,7 +728,7 @@ describe('LocatorEngine visible queries', () => {
       }),
       targetName: 'twins',
     });
-    const engine = new LocatorEngine({
+    const engine = LocatorEngine.create({
       session,
       budget: new AttemptBudget(new AbortController().signal, new Deadline(30_000)),
       runId: 'run-1',
@@ -856,7 +856,7 @@ describe('locator failure candidate counts', () => {
       },
       actions: new Set(LOCATOR_ACTION_KINDS),
     } as unknown as TargetSession;
-    const engine = new LocatorEngine({
+    const engine = LocatorEngine.create({
       session,
       budget: new AttemptBudget(new AbortController().signal, new Deadline(30_000)),
       runId: 'run-1',
@@ -987,7 +987,7 @@ describe('locator failure candidate counts', () => {
       },
       actions: new Set(LOCATOR_ACTION_KINDS),
     } as unknown as TargetSession;
-    const engine = new LocatorEngine({
+    const engine = LocatorEngine.create({
       session,
       budget: new AttemptBudget(new AbortController().signal, new Deadline(30_000)),
       runId: 'run-1',
@@ -1036,7 +1036,7 @@ describe('locator failure candidate counts', () => {
       },
       actions: new Set(LOCATOR_ACTION_KINDS),
     } as unknown as TargetSession;
-    const engine = new LocatorEngine({
+    const engine = LocatorEngine.create({
       session,
       budget: new AttemptBudget(controller.signal, new Deadline(30_000)),
       runId: 'run-1',

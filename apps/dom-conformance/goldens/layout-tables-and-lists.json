@@ -1,0 +1,34 @@
+{
+  "documents": [
+    [
+      {"role":"document","name":"","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":-1},
+      {"role":"presentation","name":null,"labels":null,"text":"Billing address","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":"button","name":"Edit","labels":null,"text":"Edit","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":"box","parent":0},
+      {"role":"none","name":null,"labels":null,"text":"Shipping","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":"none","name":null,"labels":null,"text":"Free","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":"row","name":"Explicit row","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{"role":"row"},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":"presentation","name":null,"labels":null,"text":"Explicit row","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":5},
+      {"role":"none","name":null,"labels":null,"text":"Home","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":"link","name":"Docs","labels":null,"text":"Docs","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{"href":"http://fixtures/docs"},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":"presentation","name":null,"labels":null,"text":"Step","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":"listitem","name":"Explicit item","labels":null,"text":"Explicit item","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{"role":"listitem"},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":"list","name":null,"labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":"listitem","name":"Nested real item","labels":null,"text":"Nested real item","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":11}
+    ]
+  ],
+  "tree": [
+    {"depth":0,"role":"document","name":"","text":"","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":1,"role":"presentation","text":"Billing address","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":1,"role":"button","name":"Edit","text":"Edit","inputPurpose":"none","states":{},"attributes":{},"rect":"box","origin":"box"},
+    {"depth":1,"role":"none","text":"Shipping","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":1,"role":"none","text":"Free","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":1,"role":"row","name":"Explicit row","text":"","inputPurpose":"none","states":{},"attributes":{"role":"row"},"rect":"box"},
+    {"depth":2,"role":"presentation","text":"Explicit row","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":1,"role":"none","text":"Home","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":1,"role":"link","name":"Docs","text":"Docs","inputPurpose":"none","states":{},"attributes":{"href":"http://fixtures/docs"},"rect":"box"},
+    {"depth":1,"role":"presentation","text":"Step","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":1,"role":"listitem","name":"Explicit item","text":"Explicit item","inputPurpose":"none","states":{},"attributes":{"role":"listitem"},"rect":"box"},
+    {"depth":1,"role":"list","text":"","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":2,"role":"listitem","name":"Nested real item","text":"Nested real item","inputPurpose":"none","states":{},"attributes":{},"rect":"box"}
+  ]
+}

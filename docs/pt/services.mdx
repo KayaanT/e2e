@@ -172,6 +172,13 @@ dar a cada teste um ID único e separar os dados de cada teste por esse ID. No
 teste acima, `createInbox()` retorna uma caixa de entrada com um endereço
 único, e o teste lê só os e-mails enviados para esse endereço.
 
+## Use um serviço em ferramentas do agente
+
+Uma ferramenta do agente também pode chamar um serviço. Transforme a entrada
+de `tools` em uma função que recebe `{ services }` (disponível a partir do
+`e2e` 0.27.0), como mostra
+[Use um serviço a partir de uma ferramenta](/tools#use-a-service-from-a-tool).
+
 ## O que um serviço pode entregar pelo yield
 
 Faça yield de um objeto simples de qualquer formato. Os dados dentro do objeto
@@ -254,108 +261,9 @@ terminam.
 
 ## Rode um emulador de API local
 
-Um serviço pode rodar qualquer pacote que emule uma API de terceiros. Uma
-opção é o [emulate](https://emulate.dev), que roda emuladores locais de APIs
-como GitHub, Resend e Stripe. O exemplo abaixo usa o emulador do Resend do
-emulate, então instale o emulate como dependência de desenvolvimento:
-
-<CodeGroup>
-```bash npm
-npm install --save-dev emulate
-```
-
-```bash pnpm
-pnpm add -D emulate
-```
-
-```bash bun
-bun add -d emulate
-```
-</CodeGroup>
-
-Inicie um emulador com `createEmulator` e não faça yield do objeto inteiro do
-emulador. Se fizer isso, qualquer teste pode chamar o `close()` dele e
-encerrar o emulador para todos os workers. Em vez disso, faça yield só do que
-os testes precisam (como a `url` do emulador):
-
-```ts title="services/resend.ts"
-import { createEmulator } from 'emulate';
-import { defineService } from 'e2e';
-
-export const resend = defineService({
-  async *start() {
-    const emulator = await createEmulator({ service: 'resend', port: 0 });
-
-    yield { url: emulator.url };
-
-    await emulator.close();
-  },
-});
-```
-
-<Accordion title="Configuração e teste do emulador do Resend">
-
-```ts title="e2e.config.ts"
-import { defineConfig } from 'e2e';
-import { web } from '@e2e-dev/web';
-import { resend } from './services/resend.ts';
-
-export default defineConfig({
-  projectId: 'dev.example.signup',
-  services: { resend },
-  targets: [
-    {
-      name: 'web',
-      engine: web(),
-      app: {
-        url: 'http://127.0.0.1:0',
-        command: {
-          executable: 'node',
-          args: ['app/server.mjs'],
-          env: ({ services }) => ({
-            PORT: '{port}',
-            RESEND_API_KEY: 're_test',
-            RESEND_BASE_URL: services.resend.url,
-          }),
-        },
-      },
-    },
-  ],
-});
-```
-
-```ts title="tests/fixtures.ts"
-import { test as base } from 'e2e';
-import type config from '../e2e.config.ts';
-
-export const test = base.extend<{}, {}, typeof config>({});
-```
-
-O teste lê os e-mails enviados pela API do Resend do emulador:
-
-```ts title="tests/signup.e2e.ts"
-import { randomUUID } from 'node:crypto';
-import { expect } from 'e2e';
-import { test } from './fixtures.ts';
-
-test('signing up sends a welcome email through Resend', async ({ app, screen, services }) => {
-  const address = `ada+${randomUUID()}@example.com`;
-
-  await app.open('/');
-  await screen.getByRole('textbox', { name: 'Email' }).fill(address);
-  await screen.getByRole('button', { name: 'Sign up' }).click();
-  await expect(screen.getByRole('heading', { name: 'Check your inbox' })).toBeVisible();
-
-  const response = await fetch(`${services.resend.url}/emails`);
-  const { data } = await response.json();
-
-  expect(data.filter((email: { to: string[] }) => email.to.includes(address))).toEqual([
-    expect.objectContaining({ to: [address], subject: 'Welcome' }),
-  ]);
-});
-```
-
-</Accordion>
+Você pode rodar como serviço qualquer pacote que emule uma API de terceiros.
+Veja o [emulate](/integrations/emulate) para exemplos com Resend, GitHub,
+Stripe, Google, Twilio, Slack e provedores de IA.
 
 ## Próximos passos
 

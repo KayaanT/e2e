@@ -271,12 +271,20 @@ describe('filterCandidates', () => {
       test('member page', { session: 'member' }, noop);
       test('admin page', { session: 'admin', tags: ['slow'] }, noop);
       test('guest page', noop);
+      test('two users', { session: 'member', sessions: ['reviewer', 'admin'] }, noop);
+      test('second user only', { sessions: ['reviewer'] }, noop);
     }, 'tests/pages.e2e.ts');
-    const col: Collection = { ...setups, files: [...setups.files, ...pages.files], tests: [...setups.tests, ...pages.tests] };
+    const reviews = await collection(() => {
+      test.setup('sign the reviewer in', { sessions: ['reviewer'] }, noop);
+    }, 'tests/review.setup.e2e.ts');
+    const col: Collection = { ...setups, files: [...setups.files, ...reviews.files, ...pages.files], tests: [...setups.tests, ...reviews.tests, ...pages.tests] };
     const selection = select(col, config({ targets: [{ name: 'web', engine: ENGINE }] }), { excludeTags: ['slow'] });
-    expect(filterCandidates(selection).map(({ titlePath, setupFile }) => [titlePath.at(-1), setupFile])).toEqual([
-      ['member page', 'tests/auth.setup.e2e.ts'],
-      ['guest page', undefined],
+    expect(filterCandidates(selection).map(({ titlePath, setupFile, setupFiles }) => [titlePath.at(-1), setupFile, setupFiles])).toEqual([
+      ['member page', 'tests/auth.setup.e2e.ts', ['tests/auth.setup.e2e.ts']],
+      ['guest page', undefined, undefined],
+      // Every session a test starts a context from counts, the one of `session` first, each file once.
+      ['two users', 'tests/auth.setup.e2e.ts', ['tests/auth.setup.e2e.ts', 'tests/review.setup.e2e.ts']],
+      ['second user only', undefined, ['tests/review.setup.e2e.ts']],
     ]);
   });
 });

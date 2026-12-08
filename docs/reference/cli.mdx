@@ -111,7 +111,8 @@ bunx e2e init --yes --gateway openrouter --skills .agents/skills --mcp .mcp.json
 | `-y`, `--yes` | Skips the prompts. Each answer not given as a flag takes its default: Web engine, Vercel AI Gateway, skill and MCP config in both locations, no CI pipeline, no install. |
 | `--example [name]` | Starts from an example app: `with-vite`, `with-next`, `with-astro`, `with-angular`, `with-expo`, `with-swiftui`, `with-compose`, `with-kotlin-multiplatform`, `with-flutter`, `with-maui`, or `with-electron`. The `with-` prefix is optional. Without a name, lists them to pick from. See [Starting from an example](#starting-from-an-example). |
 | `--engine <ids>` | The engines for a new config: `web`, `mobile`, `electron`, or `desktop`. Comma-separated or repeated; `web,mobile` writes a target for each. Default: asked. |
-| `--gateway <id>` | The model gateway for agent steps in a new config: `vercel`, `openrouter`, `openai-compatible`, `chatgpt`, `copilot`, `opencode-console`, `grok`, or `none`. Default: asked. |
+| `--gateway <id>` | Who runs agent steps in a new config: `vercel`, `openrouter`, `openai-compatible`, `claude-code`, `codex`, `chatgpt`, `copilot`, `opencode-console`, `grok`, or `none`. `claude-code` and `codex` write a [coding agent](/subscriptions#use-your-coding-agent) as the `executor`, and are available from `e2e` 0.27.0. Default: asked. |
+| `--model <id>` | The model id for the gateway, such as `anthropic/claude-sonnet-5`. Ignored for `claude-code` and `codex`. Default: picked from a searchable list of the models `vercel` or `openrouter` serves; otherwise the gateway's default, also with `--yes`. Available from `e2e` 0.27.0. |
 | `--endpoint <url>` | Base URL for `--gateway openai-compatible`, and implies it. HTTPS, or HTTP on a loopback host. Default: asked; `http://127.0.0.1:11434/v1` with `--yes`. |
 | `--skills <dirs>` | Where to install the agent skill: `.agents/skills`, `.claude/skills`, or `none`. `.agents/skills` also adds the skill line to `AGENTS.md`, and `.claude/skills` to `CLAUDE.md`; `none` leaves both files alone. Comma-separated or repeated. Default: asked. |
 | `--mcp <files>` | Where to register the MCP server: `.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml`, or `none`. Comma-separated or repeated. Default: asked. |
@@ -119,7 +120,7 @@ bunx e2e init --yes --gateway openrouter --skills .agents/skills --mcp .mcp.json
 | `--install`, `--no-install` | Whether to install dependencies. Default: asked; `--no-install` with `--yes`. |
 
 - A flag answers its question and skips that prompt.
-- `--engine`, `--gateway`, and `--endpoint` apply only to a new config. With
+- `--engine`, `--gateway`, `--endpoint`, and `--model` apply only to a new config. With
   `--example` they are a usage error.
 
 | Exit code | When |
@@ -137,19 +138,23 @@ bunx e2e init --yes --gateway openrouter --skills .agents/skills --mcp .mcp.json
 
 For a new project, the wizard asks for:
 
-- **The engines.** Select at least one. **Web** (Playwright, the
-  default) adds `@e2e-dev/web`. **Mobile (iOS/Android)** adds
+- **The engines.** Select at least one. **Web** (the
+  default) adds `@e2e-dev/web`. **Mobile** adds
   `@e2e-dev/mobile`, defaults to iOS on macOS and Android elsewhere, and opens
   Settings. **Electron** adds `@e2e-dev/electron` and a target whose
-  `app.appPath` is the project directory. **Desktop (macOS)** adds
+  `app.appPath` is the project directory. **Desktop** adds
   `@e2e-dev/desktop` and opens Calculator; off macOS, `init` says the target
   doesn't run there.
-- **A model provider or subscription for agent steps:** Vercel AI Gateway,
-  OpenRouter, an OpenAI-compatible or local endpoint, ChatGPT, GitHub
+- **Who runs agent steps:** Vercel AI Gateway, OpenRouter, an
+  OpenAI-compatible or local endpoint, Claude Code, Codex, ChatGPT, GitHub
   Copilot, OpenCode Console, SuperGrok, or **Skip for now** (for tests that
   use only locators). The wizard asks for no API key. Subscription users
-  sign in later with [`e2e login`](#e2e-login). See [Models](/models) and
+  sign in later with [`e2e login`](#e2e-login), Claude Code and Codex users
+  with `claude` or `codex login`. See [Models](/models) and
   [Subscriptions](/subscriptions).
+- **The model,** for Vercel AI Gateway and OpenRouter: a searchable list of
+  the models that take tool calls and images. Other model providers get
+  their default model; Claude Code and Codex pick their own.
 - **Where to install the agent skill** (see [e2e guide](#e2e-guide)).
   `.agents/skills/` serves Codex, Cursor, Copilot, Gemini CLI, OpenCode, and
   Zed; `.claude/skills/` serves Claude Code. Both are preselected.
@@ -164,6 +169,13 @@ For a new project, the wizard asks for:
 
 In a Next.js or Vite app, the web target starts the app. See
 [Next.js apps](#nextjs-apps) and [Vite apps](#vite-apps).
+
+The two model questions read the network: the provider list from
+`raw.githubusercontent.com`, so a provider added since your release is
+offered, and the model list from `ai-gateway.vercel.sh` or `openrouter.ai`.
+Offline or behind a firewall, the wizard offers the providers it ships and
+writes the default model. `--gateway` skips the first read, `--model` the
+second, and `--yes` both.
 
 After you confirm the file changes, the wizard asks whether to install the
 selected dependencies. The installer follows the project's `packageManager`
@@ -597,8 +609,9 @@ Guide for e2e 0.24.0, but package.json declares e2e 0.23.0 and no installed copy
 
 ##### Plugins and skill registries
 
-The e2e plugin installs the `e2e`, `create-verification-skill`, and
-`migrate-to-e2e` skills across projects, not the npm package. The e2e
+The e2e plugin installs the `e2e`, `create-verification-skill`,
+`migrate-to-e2e`, and `desktop-computer-use` skills across projects, not the
+npm package. The e2e
 repository is a plugin marketplace for Claude Code and Codex, and for Grok
 Build, which reads the Claude Code files. Cursor loads the plugin from its
 local plugins folder.
@@ -628,11 +641,9 @@ cp -R "$repo/plugins/e2e" ~/.cursor/plugins/local/
 - On Cursor Teams and Enterprise, local plugins need the admin setting
   **Allow Local Plugin Imports**, or an admin imports `e2e-inc/e2e` as a
   team marketplace.
-- Invoke the other two skills under the plugin's name: `/e2e:<skill>` in
+- Invoke the other skills under the plugin's name: `/e2e:<skill>` in
   Claude Code, `$e2e:<skill>` in Codex, and `/<skill>` in Cursor.
-- In Codex and Cursor the plugin also adds the
-  [MCP server](/reference/mcp#setup). In Claude Code and Grok Build,
-  register it in the project.
+- The plugin also adds the [MCP server](/reference/mcp#setup).
 
 The plugin's version follows e2e releases. To update it, run these and
 start a new session. In Cursor, run the install commands again.
@@ -648,14 +659,16 @@ codex plugin marketplace upgrade e2e
 ```
 </CodeGroup>
 
-The three skills are also published on [ClawHub](https://clawhub.ai/) under
-`@e2e`, for OpenClaw. Hermes Agent reads the repository as a tap:
+The skills are also published on [ClawHub](https://clawhub.ai/) under
+`@e2e`, for OpenClaw, `desktop-computer-use` from `e2e` 0.27.0. Hermes Agent
+reads the repository as a tap:
 
 <CodeGroup>
 ```bash OpenClaw
 openclaw skills install @e2e/e2e
 openclaw skills install @e2e/create-verification-skill
 openclaw skills install @e2e/migrate-to-e2e
+openclaw skills install @e2e/desktop-computer-use
 ```
 
 ```bash Hermes
@@ -804,7 +817,7 @@ Test files, directories, or globs relative to the project root:
 | `--grep <pattern>` | Only tests whose title matches one of the regular expressions; repeatable. The title is the describe titles and the test title joined by one space (`checkout pays`), without the file or the tags. A bare pattern is case-sensitive; `'/pattern/i'` adds flags. A pattern that does not compile is a usage error, exit 2. |
 | `--grep-invert <pattern>` | Leaves out tests whose title matches one of the regular expressions; repeatable, with the text and forms of `--grep`. With both, the run keeps what `--grep` matches minus what `--grep-invert` matches. |
 | `--changed-since <ref>` | Runs the configured [test filters](/filters) on the change since the ref: every file that differs from the merge base of the ref and `HEAD`, uncommitted and untracked files included. Each target starts the files of the tests the filters score likeliest first. Without it, no filter runs. With no filters configured, a warning says every test runs. |
-| `--since-last-run` | Leaves out every test that has passed against the working tree as it is: only the tests that have not passed since the last file change run. No test filter is called; [the list after these tables](#since-last-run) says how. Not with `--changed-since`. |
+| `--since-last-run` | Leaves out every test that has passed against the working tree as it is: only the tests that have not passed since the last file change run. No test filter is called; [the list after these tables](#since-last-run) says how. Not with `--changed-since`. Available from `e2e` 0.27.0. |
 | `--last-failed` | Only the tests the previous run did not pass; the list after these tables says which. |
 | `--shard <index/total>` | Runs one contiguous slice of the selected tests, such as `2/3`, cut after every other flag. Slices differ by at most one test. A serial group counts as one and is never split. Each shard brings only the setup tests its own tests need. Each skipped test is reported by one shard only. Every shard runs the same command with a different index, and a suite shards the same way on every machine. A shard with no test is `NO_TESTS` unless `--pass-with-no-tests`. The report records the shard as `run.shard`, and marks each test the cut gives another shard with `skip.otherShard`. With `--last-failed`, the cut slices the tests the last run did not pass. See [Sharding](/ci#sharding). |
 | `--pass-with-no-tests` | Exits 0 instead of `NO_TESTS` when nothing is selected. A run with nothing to run prepares no engine and starts no app or service command. |
@@ -824,8 +837,9 @@ Test files, directories, or globs relative to the project root:
 | `--max-failures <n>` | Stops the run once this many tests (at least 1) have failed or timed out. Tests running on other workers end `interrupted`. Tests not started, including the rest of the file whose test reached the limit, are skipped with cause `failure-limit` and the reason `run stopped after 3 failures (--max-failures 3)`. Exits 1, the failures' own code, not 130. |
 | `--max-duration <ms>` | Overrides [`maxDuration`](/reference/config#maxduration) for one run; an integer 1-2147483647. Default: the config. Exits 1, not 130. |
 | `--repeat-each <n>` | Runs every selected test this many times, at least 1. Default: `1`. Each run is its own result, with `repeat` 0 through `n - 1` and its own `id`. The list reporter titles later runs `(repeat #1)`, `(repeat #2)`, and puts their artifacts under a `repeat-<n>` directory. Setup tests run once. With the replay cache on, the first run records and the rest replay; add `--no-cache` to call the model each time. The `list` summary adds a `Repeats` row (`1 of 2 tests passed all 5 runs`) and one line per test that did not pass every run, naming the failed runs. The `markdown` page has the same tally. |
+| `--ignore-snapshots` | Turns on [`ignoreSnapshots`](/reference/config#ignoresnapshots) for this run: every [`toHaveScreenshot`](/reference/expect#screenshot-matchers) passes without comparing, and none is written. Available from `e2e` 0.27.0. |
 | `--no-cache` | Turns the replay cache off for this run, whatever `config.cache` says. |
-| `--strict-cache` | Turns on `cache.strict` for this run. A step whose recording exists but no longer replays fails with `REPLAY_STALE` instead of handing off to the agent. Retries replay too, and the run never writes the cache. See [Fail on a stale recording](/cache#fail-on-a-stale-recording). |
+| `--strict-cache` | Turns on `cache.strict` for this run. `agent.act` never calls a model: a recording that no longer replays fails with `REPLAY_STALE`, and a step with no replayable recording fails with `REPLAY_MISSING`. Retries replay too, and the run never writes the cache. With `--no-cache` it is `INVALID_CONFIG`. `REPLAY_MISSING` is available from `e2e` 0.27.0: earlier releases run a step with no replayable recording live. See [Fail on a stale recording](/cache#fail-on-a-stale-recording). |
 | `-u`, `--update-snapshots` | Writes each stored screenshot [`toHaveScreenshot`](/reference/expect#screenshot-matchers) finds missing or different, and passes the matcher. Without it, a missing one is written and fails; in CI it is only attached to the results. |
 | `-w`, `--watch` | Runs, then reruns when a test file or the config changes, or on a key. See [Watch mode](#watch-mode). |
 | `--step` | Runs the first step, then holds each later step until a key at its prompt, or until `--step next` in a shell without a terminal. Runs one worker. See [Step mode](#step-mode) and [Step commands](#step-commands). |
@@ -857,6 +871,7 @@ instead.
 `--since-last-run` leaves out every test that has passed against the working
 tree as it is, whatever ref the checkout is on. It is for the local loop: on
 a fresh checkout, as in CI, there is no record and every test runs.
+Available from `e2e` 0.27.0.
 
 - Each run with the flag writes the working tree as a git tree object,
   untracked files included, and `since-last-run.json` under the
@@ -889,7 +904,9 @@ a fresh checkout, as in CI, there is no record and every test runs.
   or a report that can't be written, takes every test it selected out of the
   record, with or without the flag. A run that `--max-duration` stops keeps
   the tests that passed before it. A run without the flag adds nothing to the record, and takes
-  out the tests it saw fail or did not reach.
+  out the tests it saw fail or did not reach. A run with
+  [`ignoreSnapshots`](/reference/config#ignoresnapshots) on keeps a record
+  of its own, so its passes leave out no test of a run that compares.
 - A test the run does not select, as under `--grep`, a positional,
   `--target`, or `--last-failed`, keeps its tree, so a later run still runs
   it once a file has changed since.
@@ -1287,7 +1304,9 @@ Signals escalate.
 2. A second signal forces. Workers dispose their engines at once and are
    killed when the cleanup budget is spent. The report is still written,
    and so are `junit.xml`, `summary.md`, and `ctrf.json` when the `junit`,
-   `markdown`, and `ctrf` reporters are on; a custom reporter's `onRunFinished` is abandoned.
+   `markdown`, and `ctrf` reporters are on. Reporter files and
+   `onRunFinished` share 5 more seconds, then a reporter call still running
+   is abandoned and the files it had not returned are not written.
 3. A third signal exits on the spot, after killing the process groups of
    every app command the run started. A process attached through
    `reuseExisting` is left alone.
@@ -1436,7 +1455,7 @@ bunx e2e list --since-last-run
 | Option | Description |
 | --- | --- |
 | `[files...]` | As for [`run`](#positional-arguments). |
-| `--config`, `--target`, `--tag`, `--tag-mode`, `--exclude-tag`, `--grep`, `--grep-invert`, `--changed-since`, `--since-last-run`, `--last-failed`, `--shard`, `--pass-with-no-tests` | As for [`run`](#flags). `--last-failed` reads `report.json` under the config's [`output`](/reference/config#output). The configured [test filters](/filters) run as for `run`, and their lines go to stderr. |
+| `--config`, `--target`, `--tag`, `--tag-mode`, `--exclude-tag`, `--grep`, `--grep-invert`, `--changed-since`, `--since-last-run`, `--last-failed`, `--shard`, `--pass-with-no-tests` | As for [`run`](#flags). `--last-failed` reads `report.json` under the config's [`output`](/reference/config#output). With `--changed-since`, [test filters](/filters) run as for `run`, and their lines go to stderr. [`--since-last-run`](#since-last-run) calls no configured filter. |
 | `--reporter <id>` | `list` or `json`. Default: `list`. |
 
 | Reporter | Writes |
@@ -1490,8 +1509,8 @@ bunx e2e doctor --target web --headed
 | --- | --- |
 | `node` | `pass`: the Node.js or Bun version. On an unsupported runtime, `--json` still prints a report with `node` as `fail`. |
 | `config` | `pass` with `path` and `targets` (`name`, `platform`, `engine`), or `fail` with the `CONFIG_*` or `UNKNOWN_TARGET` code. A failed `config` is the last check. |
-| Engine checks, with `target` | What the target's engine reports, such as the web engine's `browser`: `pass` when installed, `warn` when the first run will download it, `fail` on Linux when the installed chromium or firefox cannot resolve its system libraries (the message names them and the [`--with-deps` install](/reference/web#installing-browsers)), `skip` with a browser provider or `connect`; or the mobile engine's agent-device checks (`agent-device`, `toolchain`, `ios-runner-cache`, `device` per configured device, `target-app`) and `app-path`, with only `device`, as `skip`, for a device provider. An engine that reports nothing adds no check. `engine` is `skip` when the engine has no `doctor` hook, and `fail` when the hook threw, timed out, or returned a malformed check. |
-| `model`, with `agent` | `model` and `judge` as `provider` and `modelId`, the names the AI SDK instance reports. `pass` or `fail` for a model on an [`e2e login`](/subscriptions), from the stored login or the provider's API key variable, with `login` set when the agent's models read one login. `warn` for a Vercel AI Gateway or OpenRouter model whose key variable is not set (`AI_GATEWAY_API_KEY` or `VERCEL_OIDC_TOKEN`; `OPENROUTER_API_KEY`): agent steps that call the model fail with `MODEL_PROVIDER_FAILED`, unless the model gets its key another way, such as a key passed where it is constructed or a linked Vercel project. `unknown` for any other model, because the model reads its own credential. With `--check-model`, `pass` when every model answered, otherwise `fail` with the error code, its message prefixed `model:` or `judge:` when the agent has both. `skip` when the agent has no model. `unknown` with `executor` when a custom executor brings its own agent and declares no model or judge; any model it declares is checked like an agent's. |
+| Engine checks, with `target` | What the target's engine reports, such as the web engine's `browser`: `pass` when installed, `warn` when the first run will download it, `fail` on Linux when the installed chromium or firefox cannot resolve its system libraries (the message names them and the [`--with-deps` install](/reference/web#installing-browsers)), `skip` with a browser provider or `connect`; or the mobile engine's agent-device checks (`agent-device`, `toolchain`, `ios-runner-cache`, `device` per configured device, `target-app`) and `app-path`, with only `device`, as `skip`, for a device provider. On iOS, `app-path` also reads a `.app` bundle's `Info.plist`, and fails when it is a device build for a target that drives simulators (any `*Simulator` platform counts, tvOS and visionOS included, and the message names the SDK to build with) or when its `CFBundleIdentifier`, display name, and bundle name all differ from `app.bundleId`. An engine that reports nothing adds no check. `engine` is `skip` when the engine has no `doctor` hook, and `fail` when the hook threw, timed out, or returned a malformed check. |
+| `model`, with `agent` | `model` and `judge` as `provider` and `modelId`, the names the AI SDK instance reports. `pass` or `fail` for a model on an [`e2e login`](/subscriptions), from the stored login or the provider's API key variable, with `login` set when the agent's models read one login. `warn` for a Vercel AI Gateway or OpenRouter model whose key variable is not set (`AI_GATEWAY_API_KEY` or `VERCEL_OIDC_TOKEN`; `OPENROUTER_API_KEY`): agent steps that call the model fail with `MODEL_UNAVAILABLE`, unless the model gets its key another way, such as a key passed where it is constructed or a linked Vercel project. `unknown` for any other model, because the model reads its own credential. With `--check-model`, `pass` when every model answered, otherwise `fail` with the error code, its message prefixed `model:` or `judge:` when the agent has both. `skip` when the agent has no model. `unknown` with `executor` when a custom executor brings its own agent and declares no model or judge; any model it declares is checked like an agent's. |
 
 By default, doctor prints one line per check: a mark, the check id, the
 target or agent in brackets, and the details. The last line says whether a
@@ -1802,8 +1821,10 @@ e2e merge-reports <directories...> --output <dir>
 ```
 
 Pass one output directory from each shard of the same run. Relative input
-directories start at the working directory. Download the shards from the
-same workflow run and attempt. The reports carry no shared workflow run ID.
+directories start at the working directory. Download each shard's newest
+output from the same CI run. Under a CI provider e2e knows, each report
+names that run in `run.ci.runId` (available from `e2e` 0.27.0), but the
+command doesn't compare them.
 A matching `report-with-reruns.json` takes precedence over
 `report.json`. The command checks the shard indexes and totals, project, runner version,
 recorded commits, targets and their environments, and test and agent

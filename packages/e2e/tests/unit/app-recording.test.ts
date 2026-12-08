@@ -104,6 +104,17 @@ describe('app recordings', () => {
     expect(registered).toEqual([]);
   });
 
+  it('refuses a span with a file outside the attempt directory before moving any of its files', async () => {
+    // Climbs out of the attempt directory and back in: the file is inside, the path is not.
+    written = ['video/video.webm', `../${path.basename(dir)}/video/video-part2.webm`];
+    const recordings = sessionRecordings(session(), 'web');
+    await recordings.startSpan('escape', operation);
+    await expect(recordings.stopSpan(operation, sink())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    expect(existsSync(path.join(dir, 'video', 'video.webm'))).toBe(true);
+    expect(existsSync(path.join(dir, 'recordings'))).toBe(false);
+    expect(registered).toEqual([]);
+  });
+
   it("refuses a span while the attempt's video holds the recorder, and leaves the attempt's video alone", async () => {
     const recordings = sessionRecordings(session(), 'web');
     await recordings.startAttemptVideo(operation);

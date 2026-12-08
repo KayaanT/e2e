@@ -277,9 +277,10 @@ To reuse one sign-in across files, keep isolated contexts (no
 <Note>
 A persistent context does not support `headers`, `basicAuth`, `userAgent`,
 `locale`, `timezoneId`, `deviceScaleFactor` (see [Options](#options)),
-`app.clearState`, or
-session state capture and restore. `app.clearState` fails with
-`UNSUPPORTED_CAPABILITY`. `app.restart` remains available.
+`app.clearState`,
+[`context.create()`](/reference/context#create), or
+session state capture and restore. `app.clearState` and `context.create()`
+fail with `UNSUPPORTED_CAPABILITY`. `app.restart` remains available.
 </Note>
 
 #### `headers`
@@ -474,9 +475,11 @@ the page. For navigation, interactions, and checks, use `screen`, `app`, and
 
 - What reads or acts on a page acts on the active tab: `goto`, `reload`,
   `back`, `forward`, `url`, `title`, `waitForURL`, `locator`, `frameLocator`,
-  `evaluate`, `waitForResponse`, `waitForRequest`, `waitForDownload`,
-  `keyboard`, `mouse`, the `expect(browser)` matchers, and every `screen`
-  query.
+  `evaluate`, `keyboard`, `mouse`, and the `expect(browser)` matchers.
+- `waitForResponse`, `waitForRequest`, and `waitForDownload` hear every tab
+  of the browser.
+- `screen` and `app` do not follow the active tab. They stay on the first
+  tab, and every other tab is a [screen of its own](#tabs).
 - What belongs to the browser covers every tab: `cookies`, `setCookies`,
   `clearCookies`, `route`, `unroute`, `unrouteAll`, `onDialog`,
   `addInitScript`, and [`clock`](#clock).
@@ -663,9 +666,35 @@ const conditions = browser.locator(
 - `locator` stops at a closed shadow root, which `screen` queries reach into.
   See [Shadow DOM](#shadow-dom).
 
+Pass `within` to run the selector inside another locator, as Playwright's
+`within.locator(selector)` does. It's available from `e2e` 0.27.0 and `@e2e-dev/web` 0.18.0:
+
+```ts
+const row = screen.getByRole('row', { name: /Ada Lovelace/ });
+await expect(browser.locator('td.price', { within: row })).toHaveText('$12');
+```
+
+- The selector runs from each element `within` matches. The locator matches
+  every element it reaches from any of them, each one time, in Playwright's
+  order: the matches under the first `within` match, then the new ones under
+  the next. With nested `within` matches that is not always document order.
+- A position in the selector applies to those combined matches, not to each
+  `within` match: `browser.locator('.price >> nth=0', { within: rows })` is
+  the first price of all rows, one element, as in Playwright.
+- A leading `//`, `:scope`, and `xpath=..` start at that element, as in
+  Playwright.
+- `within` is any locator from `screen` or `browser`, filtered or not. One
+  from `frameLocator` keeps its frame, so the result is inside that frame.
+- Under a `within` inside a closed shadow root, a `:scope` combinator
+  (`:scope > li`) on the root's direct child matches nothing. Use `li` or
+  `xpath=./li` there.
+
 | Throws | When |
 | --- | --- |
 | `INVALID_LOCATOR` | An empty selector, or a `*` capture before the last part (`*css=article >> text=Hello`). |
+| `INVALID_LOCATOR` | `within` is not an e2e locator from this test's `screen` or `browser`, or the options have another key. |
+| `INVALID_LOCATOR` | The second argument is not an options object, as in `selectors.map(browser.locator)`, which passes the index. |
+| `UNSUPPORTED_CAPABILITY` | `within` is a `getByDisplayValue` query, when the locator resolves. |
 
 #### `frameLocator`
 
@@ -677,8 +706,9 @@ await payment.getByLabel('Card number').fill('4242424242424242');
 ```
 
 It returns a `FrameScreen`, a `Screen` whose queries answer from inside the
-frame. In a frame, `locator` takes a CSS or XPath selector, and
-`frameLocator` enters a nested frame. Use the frame's `locator` only when the
+frame. In a frame, `locator` takes a CSS or XPath selector and no options,
+and `frameLocator` enters a nested frame. To scope a selector inside a locator
+in the frame, pass that locator to `browser.locator` as `within`. Use the frame's `locator` only when the
 control has no accessible name, label, placeholder, or test id.
 
 ```ts
@@ -710,6 +740,7 @@ The errors are the same at the page and inside a frame:
 | Throws | When |
 | --- | --- |
 | `INVALID_LOCATOR` | An empty selector, here or in the frame's `locator`. |
+| `INVALID_LOCATOR` | The frame's `locator` gets a second argument. |
 | `LOCATOR_NOT_FOUND` | No frame matches. |
 | `LOCATOR_AMBIGUOUS` | Several frames match. |
 
@@ -884,8 +915,9 @@ await browser.unrouteAll();
 
 #### `waitForResponse`
 
-Waits for a response on the active tab matching a [`route`](#route) pattern or
-a predicate.
+Waits for a response in any tab of the browser matching a [`route`](#route)
+pattern or a predicate. It hears page requests only, not a service worker's
+own fetches.
 
 ```ts
 const [created] = await Promise.all([
@@ -954,9 +986,10 @@ export interface PageResponse extends WebResponse {
 
 #### `waitForRequest`
 
-Waits for a request on the active tab matching a [`route`](#route) pattern or
-a predicate. It resolves when the page sends the request, before any response
-arrives.
+Waits for a request from any tab of the browser matching a [`route`](#route)
+pattern or a predicate. It resolves when the page sends the request, before
+any response arrives. It hears page requests only, not a service worker's own
+fetches.
 
 ```ts
 const [order] = await Promise.all([
@@ -1161,23 +1194,55 @@ export type DialogHandler = 'accept' | 'dismiss' | ((dialog: Dialog) => void | P
 
 #### Tabs
 
-A tab the app opens, from a `target="_blank"` link or `window.open`, opens
-in the background. The active tab stays where it was, and `screen`,
-`expect`, and the `browser` page methods keep acting on it. When the active tab
-closes, the tab that opened it is active again, or the open tab that was
-active most recently when the opener is gone too.
+Available from `@e2e-dev/web` 0.18.0 with `e2e` 0.27.0: in earlier releases
+`screen` follows the active tab.
+
+Each tab is a screen of the test's [`context`](/reference/context). `screen`
+is the first tab for the whole test, and
+[`context.waitForScreen()`](/reference/context#waitforscreen) returns a tab
+the app opens, from a `target="_blank"` link or `window.open`, as a screen
+you drive directly:
+
+```ts
+const popup = await context.waitForScreen(() =>
+  screen.getByRole('button', 'Open verification tab').tap(),
+);
+const code = await popup.getByText(/^TAB-/).textContent();
+await popup.close();
+await screen.getByRole('textbox', 'Verification code').fill(code ?? '');
+```
+
+A screen has the whole [`screen` API](/reference/screen) and `title()`,
+`url()`, `goto()`, `locator()`, `evaluate()`, `isClosed()`, `activate()`, and
+`close()`. Every call but `activate()` runs in the background and leaves
+the active tab as it is, unless it closes that tab.
+[`context.screens()`](/reference/context#screens) lists the open tabs, and
+[`context.newScreen()`](/reference/context#newscreen) opens a blank one.
+
+The `browser` page methods, `expect(browser)`, and the agent act on the
+active tab instead. A tab the app opens stays in the background, and the
+active tab stays where it was. When the active tab closes, the tab that
+opened it is active again, or the open tab that was active most recently
+when the opener is gone too.
+
+The `browser` tab methods and `BrowserTab` are deprecated from `@e2e-dev/web` 0.18.0:
+use [`context.screens()`](/reference/context#screens),
+[`context.waitForScreen()`](/reference/context#waitforscreen), and
+[`context.newScreen()`](/reference/context#newscreen), and `activate()` on a
+screen to make it the active tab. They will be removed no earlier than
+June 7, 2027. They change the active tab:
 
 ```ts
 const popup = await browser.waitForPopup(() =>
   screen.getByRole('button', 'Open verification tab').tap(),
 );
-const code = await screen.getByText(/^TAB-/).textContent();
+await expect(browser).toHaveTitle('Verification'); // the popup is active
 await popup.close(); // the opener is active again
-await screen.getByRole('textbox', 'Verification code').fill(code);
 ```
 
 - `waitForPopup(trigger)` runs the trigger and resolves with the tab it
-  opens once that tab is active. It takes the first tab the app opens
+  opens once that tab is active. `screen` still reads the first tab: take
+  the popup from `context.waitForScreen()` to read it. It takes the first tab the app opens
   after the wait starts, which can be one an earlier action opened whose
   page loaded only now.
 - `tabs()` returns the open tabs in the order they opened, the same
@@ -1186,7 +1251,8 @@ await screen.getByRole('textbox', 'Verification code').fill(code);
   load. A tab that never gets a page is never listed: a `target="_blank"`
   link to a download, to a `mailto:` address, or to a response with no
   content.
-- `tab.activate()` makes a tab active without closing the others.
+- `tab.activate()` makes a tab active without closing the others. It does
+  not move `screen`.
   `tab.close()` closes it, and when it was active, waits until the next one
   is.
 - `newTab()` opens a blank tab in the same browser context, with the same
@@ -1804,11 +1870,12 @@ The package exports these types for typing config helpers and fixtures:
 `BrowserExpectation`, `BrowserClock`, `ClockTime`, `ClockTicks`, `WebRoute`, `RouteFulfillResponse`,
 `RouteContinueOverrides`, `RouteMatcher`, `WebRequest`, `WebResponse`,
 `PageResponse`, `Cookie`, `CookieFields`,
-`CookieFilter`, `Dialog`, and `DialogHandler`.
+`CookieFilter`, `Dialog`, `DialogHandler`, `WebContext`, and `WebScreen`.
 
 The runtime exports are `web`, [`surfaceOf`](#surfaceof), and `test`,
 `describe`, `beforeEach`, `afterEach`, `beforeAll`, and `afterAll`, typed
-with the `browser` fixture.
+with the `browser` fixture and with `context` and `screen` as
+[`WebContext` and `WebScreen`](/reference/context#types).
 
 ### `WebOptions`
 
@@ -1853,7 +1920,7 @@ export interface Browser extends Expectable<BrowserExpectation> {
   url(): Promise<string>;
   title(): Promise<string>;
   waitForURL(url: string | RegExp, options?: { timeout?: number }): Promise<void>;
-  locator(selector: string): Locator;
+  locator(selector: string, options?: { within?: Locator }): Locator;
   frameLocator(selector: string): FrameScreen;
   evaluate<T extends JsonValue>(fn: string | (() => T | Promise<T>)): Promise<T>;
   evaluate<T extends JsonValue, Arg extends JsonValue>(

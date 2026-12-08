@@ -766,6 +766,14 @@ describe('engine protocol', () => {
     expect(resolveConfig({ targets: [{ name: 'toy', engine }] }, { projectRoot: process.cwd(), env: {} as NodeJS.ProcessEnv }).targets[0]?.engine).toBe(served);
   });
 
+  it('keeps an in-process engine\'s sibling on its protocol client, and leaves a connection without one unable to make one', () => {
+    const made = defineEngine(toy());
+    const engine = defineEngine({ ...toy(), sibling: () => made });
+    expect(protocolEngine(engine).sibling?.()).toBe(made);
+    expect(protocolEngine(defineEngine(toy())).sibling).toBeUndefined();
+    expect(overLoopback(toy()).remote.sibling).toBeUndefined();
+  });
+
   it('rejects a malformed manifest at config load', () => {
     const transport = loopbackTransport(defineEngine(toy()));
     expect(() => connectEngine({ manifest: { name: 'x', version: '1', spiVersion: 1, platform: 'x', methods: ['engine/teleport' as never] }, transport })).toThrow(ConfigurationError);
@@ -1136,5 +1144,56 @@ describe('engine protocol against a server written from the messages alone', () 
     await remote.startAttempt!({ attemptId: 'attempt-1', artifactsDir: tmpdir(), signal: new AbortController().signal, resolveSecret: async () => '', appLog: () => {}, navigation: () => {}, environment: () => {} });
     await expect(remote.artifacts!.screenshot(undefined, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     await remote.dispose!(cleanup);
+  });
+
+  it('refuses a screenshot answer with neither a path nor image data, and one outside an attempt', async () => {
+    let answer: unknown;
+    const { transport } = handWritten(undefined, { 'artifacts/screenshot': async () => answer });
+    const remote = connectEngine({ manifest: { name: 'hand', version: '1', spiVersion: 1, platform: 'hand', methods: ['engine/observe', 'artifacts/screenshot', 'lifecycle/startAttempt'] }, transport });
+    await remote.init!(initInfo());
+    answer = { path: 'screenshots/one.png' };
+    await expect(remote.artifacts!.screenshot(undefined, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await remote.startAttempt!({ attemptId: 'attempt-1', artifactsDir: tmpdir(), signal: new AbortController().signal, resolveSecret: async () => '', appLog: () => {}, navigation: () => {}, environment: () => {} });
+    for (const refused of [null, 'screenshots/one.png', { path: 7 }, { mediaType: 'image/png' }, { data: 'cG5n' }, { data: 'cG5n', mediaType: 'image/jpeg' }]) {
+      answer = refused;
+      await expect(remote.artifacts!.screenshot(undefined, operation()), JSON.stringify(refused)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    }
+    await remote.dispose!(cleanup);
+  });
+
+  it('hands over a server\'s video files and links, and refuses a file outside the attempt directory or an answer that is not segments', async () => {
+    const methods = ['engine/observe', 'artifacts/screenshot', 'artifacts/startVideo', 'artifacts/stopVideo', 'lifecycle/startAttempt'] as const;
+    const startedAt = '2026-01-01T00:00:00.000Z';
+    let answer: unknown;
+    const { transport } = handWritten(methods, { 'artifacts/startVideo': async () => null, 'artifacts/stopVideo': async () => answer });
+    const remote = connectEngine({ manifest: { name: 'hand', version: '1', spiVersion: 1, platform: 'hand', methods: [...methods] }, transport });
+    const artifactsDir = mkdtempSync(path.join(tmpdir(), 'e2e-protocol-'));
+    await remote.init!(initInfo());
+    await remote.startAttempt!({ attemptId: 'attempt-1', artifactsDir, signal: new AbortController().signal, resolveSecret: async () => '', appLog: () => {}, navigation: () => {}, environment: () => {} });
+
+    answer = [
+      { path: 'video/one.webm', startedAt: '2026-01-01T01:00:00+01:00', extra: 'dropped' },
+      { url: 'https://videos.example/1', mediaType: 'video/mp4', startedAt },
+    ];
+    await expect(remote.artifacts!.stopVideo!(operation())).resolves.toEqual([
+      { path: 'video/one.webm', startedAt },
+      { url: 'https://videos.example/1', mediaType: 'video/mp4', startedAt },
+    ]);
+    for (const refused of [
+      [{ path: '../../elsewhere.webm', startedAt }],
+      [{ path: `../${path.basename(artifactsDir)}/video/one.webm`, startedAt }],
+      [{ path: path.join(artifactsDir, 'video', 'one.webm'), startedAt }],
+      [{ path: '', startedAt }],
+      { path: 'video/one.webm', startedAt },
+      [{ path: 'video/one.webm' }],
+      [{ path: 'video/one.webm', startedAt: 'not a time' }],
+      [{ url: 'https://videos.example/1', startedAt }],
+      [{ url: 'https://videos.example/1', mediaType: ' ', startedAt }],
+    ]) {
+      answer = refused;
+      await expect(remote.artifacts!.stopVideo!(operation()), JSON.stringify(refused)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    }
+    await remote.dispose!(cleanup);
+    rmSync(artifactsDir, { recursive: true, force: true });
   });
 });

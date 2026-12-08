@@ -1,8 +1,7 @@
 import { defineConfig } from 'vitest/config';
 
 /**
- * Unit tests project captured Chromium reads and check the options and the
- * protocol client, fully in parallel. Integration tests start real Electron
+ * Unit tests check the options, the pure helpers, and the protocol client, fully in parallel. Integration tests start real Electron
  * apps, so they need a display: `pnpm test:integration`, under `xvfb-run` on
  * Linux. The Electron testbed runs whole tests on one.
  */

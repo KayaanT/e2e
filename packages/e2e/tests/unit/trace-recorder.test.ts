@@ -251,6 +251,15 @@ describe('TraceRecorder', () => {
       expect(actions).toEqual([{ name: 'tool', summary: 'tool seed_cart' }]);
     });
 
+    it('turns a run with a tool gap inside it into one derived gap', () => {
+      const recorder = makeRecorder();
+      recorder.record({ name: 'type', node: digitBox, value: '4' });
+      recorder.recordGap('read_inbox');
+      recorder.record({ name: 'type', node: digitBox, value: '8' });
+      recorder.gapFrom(0, 'minted-token');
+      expect(recorder.finalize(conclusion)?.actions).toEqual([gap]);
+    });
+
     it('changes nothing on a truncated recording, which never replays', () => {
       const recorder = makeRecorder({ maxActions: 3 });
       typeDigits(recorder);
@@ -269,6 +278,38 @@ describe('TraceRecorder', () => {
     const trace = recorder.finalize(conclusion);
     expect(trace?.actions).toHaveLength(2);
     expect(trace?.truncated).toBe(true);
+  });
+
+  it('keeps the replayable prefix past the action cap when a gap already ends replay', () => {
+    const recorder = makeRecorder({ maxActions: 2 });
+    recorder.record({ name: 'tap', node: upgradeButton });
+    recorder.recordGap('read_inbox');
+    recorder.record({ name: 'tap', node: upgradeButton });
+    const trace = recorder.finalize(conclusion);
+    expect(trace?.actions.map((action) => action.name)).toEqual(['tap', 'tool']);
+    expect(trace?.truncated).toBeUndefined();
+  });
+
+  it('truncates when the gap itself falls past the action cap', () => {
+    const recorder = makeRecorder({ maxActions: 2 });
+    recorder.record({ name: 'tap', node: upgradeButton });
+    recorder.record({ name: 'tap', node: upgradeButton });
+    recorder.recordGap('read_inbox');
+    const trace = recorder.finalize(conclusion);
+    expect(trace?.actions.map((action) => action.name)).toEqual(['tap', 'tap']);
+    expect(trace?.truncated).toBe(true);
+  });
+
+  it('keeps the replayable prefix when an action past the cap after a gap could not replay', () => {
+    const icon = redacted({ ref: { id: 'i', revision: 'r1' }, role: 'button' });
+    const recorder = makeRecorder({ maxActions: 2 });
+    recorder.record({ name: 'tap', node: upgradeButton });
+    recorder.recordGap('read_inbox');
+    recorder.record({ name: 'tap', node: icon, position: { index: 1, of: 2 } });
+    recorder.record({ name: 'type', node: upgradeButton, value: 'x'.repeat(MAX_TRACE_INPUT_CHARS + 1) });
+    const trace = recorder.finalize(conclusion);
+    expect(trace?.actions.map((action) => action.name)).toEqual(['tap', 'tool']);
+    expect(trace?.truncated).toBeUndefined();
   });
 
   it('returns no trace for a step that committed nothing', () => {
@@ -430,6 +471,22 @@ describe('TraceRecorder: bare-point drags', () => {
       viewport,
     });
     expect(trace?.truncated).toBeUndefined();
+  });
+
+  it('records a bare-point swipe with its start inside the node under it and its end as the bare point, and reads it back', () => {
+    const recorder = makeRecorder();
+    recorder.record({ name: 'swipeAt', from: { point: { x: 400, y: 250 }, under: board }, to: { point: { x: 200, y: 250 }, under: board }, viewport });
+    const trace = recorder.finalize({ ...conclusion, startPath: '/canvas' });
+    const swipe = {
+      name: 'swipeAt',
+      summary: 'swipe from the point (400, 250) on img "Board" to the point (200, 250) on img "Board"',
+      from: { point: { x: 400, y: 250 }, within: { target: { role: 'img', name: 'Board' }, fx: 0.75, fy: 0.25 } },
+      to: { point: { x: 200, y: 250 } },
+      viewport,
+    };
+    expect(trace?.actions[0]).toEqual(swipe);
+    expect(trace?.truncated).toBeUndefined();
+    expect(readTraceEntry(JSON.parse(JSON.stringify(buildTraceEntry(trace!))))?.payload.actions[0]).toEqual(swipe);
   });
 
   it('keeps the container and place among twins of the node at each end', () => {

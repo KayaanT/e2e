@@ -1,5 +1,5 @@
 ---
-title: Services
+title: Service
 description: "Jalankan dependensi yang dibutuhkan aplikasi Anda, seperti API email, provider OAuth, atau database, sebelum aplikasi berjalan, lalu gunakan di tes Anda."
 ---
 
@@ -11,10 +11,11 @@ di akhir eksekusi. Service juga dimulai di
 
 ## Definisikan service
 
-Panggil `defineService` dengan objek yang properti `start`-nya adalah async
-generator. Generator memulai dependensi sebelum `yield`, dan konfigurasi serta
-tes menerima objek yang di-yield sebagai nilai service. Saat eksekusi
-berakhir, semua kode setelah `yield` menghentikan dependensi:
+Di `defineService`, gunakan async generator untuk `start`. Mulai dependensi
+sebelum `yield`, hasilkan objek yang dibutuhkan konfigurasi dan tes, lalu
+letakkan proses pembersihan setelah `yield`. Teruskan `signal` ke semua yang
+Anda mulai atau hentikan agar proses berhenti menunggu ketika startup
+dibatalkan atau [batas waktu](#timeouts-and-cancellation) habis.
 
 ```ts title="services/email.ts" expandable
 import { randomUUID } from 'node:crypto';
@@ -76,31 +77,6 @@ export const email = defineService({
 });
 ```
 
-Teruskan `signal` ke semua yang Anda mulai dan hentikan di dalam service.
-Signal dibatalkan dalam kasus berikut:
-
-- Startup dibatalkan (misalnya dengan Ctrl+C), atau service tidak melakukan
-  `yield` dalam `startupTimeout` (bawaannya 60 detik).
-- Saat service tidak lagi dibutuhkan, kode setelah `yield` tidak selesai dalam
-  `shutdownTimeout` (bawaannya 10 detik).
-- Ctrl+C ditekan untuk kedua kalinya di `e2e run` atau `e2e explore`, baik
-  saat tes berjalan maupun saat service dihentikan.
-
-Service mungkin membutuhkan waktu lebih lama untuk mulai atau berhenti
-(seperti service yang menarik image Docker). Atur `startupTimeout` atau
-`shutdownTimeout` (nama yang sama dengan pada
-[`app.command`](/reference/config#command)) dalam milidetik pada objek yang
-Anda berikan ke `defineService`:
-
-```ts
-export const database = defineService({
-  startupTimeout: 180_000, // default: 60000
-  async *start({ signal }) {
-    // ...
-  },
-});
-```
-
 ## Teruskan service ke aplikasi
 
 Tambahkan service di bawah `services` pada konfigurasi Anda, lalu teruskan
@@ -134,8 +110,8 @@ export default defineConfig({
 });
 ```
 
-Service dimulai sesuai urutan key sebelum perintah aplikasi apa pun, dan
-berhenti dalam urutan terbalik setelah perintah aplikasi selesai.
+Service dimulai sesuai urutan key di `services` dan berhenti dengan urutan
+terbalik.
 
 Fungsi `env` dipanggil satu kali per eksekusi, setelah service dimulai dan
 sebelum perintah aplikasi apa pun dimulai. Untuk aturan `env` lainnya, lihat
@@ -223,6 +199,28 @@ metode bergantung pada `this`, bungkus dalam arrow function (seperti
 argumen dan nilai kembaliannya dapat berupa tipe data apa pun di atas, tetapi
 tidak boleh berisi fungsi.
 
+## Batas waktu dan pembatalan
+
+Service yang lambat saat dimulai atau dihentikan mungkin memerlukan waktu lebih
+lama. Atur batas waktu dalam milidetik pada objek yang diberikan ke
+`defineService`:
+
+- `startupTimeout`: waktu maksimum bagi `start` untuk mencapai `yield`.
+  Bawaannya 60 detik.
+- `shutdownTimeout`: waktu maksimum bagi kode setelah `yield` untuk selesai.
+  Bawaannya 10 detik.
+
+Startup dibatalkan ketika:
+
+- Ctrl+C ditekan di `e2e run`, `e2e explore`, atau `e2e mcp`.
+- Panggilan `open_session` dibatalkan di `e2e mcp` dan tidak ada sesi lain
+  yang menunggu service yang sama.
+- Opsi `signal` yang diberikan ke `openHost` dibatalkan.
+
+Saat startup dibatalkan atau batas waktunya habis, `signal` yang diteruskan ke
+`start` akan dibatalkan. Lihat
+[`ServiceStartContext`](/reference/config#service) untuk daftar lengkapnya.
+
 ## Saat service gagal
 
 | Kode | Kapan |
@@ -245,108 +243,9 @@ sesi baru dibuka.
 
 ## Jalankan emulator API lokal
 
-Service dapat menjalankan paket apa pun yang meniru API pihak ketiga. Salah
-satu pilihannya adalah [emulate](https://emulate.dev), yang menjalankan
-emulator lokal untuk API seperti GitHub, Resend, dan Stripe. Contoh di bawah
-memakai emulator Resend miliknya, jadi pasang emulate sebagai dev dependency:
-
-<CodeGroup>
-```bash npm
-npm install --save-dev emulate
-```
-
-```bash pnpm
-pnpm add -D emulate
-```
-
-```bash bun
-bun add -d emulate
-```
-</CodeGroup>
-
-Mulai emulator dengan `createEmulator`, dan jangan yield seluruh objek
-emulator. Jika Anda melakukannya, tes apa pun dapat memanggil `close()`-nya
-dan menghentikan emulator untuk semua worker. Sebagai gantinya, yield hanya
-yang dibutuhkan tes (seperti `url`-nya):
-
-```ts title="services/resend.ts"
-import { createEmulator } from 'emulate';
-import { defineService } from 'e2e';
-
-export const resend = defineService({
-  async *start() {
-    const emulator = await createEmulator({ service: 'resend', port: 0 });
-
-    yield { url: emulator.url };
-
-    await emulator.close();
-  },
-});
-```
-
-<Accordion title="Konfigurasi dan tes untuk emulator Resend">
-
-```ts title="e2e.config.ts"
-import { defineConfig } from 'e2e';
-import { web } from '@e2e-dev/web';
-import { resend } from './services/resend.ts';
-
-export default defineConfig({
-  projectId: 'dev.example.signup',
-  services: { resend },
-  targets: [
-    {
-      name: 'web',
-      engine: web(),
-      app: {
-        url: 'http://127.0.0.1:0',
-        command: {
-          executable: 'node',
-          args: ['app/server.mjs'],
-          env: ({ services }) => ({
-            PORT: '{port}',
-            RESEND_API_KEY: 're_test',
-            RESEND_BASE_URL: services.resend.url,
-          }),
-        },
-      },
-    },
-  ],
-});
-```
-
-```ts title="tests/fixtures.ts"
-import { test as base } from 'e2e';
-import type config from '../e2e.config.ts';
-
-export const test = base.extend<{}, {}, typeof config>({});
-```
-
-Tes membaca email yang terkirim dari API Resend milik emulator:
-
-```ts title="tests/signup.e2e.ts"
-import { randomUUID } from 'node:crypto';
-import { expect } from 'e2e';
-import { test } from './fixtures.ts';
-
-test('signing up sends a welcome email through Resend', async ({ app, screen, services }) => {
-  const address = `ada+${randomUUID()}@example.com`;
-
-  await app.open('/');
-  await screen.getByRole('textbox', { name: 'Email' }).fill(address);
-  await screen.getByRole('button', { name: 'Sign up' }).click();
-  await expect(screen.getByRole('heading', { name: 'Check your inbox' })).toBeVisible();
-
-  const response = await fetch(`${services.resend.url}/emails`);
-  const { data } = await response.json();
-
-  expect(data.filter((email: { to: string[] }) => email.to.includes(address))).toEqual([
-    expect.objectContaining({ to: [address], subject: 'Welcome' }),
-  ]);
-});
-```
-
-</Accordion>
+Anda dapat menjalankan paket apa pun yang meniru API pihak ketiga sebagai
+service. Lihat [emulate](/integrations/emulate) untuk contoh menggunakan
+Resend, GitHub, Stripe, Google, Twilio, Slack, dan provider AI.
 
 ## Selanjutnya
 

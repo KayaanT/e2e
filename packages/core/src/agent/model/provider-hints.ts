@@ -18,12 +18,15 @@
  * providers get nothing extra, and the request is exactly what it was.
  *
  * Anthropic also binds every thinking block to the prefix that produced it
- * (the system prompt and every message before the block; a changed tool
- * list passed the check when tried) and rejects a replayed block whose
- * prefix changed. The loop keeps the system prompt of a step fixed; when it
+ * (the system prompt and every message before the block) and can reject a
+ * replayed block whose prefix changed. The block is also bound to the tool
+ * list: a narrowed list passed earlier probes, but a request was rejected
+ * for it (#2708). The loop keeps the system prompt of a step fixed; when it
  * rewrites an earlier message (a superseded screen or screenshot elided, a
  * history shrunk), the reasoning from that message on is left out of the
- * next request.
+ * next request. The first forced turn, which offers only complete_step,
+ * leaves out all earlier reasoning; a repair turn after it keeps the forced
+ * reply's own.
  */
 
 import { createHash } from 'node:crypto';
@@ -58,7 +61,8 @@ export interface ProviderHints {
    * stay, and a reply that was only reasoning goes. Dropping thinking from
    * the end of a history is allowed, dropping it from the middle is not,
    * which is why everything after the edit goes. Returns the input array
-   * when nothing is dropped.
+   * when nothing is dropped. Called with index 0 to drop all reasoning when
+   * the tool list narrows.
    */
   afterEdit(messages: ModelMessage[], index: number): ModelMessage[];
 }

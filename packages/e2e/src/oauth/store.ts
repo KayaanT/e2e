@@ -10,6 +10,7 @@
  * machine the user cannot sign in on; that store refuses to write.
  */
 
+import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -40,9 +41,11 @@ const REFRESH_LOCK_WAIT_MS = 30_000;
 
 export class FileCredentialStore implements CredentialStore {
   readonly path: string;
+  readonly sharedKey: string;
 
   constructor(file: string = defaultCredentialsPath()) {
     this.path = file;
+    this.sharedKey = `file:${file}`;
   }
 
   async get(providerId: string): Promise<OAuthCredentials | undefined> {
@@ -117,8 +120,11 @@ export class FileCredentialStore implements CredentialStore {
 /** Credentials from the environment variable: readable everywhere, changed nowhere. */
 export class EnvCredentialStore implements CredentialStore {
   private readonly entries: CredentialsFile;
+  /** By the value, hashed so no token is a key: each constructor builds its own store over the same variable. */
+  readonly sharedKey: string;
   constructor(json: string, source: string = CREDENTIALS_ENV) {
     this.entries = parseCredentials(json, source);
+    this.sharedKey = `env:${createHash('sha256').update(json).digest('hex')}`;
   }
   async get(providerId: string): Promise<OAuthCredentials | undefined> {
     return this.entries[storedKey(this.entries, providerId)];
@@ -156,7 +162,8 @@ function storedKey(all: CredentialsFile, providerId: string): string {
   return Object.keys(all).find((key) => currentId(key) === providerId) ?? providerId;
 }
 
-function sameLogin(stored: OAuthCredentials | undefined, expected: OAuthCredentials): boolean {
+/** True when `stored` is the login `expected` names: the same access and refresh tokens. */
+export function sameLogin(stored: OAuthCredentials | undefined, expected: OAuthCredentials): boolean {
   return stored !== undefined && stored.access === expected.access && stored.refresh === expected.refresh;
 }
 

@@ -37,6 +37,9 @@ describe.each(schemas)('%s schema', (name) => {
         expect.arrayContaining([
           expect.objectContaining({ instancePath: '/run/durationMs', keyword: 'minimum' }),
           expect.objectContaining({ instancePath: '/run/shard/index', keyword: 'minimum' }),
+          expect.objectContaining({ instancePath: '/run/ci/provider', keyword: 'minLength' }),
+          expect.objectContaining({ instancePath: '/run/ci', keyword: 'dependentRequired' }),
+          expect.objectContaining({ instancePath: '/run/ci/attempt', keyword: 'minimum' }),
           expect.objectContaining({ instancePath: '/run/merge/shardDurationMs', keyword: 'minimum' }),
           expect.objectContaining({ instancePath: '/run/merge/shards/0/index', keyword: 'minimum' }),
           expect.objectContaining({ instancePath: '/run/results/0/skip/otherShard', keyword: 'const' }),
@@ -82,6 +85,9 @@ describe.each(schemas)('%s schema', (name) => {
         expect.arrayContaining([
           expect.objectContaining({ instancePath: '', keyword: 'required', params: { missingProperty: 'platform' } }),
           expect.objectContaining({ instancePath: '/methods', keyword: 'contains' }),
+          // `screens/list` alone: `screens/activate` and `screens/close` are missing.
+          expect.objectContaining({ instancePath: '/methods', schemaPath: expect.stringMatching(/methods\/allOf\/1\/contains$/) }),
+          expect.objectContaining({ instancePath: '/methods', schemaPath: expect.stringMatching(/methods\/allOf\/2\/contains$/) }),
           expect.objectContaining({ instancePath: '/fileApps', keyword: 'type' }),
           expect.objectContaining({ instancePath: '/fullPageScreenshots', keyword: 'type' }),
           expect.objectContaining({ instancePath: '/actions/1', keyword: 'enum' }),
@@ -102,6 +108,16 @@ describe.each(schemas)('%s schema', (name) => {
       expect(manifest.selectsDevice).toBe(true);
       manifest.methods = manifest.methods.filter((method) => method !== 'lifecycle/prepare');
       expect(validate(manifest)).toBe(false);
+    });
+
+    it('takes screens only with observe, and list, activate, and close together', () => {
+      const manifest = (...screens: string[]) => ({ name: 'web', version: '0.1.0', spiVersion: 1, platform: 'web', methods: ['engine/observe', ...screens] });
+      expect(validate(manifest('screens/list', 'screens/activate', 'screens/close'))).toBe(true);
+      expect(validate(manifest('screens/list', 'screens/activate', 'screens/close', 'screens/open'))).toBe(true);
+      for (const partial of [['screens/list'], ['screens/open'], ['screens/list', 'screens/activate'], ['screens/activate', 'screens/close', 'screens/open']]) {
+        expect(validate(manifest(...partial)), partial.join(' ')).toBe(false);
+      }
+      expect(validate({ ...manifest(), methods: ['screens/list', 'screens/activate', 'screens/close'] })).toBe(false);
     });
 
     it('rejects fullPageScreenshots without artifacts/screenshot', () => {
@@ -292,6 +308,27 @@ describe.each(schemas)('%s schema', (name) => {
       expect(validate(report)).toBe(true);
       skip.cause = 'broken';
       expect(validate(report)).toBe(false);
+    });
+
+    it('takes target-unavailable as the skip cause of an unselected result, and never with a filter', () => {
+      const report = readJson('fixtures', 'report-v1.valid.json') as {
+        run: { results: { selected: boolean; skip?: Record<string, unknown> }[] };
+      };
+      const offTarget = report.run.results.find((result) => result.skip?.['cause'] === 'target-unavailable')!;
+      expect(offTarget).toMatchObject({ selected: false, status: 'skipped', attempts: [] });
+      expect(validate(report)).toBe(true);
+      offTarget.skip!['filter'] = 'areas';
+      expect(validate(report)).toBe(false);
+
+      const invalid = readJson('fixtures', 'report-v1.invalid.json') as {
+        run: { results: { skip?: Record<string, unknown> }[] };
+      };
+      const index = invalid.run.results.findIndex((result) => result.skip?.['cause'] === 'target-unavailable');
+      expect(invalid.run.results[index]!.skip).toMatchObject({ filter: 'areas' });
+      validate(invalid);
+      expect(validate.errors).toEqual(
+        expect.arrayContaining([expect.objectContaining({ instancePath: `/run/results/${index}/skip/cause`, keyword: 'const' })]),
+      );
     });
 
     it('takes todo as a skip cause only on a plain test result with no attempts', () => {

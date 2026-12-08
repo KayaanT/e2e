@@ -175,3 +175,16 @@ describe('options a matcher does not take', () => {
     vexpect(() => at('agree').toBeChecked([] as never)).toThrow(vexpect.objectContaining(invalidArgument));
   });
 });
+
+describe('toHaveCount', () => {
+  it('refuses a count that is not a non-negative integer, negated too', () => {
+    const message = (api: string) => `${api} count must be a non-negative integer`;
+    vexpect(() => at('banner').not.toHaveCount(undefined as unknown as number)).toThrow(
+      vexpect.objectContaining({ ...invalidArgument, message: message('expect.not.toHaveCount') }),
+    );
+    vexpect(() => at('banner').toHaveCount('1' as unknown as number)).toThrow(
+      vexpect.objectContaining({ ...invalidArgument, message: message('expect.toHaveCount') }),
+    );
+    vexpect(() => at('banner').toHaveCount(-1)).toThrow(vexpect.objectContaining(invalidArgument));
+  });
+});

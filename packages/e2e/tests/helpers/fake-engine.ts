@@ -10,11 +10,13 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type {
+  Engine,
   EngineAttemptContext,
   EngineDisposeContext,
   EngineHandle,
   EngineInitInfo,
   EngineObserveOptions,
+  EngineScreen,
   EngineState,
   LocatorAction,
   LocatorActionKind,
@@ -29,6 +31,7 @@ import type {
   ViewportPoint,
 } from '@e2e-dev/core/lib/engine/index';
 import { defineEngine, ENGINE_SPI_VERSION, LOCATOR_ACTION_KINDS } from './engine-runtime.ts';
+import { createFakeScreens, type FakeScreens } from './fake-screens.ts';
 import { createScene, type Scene, type ScriptedNode, type Stage } from './scripted-scene.ts';
 
 /**
@@ -54,6 +57,9 @@ export interface RecordedOperation {
   readonly attemptId: string;
   readonly timeoutMs: number;
   readonly abortedAtCall: boolean;
+  readonly origin: OperationContext['origin'];
+  /** The screen the call named (`OperationContext.screen`); absent when it named none. */
+  readonly screen?: string;
 }
 
 export interface RecordedPerform {
@@ -92,6 +98,8 @@ export type RecordedCall = RecordedPerform | RecordedPointerAction | RecordedKey
 export interface FakeEngineBehavior {
   /** The worker cap `prepare` reports to the run; without it the engine has no `prepare`. */
   preparedWorkers?: number;
+  /** What `prepare` adds to the environment of the workers, as a provider hands over what it leased; a sibling's `prepare` calls it again. */
+  preparedEnv?(): Readonly<Record<string, string>>;
   /** Throw to fail worker boot. Called before any attempt. */
   onInit?(info: EngineInitInfo): void | Promise<void>;
   /** Throw or hang to fail attempt launches. */
@@ -142,8 +150,16 @@ export interface FakeEngineBehavior {
   actions?: readonly LocatorActionKind[];
   /** Declares `performAt` for these pointer kinds; every call is a `performAt` record. */
   pointerActions?: readonly PointerActionKind[];
-  /** Declares a keyboard; every call is a `keyboard` record. */
-  keyboard?: boolean;
+  /** Declares a keyboard; every call is a `keyboard` record. `'dismissible'` declares `keyboard.dismiss` too. */
+  keyboard?: boolean | 'dismissible';
+  /**
+   * Declares `screens`, tabs or windows each addressable on its own, held by
+   * the handle's `screens`: one titled `Main` to start with. `open` declares
+   * `screens.open` too.
+   */
+  screens?: { readonly open?: boolean };
+  /** What the engine adds to `context` and to each `screen` (`Engine.members`), given the list its factories record calls into. */
+  members?(calls: string[]): NonNullable<Engine['members']>;
   /** Declares `tapModifiers`, so modifiers on the tap actions reach `perform`. */
   tapModifiers?: boolean;
   /** Declares `fullPageScreenshots`, so a full-page observation reaches `pixels`; needs `artifacts`. */
@@ -159,6 +175,8 @@ export interface FakeEngineBehavior {
   device?: boolean;
   /** With `device`, declares `session.openLink`: every call is a `session` record, and the app opens at the link. */
   links?: boolean;
+  /** With `device`, a line `restart` logs through `init`'s `log`, as an engine says how it opened the app. */
+  restartLog?: string;
   /** Declares the state capability. */
   state?: boolean;
   /** Declares the artifacts capability (screenshot only). */
@@ -183,6 +201,10 @@ export interface FakeEngineBehavior {
   isolation?: 'attempt' | 'worker';
   /** The secrets the engine declares, which `onStartAttempt` may resolve through its context. */
   secrets?: readonly Secret[];
+  /** Declares `sibling`: each call makes another fake of the same behavior, kept in `siblings`. */
+  sibling?: boolean;
+  /** Throw to refuse a sibling, as an engine that has none for this target does; only with `sibling`. */
+  onSibling?(): void;
 }
 
 /** The app URL the fake serves: every observation reports it as its location. */
@@ -201,8 +223,12 @@ export interface FakeEngineHandle {
   readonly operations: RecordedOperation[];
   readonly capturedStates: EngineState[];
   readonly restoredStates: EngineState[];
-  /** Calls the contributed `gadget` fixture received, in order. */
+  /** Calls the contributed `gadget` fixture and the engine's `members` received, in order. */
   readonly fixtureCalls: string[];
+  /** The fakes `sibling` made, in order; each hosts one context a test made. */
+  readonly siblings: FakeEngineHandle[];
+  /** The engine's tabs or windows, to open one as the app would; only with `screens`. */
+  readonly screens: FakeScreens | undefined;
   /** Every recorded call of one attempt in order, or only those of one kind. */
   callsOf(attemptId: string): RecordedCall[];
   callsOf<K extends RecordedCall['kind']>(attemptId: string, kind: K): Extract<RecordedCall, { kind: K }>[];
@@ -232,6 +258,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
   const capturedStates: EngineState[] = [];
   const restoredStates: EngineState[] = [];
   const fixtureCalls: string[] = [];
+  const siblings: FakeEngineHandle[] = [];
   const scenes = new Map<string, Scene>();
   let openAttempts = 0;
   let attemptsStarted = 0;
@@ -248,6 +275,8 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
       attemptId: operation.attemptId,
       timeoutMs: operation.timeoutMs,
       abortedAtCall: operation.signal.aborted,
+      origin: operation.origin,
+      ...(operation.screen === undefined ? {} : { screen: operation.screen }),
     });
   }
 
@@ -257,12 +286,35 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
     return calls.filter((call) => call.attemptId === attemptId && (kind === undefined || call.kind === kind));
   }
 
-  /** The scene of the attempt an operation belongs to; absent without a `scene`, and never absent with one. */
+  /** The screen an operation goes to, on a fake that declares `screens`; throws for one that has closed. */
+  const screenOf = (operation: OperationContext): EngineScreen | undefined => screens?.resolve(operation.screen);
+
+  /**
+   * The scene an operation reads and acts on; absent without a `scene`, and
+   * never absent with one. Each screen has a scene of its own: the first
+   * screen's is the attempt's, which `app.open()` opens, and another
+   * screen's is built when a call first names it, already showing the app.
+   */
   const sceneOf = (operation: OperationContext): Scene | undefined => {
+    const screen = screenOf(operation);
     if (behavior.scene === undefined) return undefined;
-    const scene = scenes.get(operation.attemptId);
-    if (scene === undefined) throw new Error(`no attempt ${operation.attemptId} is open`);
+    const ofAttempt = scenes.get(operation.attemptId);
+    if (ofAttempt === undefined) throw new Error(`no attempt ${operation.attemptId} is open`);
+    if (screen === undefined || screen.first) return ofAttempt;
+    const key = `${operation.attemptId}\n${screen.id}`;
+    let scene = scenes.get(key);
+    if (scene === undefined) {
+      scene = createScene(behavior.scene, location);
+      scene.open(location);
+      scenes.set(key, scene);
+    }
     return scene;
+  };
+
+  /** `node` as the screen an operation goes to shows it, without a scene: its text is that screen's title, so a read says which screen it came from. */
+  const shownOn = (operation: OperationContext, node: SemanticNode): SemanticNode => {
+    const screen = screenOf(operation);
+    return screen === undefined ? node : { ...node, text: screen.title };
   };
 
   const tree = behavior.tree ?? FAKE_NODE;
@@ -270,15 +322,30 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
   let videoStartedAt: string | undefined;
 
   const { preparedWorkers } = behavior;
+  const screens = behavior.screens === undefined ? undefined : createFakeScreens({ opens: behavior.screens.open === true, record });
+  let workerLog: ((line: string) => void) | undefined;
   const engine = defineEngine({
     name: 'fake',
     version: '1.0.0',
     spiVersion: ENGINE_SPI_VERSION,
     platform: behavior.platform ?? 'fake',
-    ...(preparedWorkers === undefined ? {} : { prepare: async () => ({ workers: preparedWorkers }) }),
+    ...(preparedWorkers === undefined && behavior.preparedEnv === undefined
+      ? {}
+      : { prepare: async () => ({ ...(preparedWorkers === undefined ? {} : { workers: preparedWorkers }), ...(behavior.preparedEnv === undefined ? {} : { env: behavior.preparedEnv() }) }) }),
+    ...(behavior.sibling === true
+      ? {
+          sibling() {
+            behavior.onSibling?.();
+            const made = createFakeEngine(behavior);
+            siblings.push(made);
+            return made.engine;
+          },
+        }
+      : {}),
     async init(info) {
       events.push('init');
       inits.push(info);
+      workerLog = info.log;
       await behavior.onInit?.(info);
     },
     async startAttempt(context) {
@@ -305,9 +372,10 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
       attemptsEnded += 1;
       events.push(`endAttempt:${index}`);
       const attemptId = attempts[index]?.attemptId;
-      if (attemptId !== undefined) {
-        scenes.get(attemptId)?.dispose();
-        scenes.delete(attemptId);
+      for (const [key, scene] of scenes) {
+        if (attemptId === undefined || (key !== attemptId && !key.startsWith(`${attemptId}\n`))) continue;
+        scene.dispose();
+        scenes.delete(key);
       }
       await behavior.onEndAttempt?.(index);
     },
@@ -323,7 +391,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
       const captured = options?.pixels === true ? behavior.pixels?.(options, current) : undefined;
       return {
         location: scene?.location ?? location,
-        root: scene?.root() ?? tree,
+        root: scene?.root() ?? shownOn(operation, tree),
         viewport: FAKE_VIEWPORT,
         ...(captured?.pixels === undefined ? {} : { pixels: captured.pixels }),
         ...(captured?.maskedRegionCount === undefined ? {} : { maskedRegionCount: captured.maskedRegionCount }),
@@ -336,6 +404,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
         record('session.restart', operation);
         calls.push({ kind: 'session', attemptId: operation.attemptId, method: 'restart' });
         sceneOf(operation)?.open(location);
+        if (behavior.restartLog !== undefined) workerLog?.(behavior.restartLog);
       },
       ...(behavior.links === true
         ? {
@@ -349,6 +418,8 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
     } : {
       async open(url, operation) {
         record(`session.open(${url})`, operation);
+        // With every screen closed, opening the app opens one, which is the first from then on.
+        if (screens !== undefined && screens.list().length === 0) screens.add('Main');
         calls.push({ kind: 'session', attemptId: operation.attemptId, method: 'open', url });
         sceneOf(operation)?.open(url);
         await behavior.onNavigate?.(url, current);
@@ -375,7 +446,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
     async locate(expression, operation) {
       record('locate', operation);
       if (behavior.locate !== undefined) return behavior.locate(expression, operation, current);
-      return sceneOf(operation)?.locate(expression) ?? [FAKE_NODE];
+      return sceneOf(operation)?.locate(expression) ?? [shownOn(operation, FAKE_NODE)];
     },
     async perform(ref, action, operation) {
       record(`perform(${ref.id},${action.kind})`, operation);
@@ -392,10 +463,13 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
           pointerActions: behavior.pointerActions,
           async performAt(point: ViewportPoint, action: PointerAction, operation: OperationContext) {
             record('performAt', operation);
+            screenOf(operation);
             calls.push({ kind: 'performAt', attemptId: operation.attemptId, point, action });
           },
         }),
-    ...(behavior.keyboard === true
+    ...(screens === undefined ? {} : { screens: screens.hooks }),
+    ...(behavior.members === undefined ? {} : { members: behavior.members(fixtureCalls) }),
+    ...(behavior.keyboard === true || behavior.keyboard === 'dismissible'
       ? {
           keyboard: {
             async type(text: string, options: { readonly replace: boolean }, operation: OperationContext) {
@@ -408,6 +482,13 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
               calls.push({ kind: 'keyboard', attemptId: operation.attemptId, method: 'press', text: key });
               sceneOf(operation)?.press(key);
             },
+            ...(behavior.keyboard === 'dismissible'
+              ? {
+                  async dismiss(operation: OperationContext) {
+                    record('keyboard.dismiss', operation);
+                  },
+                }
+              : {}),
           },
         }
       : {}),
@@ -534,6 +615,8 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
     capturedStates,
     restoredStates,
     fixtureCalls,
+    siblings,
+    screens,
     callsOf,
     stats: () => ({
       inits: inits.length,

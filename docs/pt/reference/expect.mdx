@@ -43,7 +43,9 @@ test('checkout summary', async ({ screen }) => {
   como `expect(browser).toHaveURL()`. A engine da fixture anexa esses matchers
   por meio de [`expectable`](/reference/engine#contributed-fixtures).
 - Qualquer outro argumento recebe os matchers de valor, inclusive uma promise.
-  Aguarde a promise antes de passar o resultado dela para `expect`.
+  Aguarde a promise antes de passar o resultado dela para `expect`, ou
+  verifique o resultado dela, valor ou rejeição, por meio de
+  [`resolves` e `rejects`](#resolves-and-rejects).
 
 As declarações estão em [Tipos](#types).
 
@@ -315,6 +317,8 @@ Espera por uma contagem exata de correspondências.
 await expect(screen.getByTestId('todo')).toHaveCount(3);
 ```
 
+Uma contagem que não é um inteiro não negativo é `INVALID_ARGUMENT`.
+
 #### `toHaveAccessibleName`
 
 Espera por um nome acessível.
@@ -345,8 +349,8 @@ await expect(screen.getByTestId('wifi')).not.toHaveRole('checkbox');
 
 ### Matchers de captura de tela
 
-`expect(screen)` e `expect(locator)` comparam com um PNG armazenado ao lado do
-arquivo de teste, em toda engine que captura pixels. O guia
+`expect(screen)` e `expect(locator)` comparam com um PNG armazenado, por padrão
+ao lado do arquivo de teste, em toda engine que captura pixels. O guia
 [Comparação visual](/visual-testing) mostra o fluxo de trabalho.
 
 | Matcher | Descrição |
@@ -358,18 +362,23 @@ arquivo de teste, em toda engine que captura pixels. O guia
 
 Espera que a tela, ou a única correspondência de um localizador, fique igual
 à sua captura de tela armazenada: `name`, ou uma nomeada a partir do teste.
+Em um contexto criado por [`context.create()`](/reference/context), o nome padrão
+traz o título do teste e o nome do contexto.
 
 ```ts
 await expect(screen).toHaveScreenshot('home.png');
 await expect(screen.getByRole('navigation')).toHaveScreenshot();
 await expect(screen).toHaveScreenshot('feed.png', { mask: [screen.getByTestId('timestamp')], maxDiffPixels: 50 });
+await expect(screen).toHaveScreenshot('landing.png', { fullPage: true });
 ```
 
 As duas formas aceitam as [Opções de captura de tela](#screenshot-options).
+`fullPage` e `clip` valem só para `expect(screen)`: um localizador compara a
+caixa da correspondência dele.
 
 | Propriedade | Valor |
 | --- | --- |
-| Armazenada em | `<test file>-snapshots/<name>-<target>-<os>.png`; `.png` é adicionado a um nome sem ele |
+| Armazenada em | `<test file>-snapshots/<name>-<target>-<os>.png`, ou onde [`snapshotPathTemplate`](/reference/config#snapshotpathtemplate) a coloca; `.png` é adicionado a um nome sem ele |
 | Sem nome | O caminho do título do teste, em minúsculas, e um contador: `checkout-pays-by-card-1` |
 | Ausente | Tirada de duas capturas de tela seguidas que são iguais dentro da tolerância, e então `ASSERTION_FAILED`. Escrita ao lado do teste; na CI sem `--update-snapshots`, apenas anexada aos resultados, em `snapshots/<path in the project>` |
 | Escrita antes na mesma execução | Sem `--update-snapshots`, e sempre para `.not`, nenhuma comparação passa contra uma captura de tela que a mesma execução escreveu (uma nova tentativa, uma repetição, outro teste que a nomeia): `ASSERTION_FAILED` até a próxima execução. Com `--update-snapshots`, um matcher positivo compara e pode escrevê-la de novo |
@@ -377,10 +386,12 @@ As duas formas aceitam as [Opções de captura de tela](#screenshot-options).
 | `--update-snapshots`, `-u` | Uma captura de tela armazenada ausente ou diferente é escrita a partir de uma tela que fica parada, e o matcher passa |
 | `.not` | Passa assim que a tela difere; sem nada armazenado, é `ASSERTION_FAILED` |
 | Tolerância | Com `maxDiffPixels` e `maxDiffPixelRatio` definidos, o menor prevalece |
+| [`ignoreSnapshots`](/reference/config#ignoresnapshots), `--ignore-snapshots` | O matcher e o `.not` dele verificam os argumentos e passam, sem ler a tela nem uma captura de tela armazenada. Disponível a partir do `e2e` 0.27.0 |
 
 | Lança | Quando |
 | --- | --- |
-| `INVALID_ARGUMENT` | Antes de a tela ser lida: um nome com separador de caminho, uma opção que o matcher não aceita (`fullPage`, `animations`, `clip` do Playwright), um valor fora da faixa, ou `expect` em uma tela restrita a um frame. Nesse caso, compare um localizador dentro do frame |
+| `INVALID_ARGUMENT` | Antes de a tela ser lida: um nome com separador de caminho, uma opção que o matcher não aceita (`animations`, `caret`, `scale` do Playwright), `fullPage` ou `clip` em um localizador, um valor fora da faixa, ou `expect` em uma tela restrita a um frame. Nesse caso, compare um localizador dentro do frame. Depois da primeira leitura: um `clip` sem nenhuma parte do viewport dentro dele |
+| `UNSUPPORTED_CAPABILITY` | `fullPage` em uma engine que não declara [`fullPageScreenshots`](/reference/engine#capabilities), antes de a tela ser lida |
 | `ASSERTION_FAILED` | Uma captura de tela armazenada ausente, diferente ou da mesma execução, como na tabela acima |
 | `POLICY_DENIED` | A engine não consegue provar que todo campo seguro na tela está mascarado |
 
@@ -393,18 +404,35 @@ As duas formas aceitam as [Opções de captura de tela](#screenshot-options).
 | `maxDiffPixelRatio` | `number` | `0` |
 | `mask` | `readonly Locator[]` | - |
 | `maskColor` | `string` | `#ff00ff` |
-| `timeout` | `number` | `config.assertionTimeout` |
+| `timeout` | `number` | `config.expect.timeout` |
+| `fullPage` | `boolean` | `false` |
+| `clip` | `{ x, y, width, height }` | - |
 
 - `threshold` é quanto a cor de um pixel pode variar e ainda contar como a
   mesma, de 0 (exata) a 1.
 - `maxDiffPixels` é quantos pixels podem diferir.
 - `maxDiffPixelRatio` é a fração dos pixels que pode diferir, de 0 a 1.
+- [`config.expect.toHaveScreenshot`](/reference/config#expect-tohavescreenshot) define o
+  `threshold` padrão, e os valores padrão de `maxDiffPixels` e de
+  `maxDiffPixelRatio` de uma chamada que não define nenhum dos dois.
+  Disponível a partir do `e2e` 0.27.0.
 - `mask` lista localizadores pintados por cima antes da comparação, para
   conteúdo que muda de uma execução para outra.
 - `maskColor` é a cor das caixas de `mask`, como `#rrggbb`.
 - `timeout` é o orçamento da asserção em milissegundos.
 
 O tipo é [`ScreenshotOptions`](#screenexpectation-and-screenshotoptions).
+
+- `fullPage` e `clip` estão disponíveis a partir do `e2e` 0.27.0. `fullPage`
+  também precisa do `@e2e-dev/web` 0.18.0 ou do `@e2e-dev/electron` 0.2.0.
+- `fullPage` compara a página rolável inteira. As engines web e Electron
+  declaram essa capability; as engines mobile e desktop não. As máscaras
+  ficam onde os localizadores delas estão na página, seja qual for a rolagem.
+- `clip` compara um retângulo em pixels CSS, medido a partir do canto
+  superior esquerdo do viewport, ou da página com `fullPage`. A parte fora da
+  captura de tela fica de fora. Um clip sem nenhuma parte do viewport dentro
+  dele é `INVALID_ARGUMENT` na hora; um que passa do fim da página é tentado
+  novamente até o tempo limite, já que a página ainda pode crescer.
 
 ### Matchers de browser
 
@@ -473,15 +501,20 @@ ainda pode mudar, use [Fazer polling de um valor](#polling-a-value).
 | --- | --- |
 | [`toBe`](#tobe) | Compara com `Object.is` |
 | [`toEqual`](#toequal) | Igualdade estrutural recursiva |
+| [`toStrictEqual`](#tostrictequal) | Igualdade com tipos e `undefined` |
 | [`toMatchObject`](#tomatchobject) | Correspondência recursiva de subconjunto |
 | [`toBeTruthy`, `toBeFalsy`](#tobetruthy-and-tobefalsy) | Valor truthy ou falsy |
 | [`toBeNull`, `toBeUndefined`, `toBeDefined`](#tobenull-tobeundefined-and-tobedefined) | `null`, `undefined` ou definido |
 | [`toHaveLength`](#tohavelength) | `length` igual a `expected` |
 | [`toHaveProperty`](#tohaveproperty) | Propriedade em um caminho |
 | [`toContain`](#tocontain) | Contenção em string ou coleção |
+| [`toContainEqual`](#tocontainequal) | A coleção contém um item igual |
 | [`toMatch`](#tomatch) | Correspondência com string ou `RegExp` |
 | [`toBeGreaterThan` e outros](#numeric-comparisons) | Limite numérico respeitado |
 | [`toBeCloseTo`](#tobecloseto) | Dentro de `10 ** -digits / 2` |
+| [`toBeInstanceOf`](#tobeinstanceof) | Instância de uma classe |
+| [`toThrow`](#tothrow) | A função lança um erro |
+| [`resolves`, `rejects`](#resolves-and-rejects) | Matcher sobre uma promise resolvida ou rejeitada |
 | [`toMatchSchema`](#matching-a-schema) | Validação com Standard Schema |
 | [`toBeOK`](#tobeok) | Status da resposta é 2xx |
 
@@ -513,8 +546,29 @@ expect(payload).toEqual({ ok: true, items: [{ sku: 'a' }] });
 - Uma propriedade cujo valor é `undefined` é tratada como ausente, e um array
   esparso é igual a um array que contém `undefined`.
 - Tipos de classe não são comparados: uma instância de classe é igual a um
-  objeto simples com as mesmas propriedades. Não existe `toStrictEqual`; veja
-  [Não incluídos](#not-included).
+  objeto simples com as mesmas propriedades. [`toStrictEqual`](#tostrictequal)
+  compara os tipos.
+
+#### `toStrictEqual`
+
+Disponível a partir do `e2e` 0.27.0.
+
+Faz a comparação de igualdade de [`toEqual`](#toequal) e também compara o que
+`toEqual` ignora.
+
+```ts
+expect(order).toStrictEqual(new Order({ id: 7, note: undefined }));
+// ASSERTION_FAILED: expected { id: 7 } to strictly equal Order { id: 7, note: undefined }
+```
+
+- Tipos de classe contam: uma instância de classe não é igual a um objeto
+  simples com as mesmas propriedades.
+- Uma propriedade cujo valor é `undefined` não é igual a uma propriedade
+  ausente.
+- Dentro de um `Map` ou de um `Set`, uma propriedade cujo valor é `undefined`
+  ainda é igual a uma ausente, como no Jest.
+- Um buraco de array não é igual a `undefined`: `[, 1]` não é `[undefined, 1]`.
+- A falha mostra nomes de classe, propriedades `undefined` e buracos.
 
 #### `toMatchObject`
 
@@ -557,6 +611,8 @@ qualquer coisa semelhante a um array.
 expect(items).toHaveLength(3);
 ```
 
+Um `expected` que não é um inteiro não negativo é `INVALID_ARGUMENT`.
+
 #### `toHaveProperty`
 
 Exige que a propriedade em `path` exista; com `expected`, que ela seja igual a
@@ -591,6 +647,24 @@ expect(rows).toContain(expect.objectContaining({ status: 'paid' }));
 - Em uma coleção, um elemento precisa ser igual a `expected`. Essa forma aceita
   [matchers assimétricos](#asymmetric-matchers).
 
+#### `toContainEqual`
+
+Disponível a partir do `e2e` 0.27.0.
+
+Exige uma coleção com um item igual a `expected` pelas regras de
+[`toEqual`](#toequal).
+
+```ts
+expect(rows).toContainEqual({ sku: 'a', status: 'paid' });
+```
+
+- O matcher aceita um array, um `Set` ou qualquer outro objeto iterável, e
+  [matchers assimétricos](#asymmetric-matchers).
+- Uma string falha como `ASSERTION_FAILED`. Para uma substring, use
+  [`toContain`](#tocontain).
+- A forma de coleção de `toContain` compara pelas mesmas regras, então os
+  dois concordam em uma coleção.
+
 #### `toMatch`
 
 Exige correspondência com uma string ou `RegExp`.
@@ -611,6 +685,9 @@ expect(count).toBeGreaterThan(1);
 expect(count).toBeLessThanOrEqual(10);
 ```
 
+Um limite que não é número nem bigint é `INVALID_ARGUMENT`, também na forma
+negada.
+
 #### `toBeCloseTo`
 
 Exige um número dentro de `10 ** -digits / 2` de `expected`.
@@ -620,7 +697,91 @@ expect(totals.lineTotal).toBeCloseTo(60); // digits default: 2
 ```
 
 `toBeCloseTo(60)` aceita 59,996 e rejeita 59,99. Valores infinitos só passam
-quando são o mesmo infinito.
+quando são o mesmo infinito. Um `expected` que não é número é
+`INVALID_ARGUMENT`.
+
+#### `toBeInstanceOf`
+
+Disponível a partir do `e2e` 0.27.0.
+
+Exige uma instância da classe, por `instanceof`.
+
+```ts
+expect(error).toBeInstanceOf(TypeError);
+```
+
+Um argumento que não é uma classe é `INVALID_ARGUMENT`.
+
+#### `toThrow`
+
+Disponível a partir do `e2e` 0.27.0.
+
+Chama a função uma vez e exige que ela lance um erro.
+
+```ts
+expect(() => parsePrice('abc')).toThrow();
+expect(() => parsePrice('abc')).toThrow('not a price');
+expect(() => parsePrice('abc')).toThrow(/price$/);
+expect(() => parsePrice('abc')).toThrow(RangeError);
+expect(() => parsePrice('abc')).toThrow(new Error('abc is not a price'));
+// ASSERTION_FAILED: expected the function to throw an instance of RangeError, but it threw [TypeError: abc is not a price]
+```
+
+| Argumento | O valor lançado passa quando |
+| --- | --- |
+| nenhum | Qualquer coisa foi lançada |
+| `string` | A mensagem dele contém o texto |
+| `RegExp` | A mensagem dele corresponde |
+| classe | Ele é uma instância, por `instanceof` |
+| erro | A mensagem dele é a mesma, e a cadeia de `cause` também. Uma causa que não é um erro é comparada pelas regras de `toEqual`. Uma causa `null` ou `undefined` conta como nenhuma causa |
+| [matcher assimétrico](#asymmetric-matchers) | O matcher o aceita |
+
+- A mensagem de um valor lançado que não tem um `message` do tipo string é o
+  próprio valor como texto, então `toThrow('boom')` corresponde a
+  `throw 'boom'`.
+- Um argumento de erro é comparado pela mensagem e pela cadeia de `cause`. A
+  classe do argumento não é comparada.
+- Um valor que não é uma função falha como `ASSERTION_FAILED`, negado também.
+  Qualquer outro argumento é `INVALID_ARGUMENT`.
+- Uma função assíncrona não lança erro: ela retorna uma promise que rejeita.
+  Por isso `toThrow` falha nela, e a falha diz para usar
+  [`rejects`](#resolves-and-rejects). `not.toThrow()` passa nela, como no
+  Jest, rejeite a promise ou não.
+- `test.skip()` chamado dentro da função pula o teste.
+
+#### `resolves` e `rejects`
+
+Disponível a partir do `e2e` 0.27.0.
+
+`expect(promise).resolves` espera a promise e roda um matcher de valor sobre o
+valor dela. `expect(promise).rejects` roda o matcher sobre a rejeição. Todos
+os matchers de valor estão ali, e cada um retorna uma promise. Aguarde essa
+promise.
+
+```ts
+await expect(loadOrder(7)).resolves.toMatchObject({ status: 'paid' });
+await expect(loadOrder(-1)).rejects.toThrow('no such order');
+await expect(loadOrder(-1)).rejects.toBeInstanceOf(NotFoundError);
+await expect(loadOrder(7)).resolves.not.toHaveProperty('error');
+// ASSERTION_FAILED: expected the promise to reject, but it resolved with {"id":7,"status":"paid"}
+```
+
+- `.not` inverte só o matcher, antes ou depois de `resolves` e `rejects`.
+  Uma promise que termina do outro jeito sempre falha.
+- Depois de `rejects`, `toThrow` verifica a rejeição pelas regras de
+  [`toThrow`](#tothrow), sem chamar nada. Uma rejeição que não é um erro também
+  conta: `rejects.toThrow('boom')` passa em `Promise.reject('boom')`, em que
+  o Jest informa que nada foi lançado.
+- Depois de `resolves`, `toThrow` verifica, tal como está, um erro com o qual a
+  promise se resolveu, e chama uma função, como no Jest. Qualquer outro valor conta
+  como nada lançado.
+- `resolves.toMatchSchema(schema)` resolve para a saída do schema.
+- Um valor que não é uma promise nem um thenable é `INVALID_ARGUMENT`.
+- Uma chamada que o corpo do teste não aguarda faz o teste falhar com
+  `STEP_NOT_AWAITED` quando o corpo retorna antes de a promise se resolver ou
+  rejeitar.
+- Não existe um tempo limite próprio: uma promise que nunca se resolve nem
+  rejeita termina no tempo limite do teste.
 
 #### Correspondência com um schema
 
@@ -685,16 +846,17 @@ falha dessa expectativa informa o matcher.
 
 #### Não incluídos
 
-Os matchers de runners de teste unitário (`toThrow`, `toBeInstanceOf`,
-`toBeNaN`, `toStrictEqual`, `resolves`, `rejects`, `expect.extend`) não fazem
-parte de `expect`. Verificações no nível do código pertencem ao runner de
-testes unitários.
+`toBeNaN` e `expect.extend` não fazem parte de `expect`. `toBe(NaN)` passa em
+`NaN`, e uma função auxiliar que chama `expect` substitui um matcher
+personalizado.
 
 ### Matchers assimétricos
 
 Um matcher assimétrico ocupa o lugar de um valor dentro de `toEqual`, de
-`toMatchObject`, da forma de coleção de `toContain` e do valor de
-`toHaveProperty`. São os matchers do Jest, com as regras do Jest.
+`toStrictEqual`, de `toMatchObject`, de `toContainEqual`, da forma de coleção
+de `toContain` e do valor de `toHaveProperty`. `toThrow` aceita um para o
+valor lançado. Onde a comparação testaria igualdade, ela pergunta ao matcher.
+São os matchers do Jest, com as regras do Jest.
 
 | Matcher | Corresponde a |
 | --- | --- |
@@ -704,6 +866,7 @@ Um matcher assimétrico ocupa o lugar de um valor dentro de `toEqual`, de
 | `expect.arrayContaining(sample)` | Um array que contém todos os elementos de `sample`, em qualquer ordem, cada um comparado pelas regras de `toEqual` |
 | `expect.stringContaining(text)` | Uma string que contém `text` como substring |
 | `expect.stringMatching(text \| RegExp)` | Uma string que passa no teste da RegExp; uma amostra de texto é compilada em uma RegExp, então `'a.b'` corresponde a `'axb'` |
+| `expect.closeTo(number, digits?)` | Um número dentro de `10 ** -digits / 2` de `number`, a regra de [`toBeCloseTo`](#tobecloseto); `digits` tem padrão 2. Disponível a partir do `e2e` 0.27.0 |
 
 ```ts
 expect(created).toEqual({
@@ -711,13 +874,16 @@ expect(created).toEqual({
   createdAt: expect.any(String),
   roles: expect.arrayContaining(['member']),
   profile: expect.objectContaining({ name: 'Ada' }),
+  total: expect.closeTo(59.99),
 });
 expect(rows).toContain(expect.objectContaining({ status: 'paid' }));
 expect(response).toHaveProperty('body.total', expect.any(Number));
 ```
 
 - Em uma mensagem de falha, um matcher aparece como a descrição dele:
-  `Any<Number>`, `ObjectContaining {"name":"Ada"}`.
+  `Any<Number>`, `ObjectContaining {"name":"Ada"}`, `CloseTo 59.99 (2 digits)`.
+- `expect.closeTo` com um `number` que não é um número, ou com `digits` que
+  não é um inteiro não negativo, é `INVALID_ARGUMENT`.
 - Os matchers se aninham: uma amostra de `objectContaining` pode conter um
   `expect.any`.
 - A forma de string de `toContain` recusa esses matchers; veja
@@ -765,6 +931,8 @@ ASSERTION_FAILED: 2 soft assertions failed
 - Um `toMatchSchema` suave retorna a saída do schema quando o valor
   corresponde e `undefined` depois de uma falha guardada, e o tipo dele diz
   isso.
+- `expect.soft(promise).resolves` e `.rejects` também são suaves: a promise
+  retornada se resolve depois de uma falha guardada.
 
 <Note>
 Fora do corpo de um teste não há onde guardar uma falha, então `expect.soft`
@@ -791,7 +959,7 @@ await expect.poll(() => readStatus(), { message: 'the batch never finished' }).n
 
 | Opção | Tipo | Padrão |
 | --- | --- | --- |
-| `timeout` | `number` | `config.assertionTimeout` durante uma tentativa ou um hook, 5000 ms fora dos dois |
+| `timeout` | `number` | `config.expect.timeout` durante uma tentativa ou um hook, 5000 ms fora dos dois |
 | `interval` (obsoleto) | `number` | - |
 | `intervals` | `readonly number[]` | `[100, 250, 500, 1000]` |
 | `message` | `string` | - |
@@ -802,7 +970,7 @@ await expect.poll(() => readStatus(), { message: 'the batch never finished' }).n
   de worker, ele é limitado pelo prazo do hook. `0` faz polling até esse
   limite, então, fora de um teste, hook ou sessão hospedada, é
   `INVALID_CONFIG`. O tempo limite máximo é 2147483647 ms. Uma sessão
-  hospedada (`openHost()`) também usa `config.assertionTimeout` como padrão.
+  hospedada (`openHost()`) também usa `config.expect.timeout` como padrão.
 - `interval` é a pausa entre leituras em milissegundos, um número finito
   maior que 0. Ele está obsoleto: passe `intervals: [<ms>]`. Ele não será
   removido antes de 1º de abril de 2027.
@@ -880,8 +1048,8 @@ await expect(async () => {
 
 | Opção | Tipo | Padrão |
 | --- | --- | --- |
-| `timeout` | `number` | [`config.toPass.timeout`](/reference/config#topass), ou `0` |
-| `intervals` | `readonly number[]` | [`config.toPass.intervals`](/reference/config#topass), ou `[100, 250, 500, 1000]` |
+| `timeout` | `number` | [`config.expect.toPass.timeout`](/reference/config#expect-topass), ou `0` |
+| `intervals` | `readonly number[]` | [`config.expect.toPass.intervals`](/reference/config#expect-topass), ou `[100, 250, 500, 1000]` |
 
 - `timeout` é o prazo em milissegundos, de 0 a 2147483647. Com `0` não há
   tempo limite, e o bloco é tentado novamente até o prazo do teste ou do hook.
@@ -952,7 +1120,7 @@ na mensagem de tempo limite.
 
 | Propriedade | Valor |
 | --- | --- |
-| Tempo limite padrão | [`config.assertionTimeout`](/reference/config#assertiontimeout) |
+| Tempo limite padrão | [`config.expect.timeout`](/reference/config#expect-timeout) |
 | Substituição | `{ timeout }` em milissegundos, em todo matcher de localizador e de `browser` |
 | Opção desconhecida | `INVALID_ARGUMENT`; veja [Validação de opções](#option-validation) |
 | Código de falha | `ASSERTION_FAILED`, código de saída 1 |
@@ -1054,6 +1222,7 @@ export interface Expect extends ExpectCall {
   arrayContaining(sample: readonly unknown[]): AsymmetricMatcher;
   stringContaining(sample: string): AsymmetricMatcher;
   stringMatching(sample: string | RegExp): AsymmetricMatcher;
+  closeTo(expected: number, digits?: number): AsymmetricMatcher;
 }
 ```
 
@@ -1099,9 +1268,11 @@ export interface TextMatcherOptions {
 ```ts
 export interface ScreenExpectation {
   readonly not: ScreenExpectation;
-  toHaveScreenshot(name: string, options?: ScreenshotOptions): Promise<void>;
-  toHaveScreenshot(options?: ScreenshotOptions): Promise<void>;
+  toHaveScreenshot(name: string, options?: ScreenScreenshotOptions): Promise<void>;
+  toHaveScreenshot(options?: ScreenScreenshotOptions): Promise<void>;
 }
+
+export interface ScreenScreenshotOptions extends ScreenshotOptions, AppScreenshotOptions {}
 
 export interface ScreenshotOptions {
   threshold?: number;
@@ -1129,8 +1300,11 @@ export interface BrowserExpectation {
 ```ts
 export interface ValueExpectation<T> {
   readonly not: NegatedValueExpectation<T>;
+  readonly resolves: PromisedValueExpectation<Awaited<T>>;
+  readonly rejects: PromisedValueExpectation<unknown>;
   toBe(expected: T): void;
   toEqual(expected: unknown): void;
+  toStrictEqual(expected: unknown): void;
   toMatchObject(expected: object): void;
   toBeTruthy(): void;
   toBeFalsy(): void;
@@ -1140,26 +1314,53 @@ export interface ValueExpectation<T> {
   toHaveLength(expected: number): void;
   toHaveProperty(path: PropertyPath, ...expected: [] | [expected: unknown]): void;
   toContain(expected: unknown): void;
+  toContainEqual(expected: unknown): void;
   toMatch(expected: string | RegExp): void;
   toBeGreaterThan(expected: number): void;
   toBeGreaterThanOrEqual(expected: number): void;
   toBeLessThan(expected: number): void;
   toBeLessThanOrEqual(expected: number): void;
   toBeCloseTo(expected: number, digits?: number): void;
+  toBeInstanceOf(expected: Class): void;
+  toThrow(expected?: ThrowExpectation): void;
   toMatchSchema<Schema extends StandardSchemaV1>(schema: Schema): StandardSchemaV1.InferOutput<Schema>;
-  toBeOK(...valueIsNotAResponse: [T] extends [WebResponse] ? [] : [never]): void;
+  toBeOK(...valueIsNotAResponse: [unknown] extends [T] ? [] : [T] extends [WebResponse] ? [] : [never]): void;
 }
 
-export type NegatedValueExpectation<T, Back = ValueExpectation<T>> = {
+export type ValueMatcherName = Exclude<keyof ValueExpectation<unknown>, 'not' | 'resolves' | 'rejects'>;
+
+export type NegatedValueExpectation<T, Back = ValueExpectation<T>, Kept = never> = {
   readonly not: Back;
+  readonly resolves: NegatedPromisedValueExpectation<Awaited<T>, Kept>;
+  readonly rejects: NegatedPromisedValueExpectation<unknown, Kept>;
 } & {
-  readonly [K in Exclude<keyof ValueExpectation<T>, 'not'>]: (...args: Parameters<ValueExpectation<T>[K]>) => void;
+  readonly [K in ValueMatcherName]: (...args: Parameters<ValueExpectation<T>[K]>) => void;
 };
 
-export type SoftValueExpectation<T> = Omit<ValueExpectation<T>, 'toMatchSchema' | 'not'> & {
-  readonly not: NegatedValueExpectation<T, SoftValueExpectation<T>>;
+export type SoftValueExpectation<T> = Omit<ValueExpectation<T>, 'toMatchSchema' | 'not' | 'resolves' | 'rejects'> & {
+  readonly not: NegatedValueExpectation<T, SoftValueExpectation<T>, undefined>;
+  readonly resolves: PromisedValueExpectation<Awaited<T>, undefined>;
+  readonly rejects: PromisedValueExpectation<unknown, undefined>;
   toMatchSchema<Schema extends StandardSchemaV1>(schema: Schema): StandardSchemaV1.InferOutput<Schema> | undefined;
 };
+
+export type PromisedValueExpectation<T, Kept = never> = {
+  readonly not: NegatedPromisedValueExpectation<T, Kept>;
+} & {
+  readonly [K in Exclude<ValueMatcherName, 'toMatchSchema'>]: (
+    ...args: Parameters<ValueExpectation<T>[K]>
+  ) => Promise<void>;
+} & {
+  toMatchSchema<Schema extends StandardSchemaV1>(schema: Schema): Promise<StandardSchemaV1.InferOutput<Schema> | Kept>;
+};
+
+export type NegatedPromisedValueExpectation<T, Kept = never> = {
+  readonly not: PromisedValueExpectation<T, Kept>;
+} & {
+  readonly [K in ValueMatcherName]: (...args: Parameters<ValueExpectation<T>[K]>) => Promise<void>;
+};
+
+export type ThrowExpectation = string | RegExp | Class | Error | AsymmetricMatcher;
 
 export type Class = abstract new (...args: never[]) => unknown;
 
@@ -1185,21 +1386,9 @@ export interface PollOptions {
   message?: string;
 }
 
-export type PollExpectation<T> = {
-  readonly not: NegatedPollExpectation<T>;
-} & {
-  readonly [K in Exclude<keyof ValueExpectation<T>, 'not' | 'toMatchSchema'>]: (
-    ...args: Parameters<ValueExpectation<T>[K]>
-  ) => Promise<void>;
-} & {
-  toMatchSchema<Schema extends StandardSchemaV1>(schema: Schema): Promise<StandardSchemaV1.InferOutput<Schema>>;
-};
+export type PollExpectation<T> = PromisedValueExpectation<T>;
 
-export type NegatedPollExpectation<T> = {
-  readonly not: PollExpectation<T>;
-} & {
-  readonly [K in Exclude<keyof ValueExpectation<T>, 'not'>]: (...args: Parameters<ValueExpectation<T>[K]>) => Promise<void>;
-};
+export type NegatedPollExpectation<T> = NegatedPromisedValueExpectation<T>;
 ```
 
 ### `PassOptions` e `PassExpectation`

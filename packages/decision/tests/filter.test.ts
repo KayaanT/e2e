@@ -361,6 +361,15 @@ describe('decisionFilter', () => {
     expect(requests.map((request) => Object.keys(sent(request)))).toEqual([['tests/other.e2e.ts']]);
   });
 
+  it('keeps a test when the change touched the setup file of a session it lists in `sessions`', async () => {
+    const { model, requests } = scriptedJudge(() => 0);
+    // SEARCH stands for the setup file of a second session; the first's, CART, did not change.
+    const twoUsers = { ...SIGNS_IN, setupFile: CART, setupFiles: [CART, SEARCH] };
+    const result = await decisionFilter({ model }).filter([twoUsers], filterContext(cartRepo({ [SEARCH]: "test('finds a product', async () => { /* edited */ });\n" })).context);
+    expect(result).toEqual({ exclude: {}, relevance: { [SIGNS_IN.id]: 1 }, note: '1 test ran without asking: the test file, setup file, or stored screenshots changed' });
+    expect(requests).toEqual([]);
+  });
+
   it('makes no call when the change touched every test it was given', async () => {
     const { model, requests } = scriptedJudge(() => 0);
     const result = await decisionFilter({ model }).filter([SIGNS_IN], filterContext(cartRepo({ [LOGIN]: "test('signs in', async () => { /* edited */ });\n" })).context);

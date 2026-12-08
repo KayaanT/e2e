@@ -5,7 +5,7 @@ import { readPngSize, type ObservationPixels, type OperationContext, type Viewpo
 import { CaptureScope } from './capture-scope.ts';
 import { CLOSED_SHADOW_SELECTOR_ENGINE } from './closed-shadow.ts';
 import { readableFrames } from './frame-document.ts';
-import { SECURE_FIELD_SELECTOR } from './read-node.ts';
+import { SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
 import { withHiddenCaret } from './screenshot-caret.ts';
 
 /**

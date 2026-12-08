@@ -746,6 +746,7 @@ e não tem worker para encerrar: um event loop bloqueado trava essa execução.
 | [`fail`](#fail) | `boolean \| string` | - |
 | [`only`](#only) | `boolean` | - |
 | [`platforms`](#platforms) | `readonly string[]` | - |
+| [`targets`](#targets) | `readonly string[]` | todos os alvos |
 | [`session`](#session) | `string` | - |
 | [`agentContext`](#agentcontext) | `string` | - |
 | [`agent`](#agent) | `string \| readonly string[]` | os agentes da execução |
@@ -753,11 +754,11 @@ e não tem worker para encerrar: um event loop bloqueado trava essa execução.
 | [`video`](#video) | `RecordingMode` | o da execução |
 | [`serial`](#serial) | `boolean` | - |
 | [`parallel`](#parallel) | `boolean` | - |
-| [`sessions`](#sessions) | `readonly string[]` | obrigatório |
+| [`sessions`](#sessions) | `readonly string[]` | - |
 
-`test` aceita todas as opções, exceto `serial`, `parallel` e `sessions`.
-`describe` aceita todas as opções, exceto `sessions`. `test.setup` exige
-`sessions` e não aceita `session`, `only`, `skip` nem `fail`.
+`test` aceita todas as opções, exceto `serial` e `parallel`. `describe`
+aceita todas as opções. `test.setup` exige `sessions`, onde lista as sessões
+que salva, e não aceita `session`, `only`, `skip` nem `fail`.
 
 Ordem de resolução: teste, grupo mais próximo, grupos externos, configuração,
 padrão embutido. Dentro de um [grupo serial](#serial), valem `retries`, `trace` e
@@ -786,7 +787,8 @@ Quantas vezes um teste com falha é tentado novamente.
 test('checks out', { retries: 2 }, async ({ app }) => {}); // default: config.retries
 ```
 
-Um inteiro de 0 a 10.
+Um inteiro de 0 a 10. Veja [`retries`](/reference/config#retries) para saber
+quais falhas são tentadas novamente.
 
 #### `tags`
 
@@ -840,6 +842,29 @@ interno prevalece.
 ```ts
 test('uses Face ID', { platforms: ['ios'] }, async ({ app }) => {});
 ```
+
+#### `targets`
+
+Disponível a partir do `e2e` 0.27.0.
+
+Nomes dos [alvos](/reference/config#targets) da configuração em que o teste
+roda. Os outros alvos pulam o teste. O valor mais interno prevalece. Use essa
+opção quando `platforms` não consegue diferenciar dois alvos, como dois
+navegadores ou dois builds de um mesmo app.
+
+```ts
+test('two users', { targets: ['chromium'] }, async ({ screen }) => {});
+describe('developer tools', { targets: ['devtools'] }, () => {});
+```
+
+- Com `platforms` também, o teste roda nos alvos que correspondem aos dois.
+- `targets` não muda os tipos das fixtures. Adicione `platforms` para isso.
+- Um `test.setup` de que um teste selecionado depende precisa rodar nos alvos
+  desse teste.
+
+| Lança | Quando |
+| --- | --- |
+| `COLLECTION_ERROR` | A lista está vazia, repete um nome ou nomeia um alvo que a configuração não declara. |
 
 #### `session`
 
@@ -941,7 +966,8 @@ describe('checkout', { serial: true }, () => {
 
 | Lança | Quando |
 | --- | --- |
-| `COLLECTION_ERROR` | Um membro define `retries`, `trace`, `video`, `session`, `platforms`, `skip`, `only` ou um `serial` aninhado. |
+| `COLLECTION_ERROR` | Um membro define `retries`, `trace`, `video`, `session`, `sessions`, `platforms`, `targets`, `skip`, `only` ou um `serial` aninhado. |
+| `COLLECTION_ERROR` | Um `describe` dentro do grupo define `targets`. |
 | `COLLECTION_ERROR` | Um membro é registrado por `test.skip(title, fn)`, `test.todo(title)`, `test.skipIf`, `test.runIf` ou `test.fixme(title, fn)`. |
 
 #### `parallel`
@@ -992,18 +1018,40 @@ describe('reports', { parallel: true }, () => {
 
 #### `sessions`
 
-Só em `test.setup`. Os nomes das sessões que o teste de preparação precisa salvar.
+Um nome, duas opções: em `test`, a opção lista as sessões das quais um teste
+inicia contextos, e em `test.setup`, as que uma preparação salva.
+
+`sessions` em `test` e `describe` está disponível a partir do `e2e` 0.27.0:
+versões anteriores só a aceitam em `test.setup`.
+
+Em `test` e `describe`: as sessões salvas das quais o teste inicia mais
+contextos, com [`context.create({ name, session })`](/reference/context#create).
+Os testes de preparação delas rodam primeiro, como o de [`session`](#session).
+A lista mais interna prevalece.
+
+```ts
+test('reviews a draft', { session: 'author', sessions: ['reviewer'] }, async ({ context }) => {
+  const reviewer = await context.create({ name: 'reviewer', session: 'reviewer' });
+});
+```
+
+Em `test.setup`: os nomes das sessões que o teste de preparação precisa
+salvar. A opção é obrigatória e não pode ser vazia.
 
 ```ts
 test.setup('authenticate', { sessions: ['member', 'admin'] }, async ({ session }) => {});
 ```
 
-Um array estático e não vazio de nomes únicos. Cada nome corresponde a
+Um array estático de nomes únicos. Cada nome corresponde a
 `/^[A-Za-z0-9_.-]{1,128}$/`. Veja [`test.setup`](#test-setup).
+
+| Lança | Quando |
+| --- | --- |
+| `COLLECTION_ERROR` | Um valor que não é uma lista de nomes de sessão, um nome repetido ou um nome que nenhum teste de preparação salva. |
 
 ### Fixtures
 
-As fixtures embutidas são as fixtures que um `test` tem sem `test.extend`: seis
+As fixtures embutidas são as fixtures que um `test` tem sem `test.extend`: sete
 em toda engine e as que a engine do alvo fornece. Cada uma tem um escopo em
 cada engine.
 
@@ -1012,6 +1060,7 @@ cada engine.
 | [`agent`](/reference/agent) | `Agent` | teste | teste |
 | [`app`](/reference/app) | `App` | teste | worker |
 | [`screen`](/reference/screen) | `Screen` | teste | worker |
+| [`context`](/reference/context) | `Context` | teste | teste |
 | `platform` | `string` | worker | worker |
 | [`request`](/reference/request) | `APIRequest` | teste | teste |
 | [`services`](#services) | `Record<string, unknown>` | worker | worker |
@@ -1212,14 +1261,17 @@ export const test = base.extend<{}, { database: Database }>({
 - Em um alvo mobile, os `device`, `app` e `screen` da fixture agem no teste ou
   hook que está rodando quando ela os chama. Mesmo assim, a desmontagem dela
   consegue controlar o dispositivo quando a fixture nomeia um deles.
-- Um worker mantém uma única instância de uma fixture de worker, também
-  quando o módulo que declara a fixture é avaliado de novo: um arquivo de
-  teste depois de um teste que falhou, ou um módulo que declara testes ou
-  hooks. Só o valor da fixture é mantido, não as variáveis do módulo, então
-  passe aos testes, pelo valor, aquilo de que eles precisam. No Bun, uma
-  fixture de worker que o arquivo de teste declara ganha uma nova instância
-  cada vez que o arquivo é importado de novo, e a antiga continua preparada
-  até o worker terminar: declare a fixture em um módulo que o arquivo importa.
+- Coloque as fixtures de worker compartilhadas em um módulo que os seus
+  arquivos de teste importam. No Node.js, mantenha o registro das fixtures
+  síncrono para que o runner possa reaproveitar o valor quando o módulo é
+  recarregado depois de uma falha ou para registrar hooks. Um `await` de
+  nível superior no módulo das fixtures ou em uma das dependências dele pode
+  causar outra preparação no recarregamento enquanto a instância anterior
+  ainda está ativa. Aguarde a preparação assíncrona dentro da função da
+  fixture. Só o valor da fixture é mantido, não as variáveis do módulo: um
+  módulo que registra hooks é avaliado de novo para cada arquivo de teste
+  que o importa, então passe o estado compartilhado aos testes pelo valor da
+  fixture.
 - Uma fixture de worker que nomeia outra fixture de worker ganha uma
   instância separada para cada `test` que sobrescreve essa fixture com
   `extend`, diretamente ou por uma fixture intermediária. Um `client`
@@ -1227,6 +1279,32 @@ export const test = base.extend<{}, { database: Database }>({
   para `adminTest = test.extend({ account })`, e cada teste recebe o cliente
   da própria conta. Testes cujas cadeias compartilham todas as fixtures que a
   fixture de worker nomeia compartilham uma instância.
+- No Node.js, imports do mesmo módulo ES com queries ou fragmentos de URL
+  diferentes ganham cada um a própria instância da fixture. Se uma versão
+  mais antiga do e2e no mesmo processo registrou o carregador de módulos
+  primeiro, as fixtures de worker são identificadas pelo caminho do arquivo,
+  e esses imports podem compartilhar uma instância. O mesmo vale para uma
+  fixture declarada com `test.extend` de uma versão mais antiga do e2e, 0.25.0
+  ou posterior, qualquer que seja a versão que registrou o carregador. Se uma
+  versão mais antiga do e2e, 0.18.0 ou posterior, carrega a configuração
+  enquanto o carregador desta versão está registrado, e um hook `resolve` de
+  módulo registrado depois dele responde ele mesmo ao import do arquivo de
+  configuração (`shortCircuit: true`), um carregamento posterior da
+  configuração mantém os arquivos que a configuração importa como estavam no
+  primeiro carregamento.
+- No Node.js, outro hook `resolve` de módulo que muda a URL de um módulo de
+  forma diferente de um carregamento para o outro pode preparar a fixture de
+  novo enquanto a instância anterior ainda está ativa. Cada fixture de worker
+  que nomeia essa fixture também é preparada de novo. O runner adiciona um
+  parâmetro de query próprio quando recarrega um módulo, então um hook
+  registrado depois do carregador do runner que acrescenta `?name=1` a uma URL
+  sem query e `&name=1` a uma com query muda o fragmento de `./db.ts#primary`
+  entre carregamentos. Defina parâmetros por `URL.searchParams`, que os mantém
+  antes do fragmento.
+- No Bun, declare as fixtures de worker em um módulo auxiliar importado. Uma fixture
+  de worker declarada em um arquivo de teste ganha uma nova instância cada vez
+  que o Bun recarrega o arquivo, e a instância antiga continua preparada até
+  o worker terminar.
 - `extend({ ... })` sem argumentos de tipo infere só fixtures de teste.
 
 #### Fixtures de engine em vários alvos
@@ -1262,10 +1340,10 @@ test('signs out', async ({ app, platform, device }) => {
 - As fixtures de engine de um alvo, `app` e `screen` são fixtures de worker se
   `isolation: 'worker'` estiver definido na engine desse alvo, e fixtures de
   teste nos outros casos.
-- Se o tipo da plataforma de um alvo é `string`, como em um alvo sem engine
-  quando o objeto de configuração não usa `as const`, as fixtures não são
-  estreitadas por uma verificação de `platform`. Verifique a fixture em vez
-  disso (`device !== undefined`).
+- Se o tipo da plataforma de um alvo é `string`, por exemplo quando a
+  factory da engine tipa a plataforma como `string`, uma verificação de
+  `platform` não estreita as fixtures. Verifique a fixture em vez disso
+  (`device !== undefined`).
 - Com `platforms` em um teste, as fixtures dele são tipadas para os alvos que
   rodam esse teste. Com `platforms: ['ios']`, `device` é tipado como `Device`.
   Em um `describe`, `platforms` não muda os tipos.
@@ -1410,7 +1488,9 @@ export interface TestOptions {
   fail?: boolean | string;
   only?: boolean;
   platforms?: readonly string[];
+  targets?: readonly string[];
   session?: string;
+  sessions?: readonly string[];
   agentContext?: string;
   agent?: string | readonly string[];
   trace?: RecordingMode;
@@ -1426,7 +1506,7 @@ export interface DescribeConfigureOptions {
   parallel?: boolean;
 }
 
-export interface SetupOptions extends Omit<TestOptions, 'session' | 'only' | 'skip' | 'fail' | 'agent'> {
+export interface SetupOptions extends Omit<TestOptions, 'session' | 'sessions' | 'only' | 'skip' | 'fail' | 'agent'> {
   sessions: readonly string[];
   agent?: string;
 }
@@ -1439,6 +1519,7 @@ export interface TestFixtures {
   readonly agent: Agent;
   readonly app: App;
   readonly screen: Screen;
+  readonly context: Context;
   readonly platform: string;
   readonly request: APIRequest;
   readonly services: Readonly<Record<string, unknown>>;
@@ -1462,7 +1543,8 @@ export type SuiteFixtures = WorkerFixtures;
 | --- | --- |
 | `agent` | Passos do agente. Adquirir o agente embutido sem um modelo configurado é `MODEL_UNAVAILABLE`. |
 | `app` | Ciclo de vida do app: abrir, reiniciar, limpar o estado, voltar, captura de tela, gravação. |
-| `screen` | Consultas semânticas e as ações nas correspondências de cada consulta. |
+| `screen` | Consultas semânticas e as ações nas correspondências de cada consulta, na primeira tela do contexto do teste durante todo o teste. |
+| `context` | O [contexto](/reference/context) do próprio teste: o `app`, a `screen` e o `agent` desse contexto e, em uma engine com abas ou janelas, as outras telas dele. |
 | `platform` | O rótulo da plataforma do alvo: `web`, `ios`, `android` ou uma string própria de uma engine. |
 | `request` | Chamadas HTTP, cada uma delas um passo. Um caminho é resolvido em relação à URL do app. |
 | `services` | Veja [`services`](#services). As sessões de um mesmo host de `openHost` compartilham a mesma cópia. |

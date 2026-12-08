@@ -79,8 +79,7 @@ export function defineConfig<
 | [`timeout`](#timeout) | `number` | `120000` |
 | [`launchTimeout`](#launchtimeout) | `number` | `60000` |
 | [`actionTimeout`](#actiontimeout) | `number` | `30000` |
-| [`assertionTimeout`](#assertiontimeout) | `number` | `5000` |
-| [`toPass`](#topass) | `PassOptions` | [Veja os padrões](#topass) |
+| [`expect`](#expect) | `object` | [Veja os padrões](#expect) |
 | [`cleanupTimeout`](#cleanuptimeout) | `number` | `30000` |
 | [`retries`](#retries) | `number` | `0`, `1` na CI |
 | [`failOnSkippedFailure`](#failonskippedfailure) | `boolean` | `false` |
@@ -89,6 +88,7 @@ export function defineConfig<
 | [`fullyParallel`](#fullyparallel) | `boolean` | `false` |
 | [`reporters`](#reporters) | `(BuiltinReporter \| Reporter)[]` | `['list']` |
 | [`output`](#output) | `string` | `'.e2e'` |
+| [`snapshotPathTemplate`](#snapshotpathtemplate) | `string` | ao lado do arquivo de teste |
 | [`artifacts`](#artifacts) | `ArtifactsConfig` | somente local |
 | [`trace`](#trace) | `RecordingMode` | `'retain-on-failure'` |
 | [`video`](#video) | `RecordingMode` | `'off'` |
@@ -98,12 +98,15 @@ export function defineConfig<
 | [`cache`](#cache) | `CacheMode \| CacheConfig` | `'read-write'`, `'read-only'` na CI |
 | [`credentials`](#credentials) | `Record<string, CredentialConfig \| undefined>` | - |
 | [`secrets`](#secrets) | `Record<string, SecretConfig \| undefined>` | - |
+| [`telemetry`](#telemetry) | `boolean` | `true` |
+| [`ignoreSnapshots`](#ignoresnapshots) | `boolean` | `false` |
 
 A declaração completa é [`E2EConfig`](#e2econfig).
 
 - Uma chave desconhecida em qualquer nível é `INVALID_CONFIG`. Não existe a
   chave `app` no nível superior: cada alvo declara [o app que testa](#the-app-under-test).
-- Todo valor numérico precisa ser um inteiro seguro.
+- Todo valor numérico precisa ser um inteiro seguro, exceto as frações em
+  [`expect.toHaveScreenshot`](#expect-tohavescreenshot).
 - Todo tempo limite em milissegundos, aqui e em `app.command` e `agents`, é
   no máximo 2147483647 (cerca de 24 dias). Um valor maior é `INVALID_CONFIG`.
 - Uma chave opcional recebe um valor ou fica de fora. Com
@@ -190,29 +193,50 @@ actionTimeout: 10_000, // default: 30000
   `cleanupTimeout` em `afterEach`, ainda limita a chamada.
 - `--action-timeout <ms>` substitui esse valor em uma execução.
 
-#### `assertionTimeout`
+#### `expect`
 
-O prazo padrão de `expect`, em milissegundos.
+Disponível a partir do `e2e` 0.27.0. Releases anteriores recebem
+[`assertionTimeout`](#assertiontimeout) e [`toPass`](#topass) no nível
+superior.
+
+Os padrões dos matchers.
 
 ```ts
-assertionTimeout: 10_000, // default: 5000
+expect: {
+  timeout: 10_000,
+  toPass: { timeout: 10_000, intervals: [100, 250, 500] },
+  toHaveScreenshot: { maxDiffPixelRatio: 0.01 },
+},
 ```
+
+| Opção | Tipo | Padrão |
+| --- | --- | --- |
+| [`timeout`](#expect-timeout) | `number` | `5000` |
+| [`toPass`](#expect-topass) | `PassOptions` | [Veja os padrões](#expect-topass) |
+| [`toHaveScreenshot`](#expect-tohavescreenshot) | `object` | [Veja os padrões](#expect-tohavescreenshot) |
+
+Valores inválidos ou chaves desconhecidas são informados como `INVALID_CONFIG`
+ao carregar a configuração.
+
+#### `expect.timeout`
+
+Disponível a partir do `e2e` 0.27.0, antes como `assertionTimeout`.
+
+O prazo padrão de `expect`, em milissegundos.
 
 - A opção `timeout` do próprio matcher prevalece sobre esse valor.
   `timeout: 0` não define prazo para esse matcher; o tempo limite do teste, ou
   `cleanupTimeout` em `afterEach`, ainda limita o matcher.
 - `--assertion-timeout <ms>` substitui esse valor em uma execução.
 
-#### `toPass`
+#### `expect.toPass`
+
+Disponível a partir do `e2e` 0.27.0, antes como `toPass` no nível superior.
 
 O tempo limite e as pausas padrão para
 [tentar um bloco novamente](/reference/expect#retrying-a-block).
 Cada opção da chamada tem precedência sobre o campo correspondente da
 configuração.
-
-```ts
-toPass: { timeout: 10_000, intervals: [100, 250, 500] },
-```
 
 | Opção | Tipo | Padrão |
 | --- | --- | --- |
@@ -224,12 +248,40 @@ toPass: { timeout: 10_000, intervals: [100, 250, 500] },
 - `intervals` é uma lista não vazia de inteiros positivos em milissegundos.
   A última pausa se repete.
 
-Valores inválidos ou chaves desconhecidas são informados como `INVALID_CONFIG`
-ao carregar a configuração.
-
 Em `beforeAll`, `afterAll` e na desmontagem de fixtures de worker, os padrões
 configurados valem para `expect.poll` e `toPass`. As novas tentativas são
 limitadas pelo prazo do hook.
+
+#### `expect.toHaveScreenshot`
+
+Disponível a partir do `e2e` 0.27.0.
+
+A tolerância padrão de toda chamada de
+[`toHaveScreenshot`](/reference/expect#screenshot-matchers).
+
+| Opção | Tipo | Padrão |
+| --- | --- | --- |
+| `threshold` | `number` | `0.2` |
+| `maxDiffPixels` | `number` | não definido |
+| `maxDiffPixelRatio` | `number` | não definido |
+
+- Sem nenhum dos dois limites de pixels definido, nenhum pixel pode diferir.
+  Com os dois, vale o menor.
+- `threshold` e `maxDiffPixelRatio` são números de 0 a 1.
+- `maxDiffPixels` é um número inteiro, 0 ou mais.
+- O `threshold` de uma chamada substitui o da configuração. Uma chamada que
+  define `maxDiffPixels` ou `maxDiffPixelRatio` não usa nenhum dos dois da
+  configuração.
+
+#### `assertionTimeout`
+
+A grafia antiga de [`expect.timeout`](#expect-timeout). Ela ainda funciona;
+definir as duas é `INVALID_CONFIG`.
+
+#### `toPass`
+
+A grafia antiga de [`expect.toPass`](#expect-topass). Ela ainda funciona;
+definir as duas é `INVALID_CONFIG`.
 
 #### `cleanupTimeout`
 
@@ -249,6 +301,18 @@ retries: 2, // default: 1 in CI, else 0
 ```
 
 - De 0 a 10.
+- Uma tentativa com falha ou que estourou o tempo limite é tentada novamente
+  quer a falha seja do teste, da engine, do dispositivo, do app ou do provedor
+  do modelo. Um teste que depois passa é `flaky`. Tentar novamente falhas da
+  engine, do dispositivo, do app e do provedor do modelo está disponível a
+  partir do `e2e` 0.27.0: releases anteriores tentam novamente só falhas e
+  estouros de tempo limite do teste.
+- Não são tentadas novamente: uma falha de configuração (código de saída 2),
+  que falha do mesmo jeito de novo; uma engine que não conseguiu iniciar no
+  worker dela; uma falha de hook de suíte
+  [`HOOK_FAILED`](/reference/test#hooks); uma
+  [falha esperada](/reference/test#test-fail); e uma tentativa cujo processo
+  de worker caiu ou travou.
 
 #### `failOnSkippedFailure`
 
@@ -345,6 +409,84 @@ reporters: ['list', 'junit'], // default: ['list']
 Um id equivale à factory dele chamada sem opções. Um id desconhecido é
 `INVALID_CONFIG`, assim como dois entre `list`, `dot` e `line` juntos. Veja [Reporters](/reference/reporters).
 
+#### `snapshotPathTemplate`
+
+Disponível a partir do `e2e` 0.27.0.
+
+Onde [`toHaveScreenshot`](/reference/expect#screenshot-matchers) guarda cada
+captura de tela armazenada, como um caminho a partir da raiz do projeto.
+
+```ts
+snapshotPathTemplate: '__screenshots__/{testFilePath}/{arg}-{target}{ext}',
+// default: '{testFilePath}-snapshots/{arg}-{target}-{platform}{ext}'
+```
+
+| Token | Valor |
+| --- | --- |
+| `{testFilePath}` | O arquivo de teste a partir da raiz do projeto: `tests/checkout.e2e.ts` |
+| `{testFileDir}` | O diretório do arquivo: `tests` |
+| `{testFileName}` | O nome do arquivo: `checkout.e2e.ts` |
+| `{arg}` | O nome da captura de tela sem `.png`, ou o nome que uma chamada sem nome recebe |
+| `{target}` | O nome do alvo |
+| `{platform}` | O sistema operacional da máquina que roda o e2e: `darwin`, `linux`, `win32` |
+| `{ext}` | `.png` |
+
+- O template precisa conter `{arg}`, terminar com `{ext}` ou `.png` e ficar dentro do
+  projeto: um caminho absoluto ou um segmento `..` é `INVALID_CONFIG`, assim
+  como um token desconhecido ou um entre `< > : " | ? *` fora de um token.
+- Sem um token do arquivo de teste, dois arquivos de teste compartilham uma
+  captura de tela de mesmo nome.
+- Sem `{target}`, todo alvo compara com o mesmo arquivo. Sem `{platform}`,
+  todo sistema operacional também.
+- Mantenha o template fora de [`output`](#output): uma execução limpa os resultados ali.
+- [`decisionFilter`](/filters) encontra as capturas de tela alteradas de um
+  teste só no caminho padrão.
+- O template não altera o cache de replay.
+
+#### `telemetry`
+
+Disponível a partir do `e2e` 0.27.0.
+
+Desativa a [telemetria](/telemetry) anônima de uso para o projeto, em toda
+máquina e na CI.
+
+```ts
+telemetry: false, // default: true
+```
+
+- Todo comando que carrega a configuração lê essa chave, como `run`,
+  `explore`, `mcp`, `list`, `doctor`, `cache`, `report`, e `run()` e
+  `explore()` de `e2e/runner`.
+  Esse comando não envia nada e não imprime aviso de telemetria. `e2e mcp`
+  também lê a chave ao sair quando nenhuma sessão carregou a configuração.
+- Comandos que não carregam a configuração, como `upgrade` e `guide`, não
+  leem a chave. Defina `E2E_TELEMETRY_DISABLED=1` para eles.
+- `e2e telemetry` também carrega a configuração e a aponta como o motivo.
+- `true` deixa a escolha para `e2e telemetry` e as variáveis de ambiente.
+- Ela não altera o cache de replay.
+
+#### `ignoreSnapshots`
+
+Disponível a partir do `e2e` 0.27.0.
+
+Faz toda chamada de [`toHaveScreenshot`](/reference/expect#screenshot-matchers)
+passar sem comparar, para uma máquina sem capturas de tela armazenadas
+próprias.
+
+```ts
+ignoreSnapshots: process.platform !== 'linux', // default: false
+```
+
+- O matcher ainda verifica os argumentos, e então passa sem ler a tela nem
+  uma captura de tela armazenada. `.not` também passa.
+- O matcher não escreve nada, nem com `--update-snapshots`.
+- `--ignore-snapshots` ativa a chave em uma execução. Nenhuma flag a desativa.
+- O cache de replay conta a chamada como sucesso: uma gravação de
+  `agent.act` que vem antes da chamada é mantida como verificada.
+- [`--since-last-run`](/reference/cli#since-last-run) mantém à parte os
+  sucessos de uma execução com ela ativada, então a próxima execução sem ela
+  roda esses testes.
+
 ### targets
 
 Um alvo é uma superfície com nome em que os testes rodam: o app em teste e a
@@ -361,15 +503,16 @@ targets: [
 | Opção | Tipo | Padrão |
 | --- | --- | --- |
 | [`name`](#name) | `string` | a plataforma |
-| [`engine`](#engine) | `EngineHandle` | - |
+| [`engine`](#engine) | `EngineHandle` | obrigatório |
 | [`app`](#the-app-under-test) | `TargetApp` | - |
 | [`trace`](#trace) | `RecordingMode` | o `trace` da configuração |
 | [`video`](#video) | `RecordingMode` | o `video` da configuração |
 | [`fullyParallel`](#fullyparallel) | `boolean` | o da configuração |
 
 - `{ engine: web(), app: { url } }` é um alvo completo.
-- Um teste cujo `platforms` deixa de fora a plataforma do alvo é pulado nesse
-  alvo. Um `test.setup` do qual um teste selecionado depende precisa poder
+- Um teste cujo `platforms` deixa de fora a plataforma do alvo, ou cujo
+  [`targets`](/reference/test#targets) deixa de fora o nome do alvo, é pulado
+  nesse alvo. Um `test.setup` do qual um teste selecionado depende precisa poder
   rodar ali, ou a seleção falha com `COLLECTION_ERROR`.
 
 A declaração completa é [`Target`](#target).
@@ -395,9 +538,7 @@ handle de `defineEngine`.
 engine: web({ browser: 'firefox' }),
 ```
 
-Um alvo sem engine roda por meio de ferramentas do agente e de chamadas
-[`request`](/reference/request) para URLs absolutas. Um alvo com `app` e sem
-engine é `INVALID_CONFIG`.
+Cada alvo usa a plataforma que a engine dele declara.
 
 ### O app em teste
 
@@ -452,7 +593,9 @@ Cada engine verifica as chaves ao carregar a configuração, com um
   um alvo mobile ainda não é suportado.
 - Um alvo `desktop()` precisa de `app.bundleId` ou `app.appPath` e recusa
   `app.url` e `app.permissions`. Com os dois definidos, o alvo inicia o build
-  de `appPath`, cujo bundle id precisa ser igual a `bundleId`.
+  de `appPath`, que `bundleId` precisa nomear: o bundle id do build no macOS,
+  o nome do executável no Windows (com ou sem `.exe`, em maiúsculas ou
+  minúsculas).
 - `app.linkBase` precisa de uma engine que abra links, como `mobile()`.
 - Uma chave desconhecida em `app` ou `app.command` falha com uma sugestão do
   tipo “você quis dizer”.
@@ -493,7 +636,8 @@ url: 'http://localhost:3000',
 
 O app instalado que um dispositivo inicia: um bundle id, um nome de pacote
 Android ou um nome de exibição que o dispositivo resolve (`Settings`). Em um
-alvo `desktop()`, o bundle id ou o nome de um app macOS instalado.
+alvo `desktop()`, o bundle id ou o nome de um app macOS instalado, ou o nome
+do executável de um app Windows instalado (`mspaint`).
 
 ```ts
 bundleId: 'com.example.app',
@@ -505,7 +649,7 @@ Um link é `INVALID_CONFIG`: um teste abre um link com `device.openLink`.
 
 O build contra o qual a suíte roda, um bundle `.app` do iOS ou um `.apk` do
 Android, resolvido em relação à raiz do projeto. Em um alvo `desktop()`, um
-bundle `.app` do macOS.
+bundle `.app` do macOS ou um `.exe` do Windows.
 
 ```ts
 appPath: './build/App.app',
@@ -829,11 +973,13 @@ substitui esse valor em uma execução.
 | `report-with-reruns.json` | Escrito por uma reexecução com `--last-failed`: a primeira execução e todas as reexecuções desde então como um só relatório, com o mesmo id de execução de `report.json`. Uma execução sem `--last-failed` remove esse arquivo |
 | `results/` | Um diretório por teste: a [página de trace](/debugging#traces) dele, `trace.md`, quando o modo [`trace`](#trace) mantém uma, e as capturas de tela, os vídeos, os downloads e os logs dele, com um `attempt-<n>/` por tentativa. É esvaziado assim que os testes de uma execução começam. Uma reexecução com `--last-failed` mantém os arquivos que as execuções anteriores citam e escreve as próprias tentativas no `rerun-<n>/` de cada teste |
 | `sessions/` | As sessões `test.setup` criptografadas da execução, apagadas quando ela termina |
+| `since-last-run.json` | Escrito por uma execução com [`--since-last-run`](/reference/cli#since-last-run), mesmo quando ela deixa todos os testes de fora: todo teste que passou ou pulou a si mesmo, com a árvore de trabalho com que fez isso. Uma execução sem a flag retira os testes que viu falhar, que não alcançou ou cuja limpeza falhou |
 | `videos/<session>/` | Gravações de sessões do [`e2e mcp`](/reference/mcp#recording) |
 
 - Uma execução que termina antes de os testes começarem não escreve nada
   aqui: `NO_TESTS`, um erro de coleta, `UNSUPPORTED_ARTIFACT`, `NO_LAST_RUN`,
-  um comando do app que falha ao iniciar ou uma interrupção. Os `report.json`,
+  um comando do app que falha ao iniciar ou uma interrupção. Só
+  `since-last-run.json` ainda é escrito. Os `report.json`,
   `ai-trace.json` e `results/` da execução anterior ficam como estavam, então
   `--last-failed` ainda lê a última execução que rodou.
 - Uma sessão do `e2e mcp` escreve os artefatos da tentativa dela em
@@ -873,8 +1019,8 @@ produzido; sem um armazenamento, os arquivos ficam somente locais.
 ```ts
 artifacts: {
   store: {
-    async put(artifact) {
-      const key = await bucket.upload(artifact.path, artifact.bytes);
+    async put(artifact, { signal }) {
+      const key = await bucket.upload(artifact.path, await openAsBlob(artifact.file), { signal });
       return { ref: key };
     },
   },
@@ -891,6 +1037,11 @@ artifacts: {
 - Cada worker constrói o próprio armazenamento a partir do módulo de
   configuração.
 - Um `put` ou `putLink` que falha nunca faz a execução falhar.
+- A tentativa espera cada chamada por no máximo 5 minutos. Depois disso, ela
+  aborta o `signal` da chamada, não registra `ref` e segue em frente, então um
+  armazenamento que trava atrasa o teste em no máximo 5 minutos. Tente
+  novamente dentro desse tempo. O limite e `signal` estão disponíveis a partir
+  do `e2e` 0.27.0.
 
 As formas removidas (uma lista de tipos, `artifacts.kinds`, `artifacts.trace`
 e `artifacts.video`) falham com um `INVALID_CONFIG` que nomeia o modo `trace`
@@ -904,12 +1055,19 @@ Recebe cada artefato assim que ele está completo no disco e retorna uma
 referência que o relatório registra como `ref` ao lado do caminho local.
 
 ```ts
-async put(artifact) {
-  return { ref: await bucket.upload(artifact.path, artifact.bytes) };
+async put(artifact, { signal }) {
+  return { ref: await bucket.upload(artifact.path, createReadStream(artifact.file), { signal }) };
 },
 ```
 
 - Obrigatório em todo armazenamento.
+- `artifact.file` é o caminho absoluto do arquivo. Faça streaming a partir
+  dali, para que um vídeo longo nunca fique na memória. Está disponível a
+  partir do `e2e` 0.27.0: releases anteriores passam o conteúdo como
+  `artifact.bytes`.
+- `artifact.bytes` está obsoleto: ele lê o arquivo inteiro de forma síncrona
+  na primeira vez que você acessa a propriedade. Ele será removido não antes
+  de 1º de abril de 2027.
 - `artifact.redaction` é o rótulo do relatório. Um armazenamento que só
   exporta o que o runner garante retém um artefato `incomplete`: um vídeo ou
   um download que o runner não reescreveu.
@@ -921,8 +1079,8 @@ Recebe um vídeo que um serviço hospedado mantém (a
 link sem bytes, então `put` nunca o recebe.
 
 ```ts
-async putLink(link) {
-  return { ref: await index.record(link.url, link.attemptId) };
+async putLink(link, { signal }) {
+  return { ref: await index.record(link.url, link.attemptId, { signal }) };
 },
 ```
 
@@ -982,7 +1140,7 @@ export type RecordingMode = 'off' | 'on' | 'retain-on-failure' | 'on-first-retry
 
 Em um modo de nova tentativa, um teste com `retries: 0` não grava nada, e o
 mesmo vale para uma falha que o runner não tenta novamente, como
-`LAUNCH_TIMEOUT`. A execução imprime um aviso antes de os testes começarem
+`REPLAY_STALE`. A execução imprime um aviso antes de os testes começarem
 quando um teste assim vai rodar.
 
 Quatro lugares definem um modo, da menor para a maior precedência. Cada um
@@ -1133,7 +1291,7 @@ export default {
 | [`judge`](#judge) | `ModelInstance` | `model` |
 | [`context`](#context) | `string` | - |
 | [`system`](#system) | `string` | - |
-| [`tools`](#tools) | `Record<string, AgentTool \| undefined>` | - |
+| [`tools`](#tools) | `Record<string, AgentToolEntry \| undefined>` | - |
 | [`executor`](#executor) | `StepExecutor` | o agente embutido |
 | [`maxSteps`](#maxsteps) | `number` | `25` |
 | [`maxModelCalls`](#maxmodelcalls) | `number` | `25` |
@@ -1183,7 +1341,7 @@ use os [modelos `e2e/oauth/*`](/subscriptions).
 | Gateway | Construtor | Pacote | Lê |
 | --- | --- | --- | --- |
 | [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) | `gateway('openai/gpt-6-luna-fast')` | `ai` | `AI_GATEWAY_API_KEY` ou, sem ela, um token OIDC da Vercel |
-| [OpenRouter](https://openrouter.ai/models) | `openrouter('openai/gpt-6-luna-fast')` | `@openrouter/ai-sdk-provider` | `OPENROUTER_API_KEY` |
+| [OpenRouter](https://openrouter.ai/models) | `openrouter('openai/gpt-6-luna')` | `@openrouter/ai-sdk-provider` | `OPENROUTER_API_KEY` |
 | Qualquer endpoint compatível com a OpenAI | `createOpenAICompatible({ name, baseURL, apiKey? }).chatModel('llama3.2')` | `@ai-sdk/openai-compatible` | `apiKey`, quando o endpoint precisa de uma |
 | Um provedor diretamente | `openai('gpt-6-luna')`, `anthropic(...)`, ... | `@ai-sdk/openai`, `@ai-sdk/anthropic`, ... | a variável do próprio provedor |
 
@@ -1236,16 +1394,38 @@ Com `executor`, é `INVALID_CONFIG`: o executor traz o próprio prompt.
 
 #### `tools`
 
-Ferramentas do projeto feitas com `defineTool` (`e2e/agent`), oferecidas ao
-lado do conjunto de ferramentas embutido.
+Ferramentas personalizadas que o agente pode chamar ao lado das ações
+embutidas. Cada entrada é um valor de `defineTool` (`e2e/agent`), ou uma função
+síncrona `({ services }) => defineTool(...)` para ler os
+[serviços](#services) configurados. Entradas de função estão disponíveis a
+partir do `e2e` 0.27.0.
 
 ```ts
-tools: { lookupOrder },
+tools: {
+  lookupOrder,
+  readInbox: ({ services }) =>
+    defineTool(
+      tool({
+        inputSchema: z.object({ address: z.string() }),
+        execute: async ({ address }) => (await services.email.received(address)).length,
+      }),
+      { mutates: false },
+    ),
+},
 ```
 
-`tools` junto com `executor` é `INVALID_CONFIG`: o executor traz as próprias
-ferramentas. Uma entrada definida como `undefined` equivale a omitir a
-ferramenta.
+- Retorne o valor de `defineTool` de forma síncrona e sem efeitos colaterais,
+  e chame os serviços dentro de `execute`. Uma função inválida faz a execução
+  falhar antes de o comando do seu app iniciar.
+- `tools` junto com `executor` é `INVALID_CONFIG`: o executor traz as próprias
+  ferramentas. Uma entrada definida como `undefined` equivale a omitir a
+  ferramenta.
+
+| Lança | Quando |
+| --- | --- |
+| `INVALID_CONFIG` | Uma ferramenta usa um nome reservado, uma entrada não é um valor de `defineTool` nem uma função, ou uma função lança um erro, retorna uma `Promise` ou retorna qualquer coisa que não seja um valor de `defineTool` com `execute`. |
+
+Veja [Ferramentas do projeto](/tools#use-a-service-from-a-tool).
 
 #### `executor`
 
@@ -1316,6 +1496,10 @@ maxInputTokens: 128_000, // default: 64000
 
 - De 1 a 1000000.
 - Uma tela densa é cortada para caber abaixo desse limite.
+- A instrução e os `params` do passo contam para esse limite e deixam menos
+  espaço para a tela. Um passo `agent.act`, e um `agent.assert` que explora ou
+  roda em um executor personalizado, contam os `params` a partir do `e2e`
+  0.27.0: releases anteriores contam só a instrução.
 
 #### `maxContextBytes`
 
@@ -1439,9 +1623,9 @@ testes é `undefined`.
 
 Uma instância de cada serviço é compartilhada entre todos os workers. Os
 valores ficam disponíveis nos testes pela
-[fixture `services`](/reference/test#services) e no argumento de uma
-[função `env`](#command) em `app.command`. Veja [Serviços](/services) para um
-exemplo completo.
+[fixture `services`](/reference/test#services), no argumento de uma
+[função `env`](#command) em `app.command` e em uma função de
+[`tools`](#tools). Veja [Serviços](/services) para um exemplo completo.
 
 | Lança | Quando |
 | --- | --- |
@@ -1665,8 +1849,9 @@ cache: { dir: '.cache/e2e' }, // default: '.e2e/cache'
 
 #### `strict`
 
-Faz falhar com `REPLAY_STALE` um passo cuja gravação existe, mas não consegue
-mais ser reproduzida, em vez de passar esse passo ao agente.
+`agent.act` reproduz a gravação ou falha, e nunca chama um modelo. Uma
+gravação que não consegue mais ser reproduzida falha com `REPLAY_STALE`, e um
+passo sem gravação reproduzível falha com `REPLAY_MISSING`.
 
 ```ts
 cache: { strict: true }, // default: false
@@ -1674,6 +1859,17 @@ cache: { strict: true }, // default: false
 
 - `--strict-cache` o liga para uma execução.
 - A execução então nunca escreve no cache.
+- `REPLAY_MISSING` está disponível a partir do `e2e` 0.27.0: releases
+  anteriores rodam ao vivo um passo sem gravação reproduzível.
+- Com `mode: 'off'`, é `INVALID_CONFIG`. `--no-cache` ainda substitui uma
+  configuração que liga o modo estrito.
+- `agent.assert`, `agent.waitFor` e `agent.extract` ainda chamam o modelo
+  deles.
+- Vale onde o cache vale: `e2e explore`, sessões do `e2e mcp` (exceto
+  [`open_session {test}`](/reference/mcp#running-a-test)) e sessões de
+  `openHost` não usam o cache, então ainda rodam `agent.act` ao vivo.
+- Um [executor](/executors) com `cache: 'off'` faz os passos `act` dele
+  falharem com `REPLAY_MISSING`.
 
 Veja
 [Falhe quando uma gravação estiver desatualizada](/cache#fail-on-a-stale-recording).
@@ -1873,9 +2069,6 @@ desses é resolvido da mesma forma que o TypeScript o resolve:
 
 ### `E2EConfig`
 
-`Services` é o tipo de `services` passado para uma função `env`, inferido
-por `defineConfig`.
-
 ```ts
 export interface E2EConfig<Services = Readonly<Record<string, unknown>>> {
   projectId?: string;
@@ -1884,7 +2077,14 @@ export interface E2EConfig<Services = Readonly<Record<string, unknown>>> {
   timeout?: number;
   launchTimeout?: number;
   actionTimeout?: number;
+  expect?: {
+    timeout?: number;
+    toPass?: PassOptions;
+    toHaveScreenshot?: Pick<ScreenshotOptions, 'threshold' | 'maxDiffPixels' | 'maxDiffPixelRatio'>;
+  };
+  /** The older spelling of `expect.timeout`. */
   assertionTimeout?: number;
+  /** The older spelling of `expect.toPass`. */
   toPass?: PassOptions;
   cleanupTimeout?: number;
   retries?: number;
@@ -1896,13 +2096,16 @@ export interface E2EConfig<Services = Readonly<Record<string, unknown>>> {
   trace?: RecordingMode;
   video?: RecordingMode;
   output?: string;
+  snapshotPathTemplate?: string;
   reporters?: readonly (BuiltinReporter | Reporter)[];
-  agents?: Readonly<Record<string, AgentConfig | undefined>>;
+  agents?: Readonly<Record<string, AgentConfig<Services> | undefined>>;
   filters?: readonly TestFilter[];
   services?: Readonly<Record<string, Service | undefined>>;
   cache?: CacheMode | CacheConfig;
   credentials?: Readonly<Record<string, CredentialConfig | undefined>>;
   secrets?: Readonly<Record<string, SecretConfig | undefined>>;
+  telemetry?: boolean;
+  ignoreSnapshots?: boolean;
 }
 ```
 
@@ -1972,13 +2175,18 @@ export interface ArtifactsConfig {
 }
 
 export interface ArtifactStore {
-  put(artifact: StoredArtifact): Promise<{ readonly ref: string }>;
-  putLink?(link: StoredArtifactLink): Promise<{ readonly ref: string }>;
+  put(artifact: StoredArtifact, options: ArtifactStoreCallOptions): Promise<{ readonly ref: string }>;
+  putLink?(link: StoredArtifactLink, options: ArtifactStoreCallOptions): Promise<{ readonly ref: string }>;
+}
+
+export interface ArtifactStoreCallOptions {
+  readonly signal: AbortSignal;
 }
 
 export interface StoredArtifact {
   readonly kind: 'screenshot' | 'video' | 'download' | 'log';
   readonly mediaType: string;
+  readonly file: string;
   readonly bytes: Uint8Array;
   readonly size: number;
   readonly sha256: string;
@@ -2006,6 +2214,9 @@ export interface StoredArtifactLink {
 
 | Campo | Descrição |
 | --- | --- |
+| `ArtifactStoreCallOptions.signal` | Aborta quando a tentativa deixa de esperar pela chamada, depois de 5 minutos. |
+| `StoredArtifact.file` | O caminho absoluto do arquivo, que existe até a chamada terminar ou o tempo acabar. |
+| `StoredArtifact.bytes` | Obsoleto: o arquivo inteiro, lido de forma síncrona no primeiro acesso. Use `file`. |
 | `StoredArtifact.path` | Relativo ao relatório, com separadores `/`, e estável entre execuções do mesmo teste. |
 | `StoredArtifact.redaction` | Quanto do arquivo o runner mascarou, como o relatório registra. |
 | `StoredArtifact.stepId` | O passo que produziu o artefato, quando havia um rodando. |
@@ -2016,6 +2227,9 @@ export interface StoredArtifactLink {
 | `StoredArtifactLink.stepId` | O passo que estava rodando quando a gravação foi registrada, se houver. |
 
 ### `AgentConfig`
+
+`AgentToolFactory` e `AgentToolEntry` estão disponíveis a partir do `e2e`
+0.27.0.
 
 ```ts
 export interface AgentTool {
@@ -2036,11 +2250,19 @@ export interface AgentOptions {
   providerOptions?: Readonly<Record<string, ProviderOptions[string] | undefined>>;
 }
 
-export type AgentConfig = AgentOptions &
+export type AgentToolFactory<Services = Readonly<Record<string, unknown>>> = (
+  context: { readonly services: Services },
+) => AgentTool;
+
+export type AgentToolEntry<Services = Readonly<Record<string, unknown>>> =
+  | AgentTool
+  | AgentToolFactory<Services>;
+
+export type AgentConfig<Services = Readonly<Record<string, unknown>>> = AgentOptions &
   (
     | {
         system?: string;
-        tools?: Readonly<Record<string, AgentTool | undefined>>;
+        tools?: Readonly<Record<string, AgentToolEntry<Services> | undefined>>;
       }
     | {
         executor: StepExecutor;
@@ -2076,6 +2298,7 @@ interface TestFilterCandidate {
   readonly titlePath: readonly string[];
   readonly tags: readonly string[];
   readonly setupFile?: string;
+  readonly setupFiles?: readonly string[];
 }
 
 interface TestFilterContext {
@@ -2108,6 +2331,7 @@ interface TestFilterResult {
 | `TestFilterCandidate.titlePath` | Os títulos dos describes, depois o título do teste. |
 | `TestFilterCandidate.tags` | As tags da cadeia de describes, depois as do próprio teste. |
 | `TestFilterCandidate.setupFile` | Caminho, relativo ao projeto, do arquivo do teste de preparação que salva a sessão do teste. Ausente quando não há um. |
+| `TestFilterCandidate.setupFiles` | Caminhos, relativos ao projeto, dos arquivos dos testes de preparação que salvam a `session` do teste e cada uma das suas [`sessions`](/reference/test#sessions). Ausente quando não há nenhum. Disponível a partir do `e2e` 0.27.0. |
 | `TestFilterContext.projectRoot` | Raiz absoluta do projeto, escrita como no disco, assim como `changes.root`. |
 | `TestFilterContext.configFile` | O arquivo de configuração que a execução carregou, relativo a `changes.root`, assim como `changes.files`. `undefined` para um objeto de configuração ou um arquivo fora do repositório. |
 | `TestFilterContext.signal` | É abortado quando a execução é interrompida, ou com um `TimeoutError` depois de 5 minutos. |

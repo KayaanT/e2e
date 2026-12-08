@@ -143,7 +143,12 @@ export function stepTools(slot: StepSlot, first: StepExecutorContext, extra: Ext
   };
   const serve = (name: string, tool: SdkTool, readOnly: boolean, answer: (active: ActiveStep, args: unknown) => Promise<ToolResult>): ServedTool => ({
     name,
-    description: name === 'type_secret' ? TYPE_SECRET : (tool.description ?? name),
+    // Read each time the agent lists its tools: masked with what the run knows at that read.
+    get description() {
+      const described = name === 'type_secret' ? TYPE_SECRET : (tool.description ?? name);
+      // Only text is masked. The AI SDK also takes a function of the call here, which no list can show: it goes on as it did before.
+      return typeof described === 'string' ? redactStepText(first, described) : described;
+    },
     inputSchema: tool.inputSchema as z.ZodObject,
     readOnly,
     openWorld: true,
@@ -178,7 +183,9 @@ export function stepTools(slot: StepSlot, first: StepExecutorContext, extra: Ext
   const conclusion = createVerdictTool().tool as SdkTool;
   tools.push({
     name: 'complete_step',
-    description: conclusion.description ?? 'complete_step',
+    get description() {
+      return redactStepText(first, conclusion.description ?? 'complete_step');
+    },
     inputSchema: conclusion.inputSchema as z.ZodObject,
     readOnly: true,
     openWorld: false,

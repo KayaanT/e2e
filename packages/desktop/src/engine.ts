@@ -10,13 +10,16 @@ import { createRequire } from 'node:module';
 import { ConfigurationError, defineEngine, type EngineAppCheckInfo, type EngineAppDeclaration, type EngineHandle, type EngineIsolation, type LocatorActionKind, type PointerActionKind } from '@e2e-dev/core/engine';
 import { createDesktopFixture } from './desktop.ts';
 import type { DesktopFixtures } from './fixtures.ts';
-import { requireMacOS, resolveOptions, unsupportedPlatform, type DesktopOptions } from './options.ts';
+import { hostPlatform, requireSupportedOS, resolveOptions, unsupportedPlatform, type DesktopOptions, type DesktopPlatform } from './options.ts';
 import { DesktopSurface } from './surface.ts';
 
 /**
- * What `perform` honors without physical input, on macOS: the accessibility
- * API, and keys sent into the app's own event queue, which reach its key
- * window while it stays in the background.
+ * What `perform` honors without physical input: the accessibility API (UI
+ * Automation on Windows), and keys sent into the app's own event queue (its
+ * window's message queue on Windows), which reach its key window while it
+ * stays in the background. On Windows a key combo with a modifier (other than
+ * Shift with a letter) needs the real keyboard, so the driver refuses it
+ * without physical input.
  */
 const ACTIONS: readonly LocatorActionKind[] = ['tap', 'secondaryTap', 'fill', 'clear', 'check', 'uncheck', 'focus', 'scrollIntoView', 'selectOption', 'swipe', 'press'];
 
@@ -33,18 +36,21 @@ export interface DesktopEngine<Platform extends string = string, Isolation exten
   extends EngineHandle<DesktopFixtures, Platform, Isolation> {}
 
 /**
- * Creates one desktop engine: it drives the target's macOS app on this
- * machine, one worker at a time. A test launches the app with `app.open()`;
+ * Creates one desktop engine: it drives the target's app on this machine,
+ * a macOS or a Windows one, one worker at a time. Its platform label is the
+ * OS the config loads on (`macos` or `windows`), so a test's `platforms`
+ * picks the OS it runs on. A test launches the app with `app.open()`;
  * every test ends with the app quit. A config that names it loads on any OS,
  * and its other targets run elsewhere when `--target` picks them; a run that
- * includes this target stops before any test starts on any OS but macOS.
+ * includes this target stops before any test starts on any other OS.
  */
-export function desktop(options: DesktopOptions = {}): DesktopEngine<'macos', 'attempt'> {
+export function desktop(options: DesktopOptions = {}): DesktopEngine<DesktopPlatform, 'attempt'> {
   const resolved = resolveOptions(options);
-  const platform = 'macos';
+  // Off macOS and Windows the label is never used: the run stops in `prepare`.
+  const platform = hostPlatform() ?? 'macos';
   const surface = new DesktopSurface(resolved, platform);
   const physical = resolved.physicalInput;
-  return defineEngine<DesktopFixtures, 'macos', 'attempt'>({
+  return defineEngine<DesktopFixtures, DesktopPlatform, 'attempt'>({
     name: 'desktop',
     version: ownVersion(),
     spiVersion: 1,
@@ -52,13 +58,13 @@ export function desktop(options: DesktopOptions = {}): DesktopEngine<'macos', 'a
     workers: 1,
     launchArgumentValues: true,
     prepare: () => {
-      requireMacOS();
+      requireSupportedOS();
       return surface.prepare();
     },
     doctor: async (info) =>
-      process.platform === 'darwin' ? await surface.doctor(info) : [{ id: 'platform', status: 'fail' as const, message: unsupportedPlatform() }],
+      hostPlatform() === undefined ? [{ id: 'platform', status: 'fail' as const, message: unsupportedPlatform() }] : await surface.doctor(info),
     init: (info) => {
-      requireMacOS();
+      requireSupportedOS();
       return surface.init(info);
     },
     startAttempt: (context) => surface.startAttempt(context),
@@ -85,6 +91,12 @@ export function desktop(options: DesktopOptions = {}): DesktopEngine<'macos', 'a
     artifacts: {
       screenshot: (label, operation) => surface.screenshot(label, operation),
     },
+    // No `open`: only the app opens a window.
+    screens: {
+      list: (operation) => surface.screens(operation),
+      activate: (id, operation) => surface.activateScreen(id, operation),
+      close: (id, operation) => surface.closeScreen(id, operation),
+    },
     fixtures: {
       desktop: (context) => createDesktopFixture(surface, context),
     },
@@ -93,7 +105,9 @@ export function desktop(options: DesktopOptions = {}): DesktopEngine<'macos', 'a
 
 /**
  * A desktop target launches an app: `bundleId` names an installed one (a
- * bundle id or an app name), or `appPath` names a built `.app` bundle.
+ * bundle id or an app name on macOS, an executable's name on Windows), or
+ * `appPath` names a built `.app` bundle or `.exe`. Either extension passes
+ * here, since a config loads on any OS; `init` refuses the other OS's.
  */
 function validateApp(app: EngineAppDeclaration, { targetName }: EngineAppCheckInfo): void {
   const where = `target "${targetName}"`;
@@ -106,8 +120,8 @@ function validateApp(app: EngineAppDeclaration, { targetName }: EngineAppCheckIn
       `${where} needs app.bundleId or app.appPath: desktop() launches an installed app, such as app: { bundleId: 'com.example.app' } or app: { appPath: 'build/Example.app' }`,
     );
   }
-  if (app.appPath !== undefined && !/\.app\/?$/.test(app.appPath)) {
-    throw new ConfigurationError('INVALID_CONFIG', `${where} app.appPath must name a macOS .app bundle, got ${JSON.stringify(app.appPath)}`);
+  if (app.appPath !== undefined && !/\.app[/\\]?$/.test(app.appPath) && !/\.exe$/i.test(app.appPath)) {
+    throw new ConfigurationError('INVALID_CONFIG', `${where} app.appPath must name a macOS .app bundle or a Windows .exe, got ${JSON.stringify(app.appPath)}`);
   }
   if (app.permissions !== undefined) {
     throw new ConfigurationError('INVALID_CONFIG', `${where} declares app.permissions, which a desktop() target cannot set`);

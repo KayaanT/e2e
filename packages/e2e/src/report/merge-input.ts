@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { readFile, realpath } from 'node:fs/promises';
-import { isRecord } from '@e2e-dev/core/lib/config/command';
+import { isRecord } from '@e2e-dev/core/lib/internal/objects';
 import { errorMessage } from '@e2e-dev/core/lib/internal/errors';
 import { outputLayout } from '@e2e-dev/core/lib/run/output';
 import { Ajv2020, type ValidateFunction } from 'ajv/dist/2020.js';
@@ -37,7 +37,7 @@ function reportValidator(): ValidateFunction<WireReport> {
   addFormats.default(ajv);
   const schemaPath = new URL('../../schema/report-v1.schema.json', import.meta.url);
   const schema: unknown = JSON.parse(readFileSync(schemaPath, 'utf8'));
-  if (typeof schema !== 'object' || schema === null || Array.isArray(schema)) {
+  if (!isRecord(schema)) {
     throw new Error('the installed report-1 schema is invalid');
   }
   validator = ajv.compile<WireReport>(schema);

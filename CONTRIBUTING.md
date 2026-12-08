@@ -172,7 +172,8 @@ This project is a pnpm monorepo. `packages/` holds what publishes to npm,
 - `skills/e2e/`: the agent skill shipped with the package and installed by `e2e init`
 - `skills/create-verification-skill/`: the generator of a project-local `verify-<app>` skill, installed with `npx skills add e2e-inc/e2e --skill create-verification-skill`
 - `skills/migrate-to-e2e/`: ports an existing Playwright, Cypress, Selenium, Appium, Detox, Maestro, or TesterArmy suite one slice at a time, installed with `npx skills add e2e-inc/e2e --skill migrate-to-e2e`
-- `plugins/e2e/`: the Claude Code, Codex, Cursor, and Devin plugin of the three skills, installed from this repository as a marketplace with `claude plugin marketplace add e2e-inc/e2e` or `codex plugin marketplace add e2e-inc/e2e`, or copied into `~/.cursor/plugins/local/` for Cursor, or added in Devin from this repository with the subdirectory `plugins/e2e`
+- `skills/desktop-computer-use/`: operates a desktop app on the user's computer over `e2e mcp` with no project, installed with `npx skills add e2e-inc/e2e --skill desktop-computer-use`
+- `plugins/e2e/`: the Claude Code, Codex, Cursor, and Devin plugin of the four skills, installed from this repository as a marketplace with `claude plugin marketplace add e2e-inc/e2e` or `codex plugin marketplace add e2e-inc/e2e`, or copied into `~/.cursor/plugins/local/` for Cursor, or added in Devin from this repository with the subdirectory `plugins/e2e`
 - `.dev/skills/`: the skills coding agents use to work on this repo, symlinked from `.claude/skills/` so `npx skills add e2e-inc/e2e` offers only `skills/*`
 
 On Windows, enable Developer Mode and clone with
@@ -294,7 +295,7 @@ is public, npm also attaches provenance automatically: the "built and signed
 on GitHub Actions" badge on npmjs (skipped while the repository is private).
 npm has no org-wide setting for this; every package is connected one by one.
 The `release` job must stay on a GitHub-hosted runner: npm rejects OIDC
-tokens from self-hosted runners, Blacksmith included.
+tokens from self-hosted runners, third-party runner services included.
 
 When adding a new public package:
 
@@ -345,8 +346,10 @@ git checkout -- packages .changeset
 The first script writes a changeset that bumps every public package, versions
 them as `<next version>-canary-<datetime>`, and builds, the desktop engine's
 native driver for both Mac architectures included: run it on a Mac with
-[rustup](https://rustup.rs) installed. The second publishes
-with `--tag canary`; it is a separate step because npm's two-factor prompt
+[rustup](https://rustup.rs) installed. A Mac cannot build the Windows driver:
+build it on Windows and copy it into `packages/desktop/npm/win32-x64` with its
+`.build.json`, or the second script stops before it publishes anything. The
+second publishes with `--tag canary`; it is a separate step because npm's two-factor prompt
 (a hardware key, for instance) has to be answered at the terminal. Bumping all
 of them together is what keeps the engines installable: their peer ranges are
 rewritten to the runner's exact canary version, and `init` pins the engine

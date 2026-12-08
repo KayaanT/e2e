@@ -67,13 +67,15 @@ export interface AgentCacheContext {
   /** Whether this attempt may replay; writes are governed by `mode` alone. */
   readonly replayEligible: boolean;
   /**
-   * A recording that no longer replays fails its step (`REPLAY_STALE`)
-   * instead of handing it to the executor, with `advice` on how to re-record
-   * it: the knobs to turn off and where the entry lives. `recordings`, set
-   * when the store can be listed, finds the recording of a step whose key
-   * changed under it, which is stale too rather than missing.
+   * A step the cache does not replay whole fails instead of reaching the
+   * executor: `REPLAY_STALE` with `advice` on how to re-record a recording
+   * that no longer replays, `REPLAY_MISSING` with `recordAdvice` on how to
+   * record a step that has none. Both name the knobs to turn off and where
+   * the entry lives. `recordings`, set when the store can be listed, finds
+   * the recording of a step whose key changed under it, which is stale
+   * rather than missing.
    */
-  readonly strict: false | { readonly advice: string; readonly recordings?: StoredRecordings };
+  readonly strict: false | { readonly advice: string; readonly recordAdvice: string; readonly recordings?: StoredRecordings };
   /**
    * Claims one step's key. Not a pure derivation: each claim advances
    * the per-attempt occurrence index for its agent and signature, which is
@@ -205,41 +207,55 @@ export interface SurvivedFailure {
  * so the same rule evicts it when nothing confirmed it; when something did,
  * it is left exactly as it was found, but for what `completeProvenance`
  * writes in.
+ *
+ * `place` says where a staged step stands in the record `settlement` counts
+ * by, for a cache that staged by the indexes of another record (the one of
+ * a context `context.create()` made, whose steps are told in the test's):
+ * the outcomes are keyed by that place. A step with none there was
+ * confirmed by nothing, and has no outcome to tell.
  */
-export async function settleStagedTraces(context: AgentCacheContext, settlement: AttemptSettlement | undefined): Promise<ReadonlyMap<number, CacheWrite>> {
+export async function settleStagedTraces(
+  context: AgentCacheContext,
+  settlement: AttemptSettlement | undefined,
+  place: (stepIndex: number) => number | undefined = (stepIndex) => stepIndex,
+): Promise<ReadonlyMap<number, CacheWrite>> {
   const outcomes = new Map<number, CacheWrite>();
   const staged = context.staged.splice(0);
   for (const entry of staged) {
+    const at = place(entry.stepIndex);
+    const tell = (write: CacheWrite): void => {
+      if (at !== undefined) outcomes.set(at, write);
+    };
     if (entry.kind === 'decided') {
-      outcomes.set(entry.stepIndex, entry.outcome);
+      tell(entry.outcome);
       continue;
     }
     if (settlement === undefined || context.mode !== 'read-write') continue;
-    const failure = settlement.survived?.find((survived) => entry.stepIndex >= survived.from && entry.stepIndex <= survived.through);
-    const confirmed = failure === undefined && entry.stepIndex < settlement.lastVerifiedStepIndex;
+    const failure = at === undefined ? undefined : settlement.survived?.find((survived) => at >= survived.from && at <= survived.through);
+    const confirmed = at !== undefined && failure === undefined && at < settlement.lastVerifiedStepIndex;
     try {
       if (!confirmed) {
         // A kept entry existed for certain, so deleting it is an eviction; a
         // new recording's delete only clears what an earlier run may have left.
         const deletes = (failure?.implicates ?? settlement.implicatesUnconfirmed) && context.store.delete !== undefined;
         const deleted = deletes && await context.store.delete!(entry.keyHash).then(() => true, () => false);
-        outcomes.set(entry.stepIndex, entry.kind === 'keep' && deleted ? 'evicted' : 'unconfirmed');
+        tell(entry.kind === 'keep' && deleted ? 'evicted' : 'unconfirmed');
         continue;
       }
       if (entry.kind === 'keep') {
-        outcomes.set(entry.stepIndex, 'kept');
+        tell('kept');
         await completeProvenance(context.store, entry.keyHash, entry.recordedFor);
         continue;
       }
       if (await holdsSameFlow(context.store, entry.keyHash, entry.trace)) {
-        outcomes.set(entry.stepIndex, 'kept');
+        tell('kept');
         continue;
       }
       const written = await context.store.write(entry.keyHash, entry.trace);
-      outcomes.set(entry.stepIndex, written === undefined ? 'not-written' : 'saved');
+      tell(written === undefined ? 'not-written' : 'saved');
     } catch {
       // The cache is disposable; a failed flush is a slower next run only.
-      if (entry.kind === 'write' && confirmed) outcomes.set(entry.stepIndex, 'not-written');
+      if (entry.kind === 'write' && confirmed) tell('not-written');
     }
   }
   return outcomes;
@@ -261,6 +277,13 @@ export function createAgentCacheContext(options: {
   readonly attemptIndex: number;
   /** The file store's listing under `cache.strict`, shared by the attempts of one worker and target (`storedRecordingsFor`). */
   readonly recordings?: StoredRecordings | undefined;
+  /**
+   * The name of the context whose agent steps these are, for one
+   * `context.create()` made beside the test's own (`StepRecord.actor`). It
+   * joins each key and each entry's step, so two contexts given the same
+   * instruction record and replay apart, each counting its own occurrences.
+   */
+  readonly actor?: string | undefined;
 }): AgentCacheContext | undefined {
   if (options.cache.mode === 'off') return undefined;
   const strict = options.cache.strict !== false;
@@ -291,7 +314,8 @@ export function createAgentCacheContext(options: {
       options.cache.strict === false
         ? false
         : {
-            advice: staleAdvice(options.cache, options.cache.strict, options.projectRoot),
+            advice: recordingAdvice(options.cache, options.cache.strict, options.projectRoot, 'stale'),
+            recordAdvice: recordingAdvice(options.cache, options.cache.strict, options.projectRoot, 'missing'),
             ...(options.recordings === undefined ? {} : { recordings: options.recordings }),
           },
     claimKey: (kind, instruction, params, agent) => {
@@ -305,6 +329,7 @@ export function createAgentCacheContext(options: {
         callIndex,
         agent,
         policyVersion: REPLAY_POLICY_VERSION,
+        actor: options.actor,
       });
       return {
         keyHash: traceCacheKeyHash(key),
@@ -316,6 +341,7 @@ export function createAgentCacheContext(options: {
           paramsDigest: signature.paramsDigest,
           callIndex,
           agent: agent.name,
+          ...(options.actor === undefined ? {} : { actor: options.actor }),
         },
       };
     },
@@ -324,19 +350,19 @@ export function createAgentCacheContext(options: {
 }
 
 /**
- * How to re-record a recording `cache.strict` failed on: a read-write run
- * with every knob that turned strict on turned off, and where the new entry
- * lands, as the project names it.
+ * How to record the step `cache.strict` failed on, whose recording went
+ * `stale` or is `missing`: a read-write run with every knob that turned
+ * strict on turned off, and where the entry lands, as the project names it.
  */
-function staleAdvice(cache: ResolvedCacheConfig, source: CacheStrictSource, projectRoot: string): string {
+function recordingAdvice(cache: ResolvedCacheConfig, source: CacheStrictSource, projectRoot: string, recording: 'stale' | 'missing'): string {
   const off = [
     ...(source.flag ? ['without --strict-cache'] : []),
     ...(source.config ? ['with cache.strict set to false'] : []),
   ].join(' and ');
-  const run = `re-record it with a read-write run ${off}`;
+  const run = `${recording === 'stale' ? 're-record' : 'record'} it with a read-write run ${off}`;
   if (cache.store !== undefined) return `${run}; the run writes the new entry to the configured cache.store`;
   const where = displayPath(projectRoot, cache.dir);
   return insideProjectRoot(projectRoot, cache.dir)
-    ? `${run} and commit the changed entry under ${where}`
+    ? `${run} and commit the ${recording === 'stale' ? 'changed' : 'new'} entry under ${where}`
     : `${run}; the run writes the new entry under ${where}`;
 }

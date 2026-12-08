@@ -10,9 +10,9 @@ test('the agent signs in on the Team plan', async ({ app, agent, screen }) => {
   await agent.assert('the status line says the user is signed in on the Team plan');
 });
 
-test('the agent turns on dark mode in the settings window', async ({ app, agent, screen, electron }) => {
+test('the agent turns on dark mode in the settings window', async ({ app, agent, context }) => {
   await app.open();
   await agent.act('open the settings window and turn dark mode on');
-  await (await electron.window({ title: 'Settings' })).activate();
-  await expect(screen.getByTestId('theme')).toHaveText('Theme: dark');
+  const [settings] = await context.screens({ title: 'Settings' });
+  await expect(settings!.getByTestId('theme')).toHaveText('Theme: dark');
 });

@@ -5,11 +5,11 @@
  * feed per attempt; it never fails what the test does.
  */
 
-import type { Page } from 'playwright-core';
 import type { EngineAttemptContext, OperationContext } from '@e2e-dev/core/engine';
 import { captureObservation, type CaptureSettings } from './observation-capture.ts';
 import { withOperationDeadline } from './operation-budget.ts';
 import { RefRegistry } from './refs.ts';
+import type { TabTarget } from './tab-target.ts';
 
 /** How long the screen an action left may take for the trace before the step goes without one. */
 const TRACE_SCREEN_TIMEOUT_MS = 1_000;
@@ -21,13 +21,13 @@ export class TraceFeed {
   private environmentTold = false;
 
   /**
-   * `page` reads the attempt's open page without touching the error latch;
-   * `refs` is the registry a screen is captured against, then let go.
+   * `tab` reads the open tab a screen id names, or the one shown for none,
+   * without touching the error latch: its page, and the registry a screen
+   * is captured against, then let go.
    */
   constructor(
     private readonly context: Pick<EngineAttemptContext, 'screen' | 'environment'>,
-    private readonly page: () => Page | undefined,
-    private readonly refs: () => RefRegistry | undefined,
+    private readonly tab: (screen: string | undefined) => Pick<TabTarget, 'page' | 'refs'> | undefined,
     private readonly settings: CaptureSettings,
   ) {}
 
@@ -51,7 +51,7 @@ export class TraceFeed {
   /** The browser and the user agent the page reports, within a second; undefined without a page or a browser to ask. */
   private async environmentFacts(): Promise<Record<string, string> | undefined> {
     try {
-      const page = this.page();
+      const page = this.tab(undefined)?.page;
       if (page === undefined) return undefined;
       this.environmentTold = true;
       const browser = page.context().browser();
@@ -65,7 +65,8 @@ export class TraceFeed {
   }
 
   /**
-   * Hands the harness the screen an action left. The read is on the action's
+   * Hands the harness the screen an action left, on the tab the action
+   * named when it named one. The read is on the action's
    * path, as the `screen` contract allows, and only when the attempt keeps a
    * trace (the harness hands no `screen` otherwise). The screen is captured
    * like an observation but never published, so every ref a test or model
@@ -74,11 +75,11 @@ export class TraceFeed {
    */
   async screenAfterAction(operation: OperationContext): Promise<void> {
     const sink = this.context.screen;
-    const refs = this.refs();
-    if (sink === undefined || operation.signal.aborted || refs === undefined) return;
+    if (sink === undefined || operation.signal.aborted) return;
     try {
-      const page = this.page();
-      if (page === undefined) return;
+      const tab = this.tab(operation.screen);
+      if (tab === undefined) return;
+      const { page, refs } = tab;
       const budget = { signal: operation.signal, timeoutMs: TRACE_SCREEN_TIMEOUT_MS };
       const captured = await withOperationDeadline(budget, 'trace screen', (remaining) =>
         captureObservation(page, refs, this.settings, { ...operation, ...remaining() }, undefined),

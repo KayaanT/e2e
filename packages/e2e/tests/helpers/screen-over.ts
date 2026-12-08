@@ -98,7 +98,7 @@ export function screenOver(options: ScreenOverOptions): { screen: Screen; steps:
   });
   const steps = new StepRecorder('attempt');
   const signal = new AbortController().signal;
-  const locatorEngine = new LocatorEngine({
+  const locatorEngine = LocatorEngine.create({
     session: createEngineSession({ engine, targetName: 'fake' }),
     budget: new AttemptBudget(signal, new Deadline(10_000)),
     runId: 'run',

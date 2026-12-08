@@ -1,7 +1,7 @@
 ---
 title: Desktop
-description: "Test a native macOS desktop app with @e2e-dev/desktop, which reads and drives the app through the accessibility tree with the same APIs as web tests."
-keywords: [macOS, Mac, native app]
+description: "Test a native macOS or Windows desktop app with @e2e-dev/desktop, which reads and drives the app through the accessibility tree with the same APIs as web tests."
+keywords: [macOS, Mac, Windows, native app]
 ---
 
 `@e2e-dev/desktop` runs tests on native desktop apps. It reads and drives
@@ -17,10 +17,12 @@ browser tests.
   [release notes](https://github.com/e2e-inc/e2e/releases) before you upgrade.
 </Warning>
 
-The engine runs on macOS 13 or later only. A config with a desktop target
-still loads on Windows and Linux, and its other targets run there when you
-pick them with `--target`. A run that includes the desktop target stops with
-`UNSUPPORTED_CAPABILITY` before any test starts.
+The engine runs on macOS 13 or later, and on Windows 10 or later on x64. Its
+platform is the OS the config loads on, `macos` or `windows`, so a test's
+`platforms` picks the OS it runs on. A config with a desktop target still
+loads on Linux, and its other targets run there when you pick them with
+`--target`. A run that includes the desktop target stops before any test
+starts.
 
 ## Set up
 
@@ -40,15 +42,28 @@ bun add --dev e2e @e2e-dev/desktop
 ```
 </CodeGroup>
 
-On macOS, the app that starts e2e needs two permissions in **System Settings
-> Privacy & Security**. That app is your terminal, your IDE, or your CI agent.
+<Tabs>
+  <Tab title="macOS">
+  The app that starts e2e needs two permissions in **System Settings >
+  Privacy & Security**. That app is your terminal, your IDE, or your CI
+  agent.
 
-- **Accessibility**, to read and drive the app.
-- **Screen Recording**, for screenshots.
+  - **Accessibility**, to read and drive the app.
+  - **Screen Recording**, for screenshots.
 
-npm installs the driver for your Mac with the engine, as
-`@e2e-dev/desktop-darwin-arm64` or `@e2e-dev/desktop-darwin-x64`. You don't
-need Rust or Xcode.
+  npm installs the driver for your Mac with the engine, as
+  `@e2e-dev/desktop-darwin-arm64` or `@e2e-dev/desktop-darwin-x64`. You
+  don't need Rust or Xcode.
+  </Tab>
+  <Tab title="Windows">
+  Windows asks for no permission. Run e2e in a signed-in desktop session,
+  not as a service: the engine reads and drives windows through UI
+  Automation.
+
+  npm installs the driver with the engine, as `@e2e-dev/desktop-win32-x64`.
+  You don't need Rust or Visual Studio.
+  </Tab>
+</Tabs>
 
 Check your setup:
 
@@ -66,10 +81,11 @@ bunx e2e doctor
 ```
 </CodeGroup>
 
-It checks the driver, both permissions, and the `appPath` build.
+It checks the driver, the macOS permissions, and the `appPath` build.
 
-In a project with no e2e config yet, `npx e2e init --yes --engine desktop`
-writes the config and an example test for you.
+On a Mac, in a project with no e2e config yet,
+`npx e2e init --yes --engine desktop` writes the config and an example test
+for you. On Windows, write the config below by hand.
 To start from a working app instead, `npx e2e init my-app --example with-swiftui`
 copies the
 [SwiftUI example](https://github.com/e2e-inc/e2e/tree/main/examples/with-swiftui),
@@ -77,12 +93,14 @@ which runs on macOS and iOS.
 
 ## Point at your app
 
-Set the target's `app.appPath` to a built `.app` bundle. Or set
-`app.bundleId` to an installed app's bundle id or name, such as
-`com.apple.calculator`. With both, the `appPath` build is launched, and its
-bundle id must be `bundleId`. `app.launchArguments` go to every launch. An
-object entry becomes `-name value`, as on iOS, so
-`{ AppleLanguages: ['fr'] }` opens the app in French.
+Set the target's `app.appPath` to a built `.app` bundle on macOS, or to an
+`.exe` on Windows. Or set `app.bundleId` to an installed app: a bundle id or
+name on macOS, such as `com.apple.calculator`, or an executable's name on
+Windows, such as `mspaint`, found through the registry's App Paths and then
+`PATH`. With both, the `appPath` build is launched, and `bundleId` must name
+it. `app.launchArguments` go to every launch. An object entry becomes
+`-name value`, as on iOS, so on macOS `{ AppleLanguages: ['fr'] }` opens the
+app in French.
 
 The launched app gets only a minimal environment, so your secrets, model
 keys, and CI tokens never leak into it. The reference lists
@@ -107,6 +125,9 @@ export default {
 } satisfies E2EConfig;
 ```
 
+On Windows, point `appPath` at the `.exe`, such as `build/MyApp.exe`. The
+target's name is free, such as `windows`.
+
 ## Write a test
 
 Import `test` from `@e2e-dev/desktop`. By default, `app.open()` leaves the
@@ -116,8 +137,17 @@ forward too, and turns on the physical input described below. When the engine
 launched it before, it quits that copy first. A copy you opened yourself is left alone,
 and the engine never reads or drives it. An app that runs one copy at a time
 hands the launch to a copy that is already running, so `app.open()` fails and
-names that copy: quit it first. Every test ends with the app quit, and no
+names that copy: quit it first. Every test ends with the app quit. On macOS, no
 window the app saved at its last quit comes back.
+
+On macOS, an `e2e mcp` session can work in the copy you already run instead,
+with [`desktop({ attach: true })`](/reference/desktop#attach). Closing the
+session leaves that copy open. Test runs refuse the option. A running copy
+cannot be given launch arguments, so on a target that declares
+`launchArguments`, `app.open()` fails with `INVALID_STATE` while one runs.
+
+To let a coding agent use a desktop app for you, with no e2e project, see
+[Use a desktop app](/coding-agents#use-a-desktop-app).
 
 ```ts title="tests/sign-in.e2e.ts"
 import { test } from '@e2e-dev/desktop';
@@ -135,57 +165,63 @@ test('signs in', async ({ app, screen }) => {
 ```
 
 Roles use the names the web uses: `textbox`, `checkbox`, `combobox`,
-`button`. Find static text with `getByText`. macOS names a field with no
-label by its placeholder, so find it with `getByRole('textbox', 'Username')`
-or `getByLabel('Username')`; `getByPlaceholder` isn't supported. `getByTestId` finds the
-control's `AXIdentifier` (`accessibilityIdentifier` in AppKit and SwiftUI).
-See [Roles and names](/reference/desktop#roles-and-names) for how macOS
-elements map to roles.
+`button`. Find static text with `getByText`. The engine names a field with
+no label by its placeholder, so find it with `getByRole('textbox', 'Username')`
+or `getByLabel('Username')`; `getByPlaceholder` isn't supported. `getByTestId`
+finds the control's `AXIdentifier` on macOS (`accessibilityIdentifier` in
+AppKit and SwiftUI), and its UI Automation `AutomationId` on Windows (a
+control's `Name` in Windows Forms, `AutomationProperties.AutomationId` in
+WPF and WinUI). See [Roles and names](/reference/desktop#roles-and-names)
+for how elements map to roles.
 
 ## The desktop fixture
 
-`desktop` is what a test asks of the desktop itself: list and switch windows
-with `windows()`, `waitForWindow()`, and `window()`, send keys with
+`desktop` is what a test asks of the desktop itself: send keys with
 `keyboard.press()` and `keyboard.type()`, and end the app with `closeApp()`.
+Its window methods are deprecated: windows are screens of
+[`context`](/reference/context).
 The [desktop engine reference](/reference/desktop#the-desktop-fixture) lists
 every member with its parameters, defaults, and errors.
 
 ## Work with several windows
 
-`screen` reads the active window. Until a test picks one, that's the app's
-focused window, so a dialog that takes focus is read without a step of its
-own. `desktop.waitForWindow()` runs the step that opens a window and makes
-that window active. It then stays active, whichever window has focus, until it
-closes. After that, `screen` reads the focused window again.
+Available from `e2e` 0.27.0 with `@e2e-dev/desktop` 0.2.0: earlier releases
+read the active window through `screen`.
+
+Each window is a screen of the test's [`context`](/reference/context).
+`screen` is the app's first window for the whole test, with its sheets and
+open menus. `context.waitForScreen()` runs the step that opens another
+window and returns it as a screen of its own:
 
 ```ts
-const settings = await desktop.waitForWindow(() =>
+const settings = await context.waitForScreen(() =>
   screen.getByRole('button', 'Settings…').tap(),
 );
-await expect(screen.getByRole('checkbox', 'Launch at login')).toBeVisible();
-
-const main = await desktop.window({ title: 'My App' });
-await main.activate();
+await expect(settings.getByRole('checkbox', 'Launch at login')).toBeVisible();
 await settings.close();
 ```
 
-A window has `title()`, `isActive()`, `isClosed()`, `activate()`, and
-`close()`. Each one asks macOS, so `await` them all. `title` takes an exact
-string or a `RegExp`. Use `desktop.window()` for a window the app opens by
-itself. See
-[Windows and the active window](/reference/desktop#windows-and-the-active-window)
-for which window `screen` reads when a test picked none.
+A screen has everything `screen` has, and `title()`, `isClosed()`,
+`activate()`, and `close()`. Reads and taps reach it wherever it is.
+`settings.keyboard` brings the window to the front first, since the OS sends
+keys to the front window. For a window that's already open, such as a dialog
+the app showed by itself, pick it from `context.screens({ title })`.
+
+The `desktop` fixture and the agent act on one active window instead: the
+one a test made active with `activate()`, else
+the app's focused window. See
+[Windows and the active window](/reference/desktop#windows-and-the-active-window).
 
 ## What differs from the web
 
 | Area | On a desktop target |
 | --- | --- |
-| Input | The app runs in the background. Actions use the macOS Accessibility API, so your mouse and keyboard stay free. Apps that don't open a window in the background, like document-based apps, need `--headed` or `physicalInput: true`. See [Input](/reference/desktop#input) |
+| Input | The app runs in the background. Actions use the macOS Accessibility API or Windows UI Automation, so your mouse and keyboard stay free. On Windows, some actions can still bring the app forward, as in WPF and WinUI apps and in an app that runs as administrator. Apps that don't open a window in the background, like document-based apps, need `--headed` or `physicalInput: true`. See [Input](/reference/desktop#input) |
 | Physical input | `doubleTap`, `hover`, and coordinate taps require `desktop({ physicalInput: true })`, which brings the app forward and uses the real pointer and keyboard. See [Physical input](/reference/desktop#physical-input) |
-| Keys | `press` and typing reach only the focused control in the app's key window, and system shortcuts like `ControlOrMeta+q` are blocked: `desktop.closeApp()` ends the app without running its quit handlers. Without `physicalInput`, a `ControlOrMeta` shortcut reaches only the app's menu bar. For an app with no control that takes keyboard focus, like Calculator, use `desktop.keyboard.press()`. See [Keys](/reference/desktop#keys) |
+| Keys | `press` and typing reach only the focused control in the app's key window. Shortcuts that quit, lock, or log out, like `ControlOrMeta+q` on macOS and `Alt+F4` on Windows, are blocked: `desktop.closeApp()` ends the app instead. `ControlOrMeta` is Command on macOS and Control on Windows, and some shortcuts need `physicalInput`. See [Keys](/reference/desktop#keys) |
 | Select | `selectOption` matches by option label, not index. For editable combo boxes, use `fill()` instead. See [Select](/reference/desktop#select) |
-| Windows | `screen` reads the [active window](#work-with-several-windows), with its sheets and open menus. Minimized windows and rows scrolled out of their list read as hidden, so `getByRole` skips them. See [Visibility](/reference/desktop#visibility) |
-| Reading | If the screen is locked or the window is too deep or too large to read whole, locators keep retrying until timeout instead of returning false negatives. See [Reading a window](/reference/desktop#reading-a-window) |
+| Windows | `screen` reads the app's [first window](#work-with-several-windows), with its sheets and open menus. Minimized windows and rows scrolled out of their list read as hidden, so `getByRole` skips them. See [Visibility](/reference/desktop#visibility) |
+| Reading | A read that finds the screen locked fails at once. If the window is too deep or too large to read whole, locators keep retrying until timeout instead of returning false negatives. See [Reading a window](/reference/desktop#reading-a-window) |
 | Menu bar | The app's menu bar isn't readable yet; trigger menu items with a key shortcut (`press`). |
 | Web content | Browser windows, Electron apps, and web views aren't supported. Use `@e2e-dev/web` for web apps and [`@e2e-dev/electron`](/electron) for Electron apps. |
 | Workers | Limited to one worker per desktop target. If you run two desktop targets with `physicalInput: true`, set `workers: 1` so they don't fight over the cursor and keyboard. |

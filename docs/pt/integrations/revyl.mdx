@@ -152,6 +152,11 @@ com `INVALID_CONFIG`.
   `app.screenshot()` como evidência em vez disso.
 - O Revyl insere texto em um ponto da tela. Use `fill`. `pressSequentially` e
   a digitação no campo em foco falham com `UNSUPPORTED_CAPABILITY`.
+- `press('Backspace')` e `device.keyboard.press('Backspace')` falham com
+  `UNSUPPORTED_CAPABILITY` nas duas plataformas, já que a tecla de apagar é
+  digitada no campo em foco. No Android, o erro vem antes de qualquer envio.
+  No iOS, `locator.press('Backspace')` primeiro toca em um campo sem foco, o
+  que só dá foco a ele. Use `clear()` ou `fill()`.
 - `setAppearance` e `setPermission` funcionam nas duas plataformas, mas os
   simuladores iOS do Revyl recusam as permissões `camera` e `notifications`.
   `setOrientation` gira um dispositivo Android para os quatro lados, e um

@@ -19,14 +19,15 @@
 
 import { isFileApp } from '../config/app.ts';
 import { executorRedactors } from './redaction.ts';
+import { toolOutputSinks } from './tool-output.ts';
 import type { StepTurn } from '../run/steps.ts';
 import { writeFileSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { resolveVision } from '../config/agent.ts';
-import { ConfigurationError } from '../internal/errors.ts';
+import { resolveTools, resolveVision } from '../config/agent.ts';
+import { writeScreenshot } from '../run/artifacts.ts';
+import { ConfigurationError, TestError } from '../internal/errors.ts';
 import { withAbort, withTimeout } from '../internal/time.ts';
-import type { ActionHook, ActOptions, AssertOptions, BeforeActionHook, ActResult, AgentErrorCode, JsonValue, ModelInstance, Secret, VisionMode } from '../types.ts';
+import type { ActionHook, ActOptions, AgentTool, AssertOptions, BeforeActionHook, ActResult, AgentErrorCode, JsonValue, ModelInstance, Secret, VisionMode } from '../types.ts';
 import { AgentError, isAgentErrorCode, toAgentError } from './error.ts';
 import { redactParams, validateActOptions, validateInstruction, validateParams, validateVerdict } from './act-validation.ts';
 import { resolveBoundedBudget, resolveTimeout } from './call-options.ts';
@@ -72,6 +73,8 @@ export interface DispatchSpec {
   readonly screenshot?: boolean;
   /** Assert only: the `vision` the call asked for; the executor must declare `vision: true` to receive it. */
   readonly vision?: VisionMode;
+  /** Act only: the tools the call passed; the executor must declare `tools: true` to receive them. */
+  readonly tools?: Readonly<Record<string, AgentTool>>;
   /** Act only: the test's hook for each completed action. */
   readonly onAction?: ActionHook | undefined;
   /** Act only: the test's hook before each action. */
@@ -88,6 +91,15 @@ export async function runActStep(
   const normalized = validateInstruction(instruction, 'agent.act');
   validateActOptions(options, extraArguments);
   const { projected, secrets, templates } = validateParams(options?.params, 'agent.act');
+  const tools = resolveTools(options?.tools, 'agent.act options', (message) => new TestError('INVALID_ARGUMENT', message));
+  const agent = runtime.select(options?.agent);
+  const offered = Object.keys(tools).length > 0;
+  if (offered && agent.executor.tools !== true) {
+    throw new ConfigurationError(
+      'UNSUPPORTED_CAPABILITY',
+      `agent.act tools (options.tools) are not supported with the executor ${JSON.stringify(agent.executor.name)}: an executor takes them by declaring tools: true`,
+    );
+  }
   return dispatchAgentStep(runtime, {
     api: 'agent.act',
     kind: 'act',
@@ -100,9 +112,10 @@ export async function runActStep(
     maxSteps: options?.maxSteps,
     maxModelCalls: options?.maxModelCalls,
     agent: options?.agent,
+    ...(offered ? { tools } : {}),
     onAction: options?.onAction,
     onBeforeAction: options?.onBeforeAction,
-  });
+  }, agent);
 }
 
 /**
@@ -256,6 +269,8 @@ class ActDispatch {
         trace: () => this.stepCache,
         onAction: spec.onAction,
         onBeforeAction: spec.onBeforeAction,
+        // A tool passed to this call replaces a configured one of its name, factory or not.
+        serviceTool: (name) => !Object.hasOwn(spec.tools ?? {}, name) && Object.hasOwn(agent.config.tools, name) && typeof agent.config.tools[name] === 'function',
       },
     });
     this.accounting = accounting;
@@ -313,6 +328,7 @@ class ActDispatch {
           purpose: secret.purpose,
         })),
         ...(this.spec.vision === undefined ? {} : { vision: this.spec.vision }),
+        ...(this.spec.tools === undefined ? {} : { tools: this.spec.tools }),
       },
       target: this.runtime.target,
       // Redacted per step like the context: a secret resolved since collection is covered too.
@@ -349,6 +365,7 @@ class ActDispatch {
       actions,
     };
     executorRedactors.set(context, this.runtime.redact);
+    toolOutputSinks.set(context, (output) => this.feed.noteToolOutput(output));
     return context;
   }
 
@@ -515,6 +532,13 @@ class ActDispatch {
   private async dispatchStep(): Promise<StepVerdict> {
     const replayed = await this.stepCache?.begin();
     if (replayed !== undefined) return replayed;
+    // Reached under `cache.strict` only by a step with no cache session: the session fails every step it does not finish.
+    if (this.spec.kind === 'act' && this.runtime.cache !== undefined && this.runtime.cache.strict !== false) {
+      throw new AgentError(
+        'REPLAY_MISSING',
+        `executor "${this.agent.executor.name}" declares cache: 'off', so this step has no recording, and cache.strict hands no step to the agent; run this executor without cache.strict, or use one that records`,
+      );
+    }
     return this.agent.executor.runStep(this.context());
   }
 
@@ -548,8 +572,7 @@ class ActDispatch {
    * is masked as every screenshot artifact is.
    */
   private async attachScreenshot(pixels: ExecutorPixels, label: string): Promise<string> {
-    const name = `${label.replace(/[^A-Za-z0-9_-]+/g, '-')}.png`;
-    await writeFile(join(this.runtime.artifacts.dir, name), pixels.data);
+    const name = await writeScreenshot(this.runtime.artifacts.dir, label, pixels.data);
     const id = this.runtime.artifacts.register('screenshot', name);
     this.runtime.steps.attachArtifact(id);
     return id;

@@ -44,7 +44,7 @@ bun add @e2e-dev/core @e2e-dev/web
 </CodeGroup>
 
 Install `@e2e-dev/mobile` instead of (or alongside) `@e2e-dev/web` to drive
-mobile devices, or `@e2e-dev/desktop` to drive Mac apps. `@e2e-dev/core`
+mobile devices, or `@e2e-dev/desktop` to drive Mac and Windows apps. `@e2e-dev/core`
 doesn't need the `e2e` test runner installed, and runs on Node.js 22.22.3+
 or 24.8+.
 
@@ -177,8 +177,8 @@ Tap its `Open` button when it shows:
 
 ## Drive a desktop app
 
-Pass `desktop()` and a Mac app: `appPath` for a built `.app` bundle, or
-`bundleId` for an installed app. The session holds a `desktop` fixture
+Pass `desktop()` and a Mac or Windows app: `appPath` for a built `.app`
+bundle or `.exe`, or `bundleId` for an installed app. The session holds a `desktop` fixture
 beside `screen` and `app`.
 
 ```ts title="sign-in.ts"
@@ -196,8 +196,9 @@ console.log(await Promise.all(windows.map((window) => window.title())));
 
 <Note>
 The desktop engine is [experimental](/desktop) and runs on macOS 13 or later
-only. The program that starts your script needs the Accessibility and Screen
-Recording permissions: see [Desktop](/desktop#set-up). Core doesn't need the `e2e`
+and Windows 10 or later (x64). On macOS, the program that starts your script
+needs the Accessibility and Screen Recording permissions: see
+[Desktop](/desktop#set-up). Core doesn't need the `e2e`
 package; only the `e2e doctor` check on that page uses it.
 </Note>
 
@@ -332,9 +333,11 @@ if (order.total <= 39_000) {
 ```
 
 `createAgent` accepts the same options as an [`agents` entry](/reference/config#agents)
-(`model`, `judge`, `maxSteps`, `context`), plus `cache`. There's no default
-model, so always pass one. `agent.act` defaults to a 120s timeout (override
-per call with `timeout`).
+(`model`, `judge`, `maxSteps`, `context`), plus `cache`. Its `CreateAgentOptions`
+type takes `defineTool` values for `tools` only, since a program starts no
+services and tool factories work only in the config. There's no default model,
+so always pass one. `agent.act` defaults to a 120s timeout (override per call
+with `timeout`).
 
 ### Replay recorded steps
 
@@ -353,13 +356,15 @@ See [Caching](/cache) for how replay and self-healing work.
 | --- | --- | --- |
 | `dir` | `.e2e/cache` | Cache directory (relative to `launch`'s `cwd`). |
 | `mode` | `read-write` | Set `read-only` to replay without writing. |
-| `strict` | `false` | Fail on stale recordings instead of falling back to the model. |
+| `strict` | `false` | Fail on stale or missing recordings instead of calling the model. A missing one fails from `@e2e-dev/core` 0.27.0; earlier releases run it live. |
 | `store` | - | Custom [`CacheStore`](/cache) instead of local files. |
 
 ## Open a host inside a test
 
-A test can open a second session for another user or device. In this
-browser example, a [setup test](/authentication) saves the sender's login
+A test can open a second session for another user or device. For a second
+user on the test's own web, bidi, or Electron target,
+[`context.create()`](/authentication#two-users-in-one-test) is shorter, and
+on web and bidi it restores a saved session by name. In this browser example, a [setup test](/authentication) saves the sender's login
 as `sender`. The recipient signs in on a separate host pointed at the same
 app. Use test accounts and a conversation reserved for the test.
 

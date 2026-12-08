@@ -221,6 +221,7 @@ describe('web engine lifecycle', () => {
       'location',
       'observation',
       'pointer',
+      'screens',
       'state',
       'viewport-intersection',
     ]);

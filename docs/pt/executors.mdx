@@ -172,8 +172,11 @@ quando a engine não tem uma, agem sobre o controle listado no ponto.
 `dragAt(from, to)` arrasta entre os pontos pelo tipo de ponteiro `dragTo` da
 engine. Sem esse tipo de ponteiro, uma engine com a ação `dragTo` arrasta por
 id quando os pontos caem em dois controles listados diferentes. Qualquer
-outro `dragAt` falha com `UNSUPPORTED_CAPABILITY`. `hitTest(point)` encontra
-o controle em um ponto sem agir. Engines com teclado adicionam `typeText`,
+outro `dragAt` falha com `UNSUPPORTED_CAPABILITY`. `swipeAt(from, to)` desliza
+entre os pontos pelo tipo de ponteiro `swipeTo`. O início do gesto é gravado
+como um ponto de `tapAt`, e um replay mantém o caminho a partir dali. `swipeAt`
+está disponível a partir do `e2e` 0.27.0. `hitTest(point)` encontra o controle
+em um ponto sem agir. Engines com teclado adicionam `typeText`,
 `pressKey` e `dismissKeyboard` para o controle com foco.
 `upload(target, paths)` aceita caminhos relativos ao projeto e os arquivos
 `sample:` listados na [política de upload](/reference/agent#action-tools),
@@ -196,12 +199,22 @@ quando o executor declara `vision: true`; caso contrário, a chamada falha com
 `UNSUPPORTED_CAPABILITY`. `screenshot` continua anexando evidências depois do
 seu veredito.
 
+As `tools` de uma chamada `act` (disponíveis a partir do `e2e` 0.27.0) seguem a
+mesma regra: elas chegam como `ctx.step.tools` só quando o executor declara
+`tools: true`. Ofereça as ferramentas ao seu modelo com
+`createProjectTools(ctx, ctx.step.tools ?? {})`, que as roda dentro da
+contabilização do passo.
+
 `waitFor` e `extract` usam os julgamentos embutidos, no `judge` ou no
 `model` do agente. Sem nenhum dos dois configurado, eles recorrem ao
 `answer(question)` opcional do executor: o e2e envia a tela com os dados
 ocultados e a instrução como texto, mais a captura de tela em `images` quando a chamada
 pede `vision`, e verifica o JSON que volta. Sem `answer`, eles falham com
-`MODEL_UNAVAILABLE`.
+`MODEL_UNAVAILABLE`. O JSON pode vir sozinho ou em um bloco de código com a tag
+`json` ou sem tag. A partir do `e2e` 0.27.0, a tag também pode ser `jsonc`, e
+qualquer uma das tags pode estar em maiúsculas ou minúsculas, como `JSON`. Uma
+tag `jsonc` não permite comentários: uma resposta com comentários falha na
+verificação.
 
 ```ts
 const own: StepExecutor = {

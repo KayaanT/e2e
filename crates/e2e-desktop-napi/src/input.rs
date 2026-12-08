@@ -8,66 +8,10 @@ use crate::failure::{Failure, Outcome, codes};
 use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, EventField};
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::CGPoint;
-use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
 use std::thread::sleep;
 use std::time::Duration;
 
-/// How far behind the newest run a leftover cancel mark is dropped.
-const STALE_IDS: u32 = 4096;
-
-/// The typing runs by the id their caller gave (from `next_input_id`), each marked once it is cancelled.
-static TYPING: Mutex<Option<HashMap<u32, bool>>> = Mutex::new(None);
-
-/// The last input id handed out: one counter for the process, which every Node worker thread that loads the addon shares,
-/// as it shares the registry below.
-static LAST_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-/// A fresh input id, never 0, wrapping past `u32::MAX`.
-pub fn next_input_id() -> u32 {
-    loop {
-        let id = LAST_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_add(1);
-        if id != 0 {
-            return id;
-        }
-    }
-}
-
-/// Marks the input run `id` cancelled: it sends nothing more. A cancel that comes before the run starts holds too.
-pub fn cancel_input(id: u32) {
-    TYPING.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(HashMap::new).insert(id, true);
-}
-
-/// One input run (an action, or the text it types), registered while it lives so `cancel_input` can reach it.
-pub struct TypingRun(Option<u32>);
-
-impl TypingRun {
-    pub fn start(id: Option<u32>) -> Self {
-        if let Some(id) = id {
-            let mut guard = TYPING.lock().unwrap_or_else(PoisonError::into_inner);
-            let runs = guard.get_or_insert_with(HashMap::new);
-            // A cancel that came after its run ended left a mark; ids only grow, so marks far behind this one go. A newer id
-            // stays whatever order the runs start in: its cancel may have come before it started.
-            runs.retain(|other, _| *other >= id || id - *other < STALE_IDS);
-            runs.entry(id).or_insert(false);
-        }
-        TypingRun(id)
-    }
-
-    pub fn cancelled(&self) -> bool {
-        self.0.is_some_and(|id| TYPING.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|runs| runs.get(&id).copied()).unwrap_or(false))
-    }
-}
-
-impl Drop for TypingRun {
-    fn drop(&mut self) {
-        if let Some(id) = self.0
-            && let Some(runs) = TYPING.lock().unwrap_or_else(PoisonError::into_inner).as_mut()
-        {
-            runs.remove(&id);
-        }
-    }
-}
+pub use crate::runs::TypingRun;
 
 /// Where an event goes.
 #[derive(Clone, Copy)]
@@ -82,6 +26,8 @@ pub enum Route {
 struct Key {
     code: u16,
     character: Option<char>,
+    /// The character the key types without Shift: a menu lists Command-Shift-1 as `1` with the Shift bit, not as `!`.
+    base: Option<char>,
 }
 
 fn named_key(name: &str) -> Option<u16> {
@@ -206,11 +152,41 @@ pub struct Combo {
     flags: CGEventFlags,
 }
 
+/// The bits accessibility writes for a menu item's modifiers besides Command (`kAXMenuItemModifier*`).
+pub const MENU_SHIFT: i64 = 1;
+pub const MENU_OPTION: i64 = 2;
+pub const MENU_CONTROL: i64 = 4;
+
+impl Combo {
+    /// The key equivalent a menu item lists for this combo: its character and its other modifiers as accessibility
+    /// writes them (`MENU_SHIFT`, `MENU_OPTION`, `MENU_CONTROL`). `None` without Command, or for a key that types no character.
+    pub fn menu_equivalent(&self) -> Option<(char, i64)> {
+        if !self.flags.contains(CGEventFlags::CGEventFlagCommand) {
+            return None;
+        }
+        let character = self.key.base?;
+        let mut modifiers = 0;
+        for (flag, bit) in
+            [(CGEventFlags::CGEventFlagShift, MENU_SHIFT), (CGEventFlags::CGEventFlagAlternate, MENU_OPTION), (CGEventFlags::CGEventFlagControl, MENU_CONTROL)]
+        {
+            if self.flags.contains(flag) {
+                modifiers |= bit;
+            }
+        }
+        Some((character.to_ascii_lowercase(), modifiers))
+    }
+}
+
 /// Whether a combo's key adds Shift: a capital letter does, so it types a capital, but not under Command, Control, or
 /// Option, where it is its key alone, as on the web: `cmd+A` is Command-A.
 fn adds_shift(character: char, flags: CGEventFlags) -> bool {
     character.is_ascii_uppercase()
         && !flags.intersects(CGEventFlags::CGEventFlagCommand | CGEventFlags::CGEventFlagControl | CGEventFlags::CGEventFlagAlternate)
+}
+
+/// Checks that a key combo can be pressed on this Mac's keyboard layout, and sends nothing.
+pub fn check_combo(combo: &str) -> Outcome<()> {
+    parse_combo(combo).map(|_| ())
 }
 
 /// Parses `cmd+shift+a`: modifiers, then one key (`adds_shift` says when a capital letter adds Shift).
@@ -260,12 +236,13 @@ pub fn parse_combo(combo: &str) -> Outcome<Combo> {
             };
             // With Shift the key types its shifted character; one with none on the US layout is left to the app to work out.
             let typed = if flags.contains(CGEventFlags::CGEventFlagShift) { shifted(lower) } else { Some(lower) };
-            Key { code, character: typed }
+            Key { code, character: typed, base: Some(lower) }
         }
         _ => {
             let name = last.to_ascii_lowercase();
             let code = named_key(&name).ok_or_else(|| Failure::refused(codes::ACTION_NOT_SUPPORTED, format!("\"{last}\" is not a key")))?;
-            Key { code, character: if name == "space" { Some(' ') } else { None } }
+            let character = if name == "space" { Some(' ') } else { None };
+            Key { code, character, base: character }
         }
     };
     Ok(Combo { key, flags })
@@ -360,7 +337,8 @@ pub fn type_text(text: &str, route: Route, run: &TypingRun, deadline: std::time:
         let units = match piece {
             Piece::Return | Piece::Tab => {
                 let code = if piece == Piece::Tab { 48 } else { 36 };
-                press(&Combo { key: Key { code, character: None }, flags: CGEventFlags::CGEventFlagNull }, route).map_err(|failure| stopped(failure, sent))?;
+                press(&Combo { key: Key { code, character: None, base: None }, flags: CGEventFlags::CGEventFlagNull }, route)
+                    .map_err(|failure| stopped(failure, sent))?;
                 sent = true;
                 continue;
             }
@@ -435,19 +413,9 @@ pub fn pointer(x: f64, y: f64, action: Pointer, proceed: &dyn Fn(i64) -> Outcome
 
 #[cfg(test)]
 mod tests {
-    use super::{Piece, TypingRun, cancel_input, parse_combo, pieces};
+    use super::{Combo, Key, MENU_CONTROL, MENU_OPTION, MENU_SHIFT, Piece, TypingRun, parse_combo, pieces};
+    use crate::runs::cancel_input;
     use core_graphics::event::CGEventFlags;
-
-    #[test]
-    fn hands_out_input_ids_no_two_threads_share() {
-        let threads: Vec<_> = (0..4).map(|_| std::thread::spawn(|| (0..1000).map(|_| super::next_input_id()).collect::<Vec<_>>())).collect();
-        let mut ids: Vec<u32> = threads.into_iter().flat_map(|thread| thread.join().expect("the thread ran")).collect();
-        let count = ids.len();
-        ids.sort_unstable();
-        ids.dedup();
-        assert_eq!(ids.len(), count);
-        assert!(!ids.contains(&0));
-    }
 
     fn text(units: &Piece) -> String {
         match units {
@@ -512,15 +480,6 @@ mod tests {
     }
 
     #[test]
-    fn keeps_a_cancel_that_came_before_its_run_while_an_older_run_starts() {
-        cancel_input(1_000_021);
-        let older = TypingRun::start(Some(1_000_020));
-        let cancelled = TypingRun::start(Some(1_000_021));
-        assert!(!older.cancelled());
-        assert!(cancelled.cancelled());
-    }
-
-    #[test]
     fn says_nothing_was_sent_when_typing_stops_before_its_first_key() {
         use crate::failure::{Delivery, Failure, codes};
         let later = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -544,6 +503,26 @@ mod tests {
         // No text sends no key, and still answers once the wait for the last one ran.
         super::type_text("", super::Route::Process(-1), &TypingRun::start(None), later, &|| Ok(()), &|| finished.set(finished.get() + 1)).expect("typed");
         assert_eq!(finished.get(), 1);
+    }
+
+    #[test]
+    fn gives_the_menu_equivalent_of_a_command_shortcut_only() {
+        // Built by hand, not parsed: parsing a Command combo reads this Mac's keyboard layout, and on AZERTY no key types 1
+        // without Shift.
+        let combo = |base: Option<char>, flags: CGEventFlags| Combo { key: Key { code: 0, character: base, base }, flags };
+        let cmd = CGEventFlags::CGEventFlagCommand;
+        assert_eq!(combo(Some('b'), cmd).menu_equivalent(), Some(('b', 0)));
+        assert_eq!(combo(Some('t'), cmd | CGEventFlags::CGEventFlagShift).menu_equivalent(), Some(('t', MENU_SHIFT)));
+        assert_eq!(combo(Some('1'), cmd | CGEventFlags::CGEventFlagShift).menu_equivalent(), Some(('1', MENU_SHIFT)));
+        assert_eq!(combo(Some(' '), cmd).menu_equivalent(), Some((' ', 0)));
+        assert_eq!(combo(Some('w'), cmd | CGEventFlags::CGEventFlagAlternate).menu_equivalent(), Some(('w', MENU_OPTION)));
+        assert_eq!(combo(Some('f'), cmd | CGEventFlags::CGEventFlagControl).menu_equivalent(), Some(('f', MENU_CONTROL)));
+        assert_eq!(combo(Some('b'), CGEventFlags::CGEventFlagControl).menu_equivalent(), None);
+        assert_eq!(combo(None, cmd).menu_equivalent(), None);
+        // What parsing gives a key: its unshifted character, and none for a key that types none.
+        assert_eq!(parse_combo("shift+1").unwrap().key.base, Some('1'));
+        assert_eq!(parse_combo("space").unwrap().key.base, Some(' '));
+        assert_eq!(parse_combo("cmd+left").unwrap().key.base, None);
     }
 
     #[test]

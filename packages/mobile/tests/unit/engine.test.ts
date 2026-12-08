@@ -268,12 +268,13 @@ describe('lifecycle', () => {
       headed: false,
       log: (line) => lines.push(line),
     });
-    expect(h.sessions).toEqual(['e2e-ios-0', 'e2e-ios-1']);
-    expect(h.fake.methods()).toEqual(['devices.boot', 'command.prepare', 'apps.open', 'devices.boot', 'command.prepare', 'apps.open']);
-    expect(h.fake.calls[0]!.args).toEqual({ platform: 'ios', device: 'iPhone 17' });
-    expect(h.fake.calls[1]!.args).toEqual({ action: 'ios-runner', platform: 'ios', device: 'iPhone 17' });
-    expect(h.fake.calls[2]!.args).toEqual({ app: 'Settings', platform: 'ios', device: 'iPhone 17' });
-    expect(h.fake.calls[3]!.args).toEqual({ platform: 'ios', device: 'iPhone 17 Pro' });
+    // The inventory is read once through slot 0's session, to match a configured name against device ids.
+    expect(h.sessions).toEqual(['e2e-ios-0', 'e2e-ios-0', 'e2e-ios-1']);
+    expect(h.fake.methods()).toEqual(['devices.list', 'devices.boot', 'command.prepare', 'apps.open', 'devices.boot', 'command.prepare', 'apps.open']);
+    expect(h.fake.calls[1]!.args).toEqual({ platform: 'ios', device: 'iPhone 17' });
+    expect(h.fake.calls[2]!.args).toEqual({ action: 'ios-runner', platform: 'ios', device: 'iPhone 17' });
+    expect(h.fake.calls[3]!.args).toEqual({ app: 'Settings', platform: 'ios', device: 'iPhone 17' });
+    expect(h.fake.calls[4]!.args).toEqual({ platform: 'ios', device: 'iPhone 17 Pro' });
     // One line of step times per slot, after its `booting` line.
     expect(lines).toEqual([
       'booting iPhone 17 (1 of 2)',
@@ -289,14 +290,14 @@ describe('lifecycle', () => {
     // yet is not opened either, and the log says why.
     const bare = harness({ device: 'iPhone 16e' }, false);
     await bare.prepare({ runId: 'run-1', targetName: 'ios', projectRoot: PROJECT_ROOT, slots: 1, env: {}, signal: new AbortController().signal, headed: false, log: () => undefined });
-    expect(bare.fake.methods()).toEqual(['devices.boot', 'command.prepare']);
+    expect(bare.fake.methods()).toEqual(['devices.list', 'devices.boot', 'command.prepare']);
     const build = harness({ device: 'iPhone 16e', appPath: 'build/App.app' }, false);
     await build.prepare({ runId: 'run-1', targetName: 'ios', projectRoot: PROJECT_ROOT, slots: 1, env: {}, signal: new AbortController().signal, headed: false, log: () => undefined });
-    expect(build.fake.methods()).toEqual(['devices.boot', 'command.prepare']);
+    expect(build.fake.methods()).toEqual(['devices.list', 'devices.boot', 'command.prepare']);
     const pinnedBuild = harness({ device: 'iPhone 16e', appPath: 'build/App.app' });
     const pinnedLines: string[] = [];
     await pinnedBuild.prepare({ runId: 'run-1', targetName: 'ios', projectRoot: PROJECT_ROOT, slots: 1, env: {}, signal: new AbortController().signal, headed: false, log: (line) => pinnedLines.push(line) });
-    expect(pinnedBuild.fake.methods()).toEqual(['devices.boot', 'command.prepare']);
+    expect(pinnedBuild.fake.methods()).toEqual(['devices.list', 'devices.boot', 'command.prepare']);
     expect(pinnedLines[1]).toMatch(/Settings awaits the suite's device.installApp\(\)/);
     expect(pinnedLines[2]).toMatch(/^iPhone 16e: boot \d+\.\ds, iOS runner \d+\.\ds$/);
 
@@ -312,7 +313,7 @@ describe('lifecycle', () => {
       headed: false,
       log: () => undefined,
     });
-    expect(single.sessions).toEqual(['qa-0']);
+    expect(single.sessions).toEqual(['qa-0', 'qa-0']);
     expect(single.fake.lastArgs('devices.boot')).toEqual({ platform: 'ios', device: 'iPhone 16e' });
   });
 
@@ -326,7 +327,8 @@ describe('lifecycle', () => {
       // One named device is one worker, whatever the run planned.
       expect(result?.workers).toBe(1);
       expect(h.fake.lastArgs('devices.boot')).toEqual({ platform: 'ios', device: 'iPhone 17 Pro' });
-      expect(h.fake.methods()).not.toContain('devices.list');
+      // Read once to match the name against device ids, never to discover a pool.
+      expect(h.fake.methods().filter((method) => method === 'devices.list')).toHaveLength(1);
       const handed = result?.env ?? {};
       expect(handed[poolVariableIn(handed, 'IOS')]).toBe(JSON.stringify([{ device: 'iPhone 17 Pro' }]));
     }
@@ -335,7 +337,7 @@ describe('lifecycle', () => {
   it('warms each device with a plain open and no launch arguments', async () => {
     const h = harness({ device: 'iPhone 16e', launchArguments: ['-e2e', 'YES'], permissions: { camera: 'grant' } });
     const result = await h.prepare({ runId: 'run-1', targetName: 'ios', projectRoot: PROJECT_ROOT, slots: 1, env: {}, signal: new AbortController().signal, headed: false, log: () => undefined });
-    expect(h.fake.methods()).toEqual(['devices.boot', 'command.prepare', 'apps.open']);
+    expect(h.fake.methods()).toEqual(['devices.list', 'devices.boot', 'command.prepare', 'apps.open']);
     expect(h.fake.lastArgs('apps.open')).toEqual({ app: 'Settings', platform: 'ios', device: 'iPhone 16e' });
     const handed = result?.env ?? {};
     expect(handed[poolVariableIn(handed, 'IOS')]).toBe(JSON.stringify([{ device: 'iPhone 16e' }]));
@@ -376,7 +378,7 @@ describe('lifecycle', () => {
     await h.prepare(info);
     expect(lines[1]).toMatch(/runner not prepared.*runner still building/);
     // The warm-up open would start the runner again under open's shorter budget, so the slot is left unopened.
-    expect(h.fake.methods()).toEqual(['devices.boot', 'command.prepare']);
+    expect(h.fake.methods()).toEqual(['devices.list', 'devices.boot', 'command.prepare']);
 
     h.fake.respond('command.prepare', () => {
       throw new AppError('RUNNER_BUSY', 'the runner is still finishing a command');
@@ -615,10 +617,15 @@ describe('lifecycle', () => {
       expect(lines, lines.join(' | ')).toContain(`slot 0 keeps A: no other booted device is free, and the claim ends with its command, so the worker's start tries it again`);
       await expect(boot(h, 'ios', 0, env)).resolves.toBeUndefined();
     }
-    // Another device free: the runner start or the open refused on A by another host's `transient:prepare` moves to B.
+    // Another device free: the runner start or the open refused on A by another host's `transient:prepare` moves to B,
+    // past the shut-down Z listed before it, which a move never boots.
     for (const method of ['command.prepare', 'apps.open'] as const) {
       const h = harness({ device: undefined });
-      h.fake.respond('devices.list', () => [{ platform: 'ios', id: 'A', name: 'A', booted: true }, { platform: 'ios', id: 'B', name: 'B', booted: true }]);
+      h.fake.respond('devices.list', () => [
+        { platform: 'ios', id: 'A', name: 'A', booted: true },
+        { platform: 'ios', id: 'Z', name: 'Z', booted: false },
+        { platform: 'ios', id: 'B', name: 'B', booted: true },
+      ]);
       h.fake.respond(method, (args) => {
         if ((args as { udid?: string }).udid === 'A') throw transient('prepare');
         return method === 'apps.open' ? { session: 's', appName: 'Settings', appBundleId: 'com.apple.Preferences', identifiers: {} } : {};
@@ -644,8 +651,9 @@ describe('lifecycle', () => {
     expect(moved.rejected, 'devices.boot refused by transient:prepare').toBeUndefined();
     expect(moved.env[poolVariableIn(moved.env, 'IOS')]).toBe(JSON.stringify([{ deviceId: 'B' }]));
     // With no other device free, a refused boot ends the run as on main: the slot never booted, so nothing waits for it.
+    // A shut-down device is no free one: the slot does not move to Z.
     const alone = harness({ device: undefined });
-    alone.fake.respond('devices.list', () => [{ platform: 'ios', id: 'A', name: 'A', booted: true }]);
+    alone.fake.respond('devices.list', () => [{ platform: 'ios', id: 'A', name: 'A', booted: true }, { platform: 'ios', id: 'Z', name: 'Z', booted: false }]);
     alone.fake.respond('devices.boot', () => {
       throw transient('prepare');
     });
@@ -796,7 +804,8 @@ describe('lifecycle', () => {
         throw claimed('A');
       });
       expect(await bound(atBoot.prepare(info))).toMatch(/^rejected: boot failed: ios device A is owned by session/);
-      expect(atBoot.fake.methods()).not.toContain('devices.list');
+      // A configured name is matched against the inventory once; no second read looks for a replacement.
+      expect(atBoot.fake.methods().filter((method) => method === 'devices.list').length).toBeLessThanOrEqual(1);
     }
     // So is the device `e2e run --device` names over a target that names none, even with another one free: refused at
     // the open or the runner start, it is left to the first attempt.
@@ -806,8 +815,9 @@ describe('lifecycle', () => {
       pinned.fake.respond(method, () => {
         throw inSession('A');
       });
-      expect(await bound(pinned.prepare({ ...info, device: 'A' })), method).toBe(JSON.stringify([{ device: 'A' }]));
-      expect(pinned.fake.methods(), method).not.toContain('devices.list');
+      // `A` is a listed device id, so it binds as that id; the one inventory read matches it and no second one moves it.
+      expect(await bound(pinned.prepare({ ...info, device: 'A' })), method).toBe(JSON.stringify([{ deviceId: 'A' }]));
+      expect(pinned.fake.methods().filter((call) => call === 'devices.list'), method).toHaveLength(1);
     }
     for (const configured of ['A', lease, undefined] as const) {
       for (const [method, left] of [['apps.open', /did not open \(open Settings failed: Device is already in use/], ['command.prepare', /automation runner not prepared \(.*Device is already in use/]] as const) {
@@ -1015,6 +1025,64 @@ describe('lifecycle', () => {
     const byUdid = harness({ device: '2BBF3F07-AF66-4F95-82AB-BF442506FC89' });
     await boot(byUdid);
     expect(byUdid.fake.lastArgs('devices.boot')).toEqual({ platform: 'ios', udid: '2BBF3F07-AF66-4F95-82AB-BF442506FC89' });
+  });
+
+  it('binds a configured name that is a listed device id as that id on both platforms, case aside, and keeps every other entry a name', async () => {
+    const info = (device?: string) => ({ runId: 'run-1', targetName: 'android', projectRoot: PROJECT_ROOT, slots: 3, env: {}, signal: new AbortController().signal, headed: false, ...(device === undefined ? {} : { device }), log: () => undefined });
+    const listed = [
+      { platform: 'android', id: 'R58M12ABCDE', name: 'Pixel 8', booted: true },
+      { platform: 'android', id: '1A2B3C4D', name: 'Pixel 8', booted: true },
+      { platform: 'ios', id: 'Pixel_9', name: 'not android', booted: true },
+    ];
+    const h = harness({ device: ['R58M12ABCDE', '1A2B3C4D', 'Pixel_9'], platform: 'android' });
+    h.fake.respond('devices.list', () => listed);
+    const result = await h.prepare(info());
+    expect(h.fake.lastArgs('devices.list')).toEqual({ platform: 'android' });
+    const handed = result?.env ?? {};
+    expect(handed[poolVariableIn(handed, 'ANDROID')]).toBe(JSON.stringify([{ deviceId: 'R58M12ABCDE' }, { deviceId: '1A2B3C4D' }, { device: 'Pixel_9' }]));
+    const boots = h.fake.calls.filter((call) => call.method === 'devices.boot').map((call) => call.args);
+    expect(boots).toEqual([
+      { platform: 'android', serial: 'R58M12ABCDE' },
+      { platform: 'android', serial: '1A2B3C4D' },
+      { platform: 'android', device: 'Pixel_9' },
+    ]);
+
+    // --device takes a serial the same way.
+    const flag = harness({ platform: 'android' });
+    flag.fake.respond('devices.list', () => listed);
+    await flag.prepare(info('1A2B3C4D'));
+    expect(flag.fake.lastArgs('devices.boot')).toEqual({ platform: 'android', serial: '1A2B3C4D' });
+
+    // agent-device lists a shut-down AVD under its AVD name, which is no serial: it boots by name.
+    const avd = harness({ device: 'Pixel_8_Pro', platform: 'android' });
+    avd.fake.respond('devices.list', () => [...listed, { platform: 'android', id: 'Pixel_8_Pro', name: 'Pixel_8_Pro', kind: 'emulator', booted: false }]);
+    await avd.prepare(info());
+    expect(avd.fake.lastArgs('devices.boot')).toEqual({ platform: 'android', device: 'Pixel_8_Pro' });
+
+    // A physical iPhone is listed under its hardware UDID, in the current or the pre-2018 form, matched case aside.
+    const iphones = [
+      { platform: 'ios', id: '00008030-001A2B3C0E12802E', name: 'iPhone', kind: 'device', booted: true },
+      { platform: 'ios', id: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', name: 'iPhone', kind: 'device', booted: true },
+    ];
+    const physical = harness({ device: ['00008030-001a2b3c0e12802e', 'A1B2C3D4E5F60718293A4B5C6D7E8F9012345678', 'iPhone'] });
+    physical.fake.respond('devices.list', () => iphones);
+    await physical.prepare({ ...info(), targetName: 'ios' });
+    expect(physical.fake.calls.filter((call) => call.method === 'devices.boot').map((call) => call.args)).toEqual([
+      { platform: 'ios', udid: '00008030-001A2B3C0E12802E' },
+      { platform: 'ios', udid: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678' },
+      { platform: 'ios', device: 'iPhone' },
+    ]);
+
+    // A simulator UDID or an emulator serial needs no listing; a failed listing fails prepare, as discovery does.
+    for (const [device, platform] of [['emulator-5556', 'android'], ['2BBF3F07-AF66-4F95-82AB-BF442506FC89', 'ios']] as const) {
+      const direct = harness({ device, platform });
+      await direct.prepare({ ...info(), targetName: platform });
+      expect(direct.fake.methods()).not.toContain('devices.list');
+    }
+    const offline = harness({ device: 'R58M12ABCDE', platform: 'android' });
+    offline.fake.respond('devices.list', () => { throw new AppError('COMMAND_FAILED', 'adb is missing'); });
+    await expect(offline.prepare(info())).rejects.toThrow(/adb is missing/);
+    expect(offline.fake.methods()).not.toContain('devices.boot');
   });
 
   it('carries the configured settle window on actions, and none when settle is false; both budgets are non-negative integers', async () => {
@@ -2079,6 +2147,169 @@ describe('perform', () => {
     expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual([key === 'Enter' ? 'command.keyboard' : 'interactions.type']);
   });
 
+  it('presses Backspace on a field as the delete key agent-device types for \\b, tapping an unfocused field first', async () => {
+    const h = harness();
+    await openAttempt(h);
+    const search = await observed(h, 'Search');
+    const before = h.fake.calls.length;
+    await h.engine.perform!(search.ref, { kind: 'press', key: 'Backspace' }, operation());
+    expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
+      ['interactions.press', { ref: '@e7', settle: true, settleQuietMs: 150 }],
+      ['interactions.type', { text: '\b' }],
+    ]);
+  });
+
+  it('refuses Backspace on a control that is not a text field, so it cannot delete from the field that kept focus', async () => {
+    const h = harness();
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'Application' },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'TextField', label: 'Search', value: 'abc', focused: true },
+        { ref: 'e3', index: 2, parentIndex: 0, depth: 1, type: 'Button', label: 'Done' },
+      ],
+    }));
+    await openAttempt(h);
+    const done = await observed(h, 'Done');
+    const before = h.fake.calls.length;
+    await expect(h.engine.perform!(done.ref, { kind: 'press', key: 'Backspace' }, operation())).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: expect.stringContaining('only press Backspace on an enabled, editable field'),
+    });
+    expect(h.fake.calls.slice(before).map((call) => call.method)).not.toContain('interactions.type');
+  });
+
+  it.each([
+    ['a disabled textbox', { type: 'TextField', enabled: false }],
+    ['a read-only textbox', { type: 'android.widget.EditText', editable: false }],
+  ] as const)('refuses Backspace on %s, which a tap cannot focus', async (name, field) => {
+    const h = harness();
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'Application' },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'TextField', label: 'Search', value: 'abc', focused: true },
+        { ref: 'e3', index: 2, parentIndex: 0, depth: 1, label: 'Code', value: '42', ...field },
+      ],
+    }));
+    await openAttempt(h);
+    const code = await observed(h, 'Code');
+    const before = h.fake.calls.length;
+    await expect(h.engine.perform!(code.ref, { kind: 'press', key: 'Backspace' }, operation())).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: expect.stringContaining(`is ${name}`),
+    });
+    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual([]);
+  });
+
+  it.each([
+    ['a searchbox', { type: 'searchbox', editable: true }],
+    ['an editable combobox', { type: 'android.widget.Spinner', editable: true }],
+  ] as const)('taps %s before Backspace, as it does a textbox', async (_name, field) => {
+    const h = harness();
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'Application' },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, label: 'Find', value: 'abc', ...field },
+      ],
+    }));
+    await openAttempt(h);
+    const find = await observed(h, 'Find');
+    const before = h.fake.calls.length;
+    await h.engine.perform!(find.ref, { kind: 'press', key: 'Backspace' }, operation());
+    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['interactions.press', 'interactions.type']);
+  });
+
+  it.each([
+    ['filled', { value: 'Grace' }, []],
+    ['empty, over its placeholder', {}, [{ ref: 'e3', index: 2, parentIndex: 1, depth: 2, type: 'StaticText', label: 'Ada Lovelace' }]],
+  ] as const)('taps an unclassified iOS element that fill takes, %s, before Enter, and refuses Backspace on it', async (_name, field, inside) => {
+    const h = harness();
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'Application' },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'Other', label: 'Account', ...field },
+        ...inside,
+      ],
+    }));
+    await openAttempt(h);
+    const account = await observed(h, 'Account');
+    let before = h.fake.calls.length;
+    await h.engine.perform!(account.ref, { kind: 'press', key: 'Enter' }, operation());
+    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['interactions.press', 'command.keyboard']);
+    // It may be a container of text, where a tap leaves focus in another field.
+    before = h.fake.calls.length;
+    await expect(h.engine.perform!(account.ref, { kind: 'press', key: 'Backspace' }, operation())).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: expect.stringContaining('use fill() or clear()'),
+    });
+    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual([]);
+  });
+
+  it('refuses Backspace on an unclassified iOS element that fill refuses, without tapping it', async () => {
+    const h = harness();
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'Application' },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'Other', label: 'Account' },
+      ],
+    }));
+    await openAttempt(h);
+    const account = await observed(h, 'Account');
+    const before = h.fake.calls.length;
+    await expect(h.engine.perform!(account.ref, { kind: 'press', key: 'Backspace' }, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual([]);
+  });
+
+  it('presses Enter on a picker combobox where focus already is, without tapping it open', async () => {
+    const h = harness();
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'Application' },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.Spinner', label: 'Country', value: 'Poland' },
+      ],
+    }));
+    await openAttempt(h);
+    const country = await observed(h, 'Country');
+    const before = h.fake.calls.length;
+    await h.engine.perform!(country.ref, { kind: 'press', key: 'Enter' }, operation());
+    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['command.keyboard']);
+  });
+
+  it('refuses Backspace on a picker combobox, which takes no text, without tapping it', async () => {
+    const h = harness();
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'Application' },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.Spinner', label: 'Country', value: 'Poland' },
+      ],
+    }));
+    await openAttempt(h);
+    const country = await observed(h, 'Country');
+    const before = h.fake.calls.length;
+    await expect(h.engine.perform!(country.ref, { kind: 'press', key: 'Backspace' }, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual([]);
+  });
+
+  it.each([
+    ['Enter', 'command.keyboard', { action: 'enter' }],
+    ['Backspace', 'interactions.type', { text: '\b' }],
+    ['Space', 'interactions.type', { text: ' ' }],
+    ['a', 'interactions.type', { text: 'a' }],
+  ] as const)('presses %s on the focused field through %s', async (key, method, args) => {
+    const h = harness();
+    await openAttempt(h);
+    const before = h.fake.calls.length;
+    await h.engine.keyboard!.press(key, operation());
+    expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([[method, args]]);
+  });
+
+  it.each(['Tab', 'Escape', 'Delete', 'ArrowLeft', 'Shift+Backspace'])('refuses %s on the focused field before any device call', async (key) => {
+    const h = harness();
+    await openAttempt(h);
+    const before = h.fake.calls.length;
+    await expect(h.engine.keyboard!.press(key, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(h.fake.calls).toHaveLength(before);
+  });
+
   it.each(['e2', ''])('presses the innermost control even when the row ref is %j', async (rowRef) => {
     const h = harness();
     h.fake.respond('capture.snapshot', () => ({
@@ -2122,9 +2353,10 @@ describe('perform', () => {
       { kind: 'setInputFiles', paths: ['/tmp/x'] },
       { kind: 'setInputFilePayloads', files: [{ name: 'x', mimeType: 'text/plain', buffer: new Uint8Array([120]) }] },
       { kind: 'scrollIntoView' },
-      // Named keys other than Enter and Space, and every modifier, have no soft-keyboard equivalent.
+      // Named keys other than Enter, Space, and Backspace, and every modifier, have no soft-keyboard equivalent.
       { kind: 'press', key: 'Escape' },
       { kind: 'press', key: 'Tab' },
+      { kind: 'press', key: 'Delete' },
       { kind: 'press', key: 'Control+a' },
       { kind: 'press', key: 'Shift+Enter' },
       // A tap would activate the row; focus is for editable fields only.
@@ -2372,6 +2604,61 @@ describe('device fixture', () => {
     const before = h.fake.calls.length;
     await fixture(h).pressRemote(key);
     expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([['command.tvRemote', { platform: 'ios', button }]]);
+  });
+
+  it('device.keyboard types and presses into the focused field, labelling each step without the text', async () => {
+    const h = harness();
+    await openAttempt(h);
+    const device = fixture(h);
+    const before = h.fake.calls.length;
+    await device.keyboard.type('hello');
+    await device.keyboard.press('Backspace');
+    await device.keyboard.press('Enter');
+    expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
+      ['interactions.type', { text: 'hello' }],
+      ['interactions.type', { text: '\b' }],
+      ['command.keyboard', { action: 'enter' }],
+    ]);
+    expect(declared?.keyboard?.type?.label?.('hello')).toBe('5 chars');
+    expect(declared?.keyboard?.press?.label?.('Backspace')).toBe('Backspace');
+    // A character is typed input, so its label keeps only the length.
+    expect(declared?.keyboard?.press?.label?.('a')).toBe('1 chars');
+    expect(declared?.keyboard?.press?.label?.('hunter2')).toBe('7 chars');
+    // The recorder labels a step before the call validates its argument.
+    expect(declared?.keyboard?.type?.label?.(null as never)).toBe('object');
+    expect(declared?.keyboard?.press?.label?.(8 as never)).toBe('number');
+  });
+
+  it.each([
+    ['Tab', 'UNSUPPORTED_CAPABILITY'],
+    ['Control+a', 'UNSUPPORTED_CAPABILITY'],
+    ['Backspace2', 'INVALID_ARGUMENT'],
+    ['', 'INVALID_ARGUMENT'],
+    [8, 'INVALID_ARGUMENT'],
+    [8n, 'INVALID_ARGUMENT'],
+    [null, 'INVALID_ARGUMENT'],
+  ] as const)('device.keyboard.press(%s) fails with %s before any device call', async (key, code) => {
+    const h = harness();
+    await openAttempt(h);
+    const before = h.fake.calls.length;
+    await expect(fixture(h).keyboard.press(key as never)).rejects.toMatchObject({ code });
+    expect(h.fake.calls).toHaveLength(before);
+  });
+
+  it('device.keyboard.press names a string that is no key by its length only, since it may be typed input', async () => {
+    const h = harness();
+    await openAttempt(h);
+    const refused = fixture(h).keyboard.press('hunter2');
+    await expect(refused).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('a string of 7 chars') });
+    await expect(refused).rejects.not.toMatchObject({ message: expect.stringContaining('hunter2') });
+  });
+
+  it('device.keyboard.type refuses anything but a string, such as a Secret, before any device call', async () => {
+    const h = harness();
+    await openAttempt(h);
+    const before = h.fake.calls.length;
+    await expect(fixture(h).keyboard.type({ name: 'PASSWORD' } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(h.fake.calls).toHaveLength(before);
   });
 
   it.each(['Menu', 'Home', 'toString', '', 3])('device.pressRemote refuses %j, a name outside the list, before any device call', async (key) => {
@@ -4140,6 +4427,7 @@ describe('video', () => {
       path: path.join(artifactsDir, 'video', 'video.mp4'),
       quality: 'medium',
       recordingScope: 'device',
+      hideTouches: true,
     });
     const segments = await h.engine.artifacts!.stopVideo!(operation());
     expect(h.fake.lastArgs('recording.record')).toEqual({ platform: 'ios', action: 'stop' });
@@ -4184,13 +4472,14 @@ describe('video', () => {
       path: path.join(artifactsDir, 'video', 'video.mp4'),
       quality: 'medium',
       recordingScope: 'device',
+      hideTouches: true,
     });
     await h.engine.artifacts!.stopVideo!(operation());
     expect(h.fake.lastArgs('recording.record')).toEqual({ ...selection, action: 'stop' });
   });
 
-  it('records without the touch indicator when videoTouches is false', async () => {
-    const h = harness({ videoTouches: false });
+  it('draws the touch indicator only when videoTouches is true', async () => {
+    const h = harness({ videoTouches: true });
     recorder(h);
     await openAttempt(h);
     await h.engine.artifacts!.startVideo!(operation());
@@ -4200,7 +4489,6 @@ describe('video', () => {
       path: path.join(artifactsDir, 'video', 'video.mp4'),
       quality: 'medium',
       recordingScope: 'device',
-      hideTouches: true,
     });
   });
 
@@ -5095,8 +5383,8 @@ describe('deterministic actions', () => {
         hint: 'Use the coordinate units snapshot reports: points on Apple platforms, not screenshot pixels.',
       });
     };
-    const swipe = (durationMs?: number) =>
-      h.engine.performAt!({ x: 201, y: 261 }, { kind: 'swipeTo', target: { x: 201, y: 610 }, ...(durationMs === undefined ? {} : { durationMs }) }, test());
+    const swipe = (durationMs?: number, context = test()) =>
+      h.engine.performAt!({ x: 201, y: 261 }, { kind: 'swipeTo', target: { x: 201, y: 610 }, ...(durationMs === undefined ? {} : { durationMs }) }, context);
     const refusedWith = async (respond: () => never, durationMs: number | undefined, hint: RegExp) => {
       h.fake.respond('interactions.swipe', respond);
       h.fake.respond('interactions.pan', respond);
@@ -5110,6 +5398,9 @@ describe('deterministic actions', () => {
     // No observation before the swipe: the screen is read when the refusal needs it.
     await refusedWith(refuse({ width: 390, height: 500 }, { x: 201, y: 610 }), undefined, keyboardHint);
     await refusedWith(refuse({ width: 390, height: 500 }, { x: 201, y: 610 }), 100, ownHint);
+    // The agent's swipe_at takes no duration, so its hint names what it can do.
+    h.fake.respond('interactions.swipe', refuse({ width: 390, height: 500 }, { x: 201, y: 610 }));
+    await expect(swipe(undefined, operation())).rejects.toThrow(/soft keyboard cuts the 844-point screen .*dismiss the keyboard first, or end the swipe above it\.$/);
     await refusedWith(refuse({ width: 390, height: 500 }, { x: 0, y: 400 }), undefined, ownHint);
     await refusedWith(refuse({ width: 390, height: 500 }, { x: 603, y: 1800 }), undefined, ownHint);
     await refusedWith(refuse({ width: 390, height: 844 }, { x: 201, y: 5000 }), undefined, ownHint);

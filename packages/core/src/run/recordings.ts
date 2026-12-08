@@ -14,6 +14,7 @@ import { hostedVideoUrl } from '../engine/recording.ts';
 import { EngineError, type OperationContext, type TargetSession, type VideoSegment } from '../engine/surface.ts';
 import { ConfigurationError, TestError } from '../internal/errors.ts';
 import type { RecordedVideo } from '../types.ts';
+import { artifactFile } from './artifacts.ts';
 import type { ArtifactSink } from './fixtures.ts';
 
 /** A span `app.startRecording` started: its number in the attempt and its file name stem. */
@@ -97,6 +98,8 @@ class SessionRecordings {
     }
     this.holder = undefined;
     const segments = await this.session.artifacts.stopVideo!(operation);
+    // Every file is checked before the first one moves, so a refused path leaves none half-moved.
+    for (const segment of segments) if ('path' in segment) artifactFile(sink.dir, segment.path);
     const ids: string[] = [];
     const videos: RecordedVideo[] = [];
     for (const [position, segment] of segments.entries()) {
@@ -114,7 +117,7 @@ class SessionRecordings {
       const absolute = path.join(sink.dir, relative);
       mkdirSync(path.dirname(absolute), { recursive: true });
       renameSync(path.join(sink.dir, segment.path), absolute);
-      ids.push(sink.register('video', relative, { startedAt: segment.startedAt }));
+      ids.push(sink.register('video', relative, { startedAt: segment.startedAt, recording: true }));
       videos.push({ path: absolute, startedAt: segment.startedAt });
     }
     const [first, ...rest] = videos;

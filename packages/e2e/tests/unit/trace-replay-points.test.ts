@@ -217,6 +217,22 @@ describe('replayTrace: bare-point taps', () => {
       expect(points).toEqual([{ x: 300, y: 60 }]);
     });
 
+    it('never acts on the other control once a later look shows the test id, after a look found only that control', async () => {
+      const { rect: _box, ...unboxed } = other;
+      const { outcome, points, host } = await play('tapAt', [[unboxed], [unboxed, boxless], [other]]);
+      expect(outcome).toMatchObject({ completed: false, executed: 0, stopReason: 'target-ambiguous' });
+      expect(points).toEqual([]);
+      expect(host.looks.length).toBeGreaterThan(3);
+    });
+
+    it('keeps looking for the test id while two same-named controls without it are left', async () => {
+      const second: SemanticNode = { ...other, ref: { id: 's', revision: 'r1' }, rect: { x: 500, y: 0, width: 200, height: 120 } };
+      const { outcome, points, host } = await play('tapAt', [[boxless, other, second], [other, second], [main, other, second]]);
+      expect(outcome).toMatchObject({ completed: true, executed: 1 });
+      expect(points).toEqual([{ x: 300, y: 60 }]);
+      expect(host.looks).toHaveLength(3);
+    });
+
     it('still taps a same-named control no look showed the test id beside, once it has a box', async () => {
       const { rect: _box, ...unboxed } = other;
       const { outcome, points } = await play('tapAt', [[unboxed], [other]]);
@@ -449,6 +465,29 @@ describe('replayTrace: bare-point drags', () => {
     const gone = makeHost({ nodes: [board, email] });
     expect(await replayTrace(gone, trace([{ ...moved, to: { point: { x: 300, y: 150 }, within: tray } }]))).toMatchObject({ completed: false, executed: 0, stopReason: 'target-not-found' });
     expect(gone.calls).not.toContain('dragAt');
+  });
+
+  it('replays a bare-point swipe from where its start landed, keeping its path whatever sits under the end', async () => {
+    const row: SemanticNode = { ref: { id: 'r', revision: 'r1' }, role: 'button', name: 'Invoice 7', rect: { x: 0, y: 300, width: 400, height: 100 } };
+    const swipe: RecordedAction = {
+      name: 'swipeAt',
+      summary: 'swipe from the point (300, 50) on button "Invoice 7" to the point (100, 50)',
+      from: { point: { x: 300, y: 50 }, within: { target: { role: 'button', name: 'Invoice 7' }, fx: 0.75, fy: 0.5 } },
+      // An end recorded inside a node that is gone is not looked for: only the start is placed.
+      to: { point: { x: 100, y: 50 }, within: { target: { role: 'img', name: 'Tray' }, fx: 0.5, fy: 0.5 } },
+      viewport: VIEWPORT,
+    };
+    const swipes: unknown[] = [];
+    const host = makeHost({ nodes: [row, email], onAction: (name, detail) => void (name === 'swipeAt' && swipes.push(detail)) });
+    expect(await replayTrace(host, trace([swipe]))).toMatchObject({ completed: true, executed: 1 });
+    // The recording had the row at the top; the live row sits 300 lower, and the path moves with it.
+    expect(swipes).toEqual([{ from: { x: 300, y: 350 }, to: { x: 100, y: 350 } }]);
+    expect(host.calls).not.toContain('dragAt');
+    const gone = makeHost({ nodes: [email] });
+    expect(await replayTrace(gone, trace([swipe]))).toMatchObject({ completed: false, executed: 0, stopReason: 'target-not-found' });
+    const bare: RecordedAction = { ...swipe, from: { point: { x: 300, y: 50 } }, to: { point: { x: 100, y: 50 } } };
+    const resized = makeHost({ viewport: { width: 390, height: 844 } });
+    expect(await replayTrace(resized, trace([bare]))).toMatchObject({ completed: false, executed: 0, stopReason: 'viewport-changed' });
   });
 
   it('places both ends of a bare-point drag on the same look when one end waits and the other moves', async () => {
@@ -835,6 +874,20 @@ describe('replayTrace: bare-point drags', () => {
         label: 'never drops on a look-alike once a drop target found by test ID without a place leaves',
         destination: { testId: 'lane-done' },
         looks: [[card, hidden(withTestId(lane, 'lane-done')), at(as(lane, 'other'), 800)], [card, at(as(lane, 'other'), 800)]],
+        stops: 'target-ambiguous',
+        waitsOut: true,
+      },
+      {
+        label: 'refuses three same-named sources without the test ID that replace a positioned source found by it',
+        source: { ...primary, ...firstOfTwo },
+        looks: [[withTestId(card, 'card-primary'), withTestId(twin, 'card-primary')], [card, twin, third, lane]],
+        stops: 'target-ambiguous',
+        waitsOut: true,
+      },
+      {
+        label: 'refuses a source without the test ID once a later look showed the test ID, after a look found only that source',
+        source: primary,
+        looks: [[hidden(card)], [hidden(card), hidden(withTestId(as(card, 'recorded'), 'card-primary'))], [card, lane]],
         stops: 'target-ambiguous',
         waitsOut: true,
       },

@@ -201,6 +201,19 @@ export const test = base.extend<{ device: Device }>();
 
 测试夹具上下文还提供 URL 策略检查、超时、预算、产物，以及定位器和断言工厂，例如用于 `expect(fixture)` 的 `expectable(target, factory)`。参阅[引擎参考](/reference/engine#contributed-fixtures)。
 
+## 标签页、窗口和第二个用户
+
+自 `e2e` 0.27.0 起提供。
+
+具有标签页或窗口的引擎会声明 `screens`，提供 `list`、`activate`、`close`，以及可选的 `open`。测试随后可以通过 [`context.screens()`](/reference/context) 访问每个屏幕，而其 `screen` 始终停留在第一个屏幕上。每次调用都在 `OperationContext.screen` 中指定其屏幕：可以是你的 `list` 返回的 ID，或 `FIRST_SCREEN`。绝不要给屏幕赋予 ID `first`，因为这就是 `FIRST_SCREEN` 的值。读取或操作该屏幕时不要将其设为活动状态。未指定 `screen` 时，调用发往活动屏幕，与智能体的调用相同。
+
+还有两个可选成员构建在此之上：
+
+- `members: { context?, screen? }` 向 `context` 和每个屏幕添加方法（例如浏览器标签页上的 `url()`），而不必新增测试夹具。
+- `sibling()` 返回一个带有相同选项的新句柄，使 `context.create()` 能够打开第二个隔离的用户。
+
+这三项都是增量扩展，`spiVersion` 保持为 `1`。参阅 [`e2e/engine` 中的屏幕](/reference/engine#screens)。
+
 ## 发布工具包
 
 对于操作集中缺少的平台操作，使用 `defineTool` 构建并发布[项目工具](/tools)，设置 `platforms`，使每个工具只在兼容的测试目标上显示，就像 `@e2e-dev/mobile/tools` 一样。

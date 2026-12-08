@@ -16,13 +16,14 @@ import { createAgentCacheContext, settleStagedTraces } from '@e2e-dev/core/lib/c
 import { storedRecordingsFor, type StoredRecordings } from '@e2e-dev/core/lib/cache/rekeyed';
 import { inLoadOf } from '../collect/collect-file.ts';
 import type { ModuleRegistration, RegisteredTest } from '../collect/registry.ts';
-import { pairRecordings, type TestTargetPair } from '../collect/select.ts';
+import { consumedSessions, pairRecordings, type TestTargetPair } from '../collect/select.ts';
 import type { ArtifactStore } from '@e2e-dev/core/lib/types';
 import { attemptSegments, createAttemptArtifacts, resultSegment } from '@e2e-dev/core/lib/run/artifacts';
 import { AttemptBudget, AttemptTimeout } from '@e2e-dev/core/lib/run/budget';
 import { planAttemptFixtures, WorkerFixturePool } from './fixture-pool.ts';
 import { captureFailureEvidence } from './failure-evidence.ts';
 import { createFixtures } from '@e2e-dev/core/lib/run/fixtures';
+import { MadeContexts } from '@e2e-dev/core/lib/run/made-contexts';
 import { WrittenScreenshots } from '@e2e-dev/core/lib/run/screenshots';
 import { publishAttempt } from '@e2e-dev/core/lib/expect/attempt';
 import { PollScope, runInPollScope } from '@e2e-dev/core/lib/expect/poll-scope';
@@ -39,6 +40,7 @@ import type {
 import { isFailedStatus, type SerialAttemptRecord } from '@e2e-dev/core/lib/run/records';
 import { traceScreen } from '@e2e-dev/core/lib/run/step-screens';
 import { runWithRetries } from './retry.ts';
+import { ContextRecordings } from './context-recordings.ts';
 import { AttemptGuestSessions } from './guests.ts';
 import { runSerialUnit, type SerialAttemptStart, type SerialHost, type SharedSerialSession } from './serial.ts';
 import { interruptedInPhase, interruptedSkip, pairKey, unitResult, unstartedResult } from './units.ts';
@@ -383,6 +385,7 @@ export class TargetExecutor extends EngineSessions implements SerialHost {
         }
         return attempt;
       },
+      () => this.canRetry,
     );
 
     this.emit(unitResult(pair, finalStatus, attempts, hookFailure));
@@ -446,6 +449,7 @@ export class TargetExecutor extends EngineSessions implements SerialHost {
         }
         return attempt;
       },
+      () => this.canRetry,
     );
 
     this.emit(unitResult(pair, finalStatus, attempts, hookFailure));
@@ -661,9 +665,9 @@ export class TargetExecutor extends EngineSessions implements SerialHost {
       if (evidence !== undefined) record.failure = evidence;
     };
     const inMemory = this.options.inMemory?.file === pair.test.file ? this.options.inMemory : undefined;
-    const cache =
+    const cacheIdentity =
       inMemory === undefined
-        ? createAgentCacheContext({
+        ? {
             cache: this.config.cache,
             projectRoot: this.config.projectRoot,
             projectId: this.config.projectId,
@@ -671,8 +675,10 @@ export class TargetExecutor extends EngineSessions implements SerialHost {
             target: this.sessionIdentity,
             attemptIndex,
             recordings: this.storedRecordings,
-          })
+          }
         : undefined;
+    const cache = cacheIdentity === undefined ? undefined : createAgentCacheContext(cacheIdentity);
+    const contextRecordings = new ContextRecordings(cacheIdentity);
 
     // A rejection nobody caught, handed in by the process while this attempt
     // is in flight. Set while the body's race is pending, so the rejection
@@ -750,7 +756,7 @@ export class TargetExecutor extends EngineSessions implements SerialHost {
                 carriedSecrets(sessionLedger(session, this.config.allSecrets), this.config.allSecrets),
               );
             };
-      const { fixtures: builtIns, agentRuntime } = createFixtures({
+      const environment = {
         config: inMemory?.agents === undefined ? this.config : { ...this.config, agents: inMemory.agents },
         target: this.target,
         session,
@@ -769,6 +775,18 @@ export class TargetExecutor extends EngineSessions implements SerialHost {
         models: this.models,
         test: { file: pair.test.file, titlePath: pair.test.titlePath, writtenScreenshots: this.writtenScreenshots },
         services: this.services,
+      };
+      const { fixtures: builtIns, agentRuntime } = createFixtures({
+        ...environment,
+        contextOwner: { kind: 'test', contexts: new MadeContexts(environment, {
+          guests: guests.offer,
+          sessions: consumedSessions(pair.options),
+          restore: (name) => this.options.sessionStore.load(name, this.sessionIdentity),
+          cache: (key, placed) => contextRecordings.cache(key, placed),
+          headed: this.options.headed,
+          env: this.options.env,
+          ...(this.options.events?.onNotice === undefined ? {} : { notice: this.options.events.onNotice }),
+        }) },
       });
       if (hold !== undefined) {
         const tools = new HeldTestTools({
@@ -1071,15 +1089,14 @@ export class TargetExecutor extends EngineSessions implements SerialHost {
     // answered implicates nothing unconfirmed, so a provider outage evicts no
     // entry.
     if (cache !== undefined) {
-      const writes = await settleStagedTraces(
-        cache,
+      const settlement =
         record.status === 'interrupted'
           ? undefined
           : {
               lastVerifiedStepIndex: failure === undefined ? steps.lastVerifiedStepIndex : lastVerifiedAtFailure,
               implicatesUnconfirmed: failure === undefined || implicatesUnconfirmed,
-            },
-      );
+            };
+      const writes = new Map([...(await settleStagedTraces(cache, settlement)), ...(await contextRecordings.settle(settlement))]);
       for (const step of record.steps) {
         const write = writes.get(step.index);
         if (step.cache !== undefined && write !== undefined) step.cache.write = write;

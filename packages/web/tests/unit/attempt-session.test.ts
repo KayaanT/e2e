@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Browser, Page } from 'playwright-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FIRST_SCREEN } from '@e2e-dev/core/engine';
 import { connectCdp } from '../../src/browser-connection.ts';
 import { AttemptSession } from '../../src/attempt-session.ts';
 import type { WebMedia } from '../../src/media.ts';
@@ -57,6 +58,19 @@ function target(id: string, response?: Promise<{ targetId: string }>) {
     close: vi.fn(async () => undefined),
   } as unknown as Page;
   return { page, send };
+}
+
+/** A page target that closes when told, as a tab the app or a test closes; `openerId` makes it one the app opened. */
+function closable(id: string, openerId?: string) {
+  const made = target(id, openerId === undefined ? undefined : Promise.resolve({ targetId: id, openerId }));
+  let closed = false;
+  const closing: Array<() => void> = [];
+  Object.assign(made.page, {
+    url: () => `http://app/${id}`,
+    isClosed: () => closed,
+    once: (event: string, listener: () => void) => { if (event === 'close') closing.push(listener); },
+  });
+  return { page: made.page, close: () => { closed = true; for (const listener of closing) listener(); } };
 }
 
 /** Creates a separate owner while the worker remembers already-used remote contexts. */
@@ -141,6 +155,36 @@ describe('AttemptSession', () => {
     expect(await owner.ensurePage()).toBe(opened.page);
     expect(newPage).toHaveBeenCalledTimes(1);
     await owner.close(cleanup());
+  });
+
+  it('never makes a tab the app opened the first one, whichever of its joining and the last tab closing came first', async () => {
+    for (const order of ['joined, then closed', 'closed, then joined'] as const) {
+      const current = remote('current');
+      const first = closable('first');
+      current.pages.push(first.page);
+      vi.mocked(connectCdp).mockResolvedValue(current.browser);
+      const owner = session();
+      await owner.start(new AbortController().signal);
+      await owner.ensurePage();
+      expect(owner.target(FIRST_SCREEN).page, order).toBe(first.page);
+      const popup = closable('popup', 'first');
+      if (order === 'joined, then closed') {
+        current.popup(popup.page);
+        await expect.poll(() => owner.openTabs().length).toBe(2);
+      }
+      first.close();
+      await owner.tabsSettled();
+      if (order === 'closed, then joined') {
+        expect(owner.openTabs(), order).toEqual([]);
+        current.popup(popup.page);
+        await expect.poll(() => owner.openTabs().length).toBe(1);
+      }
+      const [joined] = owner.openTabs();
+      expect(joined!.page, order).toBe(popup.page);
+      expect(owner.isFirst(joined!), order).toBe(false);
+      expect(() => owner.target(FIRST_SCREEN), order).toThrow(expect.objectContaining({ code: 'ACTION_FAILED', message: 'the first screen, the one `screen` stays on, has closed; context.screens() lists the open ones' }));
+      await owner.close(cleanup());
+    }
   });
 
   it('opens a new tab in an ordinary context, whatever pages the browser already shows', async () => {

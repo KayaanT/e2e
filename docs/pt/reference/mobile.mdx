@@ -36,7 +36,7 @@ test('General opens in dark mode', async ({ app, device, screen }) => {
 
 - Importe `test` de `@e2e-dev/mobile` para ter `device` tipado. Declare
   `platforms: ['ios', 'android']` em uma suíte que também roda na web.
-- Escolha **Mobile (iOS/Android)** no `e2e init` para adicionar o pacote com
+- Escolha **Mobile** no `e2e init` para adicionar o pacote com
   um exemplo do app Settings. O iOS precisa do Xcode e de um simulador; o
   Android precisa do Android SDK e de um emulador.
 - O pacote inclui uma versão compatível do `agent-device`; não é preciso
@@ -86,7 +86,7 @@ O app em teste é o `app` do alvo, não uma opção da engine; veja
 | [`snapshot`](#snapshot) | `'full' \| 'interactive'` | `'full'` |
 | [`settle`](#settle) | `number \| false` | `150` |
 | [`transition`](#transition) | `number` | `500` |
-| [`videoTouches`](#videotouches) | `boolean` | `true` |
+| [`videoTouches`](#videotouches) | `boolean` | `false` |
 
 Todo valor opcional também aceita `undefined`, então valores lidos diretamente
 de `process.env` não precisam de spread condicional.
@@ -125,7 +125,8 @@ mobile({ platform: 'ios', device: ['iPhone 17', 'iPhone 17 Pro'] });
 
 - Um nome escolhe um simulador ou emulador pelo nome, pelo UDID do simulador
   ou pelo serial do emulador (`emulator-5554`), ou um aparelho conectado pelo
-  nome.
+  nome ou pelo id com que `agent-device devices --platform <platform>` o
+  lista: o UDID no iOS, o serial do adb no Android.
 - Uma lista é um pool: a engine declara um worker por entrada e o slot de
   worker `n` controla a `n`-ésima entrada, então `workers` igual ou acima do
   tamanho do pool roda os arquivos do alvo em todos os dispositivos ao mesmo
@@ -229,7 +230,7 @@ Se o controle mudar durante a espera, a ação volta a encontrá-lo dentro do
 próprio tempo limite antes de agir.
 
 `back`, `home`, `pressRemote`, `pressButton`, `shake`, `lock`, `unlock`, `alert`,
-`dismissKeyboard`, `setOrientation` e `fold` em [`device`](#device) mudam a tela, então contam como ações para
+`dismissKeyboard`, `keyboard.type`, `keyboard.press`, `setOrientation` e `fold` em [`device`](#device) mudam a tela, então contam como ações para
 esse orçamento, como um toque. Um controle que chega com a tela que eles
 revelam aguarda o fim do orçamento antes que a próxima ação chegue a ele.
 
@@ -248,14 +249,17 @@ readonly videoTouches?: boolean | undefined;
 ```
 
 ```ts
-mobile({ platform: 'ios', videoTouches: false }); // default: true
+mobile({ platform: 'ios', videoTouches: true }); // default: false
 ```
 
-Define se uma gravação de vídeo desenha o indicador de toque do agent-device
-onde um teste tocou. `false` grava a tela sem o indicador e pula a etapa que
-desenha o indicador depois que a gravação é encerrada. Em um daemon hospedado,
-como o do Expo Simulators, essa etapa pode durar mais que o `cleanupTimeout` da
-tentativa.
+Define se um vídeo que a engine grava pelo agent-device desenha o indicador
+de toque do agent-device onde um teste tocou. `true` adiciona uma etapa que desenha o
+indicador enquanto a gravação é encerrada. Ela roda em toda tentativa gravada
+dessa forma, inclusive uma cujo vídeo
+[`retain-on-failure`](/reference/config#video) depois descarta, e conta para o
+`cleanupTimeout` da tentativa. A gravação própria de um provedor de
+dispositivos ignora essa opção. O padrão `false` vale a partir do
+`@e2e-dev/mobile` 0.14.0: versões anteriores usam `true` como padrão.
 
 #### O app em teste
 
@@ -409,8 +413,8 @@ próxima tentativa espera que eles terminem.
 | Membro do contrato | Em um dispositivo |
 | --- | --- |
 | `observe` | A árvore de acessibilidade com retângulos. Os tipos de elemento são mapeados para papéis conforme a lista em [Papéis](#roles); um `Switch` ou `CheckBox`, e um `RadioButton` do Android, carregam o estado `checked` que o dispositivo informa, e um `SecureTextField` ou um campo Android marcado como `password` é um `textbox` seguro. Um campo iOS mantém um valor igual ao seu rótulo (um campo sem rótulo é nomeado pelo seu texto); o eco que o Android faz do rótulo de uma text view como valor dela é descartado. O accessibility identifier (iOS) ou o resource id (Android) é o `testId` do nó. Um nó Android é nomeado pela content description que o app definiu (o `accessibilityLabel` do React Native), ou pelo seu texto, e o `text` do nó é o que ele mostra, então uma text view com rótulo ou um campo preenchido responde a `getByLabel` pelo rótulo e a `getByText` pelo texto. Os nós também carregam os atributos `label`, `resource-id`, `class` e, no Android, `content-desc` (veja [`getAttribute`](/reference/screen#getattribute)). A dica de um campo é o atributo `placeholder` dele, esteja visível ou não. O Compose Multiplatform não informa placeholder no iOS: um campo vazio acrescenta ao rótulo o texto que desenha (`Name, Ada Lovelace`) sobre um único filho `StaticText`, então esse texto é o `placeholder` do campo e o filho fica de fora. Um campo vazio não tem valor: um campo iOS cujo valor é igual ao placeholder (sem espaços nas extremidades) é lido como vazio, inclusive quando o texto foi digitado para ser exatamente igual ao placeholder. No Android, `rect` e todo ponto estão em pixels físicos da tela; a densidade de tela ainda não é aplicada. A barra de status e a barra de navegação do Android ficam de fora; o painel de notificações, os diálogos do sistema e uma notificação heads-up ou outro popup recuado das laterais permanecem. Pixels sob demanda, com os limites de todo nó seguro pintados de preto. |
-| `perform` | `tap`, `doubleTap`, `multiTap`, `longPress`, `fill`, `clear`, `hover`, `check`, `uncheck`, `press` (`Enter`, `Space` ou um caractere), `swipe`, `scrollTo`, `dragTo` e `focus` em campos editáveis. `scrollTo` arrasta o nó, ou a tela na raiz, até o conteúdo deixar de mudar. Um toque em um `switch` ou `checkbox` cai no controle mais interno. `check` e `uncheck` precisam de um estado `checked`. Switches informam um estado nas duas plataformas, assim como um `CheckBox` nativo do Android; um checkbox ou radio do React Native só informa um quando o app define `accessibilityState.checked`. Um controle sem estado é `UNSUPPORTED_CAPABILITY`, então toque nele em vez disso. `doubleTap` são dois toques com 284 a 285 ms de intervalo no iOS. Um detector com janela de 300 ms ou menos pode ler o par como dois toques simples. `multiTap` são `count` toques na mesma cadência de `doubleTap`, então a mesma ressalva sobre janelas curtas vale; um `count` acima de 200 é `UNSUPPORTED_CAPABILITY` antes de qualquer toque. A cerca de 285 ms por toque no iOS, 200 toques levam cerca de um minuto, mais que o tempo limite padrão de ação de 30 s, então passe um `timeout` maior para um `count` grande. `longPress` segura por um segundo, a menos que o teste passe `duration`. `blur`, `selectOption`, `setInputFiles`, `scrollIntoView` e `secondaryTap` não são declarados, nem `tapModifiers`, então `tap`, `doubleTap` ou `multiTap` com `modifiers` é `UNSUPPORTED_CAPABILITY`. |
-| `performAt` | `tap`, `doubleTap`, `longPress` e `swipeTo` em um ponto da tela sem nó, então `screen.tapAt`, `screen.doubleTapAt`, `tap({ position })`, `screen.swipe({ from, to })` e o `tap_at` do agente alcançam um controle que a árvore não lista. No iOS, enquanto o teclado virtual está aberto, um `screen.swipe({ from, to })` sem `duration` precisa ficar acima dele e, quando não fica, falha com `ACTION_FAILED` antes de qualquer envio. Com `duration`, o trajeto sai como foi dado, atravessando o teclado, como precisa um teste da dispensa interativa do teclado. Sem `hover`, `secondaryTap` ou `dragTo` em um ponto, então `hover_at` precisa de um controle listado. |
+| `perform` | `tap`, `doubleTap`, `multiTap`, `longPress`, `fill`, `clear`, `hover`, `check`, `uncheck`, `press` (`Enter`, `Space`, `Backspace` ou um caractere), `swipe`, `scrollTo`, `dragTo` e `focus` em campos editáveis. `scrollTo` arrasta o nó, ou a tela na raiz, até o conteúdo deixar de mudar. Um toque em um `switch` ou `checkbox` cai no controle mais interno. `check` e `uncheck` precisam de um estado `checked`. Switches informam um estado nas duas plataformas, assim como um `CheckBox` nativo do Android; um checkbox ou radio do React Native só informa um quando o app define `accessibilityState.checked`. Um controle sem estado é `UNSUPPORTED_CAPABILITY`, então toque nele em vez disso. `doubleTap` são dois toques com 284 a 285 ms de intervalo no iOS. Um detector com janela de 300 ms ou menos pode ler o par como dois toques simples. `multiTap` são `count` toques na mesma cadência de `doubleTap`, então a mesma ressalva sobre janelas curtas vale; um `count` acima de 200 é `UNSUPPORTED_CAPABILITY` antes de qualquer toque. A cerca de 285 ms por toque no iOS, 200 toques levam cerca de um minuto, mais que o tempo limite padrão de ação de 30 s, então passe um `timeout` maior para um `count` grande. `longPress` segura por um segundo, a menos que o teste passe `duration`. `blur`, `selectOption`, `setInputFiles`, `scrollIntoView` e `secondaryTap` não são declarados, nem `tapModifiers`, então `tap`, `doubleTap` ou `multiTap` com `modifiers` é `UNSUPPORTED_CAPABILITY`. |
+| `performAt` | `tap`, `doubleTap`, `longPress` e `swipeTo` em um ponto da tela sem nó, então `screen.tapAt`, `screen.doubleTapAt`, `tap({ position })`, `screen.swipe({ from, to })` e o `tap_at` do agente alcançam um controle que a árvore não lista, e o `swipe_at` do agente roda entre dois pontos sem nó. No iOS, enquanto o teclado virtual está aberto, um `screen.swipe({ from, to })` sem `duration` precisa ficar acima dele e, quando não fica, falha com `ACTION_FAILED` antes de qualquer envio. Com `duration`, o trajeto sai como foi dado, atravessando o teclado, como precisa um teste da dispensa interativa do teclado. Sem `hover`, `secondaryTap` ou `dragTo` em um ponto, então `hover_at` precisa de um controle listado. |
 | `keyboard` | `type` e `press` no campo em foco, que são o `type` e o `press` do agente sem alvo e o fallback de `type_at` e `press_at`, e `dismiss`, o `dismiss_keyboard` do agente. |
 | `locate` | Toda consulta de `screen`. Consultas por texto e por rótulo respondem com a correspondência mais interna. No Android, uma consulta por test id, seja uma string ou uma RegExp, também corresponde a um resource id sem o prefixo `<package>:id/`, para qualquer pacote menos o `android` do framework, quando nada na tela corresponde ao id completo. `screen.locator('id=…')` é o seletor do agent-device e recebe o id completo. |
 | `validateApp` | Exige `app.bundleId` ou `app.appPath` e recusa `app.url` por enquanto, com uma nota sobre como alcançar esta máquina a partir do dispositivo da plataforma. |
@@ -466,6 +470,7 @@ test('offline banner', { platforms: ['android'] }, async ({ app, device, screen 
 | [`alert`](#alert) | `Promise<void>` |
 | [`dismissKeyboard`](#dismisskeyboard) | `Promise<void>` |
 | [`isKeyboardShown`](#iskeyboardshown) | `Promise<boolean>` |
+| [`keyboard`](#keyboard) | `{ type, press }` |
 | [`clipboard`](#clipboard) | `Promise<string>` |
 | [`setClipboard`](#setclipboard) | `Promise<void>` |
 
@@ -1091,6 +1096,8 @@ await device.dismissKeyboard();
   pressionável, ainda pode ser atingido.
 - Quando o método falha, a mensagem cita as alternativas: o controle Done ou
   de fechar do próprio app, ou pressionar Enter no campo.
+- [`screen.keyboard.dismiss()`](/reference/screen#screen-keyboard-dismiss)
+  faz o mesmo.
 
 | Lança | Quando |
 | --- | --- |
@@ -1119,6 +1126,52 @@ await expect.poll(() => device.isKeyboardShown()).toBe(false);
 | --- | --- |
 | `ENGINE_FAILURE` | A captura ainda não consegue responder, como enquanto o teclado entra ou sai deslizando ou a árvore ainda está incompleta. Leia de novo; `expect.poll` faz isso. |
 | `UNSUPPORTED_CAPABILITY` | A árvore não mostra teclado nem tecla desenhados na tela (a barra de sugestões sozinha não conta), e o agent-device não provou que o teclado está ausente: por exemplo, uma captura Android sem a janela do método de entrada, um provedor WebDriver sem verificação do teclado, ou nenhuma leitura do teclado. A mensagem diz o motivo. |
+
+#### `keyboard`
+
+Entrada para o campo que estiver com o foco, sem localizador.
+
+```ts
+/**
+ * Input to whatever field holds focus, with no locator, as a person types
+ * on the soft keyboard once a field has it. Prefer `fill` and `press` on
+ * the field's locator when the tree lists it; these are for a field it
+ * leaves out, or for input after the app moved focus on its own.
+ */
+readonly keyboard: {
+  /** Types plain text into the focused field through the device's text input, never a `Secret`. */
+  type(text: string): Promise<void>;
+  /**
+   * Presses one key on the focused field: `Enter` presses the soft
+   * keyboard's return key, `Backspace` deletes the character before the cursor, and
+   * `Space` or one character is typed. Any other named key and any
+   * modifier is `UNSUPPORTED_CAPABILITY`, since agent-device sends no other
+   * key event; a string outside the key grammar is `INVALID_ARGUMENT`.
+   */
+  press(key: string): Promise<void>;
+};
+```
+
+```ts
+await screen.getByTestId('email-input').tap();
+await device.keyboard.type('jane@example.co');
+await device.keyboard.press('Backspace');
+await device.keyboard.press('Enter');
+```
+
+`locator.press` aceita as mesmas teclas em um campo listado. Ele toca o campo
+primeiro quando o campo não tem foco, para qualquer campo em que `fill`
+digita, exceto um `combobox` de seleção. Ele recusa `Backspace` em um
+controle que não é um `textbox`, `searchbox` ou `combobox` habilitado e
+editável, já que a exclusão cairia no campo que tivesse ficado com o foco.
+Isso inclui um elemento do iOS não classificado (papel `other`, como os campos
+do Compose Multiplatform e do Flutter são lidos), que pode ser um contêiner de
+texto, e não um campo: use `fill` ou `clear` nele.
+
+| Lança | Quando |
+| --- | --- |
+| `INVALID_ARGUMENT` | `type` recebe qualquer coisa que não seja uma string, ou `press` recebe uma string fora da [gramática de teclas](/reference/engine#keys). |
+| `UNSUPPORTED_CAPABILITY` | `press` recebe um modificador ou uma tecla nomeada que não seja `Enter`, `Space` ou `Backspace`, como `Tab`, `Escape` ou uma seta. Ou `press` recebe `Backspace` em um dispositivo Android que um provedor de nuvem reserva pelo agent-device (BrowserStack, TestMu AI, Revyl), onde o agent-device não envia tecla de exclusão. Nada é enviado. Em um dispositivo iOS da Revyl, `type`, e `press` com um caractere, `Space` ou `Backspace`, também falham, porque a Revyl só insere texto em um ponto; nesse caso, `locator.press` já tocou o campo para dar foco a ele. |
 
 #### `clipboard`
 
@@ -1163,7 +1216,6 @@ tools: mobileTools(iphone, pixel),
 | Ferramenta | Replay | Finalidade |
 | --- | --- | --- |
 | `open_app` | lacuna | Traz um app para o primeiro plano pelo id, opcionalmente reiniciado. Sem id, volta para o app do alvo. Um link é recusado, como em `device.openApp`. |
-| `swipe` | lacuna | Gesto de deslizar livre entre dois pontos, em pixels lógicos. |
 | `alert` | lacuna | Aceita ou dispensa um alerta do sistema; prefira um botão listado, cujo toque o cache reproduz. |
 
 `tvTools(...engines)` adiciona o controle remoto da TV para engines que
@@ -1227,7 +1279,8 @@ engine declara dão ao agente:
   linha com esse texto seja desenhada), `back` e `dismiss_keyboard`.
 - As ferramentas de pixels `screenshot`, `tap_at`, `hover_at` (só sobre um
   controle listado), `drag_at` (só entre dois controles listados diferentes),
-  `type_at` e `press_at`. Ações de ponto podem tocar controles ausentes da
+  `swipe_at` (entre dois pontos sem nó, gravado e reproduzido, disponível a
+  partir do `e2e` 0.27.0), `type_at` e `press_at`. Ações de ponto podem tocar controles ausentes da
   árvore de acessibilidade.
 - `type_secret`, que preenche apenas um segredo que o passo declara.
 
@@ -1515,7 +1568,8 @@ export interface DeviceSelection {
 `PermissionState`, `DeviceClientConfig`, `DeviceConnection`, `DeviceDaemon`,
 `DeviceProvider`, `DeviceLease`, `DeviceReleaseContext`, `DeviceRequest`,
 `Device`, `DeviceSession`, `DeviceSessionClient`, `DeviceSelection`, `DeviceOrientation`, `BiometricSensor`, `ForegroundApp`,
-`FoldPose`, `InstallAppOptions`, `InstalledApp` e `OpenAppOptions` são exportados de
+`FoldPose`, `InstallAppOptions`, `InstalledApp`, `OpenAppOptions`, `MobileContext`,
+`MobileScreen` e `MobileKeyboard` são exportados de
 `@e2e-dev/mobile`. As exportações de tempo de execução são `mobile` e `test`,
 `describe`, `beforeEach`, `afterEach`, `beforeAll` e `afterAll`, tipados com a
 fixture `device`. Um dispositivo mantém o estado entre testes, então `device`,

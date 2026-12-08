@@ -84,8 +84,8 @@ Uma requisição `GET` ou `HEAD` não aceita corpo.
 
 ### `WebResponse`
 
-Uma resposta HTTP cujo corpo `request` já leu. O `route.fetch()` da engine
-web retorna o mesmo tipo.
+A resposta HTTP que `request` retorna. O `route.fetch()` da engine web retorna
+o mesmo tipo.
 [`browser.waitForResponse`](/reference/web#waitforresponse) retorna uma
 `PageResponse`, que estende `WebResponse` com `request`.
 
@@ -103,10 +103,15 @@ web retorna o mesmo tipo.
 - `headers` tem os nomes em minúsculas. Vários valores de `set-cookie` são
   unidos com `\n`. `browser.waitForResponse` deixa os cabeçalhos de cookie de
   fora.
-- `body()`, `text()` e `json()` esperam o corpo e rejeitam com
-  `ACTION_FAILED` quando não foi possível lê-lo.
-- `text()` decodifica o corpo como UTF-8. `json()` faz o parse do corpo, com o
-  tipo `unknown` a menos que você informe outro. Nada verifica esse tipo: use
+- Se não for possível ler o corpo, a própria chamada a `request` rejeita com
+  `ACTION_FAILED`. Se `route.fetch()` ou `browser.waitForResponse()` retornar
+  uma resposta cujo corpo não puder ser lido, os métodos `body()`, `text()` e
+  `json()` dessa resposta rejeitam com `ACTION_FAILED`.
+  `browser.waitForResponse()` pode retornar antes de o corpo terminar, então
+  esses métodos ainda podem ter que esperar por ele.
+- `text()` decodifica o corpo como UTF-8. `json()` rejeita com `SyntaxError`
+  se o corpo não for um JSON válido. O valor resultante do parse tem o tipo `unknown` a
+  menos que você informe outro. Nada verifica esse tipo: use
   [`toMatchSchema`](/reference/expect#matching-a-schema) para verificá-lo.
 - Verifique um status 2xx com [`toBeOK`](/reference/expect#tobeok), ou um
   status exato com os matchers de valor: `expect(response.status).toBe(201)`.
@@ -153,7 +158,7 @@ sempre.
 
 | Lança | Quando |
 | --- | --- |
-| `ACTION_FAILED` | A chamada passou do próprio `timeout`, o servidor redirecionou com `redirect: 'error'`, ou a rede falhou: o servidor recusou a conexão, ou o host não foi resolvido. |
+| `ACTION_FAILED` | A chamada passou do próprio `timeout`, o servidor redirecionou com `redirect: 'error'`, ou a rede falhou, inclusive quando o servidor recusou a conexão, o host não foi resolvido ou não foi possível ler o corpo da resposta. |
 
 O e2e não tenta uma chamada novamente. Para tentar uma leitura novamente,
 envolva-a em [`expect.poll`](/reference/expect#polling-a-value).

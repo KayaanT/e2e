@@ -291,6 +291,12 @@ export function describeLinks(install: SkillInstall): string {
   return install.links.length === 1 && only?.relative === install.relative ? links : `${install.relative}/ (${links})`;
 }
 
+/** What a link takes the place of, for the summary (`replacing`) and the success line (`replaced`); empty when nothing is there. */
+export function linkReplaces(install: SkillInstall, verb: 'replacing' | 'replaced'): string {
+  const what = install.links.length > 0 ? 'the symlink' : install.existing ? 'the copy' : undefined;
+  return what === undefined ? '' : ` (${verb} ${what})`;
+}
+
 /** The install's obstacles for a message: the directory, then each entry and what it is in parentheses. */
 export function describeObstacles(install: SkillInstall): string {
   return `${install.relative}/ (${install.obstacles.map((obstacle) => `${obstacle.relative} is a ${obstacle.kind}`).join(', ')})`;

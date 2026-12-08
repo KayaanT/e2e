@@ -79,6 +79,24 @@ describe('expect.poll', () => {
     vexpect(message.split('\n')).toHaveLength(2);
   });
 
+  it('refuses a bound that is not a number on the first read instead of retrying it', async () => {
+    let reads = 0;
+    const read = () => {
+      reads += 1;
+      return 500;
+    };
+    await vexpect(e2eExpect.poll(read, { timeout: 100, intervals: [10] }).not.toBeGreaterThan(undefined as unknown as number)).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT',
+      message: 'toBeGreaterThan expected must be a number, got undefined',
+    });
+    vexpect(reads).toBe(1);
+    reads = 0;
+    await vexpect(e2eExpect.poll(read, { timeout: 100, intervals: [10] }).toBeLessThan(undefined as unknown as number)).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT',
+    });
+    vexpect(reads).toBe(1);
+  });
+
   it('.not flips the check', async () => {
     const status = settling('running', 'done', 2);
     await e2eExpect.poll(status.read, { intervals: [5] }).not.toBe('running');
@@ -518,7 +536,7 @@ describe('expect.poll in a poll scope', () => {
     vexpect(error).toBeInstanceOf(TestError);
     vexpect(error?.code).toBe('STEP_NOT_AWAITED');
     vexpect(error?.message).toBe(
-      'the test body returned before expect.poll(...).toBe(...) finished; put `await` in front of every expect.poll matcher and toPass call',
+      'the test body returned before expect.poll(...).toBe(...) finished; put `await` in front of every expect.poll, resolves, rejects, and toPass matcher',
     );
     vexpect(error?.stack).toContain('expect-poll.test.ts');
     const rejection = await rejectionOf(poll);

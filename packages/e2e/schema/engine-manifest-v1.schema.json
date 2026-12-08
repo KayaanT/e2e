@@ -49,6 +49,10 @@
           "keyboard/type",
           "keyboard/press",
           "keyboard/dismiss",
+          "screens/list",
+          "screens/activate",
+          "screens/close",
+          "screens/open",
           "state/capture",
           "state/restore",
           "artifacts/screenshot",
@@ -267,7 +271,11 @@
                 "engine/performAt",
                 "keyboard/type",
                 "keyboard/press",
-                "keyboard/dismiss"
+                "keyboard/dismiss",
+                "screens/list",
+                "screens/activate",
+                "screens/close",
+                "screens/open"
               ]
             }
           }
@@ -279,6 +287,45 @@
             "contains": {
               "const": "engine/observe"
             }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "methods": {
+            "contains": {
+              "enum": [
+                "screens/list",
+                "screens/activate",
+                "screens/close",
+                "screens/open"
+              ]
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "methods": {
+            "allOf": [
+              {
+                "contains": {
+                  "const": "screens/list"
+                }
+              },
+              {
+                "contains": {
+                  "const": "screens/activate"
+                }
+              },
+              {
+                "contains": {
+                  "const": "screens/close"
+                }
+              }
+            ]
           }
         }
       }

@@ -1,14 +1,16 @@
 ---
-title: Browser dan perangkat cloud
+title: Integrasi
 sidebarTitle: Ringkasan
-description: "Jalankan tes e2e di browser dan perangkat cloud dengan integrasi resmi untuk Kernel, Cloudflare, Notte, Expo, Limrun, BrowserStack, TestMu AI, E2B, Revyl, dan lainnya."
+description: "Jalankan tes e2e di browser dan perangkat cloud, baca email yang dikirim aplikasi dengan AgentMail dan Resend, serta jalankan emulator API lokal dengan emulate."
 "og:image": "https://e2e.com/docs/images/og/integrations/index.png?v=324a20a30f"
 "twitter:image": "https://e2e.com/docs/images/og/integrations/index.png?v=324a20a30f"
 ---
 
-Integrasi resmi adalah satu paket yang memberi target `browser` atau `device`
-dari layanan cloud, melalui antarmuka provider milik engine. Hanya `browser`
-atau `device` milik target di konfigurasi yang berubah.
+Gunakan e2e dengan browser dan perangkat cloud, layanan email, serta emulator
+API. Tambahkan provider cloud untuk target, baca email yang dikirim aplikasi,
+atau jalankan emulator lokal untuk API pihak ketiga.
+
+## Browser dan perangkat
 
 <CardGroup cols={2}>
   <Card title="Cloudflare Browser Run" icon="/images/integrations/cloudflare.svg" href="/integrations/browser-run">
@@ -49,11 +51,34 @@ atau `device` milik target di konfigurasi yang berubah.
   </Card>
 </CardGroup>
 
+## Email
+
+<CardGroup cols={2}>
+  <Card title="AgentMail" icon="/images/integrations/agentmail.svg" href="/integrations/agentmail">
+    `agentmail`: inbox AgentMail sementara untuk setiap tes, agar tes dapat
+    membaca email yang dikirim aplikasi.
+  </Card>
+  <Card title="Resend" icon="/images/integrations/resend.svg" href="/integrations/resend">
+    `resend`: baca email yang dikirim aplikasi melalui Resend dari tes Anda.
+  </Card>
+</CardGroup>
+
+## Kembaran digital
+
+<CardGroup cols={2}>
+  <Card title="emulate" icon="/images/integrations/emulate.svg" href="/integrations/emulate">
+    `emulate`: emulator lokal untuk API seperti GitHub, Stripe, dan Resend;
+    dijalankan sebagai service e2e tanpa API key atau jaringan.
+  </Card>
+</CardGroup>
+
 ## Gunakan layanan tanpa integrasi
 
 Untuk layanan lain, tulis provider kecil di proyek Anda:
 [`BrowserProvider`](/reference/web#hosted-browsers) untuk engine web, atau
 [`DeviceProvider`](/mobile#hosted-devices) untuk engine mobile.
+
+## Jalankan di CI
 
 Untuk menjalankan e2e di layanan CI seperti GitHub Actions, Expo Workflows,
 atau Norrix, lihat [Integrasi berkelanjutan](/ci).

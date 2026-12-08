@@ -153,7 +153,7 @@ interface Answers {
 async function judge(given: readonly TestFilterCandidate[], context: TestFilterContext, options: DecisionFilterOptions): Promise<TestFilterResult> {
   const { changes, signal, log, redact } = context;
   const touched = touchedBy(context);
-  const tests = given.filter((test) => !touched(test.file) && !touched(test.setupFile));
+  const tests = given.filter((test) => !touched(test.file) && !setupFilesOf(test).some(touched));
   const relevance = unaskedRelevance(given, touched);
   const everything = runAllFile(context);
   if (everything !== undefined) return result({}, relevance, `${everything} changed, so the decision filter left nothing out`);
@@ -175,7 +175,7 @@ async function judge(given: readonly TestFilterCandidate[], context: TestFilterC
 }
 /** How likely each of `given` is to fail before the model says anything: `TOUCHED_RELEVANCE` for a test the change touches, `UNJUDGED_RELEVANCE` for the rest. */
 function unaskedRelevance(given: readonly TestFilterCandidate[], touched: (file: string | undefined) => boolean): Record<string, number> {
-  return Object.fromEntries(given.map((test) => [test.id, touched(test.file) || touched(test.setupFile) ? TOUCHED_RELEVANCE : UNJUDGED_RELEVANCE]));
+  return Object.fromEntries(given.map((test) => [test.id, touched(test.file) || setupFilesOf(test).some(touched) ? TOUCHED_RELEVANCE : UNJUDGED_RELEVANCE]));
 }
 /**
  * `error` with `relevance` on it, which the run reads off a filter that
@@ -202,7 +202,11 @@ function verdicts(
   const missed: TestFilterCandidate[] = [];
   for (const test of tests) {
     const own = answers.tests.get(test.id);
-    const setup = test.setupFile === undefined ? 0 : answers.setups.get(test.setupFile);
+    // The likeliest of its setup files decides, and one the model did not judge leaves the test unjudged.
+    const setup = setupFilesOf(test).reduce<number | undefined>((likeliest, file) => {
+      const answer = answers.setups.get(file);
+      return likeliest === undefined || answer === undefined ? undefined : Math.max(likeliest, answer);
+    }, 0);
     if (own === undefined || setup === undefined) missed.push(test);
     else if (Math.max(own, setup) < MIN_PROBABILITY) exclude[test.id] = `${Math.round(Math.max(own, setup) * 100)}% likely affected`;
     relevance[test.id] = Math.max(own ?? UNJUDGED_RELEVANCE, setup ?? UNJUDGED_RELEVANCE);
@@ -243,6 +247,11 @@ function runAllFile(context: TestFilterContext): string | undefined {
     return directory === '.' || project === '' || directory === project || project.startsWith(`${directory}/`) || directory.startsWith(`${project}/`);
   });
 }
+/** The setup files a test depends on. `setupFiles` lists them all; an `e2e` from before a test could list `sessions` gives the one of its `session`. */
+function setupFilesOf(test: TestFilterCandidate): readonly string[] {
+  return test.setupFiles ?? (test.setupFile === undefined ? [] : [test.setupFile]);
+}
+
 /** Whether a project-relative file, or one of its stored screenshots, is in the change, each compared in NFC. */
 function touchedBy(context: TestFilterContext): (file: string | undefined) => boolean {
   const changed = new Set(context.changes.files.map((file) => file.normalize('NFC')));
@@ -263,7 +272,7 @@ function touchedBy(context: TestFilterContext): (file: string | undefined) => bo
  */
 async function subjects(tests: readonly TestFilterCandidate[], context: TestFilterContext): Promise<Subject[]> {
   const { projectRoot, signal, redact } = context;
-  const setups = [...new Set(tests.flatMap((test) => (test.setupFile === undefined ? [] : [test.setupFile])))];
+  const setups = [...new Set(tests.flatMap(setupFilesOf))];
   const files = [...new Set([...tests.map((test) => test.file), ...setups])];
   const read = await Promise.all(files.map((file) => readFile(path.join(projectRoot, file), { encoding: 'utf8', signal })));
   const found = new Map<string, Subject>();

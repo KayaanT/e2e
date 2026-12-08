@@ -166,6 +166,12 @@ each test a unique ID and keep each test's data apart by that ID. In the test
 above, `createInbox()` returns an inbox with a unique address, and the test
 reads only the emails sent to it.
 
+## Use a service in agent tools
+
+An agent tool can call a service too. Make the `tools` entry a function that
+takes `{ services }` (available from `e2e` 0.27.0), as
+[Use a service from a tool](/tools#use-a-service-from-a-tool) shows.
+
 ## What a service can yield
 
 Yield a plain object of any shape. The data inside is copied with
@@ -239,7 +245,8 @@ opens. `host.close()` stops them after the app processes stop.
 ## Run a local API emulator
 
 You can run any package that emulates a third-party API as a service. See
-[emulate](/integrations/emulate) for an example using the Resend emulator.
+[emulate](/integrations/emulate) for examples with Resend, GitHub, Stripe, Google,
+Twilio, Slack, and AI providers.
 
 ## Next
 

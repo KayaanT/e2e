@@ -293,6 +293,41 @@ Each name refers to an `agents` entry, a `credentials` entry, and a saved
 session. When the personas don't need separate sessions,
 [run one flow as several agents](/agents#one-flow-several-personas) instead.
 
+## Two users in one test
+
+Available from `e2e` 0.27.0 with `@e2e-dev/web` 0.18.0.
+
+`context.create()` adds a second user to a test: another browser context
+in the same browser, with its own cookies, `app`, `screen`, and `agent`. Name the
+saved session it starts from, and list that session in the test's
+`sessions` option so its setup test runs first.
+
+```ts title="tests/review.e2e.ts"
+import { test } from '@e2e-dev/web';
+import { expect } from 'e2e';
+
+test('a reviewer sees the comment', { session: 'author', sessions: ['reviewer'] }, async ({ app, screen, context }) => {
+  const reviewer = await context.create({ name: 'reviewer', session: 'reviewer' });
+  await app.open('/documents/42');
+  await reviewer.app.open('/documents/42');
+
+  await screen.getByLabel('Comment').fill('Ready for review');
+  await screen.getByRole('button', 'Post').tap();
+
+  await expect(reviewer.screen.getByText('Ready for review')).toBeVisible();
+});
+```
+
+- Without `session`, the new context starts signed out.
+- The report lists its steps and video under `name`, and it closes with the
+  test.
+- It works on web, bidi, and Electron targets. Electron saves no sessions,
+  so its second app process starts on empty data. On a desktop or mobile
+  target, [open a second host](/core#open-a-host-inside-a-test) instead.
+
+See [`context.create`](/reference/context#create) for the name rules and
+errors.
+
 ## Next
 
 <CardGroup cols={2}>

@@ -38,6 +38,7 @@ function runtime(overrides: Partial<E2EConfig>, agentContext?: string, titlePath
     agentContext,
     saveSession: undefined,
     models: new WorkerModels(() => {}),
+    contextOwner: { kind: 'none' },
   });
   return fixtures;
 }

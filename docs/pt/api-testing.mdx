@@ -71,6 +71,29 @@ navegador enviaria para aquela URL, então os de outro site, como os de um
 provedor de login, ficam fora do cabeçalho. Sem URL, ele retorna todos os
 cookies do navegador.
 
+## Sem navegador
+
+Em um alvo web, um teste de API ainda abre um contexto de navegador. Para rodar
+testes de API sem navegador, use um alvo com uma engine que não controla nada:
+
+```ts title="e2e.config.ts"
+import type { E2EConfig } from 'e2e';
+import { defineEngine } from 'e2e/engine';
+
+const empty = defineEngine({ name: 'empty', version: '1.0.0', spiVersion: 1, platform: 'none' });
+
+export default {
+  targets: [{ name: 'api', engine: empty }],
+} satisfies E2EConfig;
+```
+
+Esse alvo não tem app para abrir. Passe uma URL absoluta para `request`, por
+exemplo a partir de uma variável de ambiente:
+
+```ts
+const response = await request.get(`${process.env.API_URL}/api/users`);
+```
+
 ## Próximos passos
 
 <CardGroup cols={2}>

@@ -6,8 +6,8 @@
 
 import { ConfigurationError, rejectUnknownKeys } from '@e2e-dev/core/engine';
 
-/** The desktop operating system the engine drives, as its platform label: macOS only for now. */
-export type DesktopPlatform = 'macos';
+/** The desktop operating system the engine drives, as its platform label. */
+export type DesktopPlatform = 'macos' | 'windows';
 
 /**
  * Options of the desktop engine. Every optional value also accepts
@@ -44,9 +44,19 @@ export interface DesktopOptions {
    * timeout: raise it for an app nested deeper. Default 24.
    */
   readonly maxDepth?: number | undefined;
+  /**
+   * For an `e2e mcp` session only: `app.open()` attaches to the copy of the
+   * app the user already runs, with the user's documents and accounts, and
+   * the end of the session leaves it open. When no copy runs, the engine
+   * launches one as usual and quits it at the end. A test run (`e2e run`,
+   * `openHost`, `open_session {test}`) refuses this option: a test must
+   * start from a copy the engine launched.
+   * Off by default.
+   */
+  readonly attach?: boolean | undefined;
 }
 
-const OPTION_KEYS = Object.keys({ snapshot: true, physicalInput: true, settle: true, maxDepth: true } satisfies Record<keyof DesktopOptions, true>);
+const OPTION_KEYS = Object.keys({ snapshot: true, physicalInput: true, settle: true, maxDepth: true, attach: true } satisfies Record<keyof DesktopOptions, true>);
 
 /** The options with defaults applied, checked once at config load. */
 export interface ResolvedDesktopOptions {
@@ -54,6 +64,7 @@ export interface ResolvedDesktopOptions {
   readonly physicalInput: boolean;
   readonly settleMs: number;
   readonly maxDepth: number;
+  readonly attach: boolean;
 }
 
 const DEFAULT_SETTLE_MS = 150;
@@ -70,7 +81,7 @@ export function resolveOptions(options: DesktopOptions | undefined): ResolvedDes
   const bag: DesktopOptions = options === undefined ? {} : options;
   if (typeof bag !== 'object' || bag === null) throw new ConfigurationError('INVALID_CONFIG', 'desktop() options must be an object');
   rejectUnknownKeys('desktop() options', bag, OPTION_KEYS);
-  const { snapshot, physicalInput, settle, maxDepth } = bag;
+  const { snapshot, physicalInput, settle, maxDepth, attach } = bag;
   if (snapshot !== undefined && snapshot !== 'full' && snapshot !== 'interactive') {
     throw new ConfigurationError('INVALID_CONFIG', `desktop({ snapshot }) must be 'full' or 'interactive', got ${JSON.stringify(snapshot)}`);
   }
@@ -83,20 +94,31 @@ export function resolveOptions(options: DesktopOptions | undefined): ResolvedDes
   if (maxDepth !== undefined && (!Number.isInteger(maxDepth) || maxDepth < 1 || maxDepth > MAX_DEPTH_LIMIT)) {
     throw new ConfigurationError('INVALID_CONFIG', `desktop({ maxDepth }) must be a whole number from 1 to ${MAX_DEPTH_LIMIT}`);
   }
+  if (attach !== undefined && typeof attach !== 'boolean') {
+    throw new ConfigurationError('INVALID_CONFIG', 'desktop({ attach }) must be a boolean');
+  }
   return {
     interactiveOnly: snapshot === 'interactive',
     physicalInput: physicalInput === true,
     settleMs: settle === false ? 0 : (settle ?? DEFAULT_SETTLE_MS),
     maxDepth: maxDepth ?? DEFAULT_MAX_DEPTH,
+    attach: attach === true,
   };
 }
 
-/** Why the engine refuses this machine: it drives macOS only, and the native driver is built for nothing else. */
-export function unsupportedPlatform(): string {
-  return `desktop() is not supported on ${process.platform}: it drives macOS apps only`;
+/** The OS the engine drives on this machine, or `undefined` on one the native driver is not built for. */
+export function hostPlatform(nodePlatform: NodeJS.Platform = process.platform): DesktopPlatform | undefined {
+  if (nodePlatform === 'darwin') return 'macos';
+  if (nodePlatform === 'win32') return 'windows';
+  return undefined;
 }
 
-/** Fails with `UNSUPPORTED_CAPABILITY` on any OS but macOS, the only one the native driver is built for. */
-export function requireMacOS(): void {
-  if (process.platform !== 'darwin') throw new ConfigurationError('UNSUPPORTED_CAPABILITY', unsupportedPlatform());
+/** Why the engine refuses this machine: the native driver is built for macOS and Windows only. */
+export function unsupportedPlatform(): string {
+  return `desktop() is not supported on ${process.platform}: it drives macOS and Windows apps only`;
+}
+
+/** Fails with `UNSUPPORTED_CAPABILITY` on any OS but macOS and Windows, the ones the native driver is built for. */
+export function requireSupportedOS(): void {
+  if (hostPlatform() === undefined) throw new ConfigurationError('UNSUPPORTED_CAPABILITY', unsupportedPlatform());
 }

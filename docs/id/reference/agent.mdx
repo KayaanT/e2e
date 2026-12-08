@@ -72,6 +72,7 @@ const { summary, cache } = await agent.act('Sign in', {
 | `maxSteps` | `number` | `agents.<name>.maxSteps`, 25 |
 | `maxModelCalls` | `number` | `agents.<name>.maxModelCalls`, 25 |
 | `agent` | `string` | agent milik tes |
+| [`tools`](/tools#pass-a-tool-to-one-call) | tool dari `defineTool`, berdasarkan nama | tidak ada |
 | `onAction` | [`ActionHook`](#types) | tidak ada |
 | `onBeforeAction` | [`BeforeActionHook`](#types) | tidak ada |
 
@@ -104,10 +105,11 @@ await agent.act('open settings and turn on dark mode', {
 ```
 
 Persempit pada `event.action` untuk membaca detail tindakan: `point` untuk
-`tapAt` dan `hoverAt`, `from` dan `to` untuk `dragAt`. Titik berada di ruang
-yang sama dengan `screen.tapAt` dan `boundingBox()`, dibulatkan dan dijepit ke
-viewport. Replay melaporkan titik yang dikirimnya pada layar saat ini. Engine
-mobile tidak memiliki `hoverAt` atau `dragAt`.
+`tapAt` dan `hoverAt`, serta `from` dan `to` untuk `dragAt` dan `swipeAt`.
+Titik berada di ruang yang sama dengan `screen.tapAt` dan `boundingBox()`,
+dibulatkan dan dijepit ke viewport. Replay melaporkan titik yang dikirimnya
+pada layar saat ini. Engine mobile tidak memiliki `hoverAt` atau `dragAt`;
+gesekan antara dua titik disebut `swipeAt`.
 
 ```ts
 await agent.act('move the pin to Warsaw', {
@@ -156,8 +158,9 @@ Penghentian oleh runner sendiri, dan pemeriksaan pada panggilan itu sendiri:
 | `MODEL_PROVIDER_FAILED` | Transport provider gagal setelah percobaan ulangnya. |
 | `MODEL_OUTPUT_INVALID` | Verdict di luar grammar. |
 | `REPLAY_STALE` | Di bawah cache strict, rekaman langkah tidak lagi dapat diputar ulang. |
-| `INVALID_ARGUMENT` | Instruksi cacat, `params` terlalu besar, opsi yang tidak dikenal, `onAction` atau `onBeforeAction` yang bukan fungsi, atau anggaran di atas batas yang dikonfigurasi. Nama `agent` yang tidak dikenal gagal sebelum langkah dibuka. |
-| `UNSUPPORTED_CAPABILITY` | `schema` atau `vision`, yang tidak diterima `act`. |
+| `REPLAY_MISSING` | Di bawah cache strict, langkah tidak memiliki rekaman yang dapat diputar ulang secara utuh. |
+| `INVALID_ARGUMENT` | Instruksi cacat, `params` terlalu besar, opsi yang tidak dikenal, `onAction` atau `onBeforeAction` yang bukan fungsi, entri `tools` yang bukan berasal dari `defineTool` atau memakai nama yang dicadangkan, atau anggaran di atas batas yang dikonfigurasi. Nama `agent` yang tidak dikenal gagal sebelum langkah dibuka. |
+| `UNSUPPORTED_CAPABILITY` | `schema` atau `vision`, yang tidak diterima `act`, atau `tools` ketika executor tidak mendeklarasikan `tools: true`. |
 
 ### agent.assert
 
@@ -418,9 +421,9 @@ pernah sampai ke model.
 
 Engine mobile mendeklarasikan `hover`, `doubleTap`, `longPress`, `check`,
 `uncheck`, `dragTo`, dan `session.back`. Jadi perangkat menawarkan `hover`,
-`double_tap`, `long_press`, `check`, `drag`, dan `back`. Engine itu tidak
-mendeklarasikan `secondaryTap`, `selectOption`, `scrollIntoView`, atau
-`setInputFiles`.
+`double_tap`, `long_press`, `check`, `drag`, dan `back`. Jenis pointer
+`swipeTo` menambahkan `swipe_at`. Engine itu tidak mendeklarasikan
+`secondaryTap`, `selectOption`, `scrollIntoView`, atau `setInputFiles`.
 
 Tab yang dibuka aplikasi di web tetap di latar belakang sampai `switch_tab`
 menampilkannya. Selama lebih dari satu tab terbuka, setiap header layar
@@ -445,6 +448,7 @@ Agent bawaan menawarkan tool ini:
 | `tap_at({ x, y })` | Mengetuk koordinat. Pada engine yang tidak bisa, mengetuk kontrol terdaftar di titik itu berdasarkan id node. |
 | `hover_at({ x, y })` | Memindahkan pointer ke koordinat. Pada engine yang tidak bisa, melakukan hover pada kontrol terdaftar di titik itu berdasarkan id node. Memerlukan tindakan `hover` atau jenis pointer. |
 | `drag_at({ x, y, to_x, to_y })` | Menyeret dari satu titik ke titik lain, untuk bentuk di canvas atau pin di peta. Pada engine yang tidak bisa, menyeret berdasarkan id node bila kedua titik jatuh pada dua kontrol terdaftar yang berbeda. Memerlukan tindakan `dragTo` atau jenis pointer. |
+| `swipe_at({ x, y, to_x, to_y })` | Menggesek dari satu titik ke titik lain untuk menampilkan aksi baris, memindahkan kartu, atau menutup panel. Tersedia pada engine dengan jenis pointer `swipeTo` tanpa `dragTo`, seperti engine perangkat. |
 | `type_at({ x, y, value, replace? })` | Mengganti nilai input yang terdaftar. Untuk input yang tidak terdaftar, mengetuk untuk memberi fokus dan mengetik di posisi kursor kecuali `replace` diatur. Input yang tidak terdaftar memerlukan dukungan keyboard. |
 | `press_at({ x, y, key })` | Mengirim tombol ke kontrol di titik itu. Bila tidak ada kontrol terdaftar, mengetuk untuk memberi fokus dan memakai keyboard engine. |
 | `select_at({ x, y, value })` | Memilih opsi berdasarkan label yang terlihat pada kontrol di titik itu. |
@@ -591,12 +595,13 @@ export type ActionName =
   | 'type' | 'typeSecret' | 'press' | 'select' | 'check' | 'upload' | 'drag'
   | 'scroll' | 'scrollUntil' | 'navigate' | 'back' | 'resize' | 'typeText'
   | 'pressKey' | 'dismissKeyboard' | 'tapAt' | 'hoverAt' | 'dragAt'
-  | 'switchTab' | 'closeTab';
+  | 'swipeAt' | 'switchTab' | 'closeTab';
 
 export interface ActionDetails {
   readonly tapAt: { readonly point: Point };
   readonly hoverAt: { readonly point: Point };
   readonly dragAt: { readonly from: Point; readonly to: Point };
+  readonly swipeAt: { readonly from: Point; readonly to: Point };
 }
 
 interface ActionEventBase {
@@ -608,7 +613,7 @@ interface ActionEventBase {
 export type ActionEvent = ActionEventBase &
   (
     | { readonly action: 'tapAt' | 'hoverAt'; readonly point: Point }
-    | { readonly action: 'dragAt'; readonly from: Point; readonly to: Point }
+    | { readonly action: 'dragAt' | 'swipeAt'; readonly from: Point; readonly to: Point }
     | { readonly action: Exclude<ActionName, keyof ActionDetails> | `tool:${string}` }
   );
 
@@ -638,7 +643,7 @@ export type ReplayHandOffReason =
   | 'action-failed'
   | 'action-uncertain'
   | 'end-mismatch';
-export type DerivedReason = 'pixels' | 'whole-node' | 'minted-token' | 'date';
+export type DerivedReason = 'pixels' | 'whole-node' | 'minted-token' | 'tool-output' | 'date';
 
 export type AgentParams = Readonly<Record<string, AgentParam>>;
 
@@ -655,9 +660,9 @@ langkah agent:
 
 | Field | Deskripsi |
 | --- | --- |
-| `mode` | `self-finalized`: trace penuh diputar ulang dan langkah lolos dengan nol panggilan model. `agent-concluded`: prefiks yang diputar ulang menyerahkan langkah ke executor. `missed`: executor menjalankan langkah dari awal. |
+| `mode` | `self-finalized`: trace penuh diputar ulang dan langkah lolos dengan nol panggilan model. `agent-concluded`: prefiks yang diputar ulang menyerahkan langkah ke executor. `missed`: executor menjalankan langkah dari awal, atau di bawah [`cache.strict`](/reference/config#strict), langkah gagal tanpa mencapai executor. |
 | `reason` | Alasan miss atau penyerahan, tidak ada pada `self-finalized`. Masing-masing dijelaskan di [Mengapa langkah tidak diputar ulang](/cache#why-a-step-was-not-replayed). |
-| `derived` | Pada `gap` di nilai yang diketik, aturan yang menjadikan nilai itu data eksekusi ini dan bukan milik alur. Tidak ada untuk gap pada tool proyek. |
+| `derived` | Pada `gap` di nilai yang diketik, aturan yang menjadikan nilai itu data eksekusi ini dan bukan milik alur; `tool-output` bila tool mengembalikan atau gagal dengan nilai itu, atau hasil tool [terlalu besar untuk disimpan utuh](/cache#limits-and-gaps). Tidak ada untuk gap pada tool proyek yang mengubah state. |
 | `notRecorded` | Mengapa langkah yang lolos dan berjalan langsung tidak direkam. `param-collision`: nilai `unique()` sama dengan, dieja di dalam, atau merupakan bentuk terenkode dari nilai param lain. |
 | `entry` | Key cache langkah, yang menamai file entri-nya (`<cache.dir>/<entry>.json` di penyimpanan file). |
 | `detail` | Tindakan terekam tempat replay berhenti dan apa yang salah di sana, atau layar tempat rekaman dimulai dibandingkan dengan yang dikerjakan langkah. |

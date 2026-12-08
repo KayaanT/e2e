@@ -85,6 +85,19 @@ fn environment(pid: i32) -> Option<Vec<String>> {
     procargs(pid)?.1
 }
 
+/// Whether a process carries a launch token of the engine's, from any run or worker, in its environment or its arguments;
+/// `None` when the process cannot be read. Such a copy is a run's own, which that run's end or a later sweep quits.
+pub fn launched_by_engine(pid: i32) -> Option<bool> {
+    procargs(pid).map(|(arguments, environment)| names_launch(&arguments, environment.as_deref()))
+}
+
+/// Whether arguments or an environment hold a launch token.
+fn names_launch(arguments: &[String], environment: Option<&[String]>) -> bool {
+    let variable = format!("{}=", crate::launch::TOKEN_VARIABLE);
+    let argument = crate::launch::token_argument("");
+    arguments.iter().any(|entry| entry.starts_with(&argument)) || environment.is_some_and(|entries| entries.iter().any(|entry| entry.starts_with(&variable)))
+}
+
 /// Whether one of a process's arguments is `argument`, whole.
 pub fn holds_argument(pid: i32, argument: &str) -> bool {
     procargs(pid).is_some_and(|(arguments, _)| arguments.iter().any(|entry| entry == argument))
@@ -156,7 +169,7 @@ fn with_descendants(mut found: Vec<i32>, parents: &[(i32, i32)], own: i32) -> Ve
 
 #[cfg(test)]
 mod tests {
-    use super::parse_procargs;
+    use super::{names_launch, parse_procargs};
 
     #[test]
     fn walks_through_another_users_process_but_kills_only_this_users() {
@@ -222,6 +235,15 @@ mod tests {
     fn reads_an_environment_that_holds_only_the_launch_token() {
         let (_, environment) = parse_procargs(&buffer("/bin/helper", &["/bin/helper"], &["E2E_DESKTOP_LAUNCH=tok"])).unwrap();
         assert_eq!(environment.unwrap(), ["E2E_DESKTOP_LAUNCH=tok"]);
+    }
+
+    #[test]
+    fn tells_a_launch_of_the_engine_from_a_copy_the_user_started() {
+        let strings = |entries: &[&str]| entries.iter().map(|entry| entry.to_string()).collect::<Vec<_>>();
+        assert!(names_launch(&[], Some(&strings(&["HOME=/u", "E2E_DESKTOP_LAUNCH=tok"]))));
+        assert!(names_launch(&strings(&["-E2EDesktopLaunch=tok"]), None));
+        assert!(!names_launch(&strings(&["-Greeting"]), Some(&strings(&["HOME=/u"]))));
+        assert!(!names_launch(&[], None));
     }
 
     #[test]

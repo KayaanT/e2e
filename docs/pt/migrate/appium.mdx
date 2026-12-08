@@ -174,7 +174,8 @@ web declara `platforms: ['ios', 'android']` nesses testes.
 | `mobile: longClickGesture`, `mobile: touchAndHold` em um elemento | `.longPress({ duration })` |
 | `.setValue(t)`, `.clearValue()` | `.fill(t)`, que substitui o conteúdo, e `.clear()` |
 | `.addValue(t)` | `.pressSequentially(t)`, que digita tecla por tecla na posição do cursor |
-| `driver.keys('Enter')`, `pressKeyCode(66)` | `.press('Enter')` no campo |
+| `driver.keys('Enter')`, `pressKeyCode(66)`, `driver.keys('Backspace')`, `pressKeyCode(67)` | `.press('Enter')`, `.press('Backspace')` no campo. Em um dispositivo Android do BrowserStack, do TestMu AI ou do Revyl, e no iOS do Revyl, o Backspace é [`UNSUPPORTED_CAPABILITY`](/reference/mobile#keyboard): use `.fill()` com o texto mais curto nesses casos |
+| `driver.keys(text)`, `mobile: type`, `driver.getActiveElement().sendKeys()` | `device.keyboard.type(text)`, e `device.keyboard.press(key)` para uma tecla, no campo com foco. Não funciona no Revyl, que só digita texto em um ponto: use `.fill()` no campo |
 | `.getText()`, `.getValue()`, `.getAttribute('value')` | `.textContent()`, `.inputValue()` |
 | `.isDisplayed()`, `.isEnabled()`, `.getAttribute('checked')` | `.isVisible()`, `.isEnabled()`, `.isChecked()` |
 | `.getAttribute('label')` | `.getAttribute('label')`. [`getAttribute`](/reference/screen#getattribute) lista o que cada atributo lê |
@@ -213,7 +214,7 @@ web declara `platforms: ['ios', 'android']` nesses testes.
 | `driver.isKeyboardShown()` | `device.isKeyboardShown()`. Ele lê a tela como ela está agora: depois de uma ação que abre ou fecha o teclado, verifique o valor repetidamente com `expect.poll` |
 | `driver.getPageSource()` | `screen.tree()`, ou `screen.debug()` para exibir a árvore |
 | `driver.getWindowSize()` | [`device.viewport()`](/reference/mobile#viewport), `{ width, height }` em pixels CSS |
-| `driver.takeScreenshot()` | `app.screenshot('label')`, com os campos seguros mascarados |
+| `driver.takeScreenshot()`, `element.takeScreenshot()` | `app.screenshot('label')`, `locator.screenshot('label')`, com os campos seguros mascarados |
 | `startRecordingScreen()`, `stopRecordingScreen()` | `app.startRecording()`, `app.stopRecording()`, ou `npx e2e run --video` |
 | `mobile: setPermission`, `mobile: changePermissions` | `device.setPermission('camera', 'grant')`, uma por chamada, antes de `app.open()` |
 | `driver.acceptAlert()`, `driver.dismissAlert()` | `device.alert('accept')`, `device.alert('dismiss')` |
@@ -325,7 +326,7 @@ fica fora do relatório e da ocultação de segredos.
 | Appium | Use hoje |
 | --- | --- |
 | `.isSelected()` | `toBeSelected` para o estado selecionado |
-| `pressKeyCode(code)`, `driver.keys('Backspace')` | `.press()` aceita `Enter`, `Space` ou um caractere. Use `.clear()` e `.fill()` |
+| `pressKeyCode(code)` para um código diferente de 66 e 67, `longPressKeyCode()`, `mobile: pressKey` para qualquer outra tecla, como Tab, DPAD ou SEARCH | `.press()` aceita `Enter`, `Space`, `Backspace` ou um caractere. Em uma TV, `device.pressRemote()` envia o D-pad |
 | `driver.getWindowRect()`, `mobile: deviceInfo` | `device.viewport()` retorna só o tamanho. A posição da janela e as informações completas do dispositivo não têm equivalente |
 | `mobile: selectPickerWheelValue`, seletores de data e hora, valores de slider | Deslize a roda e leia `.inputValue()`, ou use um objetivo `agent.act` |
 | `mobile: pinchOpenGesture`, `mobile: pinch`, `mobile: dragGesture` até coordenadas, `mobile: dragFromToForDuration` | `client.interactions.pinch` ou `.drag` pelo [`unstable_raw`](/reference/mobile#unstable_raw) |

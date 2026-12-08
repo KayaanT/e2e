@@ -109,7 +109,7 @@ function share(entries: SecretList): Sharing {
  * `@e2e-dev/acp` starts. A closed list, not a pattern over names: a value
  * redacted from every report must be one the run is known to sign in with.
  */
-const PROVIDER_KEY_VARIABLES = [
+export const PROVIDER_KEY_VARIABLES: readonly string[] = [
   'AIHUBMIX_API_KEY',
   'AIMLAPI_API_KEY',
   'AI_GATEWAY_API_KEY',
@@ -132,6 +132,7 @@ const PROVIDER_KEY_VARIABLES = [
   'DEEPSEEK_API_KEY',
   'FIREWORKS_API_KEY',
   'FRIENDLI_TOKEN',
+  'GEMINI_API_KEY',
   'GMI_CLOUD_APIKEY',
   'GOOGLE_GENERATIVE_AI_API_KEY',
   'GROQ_API_KEY',
@@ -156,6 +157,7 @@ const PROVIDER_KEY_VARIABLES = [
   'TELNYX_API_KEY',
   'TOGETHER_API_KEY',
   'VERCEL_OIDC_TOKEN',
+  'WINDSURF_API_KEY',
   'XAI_API_KEY',
   'ZAI_API_KEY',
   'ZHIPU_API_KEY',

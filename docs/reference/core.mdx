@@ -168,6 +168,7 @@ is also disposable: `await using` closes it. A cleanup that fails throws an
 | --- | --- |
 | `screen` | [`Screen`](/reference/screen) |
 | `app` | [`App`](/reference/app) |
+| [`context`](#context) | `SessionContext` |
 | `platform` | `string` |
 | `browser` | [`Browser`](/reference/web), with `web()` |
 | `device` | [`Device`](/reference/mobile), with `mobile()` |
@@ -183,6 +184,26 @@ with `CANCELLED`, and so does every operation after `close`.
   Await every call. One that nothing awaits rejects unhandled when its
   session closes, and Node.js ends the program there.
 </Note>
+
+#### `context`
+
+Available from `@e2e-dev/core` 0.27.0.
+
+The session as a [`context`](/reference/context): its `name`, `target`,
+`app`, and `screen`, and on an engine with tabs or windows, `screens()` and
+`waitForScreen()`. `session.screen` stays on the first tab or window.
+
+```ts
+const receipt = await session.context.waitForScreen(() => session.screen.getByRole('link', 'Receipt').tap());
+```
+
+Its type, `SessionContext`, has no `agent`, `create()`, or `close()`:
+
+| Instead of | Use |
+| --- | --- |
+| `context.agent` | [`createAgent(session)`](#createagent) from `@e2e-dev/core/agent` |
+| `context.create()` | [`newSession()`](#newsession) on a second `launch()` host |
+| `context.close()` | `session.close()` |
 
 #### `saveState`
 
@@ -261,6 +282,10 @@ const step = await agent.act('Add the item to the cart', { cacheKey: 'add-to-car
 | --- | --- | --- |
 | `model`, `judge`, `context`, and the rest | an [`agents` entry](/reference/config#agents) | - |
 | [`cache`](#cache) | `AgentCacheOptions` | no cache |
+
+The options type is `CreateAgentOptions`. Its `tools` take `defineTool` values
+only, since a program starts no services and tool factories work only in the
+config.
 
 <a id="cache" />
 

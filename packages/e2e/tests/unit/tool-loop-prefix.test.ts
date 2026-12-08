@@ -51,6 +51,7 @@ function runtime(engine: EngineHandle, overrides: Partial<E2EConfig> = {}) {
     agentContext: undefined,
     saveSession: undefined,
     models: new WorkerModels(() => {}),
+    contextOwner: { kind: 'none' },
   });
   return { fixtures, steps };
 }
@@ -205,6 +206,39 @@ describe('the request prefix of an agent step on Anthropic', () => {
     expect(replayedThinking(requests[3]!)).toEqual(['messages.1.content.0=sig-1', 'messages.3.content.0=sig-2', 'messages.5.content.0=sig-3']);
   });
 
+  it('leaves out earlier thinking when the model-call budget forces a conclusion', async () => {
+    const { model, requests } = capturingModel((n) => (n <= 2 ? observe : conclude));
+    const { fixtures, steps } = runtime(changingScreen(20, () => 1), { agents: { default: { model } } });
+
+    await fixtures.agent.act('look around twice, then conclude', { maxModelCalls: 4 });
+
+    expect(steps.all()[0]!.status).toBe('passed');
+    expect(requests).toHaveLength(3);
+    expect(requests[1]!.tools!.map((entry) => entry.name)).toEqual(['observe', 'screenshot', 'complete_step']);
+    expect(replayedThinking(requests[1]!)).toEqual(['messages.1.content.0=sig-1']);
+    expect(requests[2]!.tools!.map((entry) => entry.name)).toEqual(['complete_step']);
+    expect(replayedThinking(requests[2]!)).toEqual([]);
+    expect(steps.all()[0]!.turns!.some((turn) => turn.outcome.includes('only complete_step is offered, so the earlier reasoning is not sent again'))).toBe(true);
+  });
+
+  it('keeps the forced reply thinking on a repaired conclusion', async () => {
+    const { model, requests } = capturingModel((n) =>
+      n <= 2
+        ? observe
+        : n === 3
+          ? { name: 'complete_step', input: { status: 'blocked', summary: 'could not tell' } }
+          : conclude,
+    );
+    const { fixtures, steps } = runtime(changingScreen(20, () => 1), { agents: { default: { model } } });
+
+    await fixtures.agent.act('look around twice, then conclude', { maxModelCalls: 4 });
+
+    expect(steps.all()[0]!.status).toBe('passed');
+    expect(requests).toHaveLength(4);
+    expect(requests[3]!.tools!.map((entry) => entry.name)).toEqual(['complete_step']);
+    expect(replayedThinking(requests[3]!)).toEqual(['messages.5.content.0=sig-3']);
+  });
+
   it('stops replaying the thinking from a message an elision rewrote, and keeps the thinking produced after it', async () => {
     // The opening screen, a whole new one on the first look, the same one on the second.
     let variant = 1;
@@ -332,6 +366,22 @@ describe('the request prefix of an agent step on other providers', () => {
     expect(steps.all()[0]!.status).toBe('passed');
     expect(loopCalls).toHaveLength(3);
     expect(loopCalls[1]!.prompt).toContain('[earlier screen elided');
+    expect(loopCalls.map((call) => call.reasoningParts)).toEqual([0, 1, 2]);
+  });
+
+  it('replays reasoning when the model-call budget forces a conclusion', async () => {
+    const model = installFakeLoopModel(({ turn }) => ({
+      reasoning: `thought ${String(turn)}`,
+      toolCalls: turn <= 2 ? [{ toolName: 'observe', input: {} }] : [{ toolName: 'complete_step', input: { status: 'passed', summary: 'done' } }],
+    }));
+    const { fixtures, steps } = runtime(changingScreen(20, () => 1), { agents: { default: { model } } });
+
+    await fixtures.agent.act('look around twice, then conclude', { maxModelCalls: 4 });
+
+    expect(steps.all()[0]!.status).toBe('passed');
+    expect(loopCalls).toHaveLength(3);
+    expect(loopCalls[1]!.toolNames).toEqual(['complete_step', 'observe', 'screenshot']);
+    expect(loopCalls[2]!.toolNames).toEqual(['complete_step']);
     expect(loopCalls.map((call) => call.reasoningParts)).toEqual([0, 1, 2]);
   });
 });

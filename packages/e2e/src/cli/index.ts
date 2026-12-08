@@ -14,7 +14,7 @@ import { packageVersion } from '@e2e-dev/core/lib/internal/package-version';
 import { MAX_TIMER_MS } from '@e2e-dev/core/lib/internal/time';
 import { classifyError, codedMessage, exitCodeForCategory } from '@e2e-dev/core/lib/internal/errors';
 import type { Shard, TagMode } from '../collect/select.ts';
-import { listSelection, type ListedPair, type RunOptions, type RunOutcome } from '../run/runner.ts';
+import type { ListedPair, RunOptions, RunOutcome } from '../run/runner.ts';
 import { claimRunnerOutput } from './run-output.ts';
 import { writeTerminal } from '../run/process-output.ts';
 import { STEP_BOUNDS, TIMEOUT_BOUNDS } from '../explore/bounds.ts';
@@ -690,8 +690,9 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
     .option('--max-failures <n>', 'stop the run once this many tests have failed; the rest are skipped', parsePositiveInt)
     .option('--max-duration <ms>', 'stop the run once it has spent this many milliseconds running tests; the rest are skipped (default: maxDuration in the config)', parseBoundedInt({ min: 1, max: MAX_TIMER_MS }))
     .option('--repeat-each <n>', 'run every selected test this many times, each run its own result (pair with --no-cache to exercise the model each time)', parsePositiveInt)
+    .option('--ignore-snapshots', 'pass every toHaveScreenshot without comparing, for a machine with no stored screenshots of its own')
     .option('--no-cache', 'run with the replay cache off, whatever the config says')
-    .option('--strict-cache', 'fail a step whose recording no longer replays (REPLAY_STALE) instead of handing it to the agent; never writes the cache')
+    .option('--strict-cache', 'agent.act replays or fails, with no model call: REPLAY_STALE for a recording that no longer replays, REPLAY_MISSING for a step with none; never writes the cache')
     .option('-u, --update-snapshots', 'write the stored screenshots toHaveScreenshot finds missing or different, and pass')
     .option('-w, --watch', 'run, then run again whenever a test or source file or the config changes or a key asks: a (all), r (current), f (failed), u, p, t, q; not in CI')
     .option(
@@ -768,6 +769,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
           output?: string;
           cacheDir?: string;
           timings?: string;
+          ignoreSnapshots?: boolean;
           /** Commander negation: `--no-cache` parses as `cache: false`. */
           cache?: boolean;
           strictCache?: boolean;
@@ -818,6 +820,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
           output: options.output,
           cacheDir: options.cacheDir,
           timings: options.timings,
+          ignoreSnapshots: options.ignoreSnapshots,
           noCache: options.cache === false,
           strictCache: options.strictCache,
           updateSnapshots: options.updateSnapshots,
@@ -999,7 +1002,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
     .command('list')
     .summary('print the tests a run would select, without running them')
     .description(
-      'Collect and select tests exactly as run does, print one line per test and target (file › title [target] #tag), and exit. Nothing starts: no app process, no engine, no worker. The same files and selection flags (--tag, --exclude-tag, --grep, --target) narrow the selection, and with --changed-since or --since-last-run the configured test filters run as they would for run, which may call a model.',
+      'Collect and select tests exactly as run does, print one line per test and target (file › title [target] #tag), and exit. Nothing starts: no app process, no engine, no worker. The same files and selection flags (--tag, --exclude-tag, --grep, --target) narrow the selection. With --changed-since, configured test filters run as for run and may call a model. With --since-last-run, no configured test filter runs.',
     )
     .argument('[files...]', FILES_DESCRIPTION)
     .optionsGroup('Selection:')
@@ -1046,6 +1049,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
         if (options.reporter === 'json') output.leaveStdout();
         let pairs: readonly ListedPair[];
         try {
+          const { listSelection } = await import('../run/runner.ts');
           ({ pairs } = await listSelection(
             {
               files,

@@ -1,0 +1,402 @@
+---
+title: context
+description: "API reference for the context fixture in e2e: the test's own client of the app, its tabs and windows as screens, and context.create() for a second user."
+---
+
+The `context` fixture is one isolated client of the app: a browser context
+on the web, an app process on Electron and the desktop, the app on a device.
+It holds the `app`, `screen`, and `agent` a test gets, and on an engine with
+tabs or windows, every other screen the app opened.
+
+Available from `e2e` 0.27.0, with `@e2e-dev/web` 0.18.0,
+`@e2e-dev/electron` 0.2.0, `@e2e-dev/desktop` 0.2.0, or `@e2e-dev/mobile`
+0.14.0. Earlier releases have no `context`, and `screen` follows the active
+tab or window.
+
+```ts title="tests/checkout.e2e.ts"
+import { test } from '@e2e-dev/web';
+import { expect } from 'e2e';
+
+test('pays in the checkout popup', async ({ app, screen, context }) => {
+  await app.open('/cart');
+  const checkout = await context.waitForScreen(() => screen.getByRole('button', 'Pay').tap());
+  await checkout.getByRole('button', 'Confirm').tap();
+  await expect(screen.getByRole('status')).toHaveText('Paid');
+});
+```
+
+Import `test` from the engine's package to have `context` and `screen` typed
+with what that engine adds.
+
+## Reference
+
+### Context
+
+| Member | Returns |
+| --- | --- |
+| [`name`, `target`](#name-target) | `string` |
+| [`app`, `screen`, `agent`](#app-screen-agent) | `App`, `Screen`, `Agent` |
+| [`screens`](#screens) | `Promise<readonly WindowScreen[]>` |
+| [`waitForScreen`](#waitforscreen) | `Promise<WindowScreen>` |
+| [`newScreen`](#newscreen) | `Promise<WebScreen>`, on bidi `Promise<BidiScreen>` |
+| [`create`](#create) | `Promise<this>` |
+| [`close`](#close) | `Promise<void>` |
+
+`screens`, `waitForScreen`, and `newScreen` exist only where
+[the engine has them](#what-each-engine-has).
+
+#### `name`, `target`
+
+`name` is `default` for the test's own context, and the name given to
+[`create`](#create) for one a test made. `target` is the name of the config
+target the context runs on.
+
+#### `app`, `screen`, `agent`
+
+The context's own [`app`](/reference/app), [`screen`](/reference/screen), and
+[`agent`](/reference/agent). On the test's own context they are the fixtures
+of the same names.
+
+```ts
+test('same objects', async ({ screen, context }) => {
+  expect(context.screen === screen).toBe(true);
+});
+```
+
+`screen` is the context's [first screen](#which-screen-a-call-goes-to) for
+the whole test.
+
+#### `screens`
+
+Returns the open screens: `screen` first, then the others in the order they
+opened. It does not wait for a screen to open. A listing the engine could
+not make is retried until the call times out, as it is for `waitForScreen`,
+`screen.title`, and `screen.isClosed`.
+
+```ts
+const all = await context.screens();
+const [receipt] = await context.screens({ title: /^Receipt/ });
+```
+
+- `title` picks screens by title: a string matches the whole title, and a
+  `RegExp` is tested against it.
+- `url` picks them by URL the same way. A desktop window has no URL and
+  matches none.
+- The same screen is the same object for the whole test, so `===` compares
+  two results.
+
+| Throws | When |
+| --- | --- |
+| `INVALID_ARGUMENT` | An option other than `title` and `url`, or one that is neither a string nor a `RegExp`. |
+
+#### `waitForScreen`
+
+Runs a trigger and resolves with the screen it opened: a popup, a new tab, a
+new window.
+
+```ts
+const settings = await context.waitForScreen(
+  () => screen.getByRole('button', 'Open settings').tap(),
+  { timeout: 10_000 }, // default: actionTimeout
+);
+```
+
+- The new screen does not become the [active one](#which-screen-a-call-goes-to),
+  and `screen` stays the first.
+- It takes the first screen that was not open before the trigger ran, and
+  keeps waiting after the trigger returned.
+- The timeout counts from the call and includes the trigger's own time.
+- A screen that closes itself right after it opens, such as a print or
+  sign-in popup, is missed.
+- A trigger that throws fails with its own error.
+- It is a recorded step named `context.waitForScreen`.
+
+For a screen the app opens on its own, pass a
+[matcher](#screens) instead of a trigger. It resolves with the first open
+screen that matches, one already open included, and waits for one to open.
+
+```ts
+const updates = await context.waitForScreen({ title: 'Updates' });
+const docs = await context.waitForScreen({ url: /\/docs\// });
+```
+
+| Throws | When |
+| --- | --- |
+| `INVALID_ARGUMENT` | The first argument is neither a function nor a matcher with a `title` or a `url`, or an option other than `timeout`. |
+| `ACTION_FAILED` | No new screen, or none that matches, was open in time. For a matcher the message lists the open titles. |
+
+#### `newScreen`
+
+Web and bidi only. Opens a blank tab with the context's cookies and storage.
+It becomes neither the active tab nor `screen`.
+
+```ts
+const second = await context.newScreen();
+await second.goto('/settings');
+```
+
+#### `create`
+
+Makes another context of the test on the same target: a second user, with
+cookies, storage, and app data of its own.
+
+```ts
+test('two users', { sessions: ['reviewer'] }, async ({ context }) => {
+  const reviewer = await context.create({ name: 'reviewer', session: 'reviewer' });
+  await reviewer.app.open('/inbox');
+  await reviewer.screen.getByRole('link', 'Drafts').tap();
+});
+```
+
+| Option | Type | Default |
+| --- | --- | --- |
+| `name` | `string` | required |
+| `session` | `string` | - |
+
+- `name` is what the report calls the context. It is 1 to 64 ASCII letters,
+  digits, `_`, `.`, or `-`, and unique among the test's open contexts.
+  Names are compared without case: `Reviewer` and `reviewer` are one name,
+  and `default`, `video`, and `launch-<n>` are refused.
+- `session` is a session a setup test saved. The test must list it in its
+  [`sessions`](/reference/test#sessions) or `session` option, so the setup
+  test runs first. Without `session` the context starts signed out.
+- On the web engine the new context is a second browser context in the
+  test's own browser: no second browser starts, and a browser provider
+  leases none. On bidi it is a second browser, and on Electron a second app
+  process. It uses the target's app as configured and starts no app command.
+- It has its own `app`, `screen`, and `agent`, and the same screen members as
+  the test's context. It has no `browser` or `electron` fixture: use its
+  screens' `url` and `evaluate`, and on the web `goto`.
+- The report lists its steps under `name`. When the test records video, its
+  video is kept as `video/<name>.webm`, with later parts as
+  `video/<name>~part<n>.webm`. Its agent steps have recordings of their own.
+- A name used again after its context closed keeps its files apart, under
+  `<name>~2`, then `<name>~3`.
+- It closes with the test, or earlier with [`close`](#close).
+
+| Throws | When |
+| --- | --- |
+| `INVALID_ARGUMENT` | A `name` that breaks the rules above or that an open context has, an unknown option, or a `session` that is not a name. |
+| `INVALID_CONFIG` | `session` names a session the test lists in neither `sessions` nor `session`. |
+| `UNSUPPORTED_CAPABILITY` | The engine hosts one context per test: desktop, mobile, and a web target on `connect.reconnectEndpoint` or a browser provider with `scope: 'attempt'` or one that runs the app beside each browser, such as [smol](/integrations/smol) with `app`. Also in a `beforeAll` or `afterAll` hook and in an `e2e mcp` or [`openHost`](/reference/runner) session, where no test would close the context. |
+
+#### `close`
+
+Closes a context that `create` made and cancels the calls still running on
+it, which fail with `CANCELLED`. Closing it twice does nothing.
+
+```ts
+await reviewer.close();
+```
+
+| Throws | When |
+| --- | --- |
+| `INVALID_ARGUMENT` | Called on the test's own context, which closes with the test. |
+
+### Screens
+
+A screen is a tab on the web, a window on Electron and the desktop, and the
+app on a device. Each screen of a context has the whole
+[`screen` API](/reference/screen), and on an engine with tabs or windows
+these members too, each on the engines
+[that have it](#what-each-engine-has):
+
+| Member | Returns |
+| --- | --- |
+| [`title`](#screen-title) | `Promise<string>` |
+| [`isClosed`](#screen-isclosed) | `Promise<boolean>` |
+| [`isActive`](#screen-isactive) | `Promise<boolean>` |
+| [`activate`](#screen-activate) | `Promise<void>` |
+| [`close`](#screen-close) | `Promise<void>` |
+| [`url`](#screen-url) | `Promise<string>` |
+| [`goto`](#screen-goto) | `Promise<void>` |
+| [`locator`](#screen-locator) | `Locator` |
+| [`evaluate`](#screen-evaluate) | `Promise<T>` |
+| [`reload`](#screen-reload) | `Promise<void>` |
+
+Every call goes to that screen, in the background. Only `activate()` makes it
+the active one. The `screen` fixture has these members as well.
+
+```ts
+const popup = await context.waitForScreen(() => screen.getByRole('link', 'Receipt').tap());
+expect(await popup.title()).toBe('Receipt');
+await popup.getByRole('button', 'Print').tap();
+await popup.close();
+```
+
+#### `screen.title`
+
+The title as a user reads it: the document's title, or the window's title
+bar. Once the screen has closed it fails with `ACTION_FAILED`:
+`the screen has closed; context.screens() lists the open ones`.
+
+#### `screen.isClosed`
+
+Whether the screen has closed.
+
+#### `screen.isActive`
+
+Whether this is the [active screen](#which-screen-a-call-goes-to). `false`
+once it has closed.
+
+#### `screen.activate`
+
+Makes this the [active screen](#which-screen-a-call-goes-to). Bidi and
+Electron also bring it to the front. A headed browser on `@e2e-dev/web`
+keeps showing the tab it showed, and the desktop leaves the window where it
+is. A recorded step named `screen.activate`.
+
+#### `screen.close`
+
+Closes the screen. Closing one that has already closed does nothing. A
+recorded step named `screen.close`.
+
+#### `screen.url`
+
+Web, bidi, and Electron. The page's current URL.
+
+#### `screen.goto`
+
+Web and bidi. Navigates the tab, as
+[`browser.goto`](/reference/web#goto) navigates the active one, with the same
+options.
+
+#### `screen.locator`
+
+Web, bidi, and Electron. A CSS locator on this screen, for an element no
+role, label, text, or test id names. On the web it also takes XPath and
+`{ within }`, as [`browser.locator`](/reference/web#locator) does.
+
+#### `screen.evaluate`
+
+Web, bidi, and Electron. Runs trusted test code in the screen's page, JSON
+in and out, by the rules of [`browser.evaluate`](/reference/web#evaluate) on
+the web and of a [window's `evaluate`](/reference/electron#windows-and-the-active-window)
+on Electron.
+
+#### `screen.reload`
+
+Electron only. Reloads the window's document and resolves once it has loaded
+again.
+
+```ts
+const theme = await popup.evaluate(() => localStorage.getItem('theme'));
+```
+
+## Which screen a call goes to
+
+- `screen` and `app` stay on the first screen for the whole test: the first
+  tab or window the app showed since the last launch, restart, or
+  `app.clearState()`. A popup or a second window never moves them. When a
+  locator or assertion on `screen` finds nothing while another screen is
+  active, its error has a hint that points at `context.waitForScreen()` and
+  `context.screens()`.
+- A screen from `context.screens()`, `waitForScreen()`, or `newScreen()`
+  reads and acts on itself, whichever screen is active.
+- The agent, the engine's own fixture (`browser`, `electron`, `desktop`), and
+  matchers on it such as `expect(browser).toHaveURL()` act on the active
+  screen. That is the first screen until `activate()` or the agent's
+  `switch_tab` changes it.
+- When the first screen closes while another is open, `screen` and `app`
+  calls fail with `ACTION_FAILED`. They never read another screen in its
+  place. `app.restart()` starts a new first screen. So does closing the
+  other screens: the next one to open is then the first.
+- A locator belongs to the screen that made it. Passing it to a method of
+  another screen is `INVALID_LOCATOR`. A locator from the engine's fixture,
+  such as `browser.locator()`, goes with any screen.
+
+The tab and window handles of the engine fixtures are deprecated from `e2e`
+0.27.0, and will be removed no earlier than June 7, 2027:
+
+| Deprecated | Use |
+| --- | --- |
+| `browser.tabs()`, `electron.windows()`, `desktop.windows()` | `context.screens()` |
+| `browser.waitForPopup()`, `electron.waitForWindow()`, `desktop.waitForWindow()` | `context.waitForScreen(trigger)`, then `activate()` when the agent or the engine fixture must act on it |
+| `electron.window()`, `desktop.window()` | `context.waitForScreen({ title, url })` |
+| `browser.newTab()` | `context.newScreen()`, then `activate()` |
+| `electron.activeWindow()` | `isActive()` on a screen |
+| `BrowserTab`, `ElectronWindow`, `DesktopWindow`, `WindowMatcher` | `WebScreen`, `ElectronScreen`, `WindowScreen`, `ScreenMatcher` |
+
+The deprecated calls that wait for a tab or window also make it the active
+one. `context.waitForScreen()` does not.
+
+To let the agent work in a popup, activate it first:
+
+```ts
+const popup = await context.waitForScreen(() => screen.getByRole('button', 'Pay').tap());
+await popup.activate();
+await agent.act('Pay with the saved card');
+```
+
+## What each engine has
+
+| Member | Web, bidi | Electron | Desktop | Mobile |
+| --- | --- | --- | --- | --- |
+| `context.screens`, `context.waitForScreen` | yes | yes | yes | - |
+| `context.newScreen` | yes | - | - | - |
+| `title`, `isClosed`, `isActive`, `activate`, `close` on a screen | yes | yes | yes | - |
+| `url`, `locator`, `evaluate` on a screen | yes | yes | - | - |
+| `goto` on a screen | yes | - | - | - |
+| `reload` on a screen | - | yes | - | - |
+| [`keyboard.dismiss`](/reference/screen#screen-keyboard-dismiss) on a screen | - | - | - | yes |
+| `context.create` | yes | yes | - | - |
+| `context.create({ session })` | yes | - | - | - |
+
+A member marked - is a type error when `test` comes from the engine's
+package, with one exception: `context.create({ session })` compiles on
+Electron, where no setup test can save a session to name.
+`context.create()` on a web target without a fresh browser context, and
+`close()` on the test's own context, compile and fail at run time.
+
+A mobile target has one screen. Electron and the desktop engine save no
+sessions.
+
+## Types
+
+```ts
+export interface Context {
+  readonly name: string;
+  readonly target: string;
+  readonly app: App;
+  readonly agent: Agent;
+  readonly screen: Screen;
+  create(options: ContextOptions): Promise<this>;
+  close(): Promise<void>;
+}
+
+export interface ContextOptions {
+  name: string;
+  session?: string;
+}
+
+export interface WindowContext<S extends WindowScreen = WindowScreen> extends Context {
+  readonly screen: S;
+  screens(match?: ScreenMatcher): Promise<readonly S[]>;
+  waitForScreen(trigger: () => Promise<void>, options?: ActionOptions): Promise<S>;
+  waitForScreen(match: ScreenMatcher, options?: ActionOptions): Promise<S>;
+}
+
+export interface WindowScreen extends Screen {
+  title(): Promise<string>;
+  isClosed(): Promise<boolean>;
+  isActive(): Promise<boolean>;
+  activate(): Promise<void>;
+  close(): Promise<void>;
+}
+
+export interface ScreenMatcher {
+  title?: string | RegExp;
+  url?: string | RegExp;
+}
+```
+
+`@e2e-dev/web` exports `WebContext` and `WebScreen`, `@e2e-dev/bidi`
+`BidiContext` and `BidiScreen`, `@e2e-dev/electron` `ElectronContext` and
+`ElectronScreen`, `@e2e-dev/desktop` `DesktopContext`, and `@e2e-dev/mobile`
+`MobileContext`, `MobileScreen`, and `MobileKeyboard`.
+
+## Related
+
+[`screen`](/reference/screen) has the queries and actions of every screen.
+[Tabs](/reference/web#tabs) covers the `browser` fixture's tab methods, and
+[Authentication](/authentication#two-users-in-one-test) shows a second user.

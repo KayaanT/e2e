@@ -4,7 +4,8 @@
  * defines a single service.
  */
 
-import type { CopyableServiceValue, Service, ServiceMap, ServiceStartContext, ServiceValues, Target } from '@e2e-dev/core/lib/types';
+import type { AgentTool, CopyableServiceValue, Service, ServiceMap, ServiceStartContext, ServiceValues, Target } from '@e2e-dev/core/lib/types';
+import type { AgentConfigEntry } from '@e2e-dev/core/lib/types/agent-config';
 import type { E2EConfig } from '../run-types.ts';
 
 /** Each target with the keys `Target` doesn't have typed as `never`, so `defineConfig` refuses one, such as `platform`, as `satisfies E2EConfig` does. */
@@ -16,11 +17,26 @@ type KnownTargetKeys<Targets> = { readonly [Index in keyof Targets]: { readonly 
  * `satisfies E2EConfig` so options that depend on other options in the
  * config are typed.
  */
-export function defineConfig<const Config extends E2EConfig<ServiceValues<Services>>, Services extends ServiceMap = {}>(
-  config: Config & { readonly services?: Services } & { readonly [Key in Exclude<keyof Config, keyof E2EConfig>]: never } & { readonly targets: KnownTargetKeys<Config['targets']> },
+export function defineConfig<
+  const Config extends Omit<E2EConfig<ServiceValues<Services>>, 'agents'> & { readonly agents?: CheckedAgents<NoInfer<ServiceValues<Services>>> },
+  Services extends ServiceMap = {},
+>(
+  config: Config &
+    { readonly services?: Services } &
+    { readonly [Key in Exclude<keyof Config, keyof E2EConfig>]: never } &
+    { readonly targets: KnownTargetKeys<Config['targets']> },
 ): Config {
   return config;
 }
+
+/**
+ * The config's agents, with a tool factory declared as a function rather
+ * than as `AgentToolFactory`'s method. TypeScript compares a method's
+ * parameter both ways, so a factory that reads a service the config doesn't
+ * start would still be an `E2EConfig`. A function's parameter is compared
+ * one way, so `Values` must be assignable to what the factory reads.
+ */
+type CheckedAgents<Values> = Readonly<Record<string, AgentConfigEntry<AgentTool | ((context: { readonly services: Values }) => AgentTool)> | undefined>>;
 
 /**
  * Returns `service` unchanged, preserving the inferred type that `start`

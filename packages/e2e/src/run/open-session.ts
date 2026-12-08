@@ -12,6 +12,7 @@ import { warnOfNodeDebug } from './node-debug.ts';
 import { selectTarget } from './select-target.ts';
 import { openStandaloneHost } from './standalone-kinds.ts';
 import { copyServiceValues, startServices } from './services.ts';
+import { checkAgentTools } from '@e2e-dev/core/lib/config/agent';
 import type { StepProgress, StepRecord } from '@e2e-dev/core/lib/run/steps';
 import { reserveHostedRun } from './public-ownership.ts';
 import { redactOpening } from '@e2e-dev/core/lib/run/redact-opening';
@@ -100,15 +101,22 @@ async function openHostWorker<Fixtures extends object>(options: OpenHostOptions)
       stopFailed: (cause) => notice(`cleanup after a failed start: ${errorMessage(cause)}`),
     }, config);
 
-    const host = await openStandaloneHost({
-      config, target, headed: options.headed ?? false, env, signal,
-      services: copyServiceValues(services.wire, services.call),
-      ...(options.onNotice === undefined ? {} : { notice: options.onNotice }),
-    }).catch(async (cause: unknown) => {
+    let host: Awaited<ReturnType<typeof openStandaloneHost>>;
+
+    try {
+      const serviceValues = copyServiceValues(services.wire, services.call);
+
+      checkAgentTools(config.agents, serviceValues);
+      host = await openStandaloneHost({
+        config, target, headed: options.headed ?? false, env, signal,
+        services: serviceValues,
+        ...(options.onNotice === undefined ? {} : { notice: options.onNotice }),
+      });
+    } catch (cause) {
       await services.stop((failure) => notice(`cleanup after a failed start: ${errorMessage(failure)}`));
 
       throw cause;
-    });
+    }
 
     const closeHost = async (): Promise<readonly SerializedError[]> => {
       try {

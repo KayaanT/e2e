@@ -327,6 +327,24 @@ describe('stringify', () => {
       n: '1',
     });
   });
+
+  it('replaces a Node Buffer with the same note, though its toJSON runs before the replacer', () => {
+    const text = stringify({ data: Buffer.from('abc'), nested: [Buffer.alloc(5)], view: new DataView(new ArrayBuffer(4)) });
+    expect(JSON.parse(text)).toEqual({
+      data: '[binary 3 bytes omitted]',
+      nested: ['[binary 5 bytes omitted]'],
+      view: '[binary 4 bytes omitted]',
+    });
+    expect(stringify(Buffer.from('abc'))).toBe('"[binary 3 bytes omitted]"');
+  });
+
+  it('replaces binary that another object\'s toJSON returns', () => {
+    const text = stringify({
+      view: { toJSON: () => new Uint8Array([65, 66]) },
+      buffer: { toJSON: () => Buffer.from('sk-1') },
+    });
+    expect(JSON.parse(text)).toEqual({ view: '[binary 2 bytes omitted]', buffer: '[binary 4 bytes omitted]' });
+  });
 });
 
 it('redacts serialized tool values in trace input and output with the live ledger', async () => {
@@ -370,4 +388,78 @@ it('redacts run names and scope metadata before label truncation', async () => {
   expect(runs[0]?.function_id).toContain('test <secret:key>');
   expect(runs[0]?.function_id).not.toContain(token.slice(0, 5));
   expect(runs[1]?.function_id).toBe('function <secret:key>');
+});
+
+it('omits a Buffer in a tool result instead of writing its bytes past redaction', async () => {
+  const token = 'synthetic-buffer-secret-161803';
+  const redact = (text: string): string => text.replaceAll(token, '<secret:key>');
+  const recorder = new AiTraceRecorder(redact);
+  const t = recorder.telemetry;
+  const bytes = Buffer.from(`key=${token}`);
+  await t.onStart?.({ callId: 'buffer', operationId: 'ai.generateText' } as never);
+  await t.onStepStart?.({ callId: 'buffer', stepNumber: 0, provider: 'fake', modelId: 'fake', messages: [] } as never);
+  await t.onStepEnd?.({ callId: 'buffer', stepNumber: 0, content: [{ type: 'tool-result', toolCallId: 'c1', toolName: 'download', output: bytes }], finishReason: 'stop', usage: {}, providerMetadata: { fake: { raw: bytes } }, response: { messages: [] } } as never);
+  await t.onEnd?.({ callId: 'buffer' } as never);
+  const output = recorder.drain().steps[0]!.output!;
+  expect(output).not.toContain('"Buffer"');
+  expect(output).not.toContain(JSON.stringify([...bytes]).slice(1, -1));
+  expect(JSON.parse(output)).toMatchObject({
+    content: [{ type: 'tool-result', output: `[binary ${bytes.byteLength} bytes omitted]` }],
+    providerMetadata: { fake: { raw: `[binary ${bytes.byteLength} bytes omitted]` } },
+  });
+});
+
+it('omits the JSON copy of a Buffer tool result in response messages and the next prompt', async () => {
+  const token = 'synthetic-buffer-secret-271828';
+  const redact = (text: string): string => text.replaceAll(token, '<secret:key>');
+  const recorder = new AiTraceRecorder(redact);
+  const t = recorder.telemetry;
+  const bytes = Buffer.from(`key=${token}`);
+  // What the AI SDK keeps once it has normalized the tool result to JSON.
+  const copy = JSON.parse(JSON.stringify(bytes)) as unknown;
+  const toolMessage = { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'c1', toolName: 'download', output: { type: 'json', value: copy } }] };
+  await t.onStart?.({ callId: 'copy', operationId: 'ai.generateText' } as never);
+  await t.onStepStart?.({ callId: 'copy', stepNumber: 0, provider: 'fake', modelId: 'fake', messages: [] } as never);
+  await t.onStepEnd?.({ callId: 'copy', stepNumber: 0, content: [], finishReason: 'tool-calls', usage: {}, response: { messages: [toolMessage] } } as never);
+  await t.onStepStart?.({ callId: 'copy', stepNumber: 1, provider: 'fake', modelId: 'fake', messages: [toolMessage] } as never);
+  await t.onLanguageModelCallStart?.({ callId: 'copy', messages: [toolMessage] } as never);
+  await t.onStepEnd?.({ callId: 'copy', stepNumber: 1, content: [], finishReason: 'stop', usage: {}, response: { messages: [] } } as never);
+  await t.onEnd?.({ callId: 'copy' } as never);
+  const trace = JSON.stringify(recorder.drain());
+  expect(trace).not.toContain('\\"Buffer\\"');
+  expect(trace).not.toContain(JSON.stringify([...bytes]).slice(1, -1));
+  expect(trace).toContain(`[binary ${bytes.byteLength} bytes omitted]`);
+});
+
+it('keeps an object that only looks like a serialized Buffer', () => {
+  expect(JSON.parse(stringify({ v: { type: 'Buffer', data: ['a'] } }))).toEqual({ v: { type: 'Buffer', data: ['a'] } });
+  expect(JSON.parse(stringify({ v: { type: 'Buffer', data: [1], extra: true } }))).toEqual({ v: { type: 'Buffer', data: [1], extra: true } });
+  expect(JSON.parse(stringify({ v: { type: 'Buffer', data: Object.assign([65], { length: 3 }) } }))).toEqual({ v: { type: 'Buffer', data: [65, null, null] } });
+  class Upload {
+    constructor(readonly filename: string, readonly data: number[]) {}
+    get type(): string { return 'Buffer'; }
+  }
+  expect(JSON.parse(stringify({ v: new Upload('report.csv', [97, 98, 99]) }))).toEqual({ v: { filename: 'report.csv', data: [97, 98, 99] } });
+  class Shaped {
+    readonly type = 'Buffer';
+    readonly data = [1, 2];
+  }
+  expect(JSON.parse(stringify({ v: new Shaped() }))).toEqual({ v: { type: 'Buffer', data: [1, 2] } });
+  const hidden = Object.defineProperty({ note: 'keep me', data: [1, 2] }, 'type', { value: 'Buffer', enumerable: false });
+  expect(JSON.parse(stringify({ v: hidden }))).toEqual({ v: { note: 'keep me', data: [1, 2] } });
+});
+
+it('reads each value once, as JSON.stringify does without a replacer', () => {
+  let reads = 0;
+  const list: number[] = [];
+  Object.defineProperty(list, 0, { enumerable: true, get: () => { reads += 1; if (reads > 1) throw new Error('read twice'); return 1; } });
+  list.length = 1;
+  expect(stringify(list)).toBe('[1]');
+  let dataReads = 0;
+  const record = { type: 'text', get data() { dataReads += 1; if (dataReads > 1) throw new Error('read twice'); return 'x'; } };
+  expect(JSON.parse(stringify({ record }))).toEqual({ record: { type: 'text', data: 'x' } });
+  let byteReads = 0;
+  const bytes: number[] = [];
+  Object.defineProperty(bytes, 0, { enumerable: true, get: () => { byteReads += 1; if (byteReads > 1) throw new Error('read twice'); return 65; } });
+  expect(JSON.parse(stringify({ type: 'Buffer', data: bytes }))).toEqual({ type: 'Buffer', data: [65] });
 });

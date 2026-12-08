@@ -10,7 +10,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { isAlias, isMap, isNode, isScalar, isSeq, parseAllDocuments, parseDocument, visit, type Document, type Scalar, type YAMLMap, type YAMLSeq } from 'yaml';
 import { TARGET_KEYS } from '@e2e-dev/core/lib/config/app';
-import { isRecord } from '@e2e-dev/core/lib/config/command';
+import { isRecord } from '@e2e-dev/core/lib/internal/objects';
 import { targetName } from '@e2e-dev/core/lib/config/targets';
 import { isEngineHandle } from '@e2e-dev/core/lib/engine/index';
 import { isLoopbackHost } from '@e2e-dev/core/lib/internal/urls';

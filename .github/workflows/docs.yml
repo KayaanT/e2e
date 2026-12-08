@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   changes:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       docs: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.docs == 'true' }}
@@ -35,7 +35,7 @@ jobs:
   build:
     needs: changes
     if: ${{ needs.changes.outputs.docs == 'true' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,8 +47,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # Fails on a broken link or anchor, a docs or skill code block that
       # drifted from docs/examples, a package manager command outside its
-      # tabs, a vendor page without its logos, or a page that doesn't
-      # compile as standard MDX.
+      # tabs, a vendor page without its logos, a page that doesn't compile
+      # as standard MDX, or a package version that was never released and
+      # isn't the next release.
       - name: Check docs
         run: pnpm run docs:check
 
@@ -58,7 +59,7 @@ jobs:
     name: docs gate
     needs: [changes, build]
     if: ${{ always() }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require every job to pass or skip

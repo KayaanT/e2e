@@ -1,8 +1,8 @@
 /**
  * The Electron surface: one app per attempt, launched by `app.open()` with
- * an empty user-data directory of the attempt's own, its windows read
- * through Chromium's accessibility tree over the DevTools protocol and
- * driven with trusted input events. Everything here goes through the engine
+ * an empty user-data directory of the attempt's own, its windows read by
+ * the in-page reader the web engines use, carried over the DevTools
+ * protocol, and driven with trusted input events. Everything here goes through the engine
  * contract of `@e2e-dev/core/engine` and the DevTools protocol itself: the
  * engine starts the binary and speaks the protocol with no library between.
  *
@@ -27,6 +27,7 @@ import type {
   EngineDoctorInfo,
   EngineInitInfo,
   EngineObserveOptions,
+  EngineScreen,
   EngineScreenshotOptions,
   EnginePrepareInfo,
   EngineSnapshot,
@@ -50,11 +51,11 @@ import { checkJsonArgument, EvaluateError, functionSource } from './evaluate.ts'
 import { ensureFfmpeg } from './ffmpeg.ts';
 import { outsideApp } from './file-bound.ts';
 import { appPathProblem, describeExecutable, ensureElectronBinary, resolveExecutable } from './executable.ts';
-import { locateIn, projectRead, readWindow, type ProjectionContext, type RawRead } from './locate.ts';
+import { locateIn, readWindow, snapshotOf, type ReadContext, type WindowRead } from './locate.ts';
 import { checkCwd, checkLaunchArguments, type ResolvedElectronOptions } from './options.ts';
 import type { WindowMatcher } from './fixtures.ts';
 import { Recorder } from './video.ts';
-import { ROOT_ID, Windows, type AppWindow } from './windows.ts';
+import { closedScreen, ROOT_ID, Windows, type AppWindow } from './windows.ts';
 
 /** How long a read waits for a crashed window to load again. */
 const CRASH_RELOAD_WAIT_MS = 2_000;
@@ -223,21 +224,34 @@ export class ElectronSurface {
 
   // --- reading ---
 
-  private projection(): ProjectionContext {
+  private readContext(): ReadContext {
     return { testIdAttribute: this.options.testIdAttribute, open: this.windowList.open() };
   }
 
   /**
-   * Reads the shown window. A window can close between being picked and being
-   * read, before its close event arrives: it is discarded and the window shown
-   * in its place is read. A window whose renderer crashed answers nothing: the
-   * read waits, until `deadline`, for the app to load it again, then says it
-   * crashed. Undefined when no window is open.
+   * Reads the window an operation goes to: the one `screen` names, else the
+   * shown one. A window can close between being picked and being read, before
+   * its close event arrives: it is discarded and, for the shown window, the
+   * one shown in its place is read; a named window is never swapped for
+   * another, so its closing fails the read. A window whose renderer crashed
+   * answers nothing: the read waits, until `deadline`, for the app to load it
+   * again, then says it crashed. Undefined when no window is open.
    */
-  private async readShown(deadline: Deadline): Promise<RawRead | undefined> {
+  private async readTarget(screen: string | undefined, deadline: Deadline): Promise<WindowRead | undefined> {
+    return await this.inTarget(screen, deadline, (window) => readWindow(this.devtools, window, 'tree', this.readContext()));
+  }
+
+  /** Runs one read of the window an operation goes to, as `readTarget` describes. */
+  private async inTarget<T>(screen: string | undefined, deadline: Deadline, read: (window: AppWindow) => Promise<T>): Promise<T | undefined> {
+    let named: AppWindow | undefined;
     for (;;) {
-      const window = this.windowList.current();
-      if (window === undefined) return undefined;
+      const where = this.windowList.resolve(screen);
+      if (where.kind === 'none') return undefined;
+      if (where.kind === 'closed') throw closedScreen(where.screen);
+      const { window } = where;
+      // The first window closed and another became first while this read ran: not the window the read began on.
+      if (named !== undefined && window !== named) throw new TestError('ACTION_FAILED', 'the window closed while it was read');
+      if (screen !== undefined) named = window;
       if (this.windowList.isCrashed(window)) {
         const { page } = window;
         let stopListening: () => void = () => undefined;
@@ -257,7 +271,7 @@ export class ElectronSurface {
         stopWaiting = window.page.on('crash', () => resolve('crashed'));
       });
       try {
-        const raw = await Promise.race([readWindow(this.devtools, window), crash]);
+        const raw = await Promise.race([read(window), crash]);
         if (raw !== 'crashed') return raw;
       } catch (cause) {
         if (!this.closedUnder(window, cause)) throw cause;
@@ -281,12 +295,12 @@ export class ElectronSurface {
   async observe(operation: OperationContext, options?: EngineObserveOptions): Promise<EngineSnapshot> {
     return await withBudget(operation, 'observe', async () => {
       // An observation (the agent's, failure evidence) never waits on a crashed window.
-      const raw = await this.readShown(new Deadline(0));
+      const raw = await this.readTarget(operation.screen, new Deadline(0));
       if (raw === undefined) return { root: { ref: { id: ROOT_ID, revision: '' }, role: 'document' }, viewport: { width: 0, height: 0 } };
       // An observation goes to a model, a report, or a file: never of a local file the app's own pages are not.
       const left = this.leftApp(raw.window);
       if (left !== undefined) throw new ConfigurationError('POLICY_DENIED', left);
-      const snapshot = projectRead(raw, 'tree', this.projection());
+      const snapshot = snapshotOf(raw, this.readContext());
       return options?.pixels === true ? await withPixels(this.devtools, raw, snapshot, { fullPage: options.fullPage === true }) : snapshot;
     });
   }
@@ -298,25 +312,19 @@ export class ElectronSurface {
     return await withBudget(operation, 'locate', async (budget) => {
       // A crashed window is waited on briefly, for a reload already under way; every read waiting the whole timeout
       // would make each step of a test whose app crashed take it.
-      for (;;) {
-        const raw = await this.readShown(new Deadline(Math.min(CRASH_RELOAD_WAIT_MS, budget.waits.remaining())));
-        if (raw === undefined) return [];
-        const sink = this.attempt?.screen;
-        if (sink !== undefined && this.leftApp(raw.window) === undefined) {
-          try {
-            sink(projectRead(raw, 'tree', this.projection()));
-          } catch {
-            // The trace is evidence; a sink that throws never fails the step.
-          }
-        }
+      const sink = this.attempt?.screen;
+      const located = await this.inTarget(operation.screen, new Deadline(Math.min(CRASH_RELOAD_WAIT_MS, budget.waits.remaining())), (window) =>
+        locateIn(this.devtools, window, expression, this.readContext(), sink !== undefined),
+      );
+      if (located === undefined) return [];
+      if (sink !== undefined && located.screen !== undefined && this.leftApp(located.screen.window) === undefined) {
         try {
-          return await locateIn(this.devtools, raw, expression, this.projection());
-        } catch (cause) {
-          // The window closed between its read and the query (a popup that closes itself): the window shown in its
-          // place is the one to find the node in, as a read that met the closed window does.
-          if (!this.closedUnder(raw.window, cause)) throw cause;
+          sink(snapshotOf(located.screen, this.readContext()));
+        } catch {
+          // The trace is evidence; a sink that throws never fails the step.
         }
       }
+      return located.nodes;
     });
   }
 
@@ -324,12 +332,12 @@ export class ElectronSurface {
    * Hands the trace the screen an action left, as `locate` hands it the one
    * it matched against: bounded to a second, and never failing the action.
    */
-  private async traceScreen(): Promise<void> {
+  private async traceScreen(screen: string | undefined): Promise<void> {
     const sink = this.attempt?.screen;
     if (sink === undefined) return;
     try {
-      const raw = await answerWithin(this.readShown(new Deadline(0)), TRACE_READ_MS);
-      if (raw !== undefined && this.leftApp(raw.window) === undefined) sink(projectRead(raw, 'tree', this.projection()));
+      const raw = await answerWithin(this.readTarget(screen, new Deadline(0)), TRACE_READ_MS);
+      if (raw !== undefined && this.leftApp(raw.window) === undefined) sink(snapshotOf(raw, this.readContext()));
     } catch {
       // The trace is evidence; a read that fails or a sink that throws never fails the step.
     }
@@ -337,11 +345,12 @@ export class ElectronSurface {
 
   // --- acting ---
 
-  private actions(): ActionContext {
+  private actions(operation: OperationContext): ActionContext {
     return {
       devtools: this.devtools,
       windows: this.windowList,
       projectRoot: this.projectRoot,
+      screen: operation.screen,
     };
   }
 
@@ -356,10 +365,18 @@ export class ElectronSurface {
     if (unhandled !== undefined) throw unhandled;
   }
 
-  private requireWindow(): AppWindow {
+  /**
+   * The window an operation's input goes to: the one it names, else the shown
+   * one. `INVALID_STATE` while the app is not running or has no open window,
+   * and `ACTION_FAILED` for a window the operation names that has closed.
+   */
+  private requireWindow(operation: OperationContext): AppWindow {
     this.failOnDialog();
     if (!this.app.running) throw this.app.notRunning();
-    return this.windowList.require();
+    const where = this.windowList.resolve(operation.screen);
+    if (where.kind === 'none') throw invalidState('the app has no open window');
+    if (where.kind === 'closed') throw closedScreen(where.screen);
+    return where.window;
   }
 
   /**
@@ -371,50 +388,50 @@ export class ElectronSurface {
   private async act(operation: OperationContext, label: string, window: AppWindow, input: (budget: Budget) => Promise<void>): Promise<void> {
     await withBudget(operation, label, (budget) => window.page.exclusive(() => input(budget), budget.deadline));
     if (operation.origin === 'agent') await sleep(Math.min(this.options.settleMs, operation.timeoutMs), operation.signal);
-    await this.traceScreen();
+    await this.traceScreen(operation.screen);
   }
 
   async perform(ref: NodeRef, action: LocatorAction, operation: OperationContext): Promise<void> {
     if (ref.id === ROOT_ID) {
-      const window = this.requireWindow();
+      const window = this.requireWindow(operation);
       if (action.kind === 'scrollIntoView') return;
       if (action.kind !== 'swipe') throw notActionable(`the window takes swipe and scrollIntoView only, not ${action.kind}; act on a node`);
-      await this.act(operation, 'swipe', window, (budget) => swipeWindow(this.actions(), window, action, budget));
+      await this.act(operation, 'swipe', window, (budget) => swipeWindow(this.actions(operation), window, action, budget));
       return;
     }
     this.failOnDialog();
-    const { window, backendNodeId } = this.windowList.bind(ref);
-    await this.act(operation, action.kind, window, (budget) => {
+    const { window, node } = this.windowList.bind(ref, operation.screen);
+    await this.act(operation, action.kind, window, async (budget) => {
       // Bound again once its turn has come: the gesture before it may have loaded another document.
-      this.windowList.bind(ref);
-      return performOnNode(this.actions(), window, backendNodeId, action, budget);
+      this.windowList.bind(ref, operation.screen);
+      return await performOnNode(this.actions(operation), window, await this.devtools.backendNodeOf(window.page, node), action, budget);
     });
   }
 
   async performAt(point: ViewportPoint, action: PointerAction, operation: OperationContext): Promise<void> {
-    const window = this.requireWindow();
-    await this.act(operation, action.kind, window, (budget) => performAtPoint(this.actions(), window, point, action, budget));
+    const window = this.requireWindow(operation);
+    await this.act(operation, action.kind, window, (budget) => performAtPoint(this.actions(operation), window, point, action, budget));
   }
 
   async typeText(text: string, options: { readonly replace: boolean }, operation: OperationContext): Promise<void> {
-    const window = this.requireWindow();
-    await this.act(operation, 'keyboard.type', window, (budget) => typeText(this.actions(), window, text, options.replace, budget));
+    const window = this.requireWindow(operation);
+    await this.act(operation, 'keyboard.type', window, (budget) => typeText(this.actions(operation), window, text, options.replace, budget));
   }
 
   async pressKey(key: string, operation: OperationContext): Promise<void> {
-    const window = this.requireWindow();
+    const window = this.requireWindow(operation);
     await this.act(operation, 'keyboard.press', window, (budget) => pressKey(window, key, budget));
   }
 
   // --- the fixture's keyboard and mouse ---
 
   /**
-   * `electron.keyboard.*` and `electron.mouse.*`: input to the shown window,
-   * wherever its focus and pointer are, taking its turn after the gestures
+   * `electron.keyboard.*` and `electron.mouse.*`: input to the window the
+   * operation goes to, the shown one for the fixture, wherever its focus and pointer are, taking its turn after the gestures
    * before it as every action does.
    */
   async input(label: string, send: (window: AppWindow, budget: Budget) => Promise<void>, operation: OperationContext): Promise<void> {
-    const window = this.requireWindow();
+    const window = this.requireWindow(operation);
     await this.act(operation, label, window, (budget) => send(window, budget));
   }
 
@@ -430,6 +447,32 @@ export class ElectronSurface {
     await withBudget(operation, 'close window', (budget) => budget.send(() => this.app.closeWindow(window.page)));
   }
 
+  // --- windows as screens ---
+
+  /** `screens.list`: the open windows in the order they opened, each with the id that names it in an operation. */
+  screens(operation: OperationContext): Promise<readonly EngineScreen[]> {
+    // No title of a window that left the app's directory: nothing of it is read, and a listed title reaches errors and reports.
+    return this.windowList.screens(async (window) => (this.leftApp(window) === undefined ? this.windowTitle(window, operation) : ''));
+  }
+
+  /**
+   * The open window of a screen's own member (`url`, `evaluate`, `activate`,
+   * `close`), by the screen its operation names. No window is `ACTION_FAILED`
+   * whatever the reason, as the screen's `title()` is: it has closed, the app
+   * has none open, or the app is not running.
+   */
+  screenWindow(screen: string | undefined): AppWindow {
+    const where = this.windowList.resolve(screen);
+    switch (where.kind) {
+      case 'window':
+        return where.window;
+      case 'closed':
+        throw closedScreen(where.screen);
+      case 'none':
+        throw new TestError('ACTION_FAILED', this.app.running ? 'the app has no open window; context.screens() lists the open ones' : this.app.notRunning().message);
+    }
+  }
+
   // --- what the fixture asks ---
 
   /** The app's open windows, in the order they were registered (see `Windows.open`). */
@@ -437,7 +480,7 @@ export class ElectronSurface {
     return this.windowList.open();
   }
 
-  /** `electron.activeWindow()`: the window `screen` reads. */
+  /** `electron.activeWindow()`: the window a call that names none goes to. */
   shownWindow(): AppWindow {
     if (!this.app.running) throw this.app.notRunning();
     return this.windowList.require();
@@ -452,7 +495,7 @@ export class ElectronSurface {
     this.failOnDialog();
     await withBudget(operation, 'activate window', async (budget) => {
       // A call cancelled meanwhile (a waitForWindow whose trigger outlasted the step) shows no other window, one cancelled
-      // while the window is raised included: the window `screen` reads changes last.
+      // while the window is raised included: the shown window changes last.
       budget.check();
       await window.page.bringToFront().catch(() => undefined);
       budget.check();
@@ -466,26 +509,26 @@ export class ElectronSurface {
     await withBudget(operation, 'close window', (budget) => budget.send(() => this.app.closeWindow(window.page)));
   }
 
-  /** `window.evaluate()`: runs test code in the window's page, with the app's own globals. */
-  async evaluateInWindow<R, A>(window: AppWindow, fn: (arg: A) => R | Promise<R>, arg: A, operation: OperationContext): Promise<R> {
+  /** `window.evaluate()`, and a screen's `evaluate()` as `api`: runs test code in the window's page, with the app's own globals. */
+  async evaluateInWindow<R, A>(window: AppWindow, fn: (arg: A) => R | Promise<R>, arg: A, operation: OperationContext, api = 'window.evaluate'): Promise<R> {
     this.failOnDialog();
-    if (window.page.isClosed()) throw new TestError('ACTION_FAILED', 'window.evaluate: the window has closed');
-    checkJsonArgument(arg, 'window.evaluate');
+    if (window.page.isClosed()) throw new TestError('ACTION_FAILED', `${api}: the window has closed`);
+    checkJsonArgument(arg, api);
     // Its message is the test's, never read for a pattern.
-    const run = window.page.evaluateInPage(functionSource(fn, 'window.evaluate'), arg).catch((cause: unknown) => {
-      throw cause instanceof EvaluateError ? new TestError('EVALUATE_FAILED', `window.evaluate: ${cause.message}`, { cause }) : cause;
+    const run = window.page.evaluateInPage(functionSource(fn, api), arg).catch((cause: unknown) => {
+      throw cause instanceof EvaluateError ? new TestError('EVALUATE_FAILED', `${api}: ${cause.message}`, { cause }) : cause;
     });
     // A cancelled step never awaits it.
     run.catch(() => undefined);
     // Not input: a timeout is the function's, and nothing the engine sent may have committed.
-    return (await withBudget(operation, 'window.evaluate', () => run)) as R;
+    return (await withBudget(operation, api, () => run)) as R;
   }
 
-  /** `window.reload()`: the window's document loaded again. */
-  async reloadWindow(window: AppWindow, operation: OperationContext): Promise<void> {
+  /** `window.reload()` and `screen.reload()`: the window's document loaded again. */
+  async reloadWindow(window: AppWindow, operation: OperationContext, api = 'window.reload'): Promise<void> {
     this.failOnDialog();
-    if (window.page.isClosed()) throw new TestError('ACTION_FAILED', 'window.reload: the window has closed');
-    await withBudget(operation, 'window.reload', (budget) => budget.send(() => window.page.reload()));
+    if (window.page.isClosed()) throw new TestError('ACTION_FAILED', `${api}: the window has closed`);
+    await withBudget(operation, api, (budget) => budget.send(() => window.page.reload()));
   }
 
   /** `electron.window()`: the first open window `which` matches, waited for until the operation's deadline. */
@@ -531,9 +574,11 @@ export class ElectronSurface {
    * does not. Either is a title `electron.window({ title })` matches.
    */
   async windowTitle(window: AppWindow, operation: OperationContext): Promise<string> {
+    const startedMs = Date.now();
     const document = await answerWithin(window.page.title(), Math.min(TITLE_MS, operation.timeoutMs));
     if (document !== undefined && document !== '') return document;
-    return (await this.app.windowTitle(window.page)) ?? '';
+    // Within what the operation has left: the OS title has a bound of its own, which a short operation ends before.
+    return (await answerWithin(this.app.windowTitle(window.page), operation.timeoutMs - (Date.now() - startedMs))) ?? '';
   }
 
   /**
@@ -609,20 +654,20 @@ export class ElectronSurface {
 
   async readStyle(ref: NodeRef, properties: readonly ComputedStyleProperty[], operation: OperationContext): Promise<ComputedStyleValues> {
     const requested = validateComputedStyleProperties(properties);
-    const { window, backendNodeId } = this.windowList.bind(ref);
-    return await withBudget(operation, 'read computed style', () => this.devtools.callOn(window.page, backendNodeId, 'readStyle', requested));
+    const { window, node } = this.windowList.bind(ref, operation.screen);
+    return await withBudget(operation, 'read computed style', async () => this.devtools.callOn(window.page, await this.devtools.backendNodeOf(window.page, node), 'readStyle', requested));
   }
 
   async viewportIntersection(ref: NodeRef, operation: OperationContext): Promise<ViewportIntersection> {
-    const { window, backendNodeId } = this.windowList.bind(ref);
-    return await withBudget(operation, 'measure viewport intersection', () => this.devtools.callOn(window.page, backendNodeId, 'viewportIntersection'));
+    const { window, node } = this.windowList.bind(ref, operation.screen);
+    return await withBudget(operation, 'measure viewport intersection', async () => this.devtools.callOn(window.page, await this.devtools.backendNodeOf(window.page, node), 'viewportIntersection'));
   }
 
   // --- history ---
 
-  /** `app.back()`: the shown window's previous history entry, when it has one. */
+  /** `app.back()`: the previous history entry of the window the operation goes to, when it has one. */
   async back(operation: OperationContext): Promise<void> {
-    const window = this.requireWindow();
+    const window = this.requireWindow(operation);
     await this.act(operation, 'back', window, async (budget) => {
       const { session } = window.page;
       const { currentIndex, entries } = await session.send('Page.getNavigationHistory');
@@ -711,7 +756,7 @@ export class ElectronSurface {
 
   /** The window's viewport, or with `options` its whole page, cut to their clip. */
   async screenshot(label: string | undefined, operation: OperationContext, options?: EngineScreenshotOptions): Promise<string> {
-    const window = this.requireWindow();
+    const window = this.requireWindow(operation);
     const attempt = this.attempt;
     if (attempt === undefined) throw invalidState('a screenshot is taken inside a test');
     return await withBudget(operation, 'screenshot', async () => {

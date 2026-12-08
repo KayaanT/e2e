@@ -14,6 +14,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { EngineError } from '@e2e-dev/core/engine';
 import type { DesktopDriver } from './driver.ts';
+import type { DesktopPlatform } from './options.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -41,9 +42,44 @@ const ORPHAN_AGE_MS = 24 * 60 * 60 * 1000;
 /**
  * The variables of the run's environment the app under test gets, and
  * nothing else: the run's secrets, model keys, and CI tokens never reach a
- * process the runner does not control. `LC_*` passes too.
+ * process the runner does not control. On macOS `LC_*` passes too. Windows
+ * names variables in any case, so its names are kept upper case and
+ * compared that way; an app there needs the system's folders
+ * (`SystemRoot`) to start at all.
  */
-const INHERITED_ENV = new Set(['HOME', 'USER', 'LOGNAME', 'SHELL', 'PATH', 'TMPDIR', 'LANG', '__CF_USER_TEXT_ENCODING']);
+const INHERITED_ENV: Readonly<Record<DesktopPlatform, ReadonlySet<string>>> = {
+  macos: new Set(['HOME', 'USER', 'LOGNAME', 'SHELL', 'PATH', 'TMPDIR', 'LANG', '__CF_USER_TEXT_ENCODING']),
+  windows: new Set([
+    'SYSTEMROOT',
+    'WINDIR',
+    'SYSTEMDRIVE',
+    'COMSPEC',
+    'PATH',
+    'PATHEXT',
+    'TEMP',
+    'TMP',
+    'USERPROFILE',
+    'USERNAME',
+    'USERDOMAIN',
+    'HOMEDRIVE',
+    'HOMEPATH',
+    'APPDATA',
+    'LOCALAPPDATA',
+    'PROGRAMDATA',
+    'ALLUSERSPROFILE',
+    'PUBLIC',
+    'PROGRAMFILES',
+    'PROGRAMFILES(X86)',
+    'PROGRAMW6432',
+    'COMMONPROGRAMFILES',
+    'COMMONPROGRAMFILES(X86)',
+    'COMMONPROGRAMW6432',
+    'COMPUTERNAME',
+    'OS',
+    'PROCESSOR_ARCHITECTURE',
+    'NUMBER_OF_PROCESSORS',
+  ]),
+};
 
 export function sleep(ms: number, signal: AbortSignal): Promise<void> {
   if (ms <= 0 || signal.aborted) return Promise.resolve();
@@ -59,11 +95,38 @@ export function sleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /**
+ * What `init` needs of a target's `appPath` on this OS: a `.app` bundle on
+ * macOS (`checkBundle`), an `.exe` on Windows (`checkExecutable`). Answers
+ * the label the engine names the app by until it reports its own name.
+ */
+export async function checkAppPath(appPath: string, bundleId: string | undefined, platform: DesktopPlatform, signal: AbortSignal): Promise<{ bundleId: string } | { problem: string }> {
+  const executable = /\.exe$/i.test(appPath);
+  if (platform === 'windows') {
+    return executable ? checkExecutable(appPath, bundleId) : { problem: `app.appPath ${appPath} is not a Windows .exe; a .app bundle runs on macOS only` };
+  }
+  return executable ? { problem: `app.appPath ${appPath} is a Windows .exe; on macOS name a .app bundle` } : checkBundle(appPath, bundleId, signal);
+}
+
+/**
+ * What `init` needs of an `appPath` on Windows: a file, which Windows runs. A `bundleId` set too must name the same executable,
+ * with or without `.exe`, in any case.
+ */
+async function checkExecutable(file: string, bundleId: string | undefined): Promise<{ bundleId: string } | { problem: string }> {
+  const isFile = await stat(file).then((info) => info.isFile(), () => false);
+  if (!isFile) return { problem: `app.appPath ${file} is not a file. Build the app first` };
+  const name = path.win32.basename(file).replace(/\.exe$/i, '');
+  if (bundleId !== undefined && bundleId.replace(/\.exe$/i, '').toLowerCase() !== name.toLowerCase()) {
+    return { problem: `app.bundleId "${bundleId}" is not the executable "${path.win32.basename(file)}" of app.appPath; the build at appPath is what app.open() launches` };
+  }
+  return { bundleId: name };
+}
+
+/**
  * What `init` needs of an `appPath` bundle: an Info.plist naming the
  * bundle id, which is the target's `bundleId` when that is set too, and the
  * executable macOS launches, present and runnable by this user.
  */
-export async function checkBundle(bundle: string, bundleId: string | undefined, signal: AbortSignal): Promise<{ bundleId: string } | { problem: string }> {
+async function checkBundle(bundle: string, bundleId: string | undefined, signal: AbortSignal): Promise<{ bundleId: string } | { problem: string }> {
   const plist = path.join(bundle, 'Contents', 'Info.plist');
   if (!existsSync(plist)) return { problem: `app.appPath ${bundle} is not an app bundle: it has no Contents/Info.plist. Build the app first` };
   // plutil exits with an error when the key is missing or the file is no plist.
@@ -87,11 +150,13 @@ export async function checkBundle(bundle: string, bundleId: string | undefined, 
   return { bundleId: declared };
 }
 
-/** The run's environment cut to the variables the app may see (`INHERITED_ENV`, and `LC_*`). */
-export function inheritedEnv(env: Readonly<Record<string, string | undefined>>): Record<string, string> {
+/** The run's environment cut to the variables the app may see on `platform` (`INHERITED_ENV`, and `LC_*` on macOS). */
+export function inheritedEnv(env: Readonly<Record<string, string | undefined>>, platform: DesktopPlatform): Record<string, string> {
   const kept: Record<string, string> = {};
+  const names = INHERITED_ENV[platform];
   for (const [name, value] of Object.entries(env)) {
-    if (value !== undefined && (INHERITED_ENV.has(name) || name.startsWith('LC_'))) kept[name] = value;
+    if (value === undefined) continue;
+    if (platform === 'windows' ? names.has(name.toUpperCase()) : names.has(name) || name.startsWith('LC_')) kept[name] = value;
   }
   return kept;
 }

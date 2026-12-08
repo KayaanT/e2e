@@ -335,6 +335,37 @@ describe('device provider', () => {
     expect(worker.connections.map((connection) => connection?.client)).toEqual([scope]);
   });
 
+  it.each([
+    ['android', 'browserstack', [] as unknown[][]],
+    ['android', 'testmu', [] as unknown[][]],
+    ['android', 'revyl', [] as unknown[][]],
+    ['ios', 'browserstack', [['interactions.type', { text: '\b' }]]],
+    ['android', 'limrun', [['interactions.type', { text: '\b' }]]],
+  ] as const)('on %s, Backspace on a device %s leases through agent-device sends %j', async (platform, leaseProvider, sent) => {
+    const cloud: DeviceProvider = {
+      name: 'cloud',
+      async acquire() {
+        return { id: 'l-0', client: { leaseProvider, leaseBackend: platform === 'ios' ? 'ios-instance' : 'android-instance' } };
+      },
+      async release() {},
+    };
+    const h = harness({ platform, device: cloud });
+    await h.prepare({ ...prepareInfo({}, 1), targetName: platform });
+    await boot(h, platform, 0);
+    await h.engine.startAttempt!({ attemptId: 'a1', artifactsDir: '', signal: new AbortController().signal, resolveSecret: noSecrets, ...ignoreTrace });
+    const operation: OperationContext = { signal: new AbortController().signal, timeoutMs: 30_000, runId: 'run-1', attemptId: 'a1', origin: 'test' };
+    const before = h.fake.calls.length;
+    const pressed = h.engine.keyboard!.press('Backspace', operation);
+    // A WebDriver session types the \b as text, so Android refuses it there;
+    // Limrun reaches its Android instances over adb, where \b deletes.
+    if (sent.length === 0) {
+      await expect(pressed).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining(`leased from ${leaseProvider}`) });
+    } else {
+      await pressed;
+    }
+    expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual(sent);
+  });
+
   it('refuses a lease that names neither a daemon nor client configuration, or a client with reserved keys, and still releases it', async () => {
     for (const lease of [
       { id: 'bare' },
@@ -649,7 +680,7 @@ describe('device provider recording', () => {
   it('keeps the agent-device recording for a provider without record', async () => {
     const worker = await leasedWorker(provider().impl);
     await worker.engine.artifacts!.startVideo!(operation());
-    expect(worker.fake.lastArgs('recording.record')).toEqual({ platform: 'ios', device: 'sim-0', action: 'start', path: path.join(artifactsDir, 'video', 'video.mp4'), quality: 'medium', recordingScope: 'device' });
+    expect(worker.fake.lastArgs('recording.record')).toEqual({ platform: 'ios', device: 'sim-0', action: 'start', path: path.join(artifactsDir, 'video', 'video.mp4'), quality: 'medium', recordingScope: 'device', hideTouches: true });
     await worker.engine.artifacts!.stopVideo!(operation());
     expect(records(worker)).toHaveLength(2);
   });

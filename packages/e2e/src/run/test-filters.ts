@@ -2,7 +2,7 @@
 
 import path from 'node:path';
 import type { Collection } from '../collect/collect.ts';
-import { select, type Selection, type SelectionFilters, type TestExclusion, type TestTargetPair } from '../collect/select.ts';
+import { consumedSessions, select, type Selection, type SelectionFilters, type TestExclusion, type TestTargetPair } from '../collect/select.ts';
 import type { ResolvedRunConfig } from '../config/resolve-run.ts';
 import { describeValue } from '@e2e-dev/core/lib/config/validate';
 import { leaveWorkBehind } from '@e2e-dev/core/lib/internal/abandoned';
@@ -286,8 +286,8 @@ export function rankingNotice(selection: Selection, relevance: ReadonlyMap<strin
 
 /**
  * The tests a filter may leave out: one frozen candidate per ordinary test
- * with at least one pair the selection runs, in report order, with the file
- * of the setup test that saves its session when it uses one. Setup tests,
+ * with at least one pair the selection runs, in report order, with the files
+ * of the setup tests that save the sessions it starts from when it uses any. Setup tests,
  * explicit skips, and tests filtered on every target are never candidates.
  */
 export function filterCandidates(selection: Selection): readonly TestFilterCandidate[] {
@@ -295,21 +295,23 @@ export function filterCandidates(selection: Selection): readonly TestFilterCandi
   for (const { test } of selection.pairs) {
     if (test.kind === 'setup') for (const session of test.sessions) producers.set(session, test.file);
   }
-  const tests = new Map<string, { readonly test: TestTargetPair['test']; readonly setupFile: string | undefined }>();
+  const tests = new Map<string, { readonly test: TestTargetPair['test']; readonly setupFile: string | undefined; readonly setupFiles: readonly string[] }>();
   for (const { test, options, disposition } of selection.pairs) {
     if (test.kind !== 'test' || disposition !== 'run' || tests.has(test.id)) continue;
-    tests.set(test.id, { test, setupFile: options.session === undefined ? undefined : producers.get(options.session) });
+    const setupFiles = [...new Set(consumedSessions(options).flatMap((session) => producers.get(session) ?? []))];
+    tests.set(test.id, { test, setupFile: options.session === undefined ? undefined : producers.get(options.session), setupFiles });
   }
   return Object.freeze(
     [...tests.values()]
       .toSorted((a, b) => compareTests(a.test, b.test))
-      .map(({ test, setupFile }) =>
+      .map(({ test, setupFile, setupFiles }) =>
         Object.freeze({
           id: test.id,
           file: test.file,
           titlePath: Object.freeze([...test.titlePath]),
           tags: Object.freeze([...test.tags]),
           ...(setupFile === undefined ? {} : { setupFile }),
+          ...(setupFiles.length === 0 ? {} : { setupFiles: Object.freeze(setupFiles) }),
         }),
       ),
   );

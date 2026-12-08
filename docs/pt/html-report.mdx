@@ -1,0 +1,146 @@
+---
+title: Relatório HTML
+description: "Adicione o reporter HTML do e2e para ter uma página por execução com o erro, os passos, as capturas de tela e o vídeo de cada teste, e compartilhe essa página a partir da CI."
+keywords: [report, html, reporter, artifacts, video]
+---
+
+O relatório HTML é uma página que mostra uma execução inteira: cada teste por
+arquivo, com suas tentativas, erro, passos, capturas de tela e vídeo. Ele abre
+direto do disco, sem servidor, então você pode guardá-lo como artefato da CI e
+abri-lo depois.
+
+![A página da execução de um relatório HTML do e2e: cinco testes agrupados por arquivo, três aprovados, um instável e um com falha.](/images/html-report/run.png)
+
+## Adicione o reporter
+
+Instale `@e2e-dev/html-reporter`:
+
+<CodeGroup>
+```bash npm
+npm install --save-dev @e2e-dev/html-reporter
+```
+
+```bash pnpm
+pnpm add -D @e2e-dev/html-reporter
+```
+
+```bash bun
+bun add -d @e2e-dev/html-reporter
+```
+</CodeGroup>
+
+Adicione-o a `reporters` ao lado de `list` e grave um vídeo de cada teste com
+falha para que o relatório possa reproduzi-lo:
+
+```ts title="e2e.config.ts"
+import type { E2EConfig } from 'e2e';
+import { web } from '@e2e-dev/web';
+import { htmlReporter } from '@e2e-dev/html-reporter';
+
+export default {
+  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  reporters: ['list', htmlReporter()],
+  video: 'retain-on-failure',
+} satisfies E2EConfig;
+```
+
+Sem `video`, ou em uma engine que não grava, o relatório mesmo assim mostra o
+erro, os passos e uma captura de tela no momento da falha, quando a engine tira
+uma. Veja [`video`](/reference/config#video) para os outros modos de gravação.
+
+## Abra o relatório
+
+Quando uma execução escreve o seu relatório, o e2e gera `.e2e/report.html`
+ao lado dele e imprime o caminho abaixo do resumo:
+
+```text
+      Tests  1 failed | 3 passed | 1 flaky (5)
+HTML report  .e2e/report.html
+```
+
+Abra o arquivo em um navegador, ou rode `e2e report` para abrir o último:
+
+<CodeGroup>
+```bash npm
+npx e2e report
+```
+
+```bash pnpm
+pnpm exec e2e report
+```
+
+```bash bun
+bunx e2e report
+```
+</CodeGroup>
+
+A página da execução lista os testes por arquivo, os piores primeiro. Use as
+abas de status e a caixa de busca para filtrar a lista. A busca considera os
+títulos dos testes, os arquivos e as tags. Uma execução em vários alvos também
+ganha uma aba por alvo.
+
+## Leia um teste com falha
+
+Selecione um teste para abrir a página dele.
+
+![Um teste com falha no relatório HTML do e2e: o texto esperado e o recebido, e o vídeo pausado no passo que falhou.](/images/html-report/failed-test.png)
+
+- **Attempts.** Um teste que passou por novas tentativas tem uma aba por
+  tentativa, então um teste instável mantém as evidências da tentativa que
+  falhou.
+- **Error.** A falha, com o que era esperado e o que o app mostrou.
+  **copy prompt** copia a falha para um agente de código, com os passos e os
+  caminhos dos itens que existirem entre a página de trace, a captura de tela
+  e o vídeo.
+- **Video.** Cada passo leva ao seu momento na gravação.
+- **Steps.** Expanda um passo para ver o código do teste ao redor dele.
+- **At failure.** A captura de tela e a árvore da tela que o passo com falha
+  viu.
+
+Por padrão, um teste com falha ou instável também ganha uma
+[página de trace](/debugging#open-the-trace-page) em Markdown com as mesmas
+evidências, para um agente ler.
+
+## Compartilhe a partir da CI
+
+Por padrão, a página aponta para as capturas de tela e os vídeos em
+`.e2e/results/`. Envie o relatório e esse diretório como um único artefato
+para que os links continuem funcionando:
+
+```yaml title=".github/workflows/e2e.yml"
+- name: Upload HTML report
+  if: ${{ !cancelled() }}
+  uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+  with:
+    name: e2e-html-report
+    path: |
+      .e2e/report.html
+      .e2e/results
+    retention-days: 7
+```
+
+Baixe o artefato, descompacte-o e abra `report.html`.
+
+<Warning>
+Os vídeos não mascaram nada, então uma senha digitada aparece às claras.
+Confira os vídeos antes de compartilhar o artefato ou uma página com mídia
+incorporada. Veja [O que ainda pode vazar](/security#what-can-still-leak).
+</Warning>
+
+Para compartilhar um único arquivo, defina `htmlReporter({ media: 'embed' })`.
+A página passa a conter as capturas de tela e os vídeos, então cresce a cada
+gravação. Um vídeo que um navegador hospedado ou um serviço de dispositivos
+guarda continua sendo um link. `media: 'none'` deixa essas mídias de fora,
+para uma página pequena, só de texto.
+[`htmlReporter()`](/reference/reporters#htmlreporter) lista todas as opções.
+
+## Próximos passos
+
+<CardGroup cols={2}>
+  <Card title="Depurar uma execução" icon="bug" href="/debugging">
+    Páginas de trace, reexecuções headed e execução de um teste passo a passo.
+  </Card>
+  <Card title="GitHub Actions" icon="/images/integrations/github-actions.svg" href="/ci/github-actions">
+    O workflow completo que roda os testes e envia os resultados.
+  </Card>
+</CardGroup>

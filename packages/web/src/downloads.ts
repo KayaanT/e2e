@@ -4,27 +4,32 @@
  * remote browser does not have, so the download is canceled. A provider
  * that serves downloads names a directory on the browser's own disk; the
  * browser saves there, and the provider reads each finished file back.
+ * Wherever the browser runs, a download is heard on the context
+ * (`onDownloads`): the tab that starts one need not be the active one.
  */
 
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { Browser, CDPSession, Download, Page } from 'playwright-core';
+import type { Browser, BrowserContext, CDPSession, Download, Page } from 'playwright-core';
 import { EngineError } from '@e2e-dev/core/engine';
 import type { LeaseDownloads } from './provider.ts';
 import { invalidState, message } from './support.ts';
+import { NO_PAGE_OPEN } from './tab-target.ts';
 
 /** One browser-level CDP session per connection: a download behavior lives as long as the session that set it. */
 const browserSessions = new WeakMap<Browser, Promise<CDPSession>>();
 
 /**
- * Has the browser behind `page` save the downloads of the page's context
+ * Has the browser behind `context` save the downloads of every tab of it
  * under `dir` on its own disk, each file named by its download id, with the
- * download events Playwright's waiter reads left on.
+ * download events Playwright's waiter reads left on. The browser names the
+ * context to one of its pages only, so one has to be open.
  */
-export async function saveDownloadsTo(page: Page, dir: string, signal?: AbortSignal): Promise<void> {
-  const context = page.context();
+export async function saveDownloadsTo(context: BrowserContext, dir: string, signal?: AbortSignal): Promise<void> {
   const browser = context.browser();
-  if (browser === null) throw invalidState('the page has no browser to set a download directory on');
+  if (browser === null) throw invalidState('the context has no browser to set a download directory on');
+  const page = context.pages().find((each) => !each.isClosed());
+  if (page === undefined) throw invalidState(NO_PAGE_OPEN);
   const pageSession = await context.newCDPSession(page);
   let browserContextId: string | undefined;
   try {
@@ -46,6 +51,25 @@ export async function saveDownloadsTo(page: Page, dir: string, signal?: AbortSig
     eventsEnabled: true,
     ...(browserContextId === undefined ? {} : { browserContextId }),
   });
+}
+
+/**
+ * Hears the downloads of every tab of a context, the ones that open later
+ * too, until what it returns is called. Playwright tells a download to its
+ * page only, and the trigger's tab need not be the active one.
+ */
+export function onDownloads(context: BrowserContext, listener: (download: Download) => void): () => void {
+  const watched = new Set<Page>();
+  const watch = (page: Page): void => {
+    watched.add(page);
+    page.on('download', listener);
+  };
+  for (const page of context.pages()) watch(page);
+  context.on('page', watch);
+  return () => {
+    context.off('page', watch);
+    for (const page of watched) page.off('download', listener);
+  };
 }
 
 /**

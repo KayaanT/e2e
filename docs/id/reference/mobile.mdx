@@ -89,7 +89,7 @@ lihat [Aplikasi yang diuji](#the-app-under-test).
 | [`snapshot`](#snapshot) | `'full' \| 'interactive'` | `'full'` |
 | [`settle`](#settle) | `number \| false` | `150` |
 | [`transition`](#transition) | `number` | `500` |
-| [`videoTouches`](#videotouches) | `boolean` | `true` |
+| [`videoTouches`](#videotouches) | `boolean` | `false` |
 
 Setiap nilai opsional juga menerima `undefined`, sehingga nilai yang dibaca
 langsung dari `process.env` tidak memerlukan conditional spread.
@@ -247,13 +247,16 @@ readonly videoTouches?: boolean | undefined;
 ```
 
 ```ts
-mobile({ platform: 'ios', videoTouches: false }); // default: true
+mobile({ platform: 'ios', videoTouches: true }); // default: false
 ```
 
-Apakah rekaman video menggambar indikator sentuh agent-device di tempat tes
-mengetuk. `false` merekam layar polos dan melewati proses yang menggambar
-indikator setelah rekaman berhenti. Pada daemon cloud seperti milik Expo
-Simulators, proses itu dapat melebihi `cleanupTimeout` percobaan.
+Apakah video yang direkam engine melalui agent-device menggambar indikator
+sentuh di tempat tes mengetuk. `true` menambahkan tahap untuk menggambar
+indikator saat perekaman dihentikan. Tahap ini berjalan pada setiap percobaan
+yang merekam video dengan cara ini, termasuk percobaan yang videonya kemudian
+dibuang oleh [`retain-on-failure`](/reference/config#video), dan dihitung dalam
+`cleanupTimeout`. Perekaman milik provider perangkat tidak terpengaruh oleh
+opsi ini.
 
 #### Aplikasi yang diuji
 
@@ -411,7 +414,7 @@ percobaan berikutnya menunggu sampai selesai.
 | --- | --- |
 | `observe` | Pohon aksesibilitas dengan rect. Tipe elemen dipetakan ke role seperti tercantum di [Role](#roles); `Switch` atau `CheckBox`, dan `RadioButton` Android, membawa state `checked` yang dilaporkan perangkat, dan `SecureTextField` atau field Android yang ditandai `password` adalah `textbox` aman. Field iOS mempertahankan nilai yang sama dengan labelnya (field tanpa label dinamai oleh teksnya); gema label text view sebagai nilai di Android dibuang. Accessibility identifier (iOS) atau resource id (Android) adalah `testId` node. Node Android dinamai oleh content description yang diatur aplikasinya (`accessibilityLabel` milik React Native), atau oleh teksnya, dan `text`-nya adalah apa yang ditampilkannya, sehingga text view berlabel atau field yang terisi dijawab `getByLabel` oleh labelnya dan `getByText` oleh teksnya. Node juga membawa atribut `label`, `resource-id`, `class`, dan `content-desc` Android (lihat [`getAttribute`](/reference/screen#getattribute)). Petunjuk field adalah atribut `placeholder`-nya, tampil atau tidak. Compose Multiplatform tidak melaporkan placeholder di iOS: field kosong menambahkan teks yang digambarnya ke labelnya (`Name, Ada Lovelace`) di atas satu anak `StaticText`, sehingga teks itu adalah `placeholder` field dan anaknya dibuang. Field kosong tidak punya nilai: field iOS yang nilainya sama dengan placeholder-nya (setelah di-trim) terbaca kosong, termasuk teks yang diketik persis sama dengan placeholder. Di Android, `rect` dan setiap titik adalah piksel fisik layar; kerapatan layar belum diterapkan. Status bar dan navigation bar Android tidak diikutkan; notification shade, dialog sistem, dan heads-up notification atau popup lain yang menjorok dari samping tetap ada. Piksel atas permintaan, dengan batas setiap node aman dicat hitam. |
 | `perform` | `tap`, `doubleTap`, `multiTap`, `longPress`, `fill`, `clear`, `hover`, `check`, `uncheck`, `press` (`Enter`, `Space`, atau satu karakter), `swipe`, `scrollTo`, `dragTo`, dan `focus` pada field yang dapat diedit. `scrollTo` menyeret node, atau layar pada root, sampai konten berhenti berubah. Ketukan pada `switch` atau `checkbox` mendarat pada kontrol terdalamnya. `check` dan `uncheck` memerlukan state `checked`. Switch melaporkannya di kedua platform, begitu pula `CheckBox` native Android; checkbox atau radio React Native melaporkannya hanya bila aplikasi mengatur `accessibilityState.checked`. Kontrol tanpa state adalah `UNSUPPORTED_CAPABILITY`, jadi ketuk saja. `doubleTap` adalah dua tekanan, berjarak 284 sampai 285 ms di iOS. Detektor dengan jendela 300 ms atau kurang dapat membaca pasangan itu sebagai dua ketukan tunggal. `multiTap` adalah `count` tekanan dengan irama yang sama seperti `doubleTap`, sehingga peringatan jendela pendek yang sama berlaku; `count` di atas 200 adalah `UNSUPPORTED_CAPABILITY` sebelum tekanan apa pun. Pada sekitar 285 ms per tekanan di iOS, 200 tekanan memakan sekitar satu menit, melewati batas waktu tindakan bawaan 30 detik, jadi berikan `timeout` yang lebih lama untuk `count` yang besar. `longPress` menahan satu detik kecuali tes memberikan `duration`. `blur`, `selectOption`, `setInputFiles`, `scrollIntoView`, dan `secondaryTap` tidak dideklarasikan, begitu pula `tapModifiers`, sehingga `tap`, `doubleTap`, atau `multiTap` dengan `modifiers` adalah `UNSUPPORTED_CAPABILITY`. |
-| `performAt` | `tap`, `doubleTap`, `longPress`, dan `swipeTo` pada titik layar polos, sehingga `screen.tapAt`, `screen.doubleTapAt`, `tap({ position })`, `screen.swipe({ from, to })`, dan `tap_at` milik agent menjangkau kontrol yang tidak dicantumkan pohon. Di iOS, selagi keyboard layar terbuka, `screen.swipe({ from, to })` tanpa `duration` harus tetap di atasnya, dan gagal dengan `ACTION_FAILED` sebelum apa pun dikirim bila tidak. Dengan `duration`, jalur dikirim sebagaimana diberikan, melintasi keyboard, seperti yang diperlukan tes penutupan keyboard interaktif. Tidak ada `hover`, `secondaryTap`, atau `dragTo` pada sebuah titik, sehingga `hover_at` memerlukan kontrol yang tercantum. |
+| `performAt` | `tap`, `doubleTap`, `longPress`, dan `swipeTo` pada titik layar polos, sehingga `screen.tapAt`, `screen.doubleTapAt`, `tap({ position })`, `screen.swipe({ from, to })`, dan `tap_at` milik agent dapat menjangkau kontrol yang tidak dicantumkan pohon, dan `swipe_at` milik agent bergerak di antara dua titik polos. Di iOS, selagi keyboard layar terbuka, `screen.swipe({ from, to })` tanpa `duration` harus tetap di atasnya, dan gagal dengan `ACTION_FAILED` sebelum apa pun dikirim bila tidak. Dengan `duration`, jalur dikirim sebagaimana diberikan, melintasi keyboard, seperti yang diperlukan tes penutupan keyboard interaktif. Tidak ada `hover`, `secondaryTap`, atau `dragTo` pada sebuah titik, sehingga `hover_at` memerlukan kontrol yang tercantum. |
 | `keyboard` | `type` dan `press` ke field yang fokus, `type` dan `press` milik agent tanpa target dan cadangan `type_at` dan `press_at`, serta `dismiss`, yaitu `dismiss_keyboard` milik agent. |
 | `locate` | Setiap query `screen`. Query teks dan label dijawab dengan kecocokan terdalam. Di Android, query test id, string atau RegExp, juga mencocokkan resource id tanpa awalan `<package>:id/`-nya, untuk package mana pun selain `android` milik framework, bila tidak ada yang cocok dengan id lengkap di layar. `screen.locator('id=…')` adalah selector agent-device dan menerima id lengkap. |
 | `validateApp` | Memerlukan `app.bundleId` atau `app.appPath` dan menolak `app.url` untuk saat ini, dengan catatan cara menjangkau mesin ini dari perangkat platform. |
@@ -1171,7 +1174,6 @@ tools: mobileTools(iphone, pixel),
 | Tool | Replay | Tujuan |
 | --- | --- | --- |
 | `open_app` | gap | Membawa aplikasi ke latar depan berdasarkan id, opsional diluncurkan ulang. Tanpa id, kembali ke aplikasi target. Tautan ditolak, seperti pada `device.openApp`. |
-| `swipe` | gap | Swipe bebas di antara dua titik dalam piksel logis. |
 | `alert` | gap | Menerima atau menolak alert sistem; utamakan tombol yang tercantum, yang ketukannya diputar ulang. |
 
 `tvTools(...engines)` menambahkan remote TV untuk engine yang menggerakkan
@@ -1234,8 +1236,9 @@ memberi agent:
   baris yang membacanya tergambar), `back`, dan `dismiss_keyboard`.
 - Tool piksel `screenshot`, `tap_at`, `hover_at` (hanya pada kontrol yang
   tercantum), `drag_at` (hanya di antara dua kontrol tercantum yang berbeda),
-  `type_at`, dan `press_at`. Tindakan titik dapat mengetuk kontrol yang tidak
-  ada di pohon aksesibilitas.
+  `swipe_at` (di antara dua titik polos, direkam dan diputar ulang, tersedia
+  mulai `e2e` 0.27.0), `type_at`, dan `press_at`. Tindakan titik dapat
+  mengetuk kontrol yang tidak ada di pohon aksesibilitas.
 - `type_secret`, yang hanya mengisi secret yang dideklarasikan langkah.
 
 Tidak ada `right_click`, `select`, `scroll_to` berdasarkan id node, `upload`,

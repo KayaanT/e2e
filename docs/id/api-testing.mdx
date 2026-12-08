@@ -3,6 +3,7 @@ title: API
 description: Uji API dengan fixture request dan pencocok nilai, dalam file serta eksekusi yang sama dengan tes UI.
 "og:image": "https://e2e.com/docs/images/og/api-testing.png?v=bd427bf4fd"
 "twitter:image": "https://e2e.com/docs/images/og/api-testing.png?v=bd427bf4fd"
+keywords: [HTTP, REST, request]
 ---
 
 Tes API menggunakan fixture [`request`](/reference/request) dan pencocok
@@ -71,6 +72,30 @@ test('lists my orders', async ({ app, browser, request }) => {
 yang akan dikirim browser ke URL tersebut. Cookie dari situs lain, seperti
 penyedia sign-in, tidak disertakan di header. Jika URL tidak diberikan,
 fungsi ini mengembalikan semua cookie browser.
+
+## Tanpa browser
+
+Pada target web, tes API tetap membuka konteks browser. Untuk menjalankan tes
+API tanpa browser, gunakan target dengan engine yang tidak mengendalikan apa
+pun:
+
+```ts title="e2e.config.ts"
+import type { E2EConfig } from 'e2e';
+import { defineEngine } from 'e2e/engine';
+
+const empty = defineEngine({ name: 'empty', version: '1.0.0', spiVersion: 1, platform: 'none' });
+
+export default {
+  targets: [{ name: 'api', engine: empty }],
+} satisfies E2EConfig;
+```
+
+Target ini tidak membuka aplikasi. Berikan URL absolut ke `request`, misalnya
+dari variabel environment:
+
+```ts
+const response = await request.get(`${process.env.API_URL}/api/users`);
+```
 
 ## Selanjutnya
 

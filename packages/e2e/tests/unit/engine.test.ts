@@ -88,6 +88,45 @@ describe('defineEngine', () => {
     expect(() => defineEngine(observingEngine({ artifacts, fullPageScreenshots: 'yes' as never }))).toThrow(/fullPageScreenshots must be a boolean/);
   });
 
+  it('requires list, activate, and close of screens, and observe beside them', () => {
+    const screens = { list: async () => [], activate: async () => undefined, close: async () => undefined };
+    const handle = defineEngine(observingEngine({ screens }));
+    expect(handle.capabilities.has('screens')).toBe(true);
+    expect(Object.keys(handle.screens ?? {}).toSorted()).toEqual(['activate', 'close', 'list']);
+    const opening = defineEngine(observingEngine({ screens: { ...screens, open: async () => ({ id: 's2', title: '', active: false, first: false }) } }));
+    expect(Object.keys(opening.screens ?? {}).toSorted()).toEqual(['activate', 'close', 'list', 'open']);
+    expect(defineEngine(observingEngine()).capabilities.has('screens')).toBe(false);
+
+    for (const member of ['list', 'activate', 'close'] as const) {
+      const { [member]: _dropped, ...rest } = screens;
+      expect(() => defineEngine(observingEngine({ screens: rest as never }))).toThrow(
+        expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining(`screens.${member} must be a function`) }),
+      );
+    }
+    expect(() => defineEngine(observingEngine({ screens: { ...screens, activate: 'yes' } as never }))).toThrow(/screens\.activate must be a function/);
+    expect(() => defineEngine(observingEngine({ screens: { ...screens, switchTo: async () => undefined } as never }))).toThrow(
+      /screens has unknown key "switchTo"; expected one of list, activate, close, open/,
+    );
+    expect(() => defineEngine(observingEngine({ screens: [] as never }))).toThrow(/screens must be an object/);
+    const { observe: _observe, ...blind } = observingEngine({ screens });
+    expect(() => defineEngine(blind)).toThrow(/declares screens without observe/);
+  });
+
+  it('takes context members on any engine, and screen members only beside screens', () => {
+    const screens = { list: async () => [], activate: async () => undefined, close: async () => undefined };
+    const member = () => ({});
+    expect(Object.keys(defineEngine(observingEngine({ members: { context: member } })).members ?? {})).toEqual(['context']);
+    expect(Object.keys(defineEngine(observingEngine({ screens, members: { context: member, screen: member } })).members ?? {})).toEqual(['context', 'screen']);
+    expect(defineEngine(observingEngine()).members).toBeUndefined();
+    expect(() => defineEngine(observingEngine({ members: { screen: member } }))).toThrow(
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('declares members.screen without screens') }),
+    );
+    expect(() => defineEngine(observingEngine({ members: { context: 'yes' } as never }))).toThrow(/members\.context must be a function/);
+    expect(() => defineEngine(observingEngine({ members: { window: member } as never }))).toThrow(/members has unknown key "window"; expected one of context, screen/);
+    // `context` is a core fixture now: an engine adds to it through `members`, never by contributing a fixture of that name.
+    expect(() => defineEngine(observingEngine({ fixtures: { context: member } }))).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
+  });
+
   it('keeps the SPI v1 list stable and accepts an explicitly declared upload action', () => {
     const perform = async () => undefined;
     const legacy = defineEngine(observingEngine({ actions: LOCATOR_ACTION_KINDS, perform }));
@@ -239,6 +278,18 @@ describe('defineEngine', () => {
     expect(bound).toEqual(['validateApp', 'prepare', 'finish', 'fixture']);
     expect(Object.isFrozen(handle.fixtures)).toBe(true);
     expect(() => defineEngine(observingEngine({ validateApp: true } as never))).toThrow('validateApp must be a function');
+  });
+
+  it('keeps a declared sibling, bound to the spec, and rejects one that is not a function', () => {
+    const spec = observingEngine({
+      sibling(this: unknown) {
+        return defineEngine(observingEngine({ version: this === spec ? '1.0.0-bound' : '1.0.0-unbound' }));
+      },
+    });
+    const { sibling } = defineEngine(spec);
+    expect(sibling!().version).toBe('1.0.0-bound');
+    expect(defineEngine(observingEngine()).sibling).toBeUndefined();
+    expect(() => defineEngine(observingEngine({ sibling: true } as never))).toThrow('sibling must be a function');
   });
 
   it('copies a declared workers bound and rejects one that is not a positive integer', () => {
@@ -494,7 +545,8 @@ describe('createEngineSession', () => {
     expect(verbs({ performAt: async () => undefined, pointerActions: ['tap', 'hover'] })).toEqual(['hoverAt', 'tapAt']);
     expect(verbs({ performAt: async () => undefined, pointerActions: ['hover'] })).toEqual(['hoverAt']);
     expect(verbs({ performAt: async () => undefined, pointerActions: ['dragTo'] })).toEqual(['dragAt']);
-    expect(verbs({ performAt: async () => undefined, pointerActions: ['longPress', 'swipeTo'] })).toEqual([]);
+    expect(verbs({ performAt: async () => undefined, pointerActions: ['swipeTo'] })).toEqual(['swipeAt']);
+    expect(verbs({ performAt: async () => undefined, pointerActions: ['longPress', 'doubleTap'] })).toEqual([]);
     const keyboard = { type: async () => undefined, press: async () => undefined };
     expect(verbs({ keyboard })).toEqual(['pressKey', 'typeText']);
     expect(verbs({ keyboard: { ...keyboard, dismiss: async () => undefined } })).toEqual(['dismissKeyboard', 'pressKey', 'typeText']);

@@ -127,7 +127,9 @@ teste. Para as assinaturas dos métodos, veja [screen](/reference/screen),
 | seletores específicos de plataforma | `device.locator('role=text label="..."')`, os termos de seletor do agent-device |
 | `tapOn: { point: "x,y" }`, `point: "50%,50%"` | `screen.tapAt({ x, y })`, `screen.tapAt({ x: '50%', y: '50%' })`; dentro de um nó, `.tap({ position: { x, y } })` |
 | `doubleTapOn`, `longPressOn` | `.doubleTap()`, `.longPress({ duration })` |
-| `inputText`, `eraseText`, `pressKey: Enter` depois de um `tapOn` | `.fill('text')`, `.clear()`, `.press('Enter')` no localizador do campo |
+| `inputText`, `pressKey: Enter` depois de um `tapOn` | `.fill('text')`, `.press('Enter')` no localizador do campo |
+| `eraseText: N`, `pressKey: backspace` | `.press('Backspace')` no localizador do campo, N vezes para `eraseText: N`. Um `eraseText` sem valor apaga até 50 caracteres; `.clear()` esvazia o campo inteiro. Em um dispositivo Android do BrowserStack, do TestMu AI ou do Revyl, e no iOS do Revyl, o Backspace é [`UNSUPPORTED_CAPABILITY`](/reference/mobile#keyboard): use `.fill()` com o texto mais curto nesses casos |
+| `inputText`, `pressKey` sem campo | `device.keyboard.type('text')`, `device.keyboard.press('Enter')`, `device.keyboard.press('Backspace')` |
 | `inputRandomEmail`, `inputRandomText`, `faker` | `unique()` em volta de um valor nos params de `act`, para que o cache continue reproduzindo o passo; qualquer faker do npm para o resto |
 | `copyTextFrom`, `pasteText` | `await locator.textContent()`, depois `.fill(text)` |
 | `swipe: { direction: UP }`, `scroll` | `screen.swipe({ direction: 'down' })`; o Maestro nomeia a direção do dedo, o e2e a do conteúdo |
@@ -142,7 +144,7 @@ teste. Para as assinaturas dos métodos, veja [screen](/reference/screen),
 | `assertVisible: { enabled, checked, selected, focused }` | `.toBeVisible()`, depois `.toBeEnabled()`, `.toBeChecked()`, `.toBeSelected()` ou `.toBeFocused()` |
 | `assertTrue: ${...}` | `expect(value).toBe(true)`, ou `expect.poll` para um valor que ainda está mudando |
 | `assertScreenshot: { path, thresholdPercentage }` | `await expect(screen).toHaveScreenshot(name, { maxDiffPixelRatio })`, veja [Comparação visual](/visual-testing) |
-| `takeScreenshot`, `startRecording`, `stopRecording` | `app.screenshot('label')`, [`app.startRecording()`, `app.stopRecording()`](/reference/app#startrecording) |
+| `takeScreenshot`, `takeScreenshot: { cropOn }`, `startRecording`, `stopRecording` | `app.screenshot('label')`, `locator.screenshot('label')`, [`app.startRecording()`, `app.stopRecording()`](/reference/app#startrecording) |
 | `assertWithAI`, `assertNoDefectsWithAI`, `extractTextWithAI` | `agent.assert('...', { vision: true })`, `agent.extract('...', { schema })` |
 | `label` em um comando | [`test.step('label', fn)`](/reference/test#test-step) em volta da chamada; os relatórios mostram o rótulo com a chamada abaixo dele |
 | `runFlow: file.yaml`, `onFlowStart`, `onFlowComplete` | uma função ou uma fixture `test.extend`; `beforeEach`, `afterEach` |
@@ -180,7 +182,7 @@ deixado de fora de propósito.
 | Maestro | Use hoje |
 | --- | --- |
 | O padrão de conceder tudo, nomes como `bluetooth` e `storage` | `app.permissions: 'all'`, que no Android concede cada permissão de tempo de execução que o app declara, ou aceite o prompt com `device.alert('accept')` |
-| `inputText` e `pressKey: Enter` sem campo, `eraseText: N`, `pressKey: backspace`, `tab` | `fill` ou `press` no localizador do campo; `fill` com um `inputValue()` encurtado para apagar; toque no próximo campo para o Tab |
+| `pressKey: tab` | Toque no próximo campo |
 | `addMedia` | Em um simulador iOS, `xcrun simctl addmedia` antes de `app.open()`; o Android não foi verificado. Veja “Fotos para um teste com o seletor de fotos” em [A fixture device](/mobile#the-device-fixture) |
 | `scrollUntilVisible: { centerElement, visibilityPercentage }` | Sem equivalente exato. Depois que a chamada resolver, leia `boundingBox()` e então `screen.swipe({ direction, momentum: 'slow' })` se o nó estiver fora do centro |
 | Logs do dispositivo e relatórios de crash junto de uma falha | `adb logcat` ou `xcrun simctl spawn <udid> log stream`, coletados em uma fixture |

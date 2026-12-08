@@ -24,6 +24,7 @@ import {
   type App,
   type ArtifactStore,
   type AsyncExpectation,
+  type Context,
   type E2EConfig,
   type ExecutorVerb,
   type FinishedRun,
@@ -47,6 +48,7 @@ import {
   type StepExecutorContext,
   type StepVerdict,
   type StepTurn,
+  type StoredArtifact,
   type StoredArtifactLink,
   type Target,
   type TargetApp,
@@ -85,7 +87,7 @@ import {
   type ScreenOutput,
 } from '../../src/agent/public.ts';
 import { connectEngine, socketTransport, type EngineManifest } from '../../src/engine/index.ts';
-import type { Report, TestFixtures, WorkerFixtures } from '../../src/index.ts';
+import type { AgentToolFactory, Report, ServiceValues, TestFixtures, WorkerFixtures } from '../../src/index.ts';
 import type { ToolSet } from 'ai';
 import type { LanguageModelV2, LanguageModelV3, LanguageModelV4 } from '@ai-sdk/provider';
 import { chatgpt } from '../../src/oauth/chatgpt.ts';
@@ -238,10 +240,20 @@ customExecutorObservation.keyboardVisible satisfies boolean | undefined;
 // @ts-expect-error telemetry is a boolean
 ({ targets, telemetry: 'off' }) satisfies E2EConfig;
 ({ targets: [{ engine, fullyParallel: false }], fullyParallel: true }) satisfies E2EConfig;
+({ targets, snapshotPathTemplate: '__screenshots__/{testFilePath}/{arg}{ext}' }) satisfies E2EConfig;
 ({ targets, toPass: { timeout: 200, intervals: [10, 20] } }) satisfies E2EConfig;
 // @ts-expect-error Only timeout and intervals are valid in toPass config.
 ({ targets, toPass: { timeout: 200, interval: 10 } }) satisfies E2EConfig;
+({ targets, expect: { timeout: 250, toPass: { timeout: 200, intervals: [10, 20] } } }) satisfies E2EConfig;
+// @ts-expect-error The deadline under expect is timeout.
+({ targets, expect: { assertionTimeout: 250 } }) satisfies E2EConfig;
+({ targets, expect: { toHaveScreenshot: { threshold: 0.1, maxDiffPixels: 10, maxDiffPixelRatio: 0.01 } } }) satisfies E2EConfig;
+// @ts-expect-error Only the tolerance options are valid in expect.toHaveScreenshot config.
+({ targets, expect: { toHaveScreenshot: { mask: [] } } }) satisfies E2EConfig;
 ({ targets, cache: { mode: 'read-only', store: remoteStore, dir: 'shared-cache' } }) satisfies E2EConfig;
+// @ts-expect-error ignoreSnapshots is a boolean.
+({ targets, ignoreSnapshots: 'linux' }) satisfies E2EConfig;
+({ targets, ignoreSnapshots: process.platform !== 'linux' }) satisfies E2EConfig;
 // @ts-expect-error every target names the engine that drives it
 ({ targets: [{ name: 'api' }] }) satisfies E2EConfig;
 // @ts-expect-error a target's platform is its engine's; the target declares none
@@ -385,6 +397,10 @@ unique(7);
 // @ts-expect-error trace is a mode, not a boolean
 ({ targets: [{ name: 'phone', engine, trace: true }] }) satisfies E2EConfig;
 ({ put: async (artifact) => ({ ref: artifact.startedAt ?? artifact.sha256 }) }) satisfies ArtifactStore;
+// A store streams the file and hands the run's signal to its request; `bytes` stays readable while deprecated.
+({ put: async (artifact, { signal }) => ({ ref: `${artifact.file}:${String(signal.aborted)}:${artifact.bytes.byteLength}` }) }) satisfies ArtifactStore;
+// @ts-expect-error the file path is read-only
+((artifact: StoredArtifact) => { artifact.file = '/tmp/x'; });
 ({
   put: async (artifact) => ({ ref: artifact.sha256 }),
   putLink: async (link: StoredArtifactLink) => ({ ref: `${link.url}#${link.attemptId}@${link.startedAt}` }),
@@ -407,6 +423,8 @@ declare const reporter: Reporter;
   onRunFinished: async (finished) => [{ label: 'Results', text: finished.report.run.id }],
 }) satisfies Reporter;
 declare const runEvent: RunEvent;
+// The CI service is an open set of names, not a closed union.
+'jenkins' satisfies NonNullable<NonNullable<Extract<RunEvent, { type: 'run-started' }>['ci']>['provider']>;
 if (runEvent.type === 'step') {
   runEvent.progress.identity?.attemptId satisfies string | undefined;
   runEvent.progress.identity?.attemptIndex satisfies number | undefined;
@@ -512,6 +530,7 @@ filterCandidate.fn;
 // @ts-expect-error a candidate is read-only
 filterCandidate.tags.push('smoke');
 filterCandidate.setupFile satisfies string | undefined;
+filterCandidate.setupFiles satisfies readonly string[] | undefined;
 declare const filterContext: TestFilterContext;
 // @ts-expect-error the change is read-only
 filterContext.changes.files.push('src/a.ts');
@@ -543,6 +562,7 @@ executorContext.attempt.titlePath satisfies readonly string[];
 'hover' satisfies ExecutorVerb;
 'drag' satisfies ExecutorVerb;
 'dragAt' satisfies ExecutorVerb;
+'swipeAt' satisfies ExecutorVerb;
 'upload' satisfies ExecutorVerb;
 'back' satisfies ExecutorVerb;
 // @ts-expect-error a verb is one of the action grammar's names
@@ -622,7 +642,7 @@ void screen.getByRole('row').filter({ hasNot: 'Paid' });
 
 // expect.poll carries every value matcher and no other, each resolving to void.
 declare const pollMatcherNames: Exclude<keyof PollExpectation<string>, 'not'>;
-declare const valueMatcherNames: Exclude<keyof ValueExpectation<string>, 'not'>;
+declare const valueMatcherNames: Exclude<keyof ValueExpectation<string>, 'not' | 'resolves' | 'rejects'>;
 pollMatcherNames satisfies typeof valueMatcherNames;
 valueMatcherNames satisfies typeof pollMatcherNames;
 void (expect.poll(() => 'x', { timeout: 15_000, intervals: [250], message: 'never settled' }).toBe('x') satisfies Promise<void>);
@@ -634,6 +654,8 @@ void (expect(block, 'eventually').toPass({ intervals: [10, 50], timeout: 500 }) 
 void (expect(block).not.toPass() satisfies Promise<void>);
 void (expect.soft(block).toPass() satisfies Promise<void>);
 void (expect.soft(block).not.toPass() satisfies Promise<void>);
+// A kept failure resolves to nothing, through any number of `.not`.
+void (expect.soft(block).not.resolves.not.toMatchSchema(z.string()) satisfies Promise<string | undefined>);
 expect(block).toBe(block);
 // @ts-expect-error A function is required for toPass.
 void expect('x').toPass();
@@ -714,6 +736,40 @@ expect.any(1);
 expect.arrayContaining('a');
 // @ts-expect-error expect.stringContaining takes text
 expect.stringContaining(/a/);
+// The unit-runner matchers: strict equality, containment, instances, thrown errors, and closeTo.
+class TypedError extends Error {}
+expect({ a: 1 }).toStrictEqual({ a: 1 });
+expect([{ a: 1 }]).toContainEqual({ a: expect.closeTo(1, 5) });
+expect(new TypedError()).toBeInstanceOf(Error);
+expect(() => 1).toThrow();
+expect(() => 1).not.toThrow('boom');
+expect(() => 1).toThrow(/boom/);
+expect(() => 1).toThrow(TypedError);
+expect(() => 1).toThrow(new Error('boom'));
+expect(() => 1).toThrow(expect.objectContaining({ code: 'E' }));
+expect({ total: 0.3 }).toEqual({ total: expect.closeTo(0.3) });
+// @ts-expect-error toBeInstanceOf takes a class, not an instance
+expect(1).toBeInstanceOf(new TypedError());
+// @ts-expect-error toThrow takes a string, a RegExp, a class, an error, or an asymmetric matcher
+expect(() => 1).toThrow(1);
+// @ts-expect-error expect.closeTo takes a number
+expect.closeTo('1');
+// resolves and rejects carry every value matcher, typed by what the promise settles with, each a promise.
+void (expect(Promise.resolve(1)).resolves.toBe(1) satisfies Promise<void>);
+void (expect(Promise.resolve(1)).resolves.not.toBeGreaterThan(1) satisfies Promise<void>);
+void (expect(Promise.resolve(1)).not.resolves.toBe(2) satisfies Promise<void>);
+void (expect(Promise.reject(new Error('boom'))).rejects.toThrow('boom') satisfies Promise<void>);
+void (expect(Promise.reject(new Error('boom'))).rejects.not.toBeInstanceOf(TypedError) satisfies Promise<void>);
+void (expect(Promise.resolve([1])).resolves.toMatchSchema(z.array(z.number())) satisfies Promise<number[]>);
+void (expect.soft(Promise.resolve([1])).resolves.toMatchSchema(z.array(z.number())) satisfies Promise<number[] | undefined>);
+void (expect(Promise.resolve(1), 'the total').resolves.toBeCloseTo(1) satisfies Promise<void>);
+declare const promisedMatcherNames: Exclude<keyof ValueExpectation<Promise<string>>['resolves'], 'not'>;
+promisedMatcherNames satisfies typeof valueMatcherNames;
+valueMatcherNames satisfies typeof promisedMatcherNames;
+// @ts-expect-error the matcher is typed by what the promise resolves with
+void expect(Promise.resolve('x')).resolves.toBe(1);
+// @ts-expect-error toPass retries a function; it is not a matcher on a settled promise
+void expect(Promise.resolve(block)).resolves.toPass();
 // expect.soft has the expect call's three shapes and no poll of its own.
 expect.soft(1, 'why this holds').toBe(1);
 void (expect.soft(screen.getByRole('button')).toBeVisible() satisfies Promise<void>);
@@ -760,6 +816,11 @@ test.describe.configure({ mode: 'parallel' });
 // @ts-expect-error requires was removed; platforms scopes a test to targets
 test('scoped', { requires: ['browser'] }, async () => {});
 test('scoped', { platforms: ['web'] }, async () => {});
+test('scoped to named targets', { targets: ['chromium'] }, async () => {});
+test.describe('scoped to named targets', { targets: ['chromium'] }, () => {});
+test.setup('scoped setup', { sessions: ['member'], targets: ['chromium'] }, async () => {});
+// @ts-expect-error targets is a list of target names
+test('scoped', { targets: 'chromium' }, async () => {});
 // @ts-expect-error the registrar registers a test, it is not test.skip
 test.skipIf(true)(true, 'reason');
 // A condition of any non-Promise type passes, an unknown one included; a Promise must be awaited first.
@@ -903,6 +964,7 @@ declare const point: import('../../src/index.ts').Point;
 void (executorContext.actions.tapAt(point) satisfies Promise<PointTapResult>);
 void (executorContext.actions.hitTest(point) satisfies Promise<PointHit>);
 void (executorContext.actions.dragAt(point, point) satisfies Promise<PointDragResult>);
+void (executorContext.actions.swipeAt(point, point) satisfies Promise<PointDragResult>);
 // @ts-expect-error a point drag names both ends
 void executorContext.actions.dragAt(point);
 void screen.tapAt(point, { timeout: 1_000 });
@@ -981,7 +1043,7 @@ await agent.act('tap and drag the pin', { onAction: event => {
   // @ts-expect-error details exist only once `action` is narrowed
   event.point;
   if (event.action === 'tapAt' || event.action === 'hoverAt') event.point satisfies { readonly x: number; readonly y: number };
-  if (event.action === 'dragAt') {
+  if (event.action === 'dragAt' || event.action === 'swipeAt') {
     event.from satisfies { readonly x: number; readonly y: number };
     event.to satisfies { readonly x: number; readonly y: number };
     // @ts-expect-error hook coordinates are read-only
@@ -1090,6 +1152,27 @@ test.extend<{ owner: string; member: string }>({
 test.extend<{ agent: string }>({ agent: async ({}, use) => { await use('x'); } });
 // @ts-expect-error the value handed to use() has the declared fixture type
 test.extend<{ count: number }>({ count: async ({}, use) => { await use('one'); } });
+
+// The context fixture: the test's own client of the app, and the saved sessions a test starts more contexts from.
+test('uses its context', { session: 'author', sessions: ['reviewer'] }, async ({ context }) => {
+  context.name satisfies string;
+  context.target satisfies string;
+  context.app satisfies App;
+  context.screen satisfies Screen;
+  context.agent satisfies Agent;
+  const reviewer = await context.create({ name: 'reviewer', session: 'reviewer' });
+  reviewer satisfies Context;
+  await reviewer.close();
+  // @ts-expect-error a context needs a name
+  await context.create({ session: 'reviewer' });
+  // @ts-expect-error screens come from an engine with tabs or windows, not from the base context
+  await context.screens();
+});
+test.describe('reviews', { sessions: ['reviewer'] }, () => {});
+// @ts-expect-error sessions lists session names
+test('lists one session', { sessions: 'reviewer' }, async () => {});
+// @ts-expect-error context is a built-in fixture: it cannot be declared with another type
+test.extend<{ context: string }>({ context: async ({}, use) => { await use('x'); } });
 // The zero-argument form still types an engine's contributed fixtures without defining them.
 test.extend<{ device: unknown }>()('types a device', async ({ device }) => { device satisfies unknown; });
 
@@ -1258,6 +1341,10 @@ configTest.skipIf(false)('runs on ios after skipIf', { platforms: ['ios'] }, asy
   await app.open('/');
   await handset.closeApp();
 });
+// A targets option keeps every target's fixture types, and narrows with platforms beside it.
+configTest('runs on a named target', { targets: ['phone'], platforms: ['ios'] }, async ({ handset }) => { await handset.closeApp(); });
+// @ts-expect-error targets alone does not narrow the fixtures
+configTest('runs on a named target', { targets: ['phone'] }, async ({ handset }) => { await handset.closeApp(); });
 const options: TestOptions = { platforms: ['ios'] };
 // @ts-expect-error options typed as TestOptions keep every target
 configTest('takes options', options, async ({ handset }) => { await handset.closeApp(); });
@@ -1675,6 +1762,11 @@ declare const brain: StepExecutor;
 ({ targets, agents: { default: { executor: brain, model, judge: model, context: 'Plans are called tiers.', maxModelCalls: 10 } } }) satisfies E2EConfig;
 // An executor that declares vision receives the assert option as step.vision.
 ({ name: 'seeing', vision: true, runStep: async (ctx) => ({ status: 'passed', summary: ctx.step.vision === 'only' ? 'pixels' : 'tree' }) }) satisfies StepExecutor;
+// An act call takes tools for itself, and an executor that declares tools receives them as step.tools.
+await agent.act('seed the cart', { tools: { seedCart, skipped: undefined } });
+// @ts-expect-error a tool comes from defineTool: one act call takes no tool factory
+await agent.act('seed the cart', { tools: { seedCart: () => seedCart } });
+({ name: 'tooled', tools: true, runStep: async (ctx) => ({ status: 'passed', summary: String(ctx.step.tools?.['seedCart']?.annotations.mutates) }) }) satisfies StepExecutor;
 // An executor may answer judgment questions on its own model, and take an extension.
 ({
   name: 'answering',
@@ -1861,6 +1953,8 @@ test('request', async ({ request }) => {
   expect.soft(maybe).toBeOK();
   // @ts-expect-error a response or undefined is not a response, polled too
   void expect.poll(() => maybe).toBeOK();
+  // A rejection is unknown, so the check is left to the run.
+  void (expect(Promise.reject(created)).rejects.toBeOK() satisfies Promise<void>);
   void (expect(created).toBeOK() satisfies void);
   void (expect(created).not.toBeOK() satisfies void);
   void (expect.soft(created).toBeOK() satisfies void);
@@ -2144,6 +2238,93 @@ createCoreAgent({}, {});
 declare const coreExecutor: CoreStepExecutor;
 declare const coreStore: CoreCacheStore;
 void createCoreAgent(gadgetSession, { executor: coreExecutor, cache: { store: coreStore } });
+
+// An agent's tool may be a factory that builds it from the services, typed from the config's own services.
+const lookupTool = defineTool({ inputSchema: z.object({}), execute: async () => 'found' }, { mutates: false });
+const toolServicesConfig = defineConfig({
+  services: { mailbox },
+  targets: [{ engine: paneEngine }],
+  agents: {
+    default: {
+      model,
+      tools: {
+        lookupTool,
+        readInbox: ({ services }) => {
+          services.mailbox.url satisfies string;
+          services.mailbox.count('ada') satisfies Promise<number>;
+          // @ts-expect-error the config has no service called sms
+          void services.sms;
+
+          return defineTool({ inputSchema: z.object({}), execute: async () => services.mailbox.count('ada') }, { mutates: false });
+        },
+        // A tool behind a condition may be left out.
+        maybe: withMailbox ? lookupTool : undefined,
+      },
+    },
+  },
+});
+void (toolServicesConfig satisfies E2EConfig);
+test.extend<{}, {}, typeof toolServicesConfig>();
+// satisfies E2EConfig takes a factory too, and the factory sees the services untyped.
+void ({
+  services: { mailbox },
+  targets: [{ engine: paneEngine }],
+  agents: {
+    default: {
+      tools: {
+        readInbox: ({ services }) => {
+          services satisfies Readonly<Record<string, unknown>>;
+          void services['mailbox'];
+
+          return lookupTool;
+        },
+      },
+    },
+  },
+} satisfies E2EConfig);
+// A factory written in another file names the services it reads.
+type MailboxServices = ServiceValues<{ mailbox: typeof mailbox }>;
+const inboxTool = ({ services }: { readonly services: MailboxServices }): ReturnType<typeof defineTool> =>
+  defineTool({ inputSchema: z.object({}), execute: async () => services.mailbox.url }, { mutates: false });
+void (inboxTool satisfies AgentToolFactory<MailboxServices>);
+defineConfig({ services: { mailbox }, targets: [{ engine: paneEngine }], agents: { default: { tools: { inboxTool } } } });
+// @ts-expect-error the config starts no mailbox for the factory to read
+defineConfig({ targets: [{ engine: paneEngine }], agents: { default: { tools: { inboxTool } } } });
+const smsTool = ({ services }: { readonly services: MailboxServices & { readonly sms: { readonly send: (to: string) => Promise<void> } } }) =>
+  defineTool({ inputSchema: z.object({}), execute: async () => services.sms.send(services.mailbox.url) }, { mutates: true });
+// @ts-expect-error the factory reads an sms service the config doesn't start
+defineConfig({ services: { mailbox }, targets: [{ engine: paneEngine }], agents: { default: { tools: { smsTool } } } });
+const numericUrlTool = ({ services }: { readonly services: { readonly mailbox: { readonly url: number } } }) =>
+  defineTool({ inputSchema: z.object({}), execute: async () => services.mailbox.url }, { mutates: false });
+// @ts-expect-error the factory reads the mailbox's url as a number, and the service yields a string
+defineConfig({ services: { mailbox }, targets: [{ engine: paneEngine }], agents: { default: { tools: { numericUrlTool } } } });
+// A factory that reads a service the config may leave out is refused.
+// @ts-expect-error mailbox is missing when the condition is false
+defineConfig({ services: withMailbox ? { mailbox } : {}, targets: [{ engine: paneEngine }], agents: { default: { tools: { inboxTool } } } });
+// @ts-expect-error nullable agents still checks tool factories
+defineConfig({ targets: [{ engine: paneEngine }], agents: withMailbox ? { default: { tools: { inboxTool } } } : undefined });
+// @ts-expect-error union tools map still checks tool factories
+defineConfig({ targets: [{ engine: paneEngine }], agents: { default: { tools: withMailbox ? { inboxTool } : { lookupTool } } } });
+// @ts-expect-error a union agent whose other member has no tools still checks tool factories
+defineConfig({ targets: [{ engine: paneEngine }], agents: { default: withMailbox ? { model, tools: { inboxTool } } : { model } } });
+// @ts-expect-error a union tools map whose other member is empty still checks tool factories
+defineConfig({ targets: [{ engine: paneEngine }], agents: { default: { tools: withMailbox ? { inboxTool } : {} } } });
+// @ts-expect-error a union agents map whose other member is empty still checks tool factories
+defineConfig({ targets: [{ engine: paneEngine }], agents: withMailbox ? { default: { tools: { inboxTool } } } : {} });
+// A factory returns its tool synchronously.
+// @ts-expect-error a tool factory can't return a promise
+defineConfig({ targets: [{ engine: paneEngine }], agents: { default: { tools: { later: async () => lookupTool } } } });
+// @ts-expect-error a tool factory can't return a promise
+void ({ targets: [{ engine: paneEngine }], agents: { default: { tools: { later: async () => lookupTool } } } } satisfies E2EConfig);
+// An executor entry still takes no tools, factories included.
+// @ts-expect-error a custom executor brings its own tools
+defineConfig({ targets: [{ engine: paneEngine }], agents: { default: { executor: coreExecutor, tools: { lookup: () => lookupTool } } } });
+// createAgent starts no services, so it takes tools from defineTool only.
+void createCoreAgent(gadgetSession, { model, tools: { lookupTool } });
+// @ts-expect-error createAgent takes no tool factory
+void createCoreAgent(gadgetSession, { model, tools: { readInbox: () => lookupTool } });
+// @ts-expect-error createAgent keeps the executor and tools apart
+void createCoreAgent(gadgetSession, { executor: coreExecutor, tools: { lookupTool } });
 
 declare const blurTarget: Locator;
 void (blurTarget.blur satisfies (options?: ActionOptions) => Promise<void>);

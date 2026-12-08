@@ -32,9 +32,9 @@ test.describe('controls page', () => {
     await expect(screen.getByTestId('birthday')).not.toHaveValue('');
   });
 
-  test('shows the agent an editing host with no role as a text field, which a role query does not find, as on the web', async ({ screen }) => {
+  test('reads an editing host with no role as a text field, as web() does', async ({ screen }) => {
     expect(await screen.tree()).toMatch(/textbox[^\n]*Bare editor text/);
-    await expect(screen.getByTestId('bare-editor')).not.toHaveRole('textbox');
+    await expect(screen.getByTestId('bare-editor')).toHaveRole('textbox');
   });
 
   test('reads a heading tag\'s level over its aria-level, and a progress element\'s value', async ({ screen }) => {
@@ -116,7 +116,7 @@ test.describe('controls page', () => {
     await expect(drawn).toBeVisible();
     await drawn.check();
     await expect(drawn).toBeChecked();
-    // Chromium leaves this label's text out of its tree; a tap on it toggles the checkbox.
+    // A tap on the label's text toggles the checkbox.
     await screen.getByText('Drawn by its label').tap();
     await expect(drawn).not.toBeChecked();
     // A label with an empty for names no control: a checkbox with no box and no id stays hidden beside it.
@@ -154,8 +154,9 @@ test.describe('controls page', () => {
     await screen.getByRole('link', 'Download note').tap();
     await expect.poll(() => existsSync(path.join(downloads, 'note (1).txt'))).toBe(true);
     // Names are compared without case, as macOS and Windows store them: NOTE.txt is note.txt.
-    await screen.getByRole('link', 'Download shouting note').tap();
-    await expect.poll(() => readdirSync(downloads)).toContain('NOTE (2).txt');
+    // Waited to its end: its name is taken as it starts, and the restart below would lose a download still on its way.
+    await electron.waitForDownload(() => screen.getByRole('link', 'Download shouting note').tap());
+    expect(readdirSync(downloads)).toContain('NOTE (2).txt');
     // A relaunch in the same attempt keeps what the last launch saved, and numbers past it.
     await app.restart();
     await electron.evaluate(() => (globalThis as unknown as { testbedOpen: (page: string) => Promise<void> }).testbedOpen('controls.html'));
@@ -178,7 +179,9 @@ test.describe('controls page', () => {
 
   test('checks a box its app replaces, unchecks a custom radio, and refuses to fill a field no user reaches', async ({ screen }) => {
     await screen.getByTestId('replace-box').check();
-    await expect(screen.getByText('Saved', { exact: true })).toBeVisible();
+    await expect(screen.getByTestId('replace-box')).toHaveCount(0);
+    // The text the app put in its place has no element of its own: it reads as its container's.
+    expect(await screen.tree()).toMatch(/Saved(?! draft)/);
     await screen.getByTestId('aria-radio').uncheck();
     await expect(screen.getByTestId('aria-radio')).toHaveAttribute('aria-checked', 'false');
     const hidden = await failure(screen.getByTestId('hidden-date').fill('2026-01-01', { timeout: 500 }));
@@ -238,9 +241,9 @@ test.describe('controls page', () => {
     await expect(screen.getByTestId('unselect-clicks')).toHaveText('1');
     await screen.getByText('Open row').tap();
     await expect(screen.getByTestId('open-row-clicks')).toHaveText('1');
-    // A control is its text wherever the text is drawn: the query answers with the button, and its state.
-    await expect(screen.getByText('Wide save')).toBeDisabled();
-    await expect(screen.getByText('Wide save')).toHaveRole('button');
+    // The query answers with the element that holds the text, as web() does, not the button around it.
+    await expect(screen.getByText('Wide save')).not.toHaveRole('button');
+    await expect(screen.getByRole('button', 'Wide save')).toBeDisabled();
   });
 
   test('focuses a composite that hands focus to a part of itself, and types there', async ({ screen }) => {
@@ -257,7 +260,8 @@ test.describe('controls page', () => {
 
   test('says a window\'s renderer crashed, and reads it again once the app reloads it', async ({ screen, electron }) => {
     await electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.forcefullyCrashRenderer());
-    const crashed = await failure(screen.getByRole('heading', 'Controls').waitFor({ timeout: 1000 }));
+    // The crash is known once the OS lets go of the renderer, which a core dump handler holds for over a second.
+    const crashed = await failure(screen.getByRole('heading', 'Controls').waitFor({ timeout: 5000 }));
     expect(crashed).toMatchObject({ code: 'APP_NOT_OPEN', message: expect.stringContaining('renderer crashed') });
     // The crashed window is still one of the app's windows; its document cannot answer, so its title is the OS window's.
     const [crashedWindow] = electron.windows();
@@ -282,11 +286,12 @@ test.describe('a shown window that closes', () => {
   test('reads the window shown before it at once, though its close event comes later', async ({ app, screen, electron }) => {
     await app.open();
     await electron.waitForWindow(() => screen.getByRole('button', 'Open settings').tap());
-    await expect(screen.getByRole('switch', 'Dark mode')).toBeVisible();
+    // `electron.locator` reads the active window, which is what falls back; `screen` stays on the first window throughout.
+    await expect(electron.locator('#dark')).toBeVisible();
     await electron.evaluate(({ BrowserWindow }) => {
       BrowserWindow.getAllWindows().find((window) => window.getTitle() === 'Settings')?.destroy();
     });
-    await expect(screen.getByTestId('status')).toHaveText('Not signed in', { timeout: 2000 });
+    await expect(electron.locator('[data-testid="status"]')).toHaveText('Not signed in', { timeout: 2000 });
   });
 });
 

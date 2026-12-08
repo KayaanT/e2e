@@ -282,6 +282,29 @@ artifacts, and locator and assertion factories, such as
 `expectable(target, factory)` for `expect(fixture)`. See
 [Contributed fixtures in `e2e/engine`](/reference/engine#contributed-fixtures).
 
+## Tabs, windows, and a second user
+
+Available from `e2e` 0.27.0.
+
+An engine with tabs or windows declares `screens`, with `list`,
+`activate`, `close`, and optionally `open`. A test then reaches each one
+through [`context.screens()`](/reference/context), and its `screen` stays on
+the first. Each call names its screen in `OperationContext.screen`: an id
+your `list` returned, or `FIRST_SCREEN`. Never give a screen the id `first`,
+which is what `FIRST_SCREEN` is. Read or act on that screen without
+making it active. With no `screen`, the call goes to the active one, as the
+agent's calls do.
+
+Two more optional members build on it:
+
+- `members: { context?, screen? }` adds methods to `context` and to each
+  screen, such as `url()` on a browser tab, instead of a new fixture.
+- `sibling()` returns a fresh handle with the same options, which lets
+  `context.create()` open a second, isolated user.
+
+All three are additive, and `spiVersion` stays `1`. See
+[Screens in `e2e/engine`](/reference/engine#screens).
+
 ## Ship a tool pack
 
 For platform operations the action set lacks, ship

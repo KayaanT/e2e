@@ -74,6 +74,7 @@ const { summary, cache } = await agent.act('Sign in', {
 | `maxSteps` | `number` | `agents.<name>.maxSteps`, 25 |
 | `maxModelCalls` | `number` | `agents.<name>.maxModelCalls`, 25 |
 | `agent` | `string` | o agente do teste |
+| [`tools`](/tools#pass-a-tool-to-one-call) | ferramentas de `defineTool`, por nome | nenhum |
 | `onAction` | [`ActionHook`](#types) | nenhum |
 | `onBeforeAction` | [`BeforeActionHook`](#types) | nenhum |
 
@@ -101,15 +102,18 @@ gravação do passo.
 
 ```ts
 await agent.act('open settings and turn on dark mode', {
-  onAction: ({ index, action }) => app.screenshot(`${index} ${action}`),
+  onAction: async ({ index, action }) => {
+    await app.screenshot(`${index} ${action}`);
+  },
 });
 ```
 
 Restrinja o tipo por `event.action` para ler os detalhes de uma ação: `point`
-para `tapAt` e `hoverAt`, `from` e `to` para `dragAt`. Os pontos estão no
-mesmo espaço de `screen.tapAt` e `boundingBox()`, arredondados e limitados ao
-viewport. O replay informa os pontos que despacha na tela atual. As engines
-mobile não têm `hoverAt` nem `dragAt`.
+para `tapAt` e `hoverAt`, `from` e `to` para `dragAt` e `swipeAt`. Os pontos
+estão no mesmo espaço de `screen.tapAt` e `boundingBox()`, arredondados e
+limitados ao viewport. O replay informa os pontos que despacha na tela atual.
+As engines mobile não têm `hoverAt` nem `dragAt`; nelas, um gesto de deslizar
+entre dois pontos é `swipeAt`, disponível a partir do `e2e` 0.27.0.
 
 ```ts
 await agent.act('move the pin to Warsaw', {
@@ -129,7 +133,9 @@ Mesmo assim, uma ação pode falhar depois do hook, sem chamada a `onAction`.
 
 ```ts
 await agent.act('open settings and turn on dark mode', {
-  onBeforeAction: ({ index }) => app.screenshot(`before ${index}`),
+  onBeforeAction: async ({ index }) => {
+    await app.screenshot(`before ${index}`);
+  },
 });
 ```
 
@@ -158,8 +164,9 @@ As interrupções do próprio runner e as verificações da própria chamada:
 | `MODEL_PROVIDER_FAILED` | O transporte do provedor falhou depois das suas novas tentativas. |
 | `MODEL_OUTPUT_INVALID` | Um veredito fora da gramática. |
 | `REPLAY_STALE` | No modo de cache estrito, a gravação do passo não pode mais ser reproduzida. |
-| `INVALID_ARGUMENT` | Uma instrução malformada, `params` grandes demais, uma opção desconhecida, um `onAction` ou `onBeforeAction` que não é uma função, ou um orçamento acima do limite configurado. Um nome de `agent` desconhecido falha antes de o passo ser aberto. |
-| `UNSUPPORTED_CAPABILITY` | `schema` ou `vision`, que `act` não aceita. |
+| `REPLAY_MISSING` | No modo de cache estrito, o passo não tem nenhuma gravação que seja reproduzida por inteiro. Disponível a partir do `e2e` 0.27.0. |
+| `INVALID_ARGUMENT` | Uma instrução malformada, `params` grandes demais, uma opção desconhecida, um `onAction` ou `onBeforeAction` que não é uma função, uma entrada de `tools` que não vem de `defineTool` ou que usa um nome reservado, ou um orçamento acima do limite configurado. Um nome de `agent` desconhecido falha antes de o passo ser aberto. |
+| `UNSUPPORTED_CAPABILITY` | `schema` ou `vision`, que `act` não aceita, ou `tools` com um executor que não declara `tools: true`. |
 
 ### agent.assert
 
@@ -204,6 +211,7 @@ uma asserção com localizador.
 
 | Lança | Quando |
 | --- | --- |
+| `INVALID_ARGUMENT` | A asserção não é uma string, ou está vazia ou só tem espaços em branco. |
 | `ASSERTION_FAILED` | O julgamento é falso. |
 | `ASSERTION_INCONCLUSIVE` | A tela não mostrou o bastante para decidir. |
 
@@ -289,7 +297,7 @@ mudando, de 100 a 60000 ms.
 | --- | --- |
 | `STEP_TIMEOUT` | O prazo expirou. |
 | `STEP_BUDGET_EXHAUSTED` | O orçamento se esgotou. |
-| `INVALID_ARGUMENT` | Uma opção fora do intervalo, `params` inválidos ou uma opção que `waitFor` não aceita. |
+| `INVALID_ARGUMENT` | Uma condição que não é uma string, ou está vazia ou só tem espaços em branco; uma opção fora do intervalo, `params` inválidos ou uma opção que `waitFor` não aceita. |
 
 `STEP_TIMEOUT` e `STEP_BUDGET_EXHAUSTED` trazem o último julgamento. Quando
 essa rodada foi inconclusiva, eles acrescentam a mesma dica de visão de
@@ -328,7 +336,7 @@ const summary = await agent.extract('the workspace name and plan', {
 
 | Lança | Quando |
 | --- | --- |
-| `INVALID_ARGUMENT` | O schema não é Standard Schema v1. |
+| `INVALID_ARGUMENT` | A instrução não é uma string, ou está vazia ou só tem espaços em branco; ou o schema não é Standard Schema v1. |
 | `ASSERTION_INCONCLUSIVE` | A tela não mostra os dados. |
 | `MODEL_OUTPUT_INVALID` | A validação continua falhando depois da rodada de reparo. |
 
@@ -423,8 +431,8 @@ selecionados de um segredo nunca chegam ao modelo.
 
 As engines mobile declaram `hover`, `doubleTap`, `longPress`, `check`,
 `uncheck`, `dragTo` e `session.back`. Então um dispositivo oferece `hover`,
-`double_tap`, `long_press`, `check`, `drag` e `back`. Essas engines não
-declaram `secondaryTap`, `selectOption`, `scrollIntoView` nem `setInputFiles`.
+`double_tap`, `long_press`, `check`, `drag` e `back`. O tipo de ponteiro
+`swipeTo` dessas engines acrescenta `swipe_at`. Essas engines não declaram `secondaryTap`, `selectOption`, `scrollIntoView` nem `setInputFiles`.
 
 Uma aba que o app abre na web fica em segundo plano até que `switch_tab` a
 mostre. Enquanto mais de uma aba está aberta, todo cabeçalho de tela indica a
@@ -450,6 +458,7 @@ O agente embutido oferece estas ferramentas:
 | `tap_at({ x, y })` | Toca nas coordenadas. Em uma engine que não consegue, toca no controle listado no ponto pelo id do nó. |
 | `hover_at({ x, y })` | Move o ponteiro para as coordenadas. Em uma engine que não consegue, passa o ponteiro sobre o controle listado no ponto pelo id do nó. Precisa de `hover` como ação ou como tipo de ponteiro. |
 | `drag_at({ x, y, to_x, to_y })` | Arrasta de um ponto ao outro, para uma forma em um canvas ou um alfinete em um mapa. Em uma engine que não consegue, arrasta pelo id do nó quando os pontos caem em dois controles listados diferentes. Precisa de `dragTo` como ação ou como tipo de ponteiro. |
+| `swipe_at({ x, y, to_x, to_y })` | Desliza um dedo de um ponto ao outro, para revelar uma ação de uma linha, mover um card ou fechar um painel. Oferecido em uma engine com o tipo de ponteiro `swipeTo` e sem o `dragTo`, como um dispositivo. Disponível a partir do `e2e` 0.27.0. |
 | `type_at({ x, y, value, replace? })` | Substitui o valor de um campo listado. Para um campo não listado, toca para focar e digita na posição do cursor, a menos que `replace` esteja definido. Campos não listados exigem suporte a teclado. |
 | `press_at({ x, y, key })` | Envia uma tecla ao controle no ponto. Se nenhum controle estiver listado, toca para focar e usa o teclado da engine. |
 | `select_at({ x, y, value })` | Seleciona uma opção pelo rótulo visível no controle no ponto. |
@@ -466,9 +475,11 @@ O agente embutido oferece estas ferramentas:
   incluam `dragTo`. Sem o tipo de ponteiro, o ponto precisa cair em um controle
   listado, e os dois pontos de `drag_at` em dois controles listados diferentes.
   Caso contrário, a chamada falha com `UNSUPPORTED_CAPABILITY`.
-- Um toque, um hover ou um arraste em um ponto solto só é reproduzido em um
-  viewport do tamanho gravado, ou no mesmo lugar dentro do nó listado que
-  continha o ponto. Um arraste posiciona assim cada um dos seus dois pontos.
+- Um toque, um hover, um arraste ou um gesto de deslizar em um ponto solto só
+  é reproduzido em um viewport do tamanho gravado, ou no mesmo lugar dentro do
+  nó listado que continha o ponto. Um arraste posiciona assim cada um dos seus
+  dois pontos. Um gesto de deslizar posiciona assim o ponto de partida e mantém
+  o trajeto a partir dali.
 - Quando as capturas de tela estão em uso, a espera depois de cada ação também
   detecta mudanças de pixels, incluindo redesenhos de canvas.
 - O lado maior das capturas de tela tem no máximo 768 px.
@@ -596,12 +607,13 @@ export type ActionName =
   | 'type' | 'typeSecret' | 'press' | 'select' | 'check' | 'upload' | 'drag'
   | 'scroll' | 'scrollUntil' | 'navigate' | 'back' | 'resize' | 'typeText'
   | 'pressKey' | 'dismissKeyboard' | 'tapAt' | 'hoverAt' | 'dragAt'
-  | 'switchTab' | 'closeTab';
+  | 'swipeAt' | 'switchTab' | 'closeTab';
 
 export interface ActionDetails {
   readonly tapAt: { readonly point: Point };
   readonly hoverAt: { readonly point: Point };
   readonly dragAt: { readonly from: Point; readonly to: Point };
+  readonly swipeAt: { readonly from: Point; readonly to: Point };
 }
 
 interface ActionEventBase {
@@ -613,7 +625,7 @@ interface ActionEventBase {
 export type ActionEvent = ActionEventBase &
   (
     | { readonly action: 'tapAt' | 'hoverAt'; readonly point: Point }
-    | { readonly action: 'dragAt'; readonly from: Point; readonly to: Point }
+    | { readonly action: 'dragAt' | 'swipeAt'; readonly from: Point; readonly to: Point }
     | { readonly action: Exclude<ActionName, keyof ActionDetails> | `tool:${string}` }
   );
 
@@ -643,7 +655,7 @@ export type ReplayHandOffReason =
   | 'action-failed'
   | 'action-uncertain'
   | 'end-mismatch';
-export type DerivedReason = 'pixels' | 'whole-node' | 'minted-token' | 'date';
+export type DerivedReason = 'pixels' | 'whole-node' | 'minted-token' | 'tool-output' | 'date';
 
 export type AgentParams = Readonly<Record<string, AgentParam>>;
 
@@ -659,9 +671,9 @@ export type AgentParam =
 
 | Campo | Descrição |
 | --- | --- |
-| `mode` | `self-finalized`: o trace inteiro foi reproduzido e o passo passou com zero chamadas ao modelo. `agent-concluded`: um prefixo reproduzido entregou o passo ao executor. `missed`: o executor rodou o passo desde o início. |
+| `mode` | `self-finalized`: o trace inteiro foi reproduzido e o passo passou com zero chamadas ao modelo. `agent-concluded`: um prefixo reproduzido entregou o passo ao executor. `missed`: o executor rodou o passo desde o início, ou, com [`cache.strict`](/reference/config#strict), o passo falhou sem chegar ao executor. |
 | `reason` | O motivo do cache miss ou de o agente ter assumido o passo, ausente em `self-finalized`. Cada motivo é explicado em [Por que um passo não foi reproduzido](/cache#why-a-step-was-not-replayed). |
-| `derived` | Em um `gap` em um valor digitado, a regra que tornou o valor um dado desta execução, e não do fluxo. Ausente para uma lacuna em uma ferramenta do projeto. |
+| `derived` | Em um `gap` em um valor digitado, a regra que tornou o valor um dado desta execução, e não do fluxo; `tool-output` (disponível a partir do `e2e` 0.27.0) quando uma ferramenta o retornou ou falhou com ele, ou quando os resultados das ferramentas do passo eram [grandes demais para guardar inteiros](/cache#limits-and-gaps). Ausente para uma lacuna em uma ferramenta do projeto que altera o estado. |
 | `notRecorded` | Por que um passo bem-sucedido que rodou ao vivo não foi gravado. `param-collision`: um valor de `unique()` é igual ao valor de outro parâmetro, aparece escrito dentro desse valor ou é a forma codificada desse valor. |
 | `entry` | A chave de cache do passo, que dá nome ao arquivo da entrada (`<cache.dir>/<entry>.json` no armazenamento em arquivos). |
 | `detail` | A ação gravada em que o replay foi interrompido e o que deu errado ali, ou a tela em que a gravação começou comparada com a tela em que o passo começou. |

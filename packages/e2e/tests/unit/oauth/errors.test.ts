@@ -19,6 +19,17 @@ describe('describeResponse', () => {
     }
     expect(await describeResponse(reply(''))).toBe('400 Bad Request');
   });
+
+  it('strips terminal controls and cuts the failure a body names to 200 characters', async () => {
+    const hostile = `\u001b]52;c;cGF5bG9hZA==\u0007denied\u001b[2K\u0000${'z'.repeat(300)}`;
+    for (const body of [JSON.stringify({ error_description: hostile }), hostile]) {
+      const described = await describeResponse(reply(body));
+      // oxlint-disable-next-line no-control-regex -- the control range is the point
+      expect(described).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
+      expect(described.length).toBeLessThanOrEqual('400: '.length + 200);
+    }
+    expect(await describeResponse(reply(JSON.stringify({ error_description: hostile })))).toMatch(/^400: denied\uFFFDz+$/);
+  });
 });
 
 describe('readJsonBody', () => {

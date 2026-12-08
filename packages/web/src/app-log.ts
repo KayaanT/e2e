@@ -25,8 +25,8 @@ const NO_PLACE = new Set(['about:blank', 'about:srcdoc']);
 export interface NavigationLog {
   /** Takes one line saying where the page went. */
   readonly navigated: (line: string) => void;
-  /** Whether a navigation of the test's page to `url` is one the engine started, which its step already tells. */
-  readonly ownNavigation: (url: string) => boolean;
+  /** Whether the engine is navigating the tab `page` is open in, shown or not: the step that asked for it already tells it. */
+  readonly ownNavigation: (page: Page) => boolean;
   /** The tab the attempt shows; every other page is a tab in the background. */
   readonly testPage: () => Page | undefined;
 }
@@ -126,9 +126,8 @@ function navigationLine(page: Page, frame: Frame, background: boolean, navigatio
   const url = frame.url();
   if (NO_PLACE.has(url) || url.startsWith('data:')) return undefined;
   if (frame === page.mainFrame()) {
-    if (background) return `a background tab navigated to ${url}`;
-    if (navigation.ownNavigation(url)) return undefined;
-    return `navigated to ${url}`;
+    if (navigation.ownNavigation(page)) return undefined;
+    return background ? `a background tab navigated to ${url}` : `navigated to ${url}`;
   }
   const name = frame.name();
   return `frame${name === '' ? '' : ` "${name}"`} loaded ${url}`;

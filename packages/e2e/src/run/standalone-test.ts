@@ -14,7 +14,7 @@ import { settleStagedTraces, type AgentCacheContext } from '@e2e-dev/core/lib/ca
 import { inLoadOf } from '../collect/collect-file.ts';
 import { collect, type CollectedFile } from '../collect/collect.ts';
 import type { TestIdentity } from '@e2e-dev/core/lib/run/records';
-import { select, type TestTargetPair } from '../collect/select.ts';
+import { consumedSessions, select, type TestTargetPair } from '../collect/select.ts';
 import type { ResolvedConfig, ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
 import type { OperationContext, TargetSession } from '@e2e-dev/core/lib/engine/surface';
 import { publishAttempt } from '@e2e-dev/core/lib/expect/attempt';
@@ -103,8 +103,9 @@ export async function selectStandaloneTest(
   if (pair.test.serialId !== undefined) {
     throw unsupported(`${named} is in a serial group, whose tests run in order on one shared attempt; a session runs a test alone, so run the group with npx e2e run`);
   }
-  if (pair.options.session !== undefined) {
-    throw unsupported(`${named} starts from session "${pair.options.session}", which a setup test saves first; a session does not run setup tests yet, so run it with npx e2e run`);
+  const [saved] = consumedSessions(pair.options);
+  if (saved !== undefined) {
+    throw unsupported(`${named} starts from session "${saved}", which a setup test saves first; a session does not run setup tests yet, so run it with npx e2e run`);
   }
   if (otherAgents.length > 0) {
     const agents = [pair, ...otherAgents].map((each) => `"${each.agent}"`).join(', ');

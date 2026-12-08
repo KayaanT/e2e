@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { Transformer } from '@napi-rs/image';
+import { decodeSync } from '@swc/anyfiles-image';
 import { test } from '@e2e-dev/electron';
 import { credentials, expect } from 'e2e';
 
@@ -385,25 +385,33 @@ test.describe('screenshots', () => {
     expect(blackShare(image, field!, scale)).toBe(1);
   });
 
-  test('withholds a screenshot of a window whose password field no mask reaches', async ({ app, screen, electron }) => {
-    await electron.waitForWindow(() => screen.getByRole('button', 'Open settings').tap());
-    await expect(screen.getByRole('textbox', 'Vault key')).toHaveCount(1);
-    const refused = await app.screenshot('vault').then(() => undefined, (error: unknown) => error);
+  test('withholds a screenshot of a window whose password field no mask reaches', async ({ screen, context }) => {
+    const settings = await context.waitForScreen(() => screen.getByRole('button', 'Open settings').tap());
+    await expect(settings.getByRole('textbox', 'Vault key')).toHaveCount(1);
+    const refused = await settings.getByRole('textbox', 'Vault key').screenshot('vault').then(() => undefined, (error: unknown) => error);
     expect(refused).toMatchObject({ code: 'POLICY_DENIED' });
     // The observation's pixels, what an agent and toHaveScreenshot read, are withheld too.
-    const compared = await expect(screen).toHaveScreenshot('vault.png', { timeout: 2000 }).then(() => undefined, (error: unknown) => error);
+    const compared = await expect(settings).toHaveScreenshot('vault.png', { timeout: 2000 }).then(() => undefined, (error: unknown) => error);
     expect(compared).toMatchObject({ code: 'POLICY_DENIED' });
   });
 });
 
 test.describe('windows', () => {
-  test('drives a second window the app opens', async ({ app, screen, electron }) => {
+  test('drives a second window the app opens', async ({ app, screen, electron, context }) => {
     await app.open();
     const settings = await electron.waitForWindow(() => screen.getByRole('button', 'Open settings').tap());
     expect(await settings.title()).toBe('Settings');
     expect(settings.isActive()).toBe(true);
-    await screen.getByRole('switch', 'Dark mode').check();
-    await expect(screen.getByTestId('theme')).toHaveText('Theme: dark');
+    const settingsScreen = await context.waitForScreen({ title: 'Settings' });
+    expect((await context.screens({ url: /settings/ }))[0] === settingsScreen).toBe(true);
+    expect([await screen.isActive(), await settingsScreen.isActive()]).toEqual([false, true]);
+    await settingsScreen.getByRole('switch', 'Dark mode').check();
+    await expect(settingsScreen.getByTestId('theme')).toHaveText('Theme: dark');
+    // A reload of the screen starts its document over, and leaves the first window as it was.
+    await settingsScreen.reload();
+    await expect(settingsScreen.getByTestId('theme')).toHaveText('Theme: light');
+    await settingsScreen.getByRole('switch', 'Dark mode').check();
+    await expect(settingsScreen.getByTestId('theme')).toHaveText('Theme: dark');
     const [main, second] = electron.windows();
     // The same window is the same object, however a test came by it.
     expect(second).toBe(settings);
@@ -466,10 +474,10 @@ test.describe('windows', () => {
     expect(await unreturned.title()).toBe('Settings');
   });
 
-  test('types into a field inside a closed shadow root', async ({ app, screen, electron }) => {
+  test('types into a field inside a closed shadow root', async ({ app, screen, context }) => {
     await app.open();
-    await electron.waitForWindow(() => screen.getByRole('button', 'Open settings').tap());
-    const note = screen.getByRole('textbox', 'Vault note');
+    const settings = await context.waitForScreen(() => screen.getByRole('button', 'Open settings').tap());
+    const note = settings.getByRole('textbox', 'Vault note');
     await note.pressSequentially('kept');
     await expect(note).toHaveValue('kept');
   });
@@ -483,9 +491,7 @@ interface Image {
 }
 
 function decode(png: Uint8Array): Image {
-  const transformer = new Transformer(png);
-  const { width, height } = transformer.metadataSync();
-  const pixels = transformer.rawPixelsSync();
+  const { width, height, data: pixels } = decodeSync(png);
   return { width, pixels, channels: pixels.length / (width * height) };
 }
 

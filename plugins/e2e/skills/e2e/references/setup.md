@@ -55,10 +55,10 @@ code 2. From an agent's shell, run `npx e2e init --yes` when its defaults fit
 (web engine, Vercel AI Gateway, the skill in `.agents/skills/` with a pointer
 line in `AGENTS.md` and `CLAUDE.md`, MCP registration, no dependency install),
 then install the dependencies. A flag per question overrides one default
-(`--engine web,mobile`, `--gateway`, `--endpoint`, `--skills`, `--mcp`,
+(`--engine web,mobile`, `--gateway`, `--endpoint`, `--model`, `--skills`, `--mcp`,
 `--ci`, `--install`); `npx e2e init --help` lists the values. When the client
-already has the e2e plugin, pass `--skills none`, and in Codex and Cursor
-`--mcp none` too, since the plugin gives both.
+already has the e2e plugin, pass `--skills none --mcp none`, since the
+plugin gives both.
 
 Init adds dependencies and a `test:e2e` script to `package.json`, writes
 `e2e.config.ts` and `tests/example.e2e.ts`, updates `.gitignore`, and leaves
@@ -286,8 +286,9 @@ provider packages, not the runner. `CI` switches CI defaults (topic
 `@e2e-dev/mobile` drives iOS simulators, Android emulators, and connected
 phones through [agent-device](https://github.com/callstack/agent-device);
 it needs Xcode with a simulator runtime or the Android SDK with an emulator.
-Run `npx e2e doctor` to check. Name a phone in `device` by the name
-`npx agent-device devices` lists, not its UDID or serial. On an iPhone,
+Run `npx e2e doctor` to check. Name a phone in `device` by the name or the id
+`npx agent-device devices` lists: its UDID on iOS, its adb serial on Android.
+Use the id to tell two phones of the same model apart. On an iPhone,
 device settings (permissions, `clearState`, network, location, appearance,
 biometrics, keychain) and the clipboard are simulator-only.
 
@@ -333,6 +334,14 @@ export default {
 - `selectOption`, `setInputFiles`, `scrollIntoView`, `secondaryTap`, and
   `modifiers` are `UNSUPPORTED_CAPABILITY` on a device. `setNetwork('offline')`
   and `setAirplaneMode(true)` are Android only.
+- `press` on a device takes `Enter`, `Space`, `Backspace`, or one character;
+  `Tab`, other named keys, and modifiers are `UNSUPPORTED_CAPABILITY`. With
+  no locator for the field, `device.keyboard.type(text)` and
+  `device.keyboard.press(key)` go to whatever field holds focus. `Backspace`
+  is `UNSUPPORTED_CAPABILITY` on a control that is not an enabled, editable
+  text field, on an Android device from BrowserStack, TestMu AI, or Revyl, and
+  on Revyl iOS, where typing into the focused field fails at all: use
+  `fill()` with the shorter text there.
 - A node the soft keyboard covers is hidden, so `toBeVisible()` fails and a
   tap fails `ACTION_FAILED` naming the cover: dismiss the keyboard or scroll
   the target clear.

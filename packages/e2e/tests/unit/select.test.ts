@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { collectFromRegistration, type Collection } from '../../src/collect/collect.ts';
 import { collectModule, test } from '../../src/collect/registry.ts';
-import { pairRecordings, repeatEach, resolveOptions, select, type SelectionFilters } from '../../src/collect/select.ts';
+import { consumesSession, pairRecordings, repeatEach, resolveOptions, select, type SelectionFilters } from '../../src/collect/select.ts';
 import { pairRecording } from '@e2e-dev/core/lib/internal/recording-modes';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
 import { defineEngine } from '@e2e-dev/core/lib/engine/index';
@@ -711,6 +711,107 @@ describe('select', () => {
     expect(selection.pairs.find((pair) => pair.test.title === 'web too')!.disposition).toBe('run');
   });
 
+  it('runs a test only on the targets its targets option names, innermost winning', async () => {
+    const col = await collection(() => {
+      test('clean only', { targets: ['clean'] }, noop);
+      test.describe('devtools', { targets: ['devtools'] }, () => {
+        test('panel', noop);
+        test('both', { targets: ['devtools', 'clean'] }, noop);
+      });
+      test('everywhere', noop);
+    });
+    const cfg = config({ targets: [{ name: 'devtools', engine: WEB_ENGINE }, { name: 'clean', engine: WEB_ENGINE }] });
+    const selection = select(col, cfg);
+    expect(selection.pairs.map((pair) => [pair.target.name, pair.test.title, pair.disposition, pair.skip?.cause])).toEqual([
+      ['devtools', 'clean only', 'filtered', 'target-unavailable'],
+      ['devtools', 'panel', 'run', undefined],
+      ['devtools', 'both', 'run', undefined],
+      ['devtools', 'everywhere', 'run', undefined],
+      ['clean', 'clean only', 'run', undefined],
+      ['clean', 'panel', 'filtered', 'target-unavailable'],
+      ['clean', 'both', 'run', undefined],
+      ['clean', 'everywhere', 'run', undefined],
+    ]);
+    expect(selection.pairs[0]!.skip?.reason).toBe('test declares targets [clean]');
+    // A test scoped to a target `--target` left out of the run is valid, and nothing runs.
+    expect(() => select(col, cfg, { targetIds: ['clean'], grep: [/panel/] })).toThrow(
+      /4 tests were collected but none is runnable: 3 have titles matching none of \/panel\/, 1 declare targets other than clean;/,
+    );
+  });
+
+  it('runs a test with targets and platforms only where both match', async () => {
+    const col = await collection(() => {
+      test('both', { targets: ['web', 'phone'], platforms: ['ios'] }, noop);
+    });
+    const cfg = config({ targets: [{ name: 'web', engine: WEB_ENGINE }, { name: 'phone', engine: stubEngine('ios') }, { name: 'tablet', engine: stubEngine('ios') }] });
+    expect(select(col, cfg).pairs.map((pair) => [pair.target.name, pair.disposition, pair.skip?.cause])).toEqual([
+      ['web', 'filtered', 'platform-unavailable'],
+      ['phone', 'run', undefined],
+      ['tablet', 'filtered', 'target-unavailable'],
+    ]);
+  });
+
+  it('keeps the reason of a long targets list inside the report limit', async () => {
+    const names = Array.from({ length: 400 }, (_, index) => `target-${String(index).padStart(3, '0')}-${'x'.repeat(20)}`);
+    const col = await collection(() => {
+      test('most', { targets: names.slice(1) }, noop);
+    });
+    const selection = select(col, config({ targets: names.map((name) => ({ name, engine: WEB_ENGINE })) }));
+    const reason = selection.pairs[0]!.skip!.reason;
+    expect(reason.startsWith(`test declares targets [${names[1]}, ${names[2]}`)).toBe(true);
+    expect(Buffer.byteLength(reason)).toBe(8192);
+  });
+
+  it('rejects a targets option naming a target the config does not declare', async () => {
+    const col = await collection(() => {
+      test('typo', { targets: ['wbe'] }, noop);
+    });
+    expect(() => select(col, config())).toThrow(
+      /test "typo" in tests\/a\.e2e\.ts names target "wbe", which targets does not define; configured: web; did you mean "web"\?/,
+    );
+  });
+
+  it('rejects a targets option that is not a list of distinct names', async () => {
+    await expect(collection(() => { test('x', { targets: [] }, noop); })).rejects.toThrow(/targets must be a non-empty list of target names/);
+    await expect(collection(() => { test('x', { targets: 'web' as never }, noop); })).rejects.toThrow(/targets must be a non-empty list of target names/);
+    await expect(collection(() => { test('x', { targets: ['web', 'web'] }, noop); })).rejects.toThrow(/targets lists each name once/);
+    await expect(
+      collection(() => {
+        test.describe('flow', { serial: true }, () => {
+          test('x', { targets: ['web'] }, noop);
+        });
+      }),
+    ).rejects.toThrow(/test option "targets" cannot be overridden inside a serial group/);
+    await expect(
+      collection(() => {
+        test.describe('flow', { serial: true }, () => {
+          test.describe('inner', { targets: ['web'] }, () => { test('x', noop); });
+        });
+      }),
+    ).rejects.toThrow(/describe option "targets" cannot be set inside a serial group/);
+    await expect(
+      collection(() => {
+        test.describe('flow', { serial: true }, () => {
+          test.describe('inner', { sessions: ['reviewer'] }, () => { test('x', noop); });
+        });
+      }),
+    ).rejects.toThrow(/describe option "sessions" cannot be set inside a serial group/);
+    await expect(
+      collection(() => {
+        test.describe('flow', { serial: true, sessions: ['reviewer'] }, () => { test('x', noop); });
+      }),
+    ).resolves.toBeDefined();
+  });
+
+  it('fails when the consumed session\'s producer is kept off the target by its targets list', async () => {
+    const col = await collection(() => {
+      test.setup('auth', { sessions: ['member'], targets: ['other'] }, noop);
+      test('uses session', { session: 'member' }, noop);
+    });
+    const cfg = config({ targets: [{ name: 'web', engine: WEB_ENGINE }, { name: 'other', engine: WEB_ENGINE }] });
+    expect(() => select(col, cfg)).toThrow(/cannot run on target "web": test declares targets \[other\]/);
+  });
+
   it('selects the session producer for consumers regardless of filters', async () => {
     const col = await collection(() => {
       test.setup('auth', { sessions: ['member'] }, noop);
@@ -741,6 +842,47 @@ describe('select', () => {
     const stateful = defineEngine({ name: 'toy', version: '1.0.0', spiVersion: 1, platform: 'web', state: { capture: async () => ({ format: 'toy', version: 1, data: {} }), restore: async () => undefined } });
     const selection = select(col, config({ targets: [{ name: 'web', engine: stateful }] }));
     expect(selection.pairs.find((pair) => pair.test.kind === 'setup')!.disposition).toBe('run');
+  });
+
+  it('selects the setup of every session a test lists in sessions, beside the one of its session', async () => {
+    const col = await collection(() => {
+      test.setup('author signs in', { sessions: ['author'] }, noop);
+      test.setup('reviewer signs in', { sessions: ['reviewer'] }, noop);
+      test.setup('stranger signs in', { sessions: ['stranger'] }, noop);
+      test('two users', { session: 'author', sessions: ['reviewer'], tags: ['smoke'] }, noop);
+    });
+    const selection = select(col, config(), { tags: ['smoke'] });
+    const dispositions = Object.fromEntries(selection.pairs.map((pair) => [pair.test.title, pair.disposition]));
+    expect(dispositions).toMatchObject({ 'author signs in': 'run', 'reviewer signs in': 'run', 'two users': 'run' });
+    expect(dispositions['stranger signs in']).not.toBe('run');
+    expect(selection.pairs.find((pair) => pair.test.title === 'two users')!.options).toMatchObject({ session: 'author', sessions: ['reviewer'] });
+  });
+
+  it('takes the innermost sessions list, and none when no layer names one', async () => {
+    const col = await collection(() => {
+      test.describe('outer', { sessions: ['a'] }, () => {
+        test('inherits', noop);
+        test('replaces', { sessions: ['b', 'c'] }, noop);
+      });
+      test('plain', noop);
+    });
+    expect(col.tests.map((each) => resolveOptions(each, config()).sessions)).toEqual([['a'], ['b', 'c'], []]);
+  });
+
+  it('fails when a session a test lists in sessions has no producer', async () => {
+    const col = await collection(() => {
+      test.setup('author signs in', { sessions: ['author'] }, noop);
+      test('two users', { session: 'author', sessions: ['reviwer'] }, noop);
+    });
+    expect(() => select(col, config())).toThrow(/consumes session "reviwer" but no setup test produces it; setup tests declare "author"/);
+  });
+
+  it('rejects a sessions option that is not a list of distinct session names', async () => {
+    await expect(collection(() => { test('x', { sessions: 'reviewer' as never }, noop); })).rejects.toThrow(/test options: sessions must be a list of session names/);
+    await expect(collection(() => { test('x', { sessions: ['a b'] }, noop); })).rejects.toThrow(/every entry of sessions must be the name of a session a setup test saves/);
+    await expect(collection(() => { test('x', { sessions: [7 as never] }, noop); })).rejects.toThrow(/every entry of sessions must be the name of a session a setup test saves/);
+    await expect(collection(() => { test('x', { sessions: ['a', 'a'] }, noop); })).rejects.toThrow(/sessions lists each name once/);
+    await expect(collection(() => { test.describe('g', { sessions: [''] }, () => { test('x', noop); }); })).rejects.toThrow(/describe options: every entry of sessions/);
   });
 
   it('fails when a consumed session has no producer', async () => {
@@ -1133,5 +1275,24 @@ describe('positional file selection', () => {
       ['tests/b.e2e.ts'],
     );
     expect(() => select(col, config())).toThrow(/none is runnable: 1 file not selected by a positional argument, 1 skipped explicitly/);
+  });
+});
+
+describe('consumesSession', () => {
+  const consumes = async (body: () => void): Promise<boolean> => consumesSession(await collectModule(async () => body()));
+
+  it('is true for a session a test names in its own options, and false with none', async () => {
+    expect(await consumes(() => test('a', noop))).toBe(false);
+    expect(await consumes(() => test('a', { session: 'user' }, noop))).toBe(true);
+    expect(await consumes(() => test('a', { sessions: ['user'] }, noop))).toBe(true);
+  });
+
+  it('is true for a session a group around the test gives it, however deep', async () => {
+    expect(await consumes(() => test.describe('group', { sessions: ['user'] }, () => test.describe('inner', () => test('a', noop))))).toBe(true);
+    expect(await consumes(() => test.describe('group', { session: 'user' }, () => test('a', noop)))).toBe(true);
+  });
+
+  it('follows the nearest layer, so a test that empties its group\'s sessions consumes none', async () => {
+    expect(await consumes(() => test.describe('group', { sessions: ['user'] }, () => test('a', { sessions: [] }, noop)))).toBe(false);
   });
 });

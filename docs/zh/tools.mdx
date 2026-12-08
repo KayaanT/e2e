@@ -1,6 +1,6 @@
 ---
 title: 项目工具
-description: 添加用于测试 API、数据准备和设备操作的工具。
+description: "使用 defineTool 为 AI 智能体提供自定义工具，例如调用测试 API、准备数据和执行设备操作，供其在完成目标时使用。"
 "og:image": "https://e2e.com/docs/images/og/tools.png?v=8747047102"
 "twitter:image": "https://e2e.com/docs/images/og/tools.png?v=8747047102"
 ---
@@ -48,9 +48,28 @@ await agent.act('seed the cart with SKU {sku}, then check out', {
 await expect(screen.getByText('Order confirmed')).toBeVisible();
 ```
 
+智能体最多读取工具结果中的 400 行或 16 KiB，并会收到截断提示。更大的对象结果会以截断在 16 KiB 的 JSON 文本传给智能体，除非工具的 `toModelOutput` 对其进行了渲染。
+
 <Note>
-如果工具与语法动词（`tap`、`screenshot`）或测试执行框架添加的工具同名，配置加载会失败并报 `INVALID_CONFIG`。这些工具包括 `complete_step`、`locate`、`run_code`、`test_lines`、`start_recording`、`stop_recording` 和 `report_finding`。如果值不是由 `defineTool` 创建的，或在使用自定义 `executor` 的条目上设置了 `tools`，也会失败。
+避免将自定义工具命名为内置操作（`tap`、`screenshot`、`complete_step`、`locate`、`run_code`、`test_lines`、`start_recording`、`stop_recording` 或 `report_finding`），因为保留名称会导致配置校验失败。请始终使用 `defineTool` 包装工具，不要将智能体的 `tools` 与自定义 `executor` 组合使用。
 </Note>
+
+不要将机密值写入工具定义中。智能体会在工具描述以及输入 schema 的 `description`、`title` 和 `$comment` 文本中看到 `<secret:name>` 来替代实际值。定义的其余部分（例如名称、字段名、允许的值和示例）会按原文发送。请参阅[脱敏的边界](/reference/security#where-redaction-stops)。
+
+## 向单次调用传入工具
+
+要仅为单个步骤提供工具，请在对应 `agent.act` 调用的 `tools` 中传入它。该功能自 `e2e` 0.27.0 起可用：
+
+```ts
+await agent.act('seed the cart with SKU {sku}, then check out', {
+  params: { sku: 'SHIRT-BLUE-M' },
+  tools: { seedCart },
+});
+```
+
+智能体仅在这次调用中同时获得这些工具和已配置的工具。这里传入的工具会替换同名的已配置工具，包括[服务工厂](#use-a-service-from-a-tool)。这里应传入 `defineTool` 的返回值，而不是工厂函数：测试会从自身的 `services` 测试夹具读取服务。自定义执行器必须[声明 `tools: true`](/executors#what-the-executor-handles) 才能接收它们。
+
+智能体在工具返回某个值（或因该值失败）后输入该值时，不会[回放](/cache#limits-and-gaps)：步骤的这一部分每次运行都会实时执行。`e2e` 0.27.0 之前的版本会回放录制的值，而且这些版本生成的录制仍会如此。要重新录制该步骤，请删除[缓存目录](/reference/config#cache)中对应的文件，或删除自定义 `cache.store` 中的对应条目。`npx e2e cache clear` 会删除目录中的所有文件。对于多次运行之间保持不变的值，请改用 `params` 传入。
 
 ## 声明工具的行为
 
@@ -62,12 +81,75 @@ await expect(screen.getByText('Order confirmed')).toBeVisible();
 | `mutates: false` | 只读。运行时不占用操作名额，可以观察屏幕或读取节点属性。 |
 | `platforms: ['ios', 'android']` | 仅在这些平台上提供工具。省略后会在所有测试目标上提供工具。 |
 
+## 在工具中使用服务
+
+要在工具中调用[服务](/services)，可将 `tools` 中的条目写成函数。该功能自 `e2e` 0.27.0 起可用。该函数接收配置中的 `services` 并返回工具：
+
+```ts title="e2e.config.ts"
+import { defineConfig } from 'e2e';
+import { defineTool } from 'e2e/agent';
+import { web } from '@e2e-dev/web';
+import { gateway, tool } from 'ai';
+import { z } from 'zod';
+import { email } from './services/email.ts';
+
+export default defineConfig({
+  services: { email },
+  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  agents: {
+    default: {
+      model: gateway('openai/gpt-6-luna-fast'),
+      tools: {
+        readInbox: ({ services }) =>
+          defineTool(
+            tool({
+              description: 'Read the subjects of emails sent to an address',
+              inputSchema: z.object({ address: z.string() }),
+              execute: async ({ address }) =>
+                (await services.email.received(address)).map((message) => message.subject),
+            }),
+            { mutates: false },
+          ),
+      },
+    },
+  },
+});
+```
+
+请同步返回 `defineTool` 的值，并在 `execute` 内部调用服务。e2e 可能会多次调用该函数，因此不要在其中启动任何内容或保存状态。
+
+如果某个步骤调用了读取 `services` 的工具，它只会从[缓存](/cache#limits-and-gaps)回放到该次调用之前，以便智能体实时运行该工具并读取最新数据，即使设置了 `mutates: false` 也是如此。在 `cache.strict` 模式下，该调用会像任何其他缺口一样导致步骤因 `REPLAY_MISSING` 失败。
+
+只返回该步骤所需的内容，例如邮件主题而非整封邮件。配置中的机密值在工具结果中匹配到的位置会被脱敏，但其他服务数据会以明文形式传给模型。
+
+<Accordion title="在独立文件中定义工具">
+  使用来自 `e2e` 的 `ServiceValues` 为参数添加类型，这样 `defineConfig` 就会检查配置是否启动了该工具读取的服务：
+
+  ```ts title="tools/inbox.ts"
+  import type { ServiceValues } from 'e2e';
+  import { defineTool } from 'e2e/agent';
+  import { tool } from 'ai';
+  import { z } from 'zod';
+  import type { email } from '../services/email.ts';
+
+  export const readInbox = ({ services }: { services: ServiceValues<{ email: typeof email }> }) =>
+    defineTool(
+      tool({
+        description: 'Read the subjects of emails sent to an address',
+        inputSchema: z.object({ address: z.string() }),
+        execute: async ({ address }) =>
+          (await services.email.received(address)).map((message) => message.subject),
+      }),
+      { mutates: false },
+    );
+  ```
+</Accordion>
+
 ## 从工具中观察
 
 只读工具可以通过 `getToolContext` 观察脱敏后的屏幕。此示例在像素可用时保存一张经过遮罩处理的截图，作为报告证据：
 
 ```ts
-import { randomUUID } from 'node:crypto';
 import { defineTool, getToolContext } from 'e2e/agent';
 import { tool } from 'ai';
 import { z } from 'zod';
@@ -83,7 +165,7 @@ const captureEvidence = defineTool(
       if (pixels === undefined) {
         return { withheld: observation.pixelsWithheld ?? 'UNSUPPORTED_CAPABILITY' };
       }
-      const id = await context.attachScreenshot(pixels, `evidence-${randomUUID()}`);
+      const id = await context.attachScreenshot(pixels, 'evidence');
       return { evidence: id };
     },
   }),
@@ -93,7 +175,7 @@ const captureEvidence = defineTool(
 
 - `observe()` 返回脱敏后的文本快照。`tree: true` 添加节点树，`pixels: true` 添加经过遮罩处理的截图，遵循内置智能体的规则。
 - 在 `mutates: true` 的工具中，`observe()` 会失败并报 `POLICY_DENIED`。请在单独的只读工具中观察。
-- `attachScreenshot(pixels, label)` 将图像添加到步骤的产物中，并返回其产物 ID。重复使用同一标签会覆盖之前的图像。
+- `attachScreenshot(pixels, label)` 将图像添加到步骤的产物中，并返回其产物 ID。重复使用同一标签会生成带编号的文件（`evidence-2.png`）。
 
 ## 读取节点的计算样式
 
@@ -125,7 +207,7 @@ return result.style;
 
 ## 设备工具包
 
-`@e2e-dev/mobile` 提供现成的工具包 `mobileTools`，包含 `open_app`、`swipe` 和 `alert`。使用展开语法，在其旁边添加你自己的工具：
+`@e2e-dev/mobile` 提供现成的工具包 `mobileTools`，包含 `open_app` 和 `alert`。使用展开语法，在其旁边添加你自己的工具：
 
 ```ts
 tools: { ...mobileTools(iphone, pixel), seedCart },

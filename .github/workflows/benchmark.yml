@@ -32,6 +32,15 @@ on:
 # The repository's own runs are not usage: the CLI sends no telemetry from CI here.
 env:
   E2E_TELEMETRY_DISABLED: '1'
+  # Turborepo's remote cache on Vercel: the `TURBO_TEAM` variable here, and
+  # the `TURBO_TOKEN` secret only on the steps that run turbo, so installs and
+  # tests never see it. Only a push to main writes to the cache; every other
+  # run (pull requests, the merge queue, schedules, dispatches, and the
+  # nightly agent-device run, which builds against another driver) only reads.
+  # A fork's pull request gets no token and keeps the runner's local cache.
+  TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+  TURBO_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'local:rw,remote:rw' || 'local:rw,remote:r' }}
+  TURBO_TELEMETRY_DISABLED: '1'
 
 permissions:
   contents: read
@@ -46,7 +55,7 @@ jobs:
   # nor the benchmark app (.github/filters.yml says what does, and why a skip
   # rather than a workflow-level `paths:` filter). A manual dispatch runs them.
   changes:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       web: ${{ inputs.agent-device-version != '' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.web == 'true' }}
@@ -65,7 +74,7 @@ jobs:
   web:
     needs: changes
     if: ${{ needs.changes.outputs.web == 'true' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,6 +90,8 @@ jobs:
         uses: ./.github/actions/chromium
       - name: Build
         run: pnpm run build
+        env:
+          TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
       - name: Run test
         env:
           # The reporter posts the comment with the job's token.
@@ -120,7 +131,7 @@ jobs:
       ${{ needs.changes.outputs.web == 'true'
         && (github.event_name != 'pull_request'
           || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')) }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     name: web agent
     steps:
@@ -148,14 +159,27 @@ jobs:
         uses: ./.github/actions/chromium
       - name: Build
         run: pnpm run build
+        env:
+          TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
       - name: Run test:agent
+        id: strict
         env:
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
           # The reporter posts the comment with the job's token.
           GITHUB_TOKEN: ${{ inputs.agent-device-version == '' && github.token || '' }}
-        # --strict-cache: a committed recording that no longer replays fails
-        # the job instead of spending model calls on every run.
-        run: pnpm --filter @e2e-dev/web-benchmark run test:agent --strict-cache
+        # --strict-cache: an agent.act replays its committed recording or
+        # fails the job, and never calls the model. The tests tagged `live`
+        # cannot replay whole, so the next step runs them with it.
+        run: pnpm --filter @e2e-dev/web-benchmark run test:agent --strict-cache --exclude-tag live
+      # Also after a red strict pass, so one run shows both; not when the job never got that far.
+      - name: Run the live tests
+        if: ${{ !cancelled() && (steps.strict.outcome == 'success' || steps.strict.outcome == 'failure') }}
+        working-directory: apps/web-benchmark
+        env:
+          AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
+          GITHUB_TOKEN: ${{ inputs.agent-device-version == '' && github.token || '' }}
+          E2E_WEB_BENCHMARK_COMMENT: web agent live
+        run: node node_modules/e2e/dist/cli/bin.js run --config e2e.agent.config.ts --tag live --output .e2e/live
       - name: Upload report
         if: ${{ !cancelled() }}
         continue-on-error: true
@@ -165,6 +189,8 @@ jobs:
           path: |
             apps/web-benchmark/.e2e/report.json
             apps/web-benchmark/.e2e/results
+            apps/web-benchmark/.e2e/live/report.json
+            apps/web-benchmark/.e2e/live/results
           if-no-files-found: warn
           retention-days: 7
 
@@ -174,7 +200,7 @@ jobs:
     name: benchmark gate
     needs: [changes, web, web-agent]
     if: ${{ always() }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require every job to pass or skip

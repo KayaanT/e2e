@@ -421,6 +421,11 @@ export function classifyError(value: unknown): E2EError {
   return new TestError('ERROR', String(value));
 }
 
+/** Every error a rejection carries: each one of an `AggregateError`, as closing a host or a session throws, else the one. */
+export function classifyErrors(value: unknown): E2EError[] {
+  return value instanceof AggregateError ? value.errors.map(classifyError) : [classifyError(value)];
+}
+
 const MAX_MESSAGE_BYTES = 8192;
 
 /** Serializes an error into the bounded report-1 error shape. */

@@ -1,6 +1,6 @@
 /**
- * Node reference registry for one attempt: the ids the engine mints for
- * located and observed nodes and the Playwright targets behind them.
+ * Node reference registry for one tab of an attempt: the ids the engine mints
+ * for located and observed nodes and the Playwright targets behind them.
  *
  * Two populations with different lifetimes live here. Locator-backed refs
  * from `locate` hold no live handles and are pruned oldest-first past a
@@ -30,22 +30,37 @@ export interface CapturedObservation {
   readonly generation: Map<string, ListedTarget>;
 }
 
-export class RefRegistry {
+/** The node ids of one attempt. Its tabs' registries share them, so an id names one node of one tab. */
+export class RefIds {
   private counter = 0;
+
+  next(): number {
+    this.counter += 1;
+    return this.counter;
+  }
+
+  /** Reserves `count` ids in a row and returns the first. */
+  reserve(count: number): number {
+    const first = this.counter + 1;
+    this.counter += count;
+    return first;
+  }
+}
+
+export class RefRegistry {
   private capture = 0;
   private readonly located = new Map<string, ActionTarget>();
   private observation = new Map<string, ListedTarget>();
 
+  constructor(private readonly ids = new RefIds()) {}
+
   mintId(): string {
-    this.counter += 1;
-    return `n${this.counter}`;
+    return `n${this.ids.next()}`;
   }
 
   /** Reserves ids before a document can stamp them, even if its response never arrives. */
   reserveIds(count: number): number {
-    const first = this.counter + 1;
-    this.counter += count;
-    return first;
+    return this.ids.reserve(count);
   }
 
   /** Stores one located target under a fresh id, pruning the oldest past the bound. */
@@ -92,7 +107,7 @@ export class RefRegistry {
     this.observation = generation;
   }
 
-  /** Releases every ref of the attempt: located and observed alike. */
+  /** Releases every ref of the tab: located and observed alike. */
   clear(): void {
     this.capture += 1;
     RefRegistry.dispose(this.observation);

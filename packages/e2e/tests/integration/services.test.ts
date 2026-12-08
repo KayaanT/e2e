@@ -6,7 +6,10 @@
  * in worker processes and in the runner process call service functions and
  * get copies back, an `env` function reads the services once per run,
  * `e2e list` and the config digest start none, `e2e mcp` sessions on one
- * config file share one start, and `openHost` starts them for its host.
+ * config file share one start, and `openHost` starts them for its host. An
+ * agent tool built from the services by a factory calls them the same ways,
+ * a factory that fails stops the services before any app command starts, and
+ * a read-only factory tool ends a cached replay where a static one does not.
  */
 
 import { spawn } from 'node:child_process';
@@ -16,15 +19,19 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { defineTool } from '@e2e-dev/core/lib/agent/tool';
 import { defineEngine } from '@e2e-dev/core/lib/engine/index';
 import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { defineService } from '../../src/index.ts';
-import type { CommandConfig, E2EConfig, RunEvent, Service } from '../../src/index.ts';
+import type { AgentToolEntry, CommandConfig, E2EConfig, RunEvent, Service } from '../../src/index.ts';
 import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
+import { installFakeLoopModel, nodeIdFor, type LoopResponder } from '../helpers/fake-loop-model.ts';
 import { freePort } from '../helpers/free-port.ts';
 import { credentials, hostHarness, secrets } from '../helpers/open-host.ts';
-import { createProject, listProject, runExisting, runExistingWithConfigFile, runProject, type FixtureProject, type RunOutcome } from '../helpers/run-project.ts';
+import { createProject, listProject, resultByTitle, runExisting, runExistingWithConfigFile, runProject, type FixtureProject, type RunOutcome } from '../helpers/run-project.ts';
+import type { ScriptedNode } from '../helpers/scripted-scene.ts';
 
 const resolveModule = new URL('../../dist/config/resolve-run.js', import.meta.url).href;
 const { resolveConfig } = (await import(resolveModule)) as typeof import('../../src/config/resolve-run.ts');
@@ -128,9 +135,9 @@ function commandTarget(env: NonNullable<CommandConfig['env']>, extra: Partial<Co
  * command log to `events.log` in `dir`, as `CONFIG` does. The app runs
  * `SERVER` on `port`, so sessions that open on it share one process.
  * `failing` names a service that throws as it starts, or `env` for an env
- * function that throws.
+ * function that throws. `agents` is the config's agents.
  */
-function loggingConfig(dir: string, port: number, failing?: string): E2EConfig {
+function loggingConfig(dir: string, port: number, failing?: string, agents?: E2EConfig['agents']): E2EConfig {
   const log = (line: string): void => appendFileSync(path.join(dir, 'events.log'), `${line}\n`);
 
   const service = (name: string): Service =>
@@ -157,6 +164,7 @@ function loggingConfig(dir: string, port: number, failing?: string): E2EConfig {
 
   return {
     services: { alpha: service('alpha'), beta: service('beta') },
+    ...(agents === undefined ? {} : { agents }),
     targets: [
       {
         name: 'kiosk',
@@ -191,6 +199,61 @@ const eventLines = (project: Pick<FixtureProject, 'dir'>): string[] => readFileS
 
 const PASSING_TEST = `import { test } from 'e2e';
 test('passes', async () => {});
+`;
+
+/** A test that has its agent record through the `alpha` service. */
+const AGENT_TEST = `import { test } from 'e2e';
+test('records through the agent', async ({ agent }) => {
+  await agent.act('record from the agent');
+});
+`;
+
+/** A tool factory whose tool reads the `alpha` service's URL and records `what` through it. */
+const recordTool: AgentToolEntry = ({ services }) => {
+  const alpha = services['alpha'] as { url: string; record(what: string): Promise<number> };
+
+  return defineTool(
+    { description: 'Records a line through the alpha service.', inputSchema: z.object({ what: z.string() }), execute: async ({ what }) => `${alpha.url} ${await alpha.record(what)}` },
+    { mutates: false },
+  );
+};
+
+/** A model that calls the `record` tool with `what`, then passes the step when the tool returned `expected`. */
+const recordsWith = (what: string, expected: string): LoopResponder => (call) =>
+  call.toolResults.length === 0
+    ? [{ toolName: 'record', input: { what } }]
+    : [{ toolName: 'complete_step', input: { status: call.lastToolResult === expected ? 'passed' : 'failed', summary: call.lastToolResult } }];
+
+/** A config file whose agent records through the `alpha` service of `./services.ts`, on the fake engine with no app command. */
+const AGENT_CONFIG = `import { defineConfig } from 'e2e';
+import { defineTool } from 'e2e/agent';
+import { z } from 'zod';
+import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+import { installFakeLoopModel } from '../../helpers/fake-loop-model.ts';
+import { logged } from './services.ts';
+
+const model = installFakeLoopModel((call) =>
+  call.toolResults.length === 0
+    ? [{ toolName: 'record', input: { what: 'from the agent' } }]
+    : [{ toolName: 'complete_step', input: { status: call.lastToolResult === 'http://alpha.test 14' ? 'passed' : 'failed', summary: call.lastToolResult } }]);
+
+export default defineConfig({
+  workers: 1,
+  cache: 'off',
+  services: { alpha: logged('alpha') },
+  targets: [{ name: 'fake', engine: createFakeEngine().engine, app: FAKE_APP }],
+  agents: {
+    default: {
+      model,
+      tools: {
+        record: ({ services }) => defineTool(
+          { inputSchema: z.object({ what: z.string() }), execute: async ({ what }) => services.alpha.url + ' ' + await services.alpha.record(what) },
+          { mutates: false },
+        ),
+      },
+    },
+  },
+});
 `;
 
 describe('services', { timeout: 60_000 }, () => {
@@ -1578,8 +1641,332 @@ test('reads each type', async ({ services }) => {
     );
   });
 
+  it("gives an agent tool built from the services the services' data and functions in a worker process", async () => {
+    const project = createProject({ 'services.ts': SERVICES, 'e2e.config.ts': AGENT_CONFIG, 'tests/agent.e2e.ts': AGENT_TEST });
+
+    projects.push(project);
+
+    const outcome = await runExistingWithConfigFile(project, {});
+
+    expect(runErrors(outcome)).toEqual([]);
+    expect(outcome.results.map((result) => result.status)).toEqual(['passed']);
+    expect(eventLines(project)).toEqual(['start alpha', 'alpha record from the agent', 'stop alpha']);
+  });
+
+  it.each([
+    {
+      factory: 'throws',
+      agents: { default: { tools: { record: () => { throw new Error('alpha is not ready'); } } } },
+      message: 'agents.default.tools.record threw while it built its tool: alpha is not ready',
+    },
+    {
+      factory: 'returns no defineTool value',
+      agents: { default: { tools: { record: () => ({ execute: async () => 'raw' }) as never } } },
+      message: 'agents.default.tools.record was not created with defineTool; undeclared semantics are not trusted',
+    },
+    {
+      factory: 'returns a tool with no execute function',
+      agents: {
+        default: {
+          tools: {
+            record: () => {
+              const tool = { inputSchema: z.object({}), execute: async () => 'recorded' };
+              const defined = defineTool(tool, { mutates: false });
+
+              Reflect.deleteProperty(tool, 'execute');
+
+              return defined;
+            },
+          },
+        },
+      },
+      message: 'agents.default.tools.record has no execute function',
+    },
+    {
+      factory: 'returns a promise that rejects',
+      agents: { default: { tools: { record: (() => Promise.reject(new Error('alpha is not ready'))) as never } } },
+      message: "agents.default.tools.record returned a promise; a tool factory returns its defineTool value synchronously, and the tool's execute function awaits the service",
+    },
+    {
+      factory: 'of an agent other than default throws',
+      agents: { buyer: { tools: { record: () => { throw new Error('alpha is not ready'); } } } },
+      message: 'agents.buyer.tools.record threw while it built its tool: alpha is not ready',
+    },
+  ] satisfies { factory: string; agents: E2EConfig['agents']; message: string }[])('fails the run before the app command starts when a factory $factory, and stops the services', async ({ agents, message }) => {
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    const events: string[] = [];
+    const project = createProject({ 'server.cjs': SERVER, 'tests/a.e2e.ts': PASSING_TEST });
+
+    projects.push(project);
+
+    try {
+      const outcome = await runExisting(project, {
+        config: {
+          services: {
+            alpha: defineService({
+              async *start() {
+                events.push('start alpha');
+                yield {};
+                events.push('stop alpha');
+              },
+            }),
+          },
+          targets: [commandTarget({ PORT: '{port}' })],
+          agents,
+        },
+      });
+
+      await sleep(0);
+      expect(runErrors(outcome)).toEqual([{ code: 'INVALID_CONFIG', message }]);
+      expect(outcome.exitCode).toBe(2);
+      expect(events).toEqual(['start alpha', 'stop alpha']);
+      expect(existsSync(path.join(project.dir, 'events.log'))).toBe(false);
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
+  it('lists tests without calling a tool factory', async () => {
+    const factory = vi.fn(recordTool);
+
+    const { pairs, project } = await listProject({ 'tests/a.e2e.ts': PASSING_TEST }, { config: { agents: { default: { tools: { record: factory } } } } });
+
+    projects.push(project);
+
+    expect(pairs.map((pair) => pair.title)).toEqual(['passes']);
+    expect(factory).not.toHaveBeenCalled();
+  });
+
+  it('builds a tool from its factory once per worker, so every test the worker runs reads the same tool', async () => {
+    let builds = 0;
+    const model = installFakeLoopModel((call) =>
+      call.toolResults.length === 0
+        ? [{ toolName: 'read_build', input: {} }]
+        : [{ toolName: 'complete_step', input: { status: 'passed', summary: /build \d+/u.exec(call.toolResults.join('\n'))?.[0] ?? 'nothing read' } }],
+    );
+    const readBuild: AgentToolEntry = () => {
+      builds += 1;
+      const build = builds;
+
+      return defineTool({ inputSchema: z.object({}), execute: async () => `build ${String(build)}` }, { mutates: false });
+    };
+    const test = (title: string): string => `test('${title}', async ({ agent }) => {
+  await agent.act('read the build');
+});
+`;
+    const outcome = await runInProcess(
+      { 'tests/builds.e2e.ts': `import { test } from 'e2e';\n${test('reads the build first')}${test('reads the build again')}` },
+      { workers: 1, targets: [{ name: 'fake', engine: createFakeEngine().engine, app: FAKE_APP }], agents: { default: { model, tools: { read_build: readBuild } } } },
+    );
+    const explanation = (title: string) => resultByTitle(outcome, title).attempts.at(-1)?.steps.find((step) => step.api === 'agent.act')?.explanation;
+
+    expect(explanation('reads the build first')).toMatch(/^build \d+$/u);
+    expect(explanation('reads the build again')).toBe(explanation('reads the build first'));
+  });
+
+  it('calls no tool factory when the run has no test to run', async () => {
+    const factory = vi.fn(recordTool);
+
+    const outcome = await runInProcess({ 'tests/a.e2e.ts': PASSING_TEST }, { agents: { default: { tools: { record: factory } } } }, { grep: [/no test has this title/] });
+
+    expect(runErrors(outcome).map((error) => error.code)).not.toContain('INVALID_CONFIG');
+    expect(factory).not.toHaveBeenCalled();
+  });
+
+  it('replays a step whole when a tool passed to the call replaces a configured factory tool of its name', async () => {
+    const factory: AgentToolEntry = ({ services }) =>
+      defineTool({ inputSchema: z.object({}), execute: async () => (services['inbox'] as { read(): Promise<string> }).read() }, { mutates: false });
+    const inbox = defineService({
+      async *start() {
+        yield { read: async () => 'from the service' };
+      },
+    });
+    const model = installFakeLoopModel((call) => {
+      const turn = call.toolResults.length;
+      if (turn === 0) return [{ toolName: 'tap', input: { target: nodeIdFor(call.prompt, /button "Start"/) } }];
+      if (turn === 1) return [{ toolName: 'read_inbox', input: {} }];
+      if (turn === 2) return [{ toolName: 'tap', input: { target: nodeIdFor(call.prompt, /button "Finish"/) } }];
+
+      return [{ toolName: 'complete_step', input: { status: 'passed', summary: call.toolResults.find((result) => result.includes('from the call')) ?? 'nothing read' } }];
+    });
+    const scene = (): ScriptedNode[] => {
+      const status: ScriptedNode = { id: 'status', role: 'status', name: 'Progress', text: 'Waiting' };
+
+      return [
+        { id: 'start', role: 'button', name: 'Start', on: () => { status.text = 'Started'; } },
+        { id: 'finish', role: 'button', name: 'Finish', on: () => { status.text = 'Done'; } },
+        status,
+      ];
+    };
+    const project = createProject({
+      'tests/call-tool.e2e.ts': `import { test, expect } from 'e2e';
+import { defineTool } from 'e2e/agent';
+import { z } from 'zod';
+
+const readInbox = defineTool({ inputSchema: z.object({}), execute: async () => 'from the call' }, { mutates: false });
+
+test('reads the inbox the call passes', async ({ app, agent, screen }) => {
+  await app.open('/');
+  await agent.act('read the inbox', { tools: { read_inbox: readInbox } });
+  await expect(screen.getByRole('status', 'Progress')).toHaveText('Done');
+});
+`,
+    });
+
+    projects.push(project);
+
+    const config: Partial<E2EConfig> = {
+      cache: 'read-write',
+      services: { inbox },
+      targets: [{ name: 'fake', engine: createFakeEngine({ scene }).engine, app: FAKE_APP }],
+      agents: { default: { model, tools: { read_inbox: factory } } },
+    };
+    const actStep = (outcome: RunOutcome) => resultByTitle(outcome, 'reads the inbox the call passes').attempts.at(-1)?.steps.find((step) => step.api === 'agent.act');
+
+    const recorded = await runExisting(project, { config });
+
+    expect(actStep(recorded)?.explanation).toBe('from the call');
+
+    const replayed = await runExisting(project, { config });
+
+    expect(actStep(replayed)?.cache).toMatchObject({ mode: 'self-finalized', replayedActions: 2, totalActions: 2 });
+    expect(actStep(replayed)?.metrics?.modelCalls).toBe(0);
+  });
+
+  it('refuses a tool factory passed to one agent.act call', async () => {
+    const project = createProject({
+      'tests/call-factory.e2e.ts': `import { test } from 'e2e';
+import { defineTool } from 'e2e/agent';
+import { z } from 'zod';
+
+test('passes a factory', async ({ agent }) => {
+  await agent.act('read the inbox', { tools: { read_inbox: () => defineTool({ inputSchema: z.object({}), execute: async () => 'x' }, { mutates: false }) } as never });
+});
+`,
+    });
+
+    projects.push(project);
+
+    const outcome = await runExisting(project, {
+      config: { targets: [{ name: 'fake', engine: createFakeEngine().engine, app: FAKE_APP }], agents: { default: { model: installFakeLoopModel(() => []) } } },
+    });
+    const error = resultByTitle(outcome, 'passes a factory').attempts.at(-1)?.error;
+
+    expect(error).toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('agent.act options.tools.read_inbox is a function') });
+  });
+
+  it('replays a step up to its read-only service tool, which runs live and reads fresh data, and replays a step with a static read-only tool whole', async () => {
+    let inboxReads = 0;
+    let noteReads = 0;
+    const inbox = defineService({
+      async *start() {
+        yield {
+          read: async () => {
+            inboxReads += 1;
+
+            return `code ${String(inboxReads)}`;
+          },
+        };
+      },
+    });
+    const readInbox: AgentToolEntry = ({ services }) =>
+      defineTool({ inputSchema: z.object({}), execute: async () => (services['inbox'] as { read(): Promise<string> }).read() }, { mutates: false });
+    const readNote = defineTool({
+      inputSchema: z.object({}),
+      execute: async () => {
+        noteReads += 1;
+
+        return `note ${String(noteReads)}`;
+      },
+    }, { mutates: false });
+    const model = installFakeLoopModel((call) => {
+      const replayed = call.prompt.includes('Cached replay already performed');
+      const turn = replayed ? call.toolResults.length + 1 : call.toolResults.length;
+      if (turn === 0) return [{ toolName: 'tap', input: { target: nodeIdFor(call.prompt, /button "Start"/) } }];
+      if (turn === 1) return [{ toolName: call.prompt.includes('inbox') ? 'read_inbox' : 'read_note', input: {} }];
+      if (turn === 2) return [{ toolName: 'tap', input: { target: nodeIdFor(call.prompt, /button "Finish"/) } }];
+
+      return [{ toolName: 'complete_step', input: { status: 'passed', summary: call.toolResults.find((result) => /^(code|note) /.test(result)) ?? 'nothing read' } }];
+    });
+    const scene = (): ScriptedNode[] => {
+      const status: ScriptedNode = { id: 'status', role: 'status', name: 'Progress', text: 'Waiting' };
+
+      return [
+        { id: 'start', role: 'button', name: 'Start', on: () => { status.text = 'Started'; } },
+        { id: 'finish', role: 'button', name: 'Finish', on: () => { status.text = 'Done'; } },
+        status,
+      ];
+    };
+    const project = createProject({
+      'tests/codes.e2e.ts': `import { test, expect } from 'e2e';
+for (const source of ['inbox', 'note']) {
+  test(\`enters the code from the \${source}\`, async ({ app, agent, screen }) => {
+    await app.open('/');
+    await agent.act(\`enter the code from the \${source}\`);
+    await expect(screen.getByRole('status', 'Progress')).toHaveText('Done');
+  });
+}
+`,
+    });
+
+    projects.push(project);
+
+    const config: Partial<E2EConfig> = {
+      cache: 'read-write',
+      services: { inbox },
+      targets: [{ name: 'fake', engine: createFakeEngine({ scene }).engine, app: FAKE_APP }],
+      agents: { default: { model, tools: { read_inbox: readInbox, read_note: readNote } } },
+    };
+    const actStep = (outcome: RunOutcome, source: string) => resultByTitle(outcome, `enters the code from the ${source}`).attempts.at(-1)?.steps.find((step) => step.api === 'agent.act');
+
+    const recorded = await runExisting(project, { config });
+
+    expect(recorded.results.map((result) => result.status)).toEqual(['passed', 'passed']);
+    expect([inboxReads, noteReads]).toEqual([1, 1]);
+
+    const replayed = await runExisting(project, { config });
+
+    expect(replayed.results.map((result) => result.status)).toEqual(['passed', 'passed']);
+    expect(actStep(replayed, 'inbox')?.cache).toMatchObject({ reason: 'gap', replayedActions: 1, totalActions: 3 });
+    expect(actStep(replayed, 'inbox')?.explanation).toBe('code 2');
+    expect(actStep(replayed, 'note')?.cache).toMatchObject({ mode: 'self-finalized', replayedActions: 2, totalActions: 2 });
+    expect(actStep(replayed, 'note')?.metrics?.modelCalls).toBe(0);
+    expect([inboxReads, noteReads]).toEqual([2, 1]);
+  });
+
   describe('openHost', () => {
     const harness = hostHarness();
+
+    it("builds an agent tool from the host's services", async () => {
+      const port = await freePort();
+
+      writeFileSync(path.join(harness.dir(), 'server.cjs'), SERVER);
+
+      const model = installFakeLoopModel(recordsWith('from the host', 'http://alpha.test 13'));
+      const host = await harness.host(createFakeEngine().engine, { config: loggingConfig(harness.dir(), port, undefined, { default: { model, tools: { record: recordTool } } }) });
+      const session = await host.openSession({ name: 'records through the agent' });
+
+      expect((await session.fixtures.agent.act('record from the host')).summary).toBe('http://alpha.test 13');
+      expect(await session.close()).toEqual([]);
+      expect(await host.close()).toEqual([]);
+      expect(eventLines({ dir: harness.dir() })).toContain('alpha record from the host');
+    });
+
+    it('stops the services and starts no app command when a tool factory throws', async () => {
+      const port = await freePort();
+
+      writeFileSync(path.join(harness.dir(), 'server.cjs'), SERVER);
+
+      const agents = { default: { tools: { record: () => { throw new Error('alpha is not ready'); } } } };
+
+      const failure: unknown = await harness.host(createFakeEngine().engine, { config: loggingConfig(harness.dir(), port, undefined, agents) }).then(() => undefined, (cause: unknown) => cause);
+
+      expect(failure).toMatchObject({ code: 'INVALID_CONFIG' });
+      expect(String(failure)).toMatch(/agents\.default\.tools\.record .*alpha is not ready/);
+      expect(eventLines({ dir: harness.dir() })).toEqual(['start alpha', 'start beta', 'stop beta', 'stop alpha']);
+    });
 
     it('starts services before the app command, hands them to a session, and stops the app and then the services at close', async () => {
       const port = await freePort();
@@ -1688,15 +2075,25 @@ test('reads each type', async ({ services }) => {
   });
 
   describe('e2e mcp', () => {
-    /** A project with `SERVER` and `files`, and a session host whose sessions load `loggingConfig` fresh from it, as a config file loads. */
-    function mcpProject(port: number, files: Readonly<Record<string, string>> = {}, failing?: string) {
+    /**
+     * A project with `SERVER` and `files`, and a session host whose sessions
+     * load `loggingConfig` fresh from it, as a config file loads. The nth
+     * session's config has `agents(n)`, as a config edited between sessions.
+     */
+    function mcpProject(port: number, files: Readonly<Record<string, string>> = {}, failing?: string, agents?: (load: number) => E2EConfig['agents']) {
       const project = createProject({ 'server.cjs': SERVER, ...files });
 
       projects.push(project);
 
+      let loads = 0;
       const host = new SessionHost({
         locateConfig: () => path.join(project.dir, 'e2e.config.ts'),
-        loadConfig: async (configPath) => ({ ...resolveConfig(loggingConfig(project.dir, port, failing), { projectRoot: project.dir, env: {}, configPath }), configPath }),
+        loadConfig: async (configPath) => {
+          const config = loggingConfig(project.dir, port, failing, agents?.(loads));
+          loads += 1;
+
+          return { ...resolveConfig(config, { projectRoot: project.dir, env: {}, configPath }), configPath };
+        },
         loadEngineConfig: async () => {
           throw new Error('no engine sessions here');
         },
@@ -1711,6 +2108,54 @@ test('reads each type', async ({ services }) => {
 
     /** The id an opening text names. */
     const sessionId = (opening: string): string => /^Session (\S+) open/.exec(opening)?.[1] ?? '';
+
+    /** Calls the `record` tool of session `id` with `what`. */
+    const record = (host: InstanceType<typeof SessionHost>, id: string, what: string) => host.call(id, 'record', { what }, { signal: new AbortController().signal });
+
+    it('lists an agent tool built from the services and calls the services through it', async () => {
+      const port = await freePort();
+      const { project, host } = mcpProject(port, {}, undefined, () => ({ default: { tools: { record: recordTool } } }));
+
+      try {
+        const opening = await host.open({});
+        const id = sessionId(opening);
+
+        expect(opening).toContain('- record {what}: Records a line through the alpha service.');
+        expect(await host.catalog(id, 'record')).toContain('Records a line through the alpha service.');
+        expect((await record(host, id, 'from mcp')).content).toEqual([{ type: 'text', text: 'http://alpha.test 8' }]);
+      } finally {
+        await host.closeAll('done');
+      }
+
+      expect(eventLines(project)).toContain('alpha record from mcp');
+    });
+
+    it('stops the services it started when a tool factory throws', async () => {
+      const port = await freePort();
+      const { project, host } = mcpProject(port, {}, undefined, () => ({ default: { tools: { record: () => { throw new Error('alpha is not ready'); } } } }));
+
+      await expect(host.open({})).rejects.toMatchObject({ code: 'INVALID_CONFIG', cause: expect.objectContaining({ message: 'alpha is not ready' }) });
+      expect(eventLines(project)).toEqual(['start alpha', 'start beta', 'stop beta', 'stop alpha']);
+    });
+
+    it("keeps the services and the tools of an open session when a later session's tool factory throws", async () => {
+      const port = await freePort();
+      const { project, host } = mcpProject(port, {}, undefined, (load) => ({
+        default: { tools: { record: load === 0 ? recordTool : () => { throw new Error('alpha is not ready'); } } },
+      }));
+
+      try {
+        const id = sessionId(await host.open({}));
+
+        await expect(host.open({})).rejects.toMatchObject({ code: 'INVALID_CONFIG', cause: expect.objectContaining({ message: 'alpha is not ready' }) });
+        expect((await record(host, id, 'after')).content).toEqual([{ type: 'text', text: 'http://alpha.test 5' }]);
+        expect(eventLines(project)).not.toContain('stop alpha');
+      } finally {
+        await host.closeAll('done');
+      }
+
+      expect(eventLines(project).slice(-2)).toEqual(['stop beta', 'stop alpha']);
+    });
 
     it('starts services with the first session on a config file, shares them with the next, and stops them after the last one closes', async () => {
       const port = await freePort();

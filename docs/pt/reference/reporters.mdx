@@ -285,7 +285,8 @@ const reporter = github({ key: 'chromium' });
 `@e2e-dev/html-reporter` escreve a execução como uma página que você abre em
 um navegador: os testes por arquivo, com abas de status e uma caixa de busca,
 e, para cada teste, as tentativas, o erro, os passos, as capturas de tela e o
-vídeo.
+vídeo. Veja [Relatório HTML](/html-report) para a configuração e capturas de
+tela.
 
 ```ts
 import { htmlReporter } from '@e2e-dev/html-reporter';
@@ -510,10 +511,11 @@ type ReporterSummary = readonly { label: string; text: string }[];
 - Um tempo limite excedido, uma exceção ou um valor de retorno inválido é
   informado no stderr. O status, o código de saída e o relatório da execução
   não mudam.
-- Um Ctrl-C não impede os reporters de terminar. Um segundo Ctrl-C deixa de
-  esperar por eles, exceto pelos [interativos](#interactive).
-- `signal` é abortado quando o orçamento se esgota ou quando a execução é
-  interrompida à força.
+- Um Ctrl-C não impede os reporters de terminar. Um segundo Ctrl-C dá a
+  eles 5 segundos, o bastante para informar como a execução terminou. Ele não
+  interrompe antes da hora os [interativos](#interactive).
+- `signal` é abortado quando o orçamento se esgota, ou 5 segundos depois de a
+  execução ser interrompida à força.
 - O runner escreve as páginas de trace, `results/<test>/trace.md`, antes de
   chamar `onRunFinished`.
 
@@ -578,7 +580,9 @@ reporter `json` não as inclui.
   tem `run.shard`. O `run.merge` dele contém `shardDurationMs`, a soma das
   durações dos shards de origem, e `shards`, em ordem crescente de índice.
   Cada entrada traz `index`, `id`, `status`, `exitCode` e `configDigest` de
-  um shard de origem, mais `changes` e `filters` quando esse shard os tinha.
+  um shard de origem, mais `ci`, `changes` e `filters` quando esse shard os
+  tinha. O `run.ci` do próprio relatório mesclado é a execução de CI do job
+  que rodou `e2e merge-reports`, ausente quando esse job rodou fora da CI.
 - As tentativas trazem o índice `shard` de origem. Os resultados de teste
   trazem `shard` quando um único shard é dono deles. Para testes de preparação
   compartilhados, leia o índice em cada tentativa. Uma reexecução com
@@ -637,7 +641,7 @@ sequência, `seq`, e um timestamp ISO, `at`.
 
 ```ts
 type RunEventFact =
-  | { type: 'run-started'; runId; projectId; projectRoot; artifactsRoot; ci; targets; agents?; model?; judge?; stepping? }
+  | { type: 'run-started'; runId; projectId; projectRoot; artifactsRoot; runner; environment; git?; ci?; shard?; targets; agents?; model?; judge?; stepping? }
   | { type: 'plan'; total; files: { file; target; tests }[] } // deprecated
   | { type: 'collected'; total; files: { file; target; tests }[]; repeatEach; tests: CollectedTestInfo[] }
   | { type: 'notice'; target; message }
@@ -649,6 +653,8 @@ type RunEventFact =
   | { type: 'step'; testId; agent; repeat; target; progress: StepProgress }
   | { type: 'paused'; testId; agent; repeat; target; titlePath; reason: 'step' | 'pause'; attachId; steps: PausedStep[]; keys: { key; does }[] }
   | { type: 'resumed'; testId; agent; repeat; target }
+  | { type: 'attempt-started'; testId; agent; repeat; target; index }
+  | { type: 'attempt-finished'; testId; agent; repeat; target; attempt: { id; index; status; startedAt; durationMs; error? } }
   | { type: 'test-finished'; result: RunEventResult }
   | { type: 'serial-group'; group: SerialGroupRecord }
   | { type: 'explore'; progress: ExploreProgress }
@@ -669,6 +675,32 @@ type RunEventFact =
 - `judge` em `run-started` é o modelo juiz do agente da execução, presente só
   quando os julgamentos usam um modelo diferente de `model`. `stepping` é
   `true` quando a execução retém cada passo para `--step`.
+- `runner`, `environment` (`os`, `arch`, `runtime`), `git`, `ci` e `shard` em
+  `run-started` contêm o que o relatório registra sob os mesmos nomes em
+  `run`, então um reporter pode descrever a execução antes do primeiro teste.
+  Eles estão disponíveis a partir do `e2e` 0.27.0: releases anteriores enviam
+  um booleano `ci` em `run-started` e registram o checkout como `run.vcs`.
+  `runner.version` é a versão do e2e, que diz quais eventos esperar.
+- `git` é o `commit` do checkout, e o `branch` e o `dirty` dele quando o git
+  os informa. Fica ausente fora do git, exceto no GitHub Actions, que nomeia
+  o commit e o branch por conta própria.
+- `ci` está presente quando [`CI`](/reference/environment#ci) ativa o modo CI,
+  ou quando um dos provedores abaixo nomeia a execução. Nesses provedores ele
+  contém `provider` (`github-actions`, `gitlab`, `circleci` ou `buildkite`) e
+  o `runId` da execução, e, quando o provedor os define, `attempt`, `job`,
+  `url` (a página da execução) e `pullRequest`. No modo CI sem um id de
+  execução de um deles, ele é `{}`. `provider` é uma string simples, e versões
+  futuras podem adicionar nomes, então não trate a lista como fechada.
+- Uma chave de provedor ou um segredo com valor fixo na configuração, citado
+  em `git.branch`, `ci.job` ou `ci.url`, é substituído pelo marcador dele.
+- Os shards de uma mesma execução de CI compartilham `runId`. Uma reexecução
+  dos jobs que falharam no GitHub aumenta `attempt` só nesses jobs, então
+  agrupe os shards por `runId` e mantenha a tentativa mais recente de cada um.
+  Uma reexecução no CircleCI começa um novo `runId`.
+- `pullRequest` no GitHub Actions vem do evento de uma execução
+  `pull_request` ou `pull_request_target`, senão de uma ref
+  `refs/pull/N/*`, como em uma execução `pull_request_review`. Uma execução
+  `issue_comment` faz checkout do branch padrão, então não tem nenhum.
 - `setup` delimita o trabalho antes de os testes começarem. O `step.kind`
   dele é `collect`, `filter` (um [filtro de testes](/filters), pelo `name`
   dele), `prepare`, `service` ou `app`. Em um passo `app`, `url` é a URL que
@@ -744,6 +776,13 @@ interface CollectedTestInfo {
   andamento.
 - Testes comuns emitem `test-started` uma vez para essa combinação. Membros
   seriais o emitem em cada tentativa do grupo em que rodam.
+- A partir do `e2e` 0.27.0, cada tentativa de um teste comum ou de preparação
+  emite `attempt-started`, depois `attempt-finished` com o resultado dela,
+  antes da próxima nova tentativa e antes de `test-finished`. `index` conta a
+  partir de 0. Uma tentativa não tem `attempt-finished` quando o worker dela
+  caiu, um hook `beforeAll` ou `beforeEach` falhou, ou o teste tinha sumido
+  na reimportação: `test-finished` diz o motivo.
+  Membros seriais informam por `serial-group`.
 - Use a [identidade](#step-progress) do progresso dos passos para distinguir
   novas tentativas.
 - Uma tentativa que falha antes de qualquer passo não emite progresso de

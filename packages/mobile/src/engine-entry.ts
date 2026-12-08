@@ -17,4 +17,4 @@ export type { BiometricSensor, Device, DeviceOrientation, DeviceSession, DeviceS
 export type { DeviceSelection } from './bindings.ts';
 export type { RemoteKey } from './remote.ts';
 export type { HardwareButton } from './buttons.ts';
-export type { MobileFixtures } from './fixtures.ts';
+export type { MobileContext, MobileFixtures, MobileKeyboard, MobileScreen } from './fixtures.ts';

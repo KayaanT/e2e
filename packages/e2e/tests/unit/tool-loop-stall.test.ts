@@ -116,6 +116,7 @@ function runtime(overrides: Partial<E2EConfig>) {
     agentContext: undefined,
     saveSession: undefined,
     models: new WorkerModels(() => {}),
+    contextOwner: { kind: 'none' },
   });
   return { fixtures, steps };
 }

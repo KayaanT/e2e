@@ -113,6 +113,7 @@ describe('model request headers', () => {
       agentContext: undefined,
       saveSession: undefined,
       models: new WorkerModels(() => {}),
+      contextOwner: { kind: 'none' },
     });
 
     await fixtures.agent.act('look around');

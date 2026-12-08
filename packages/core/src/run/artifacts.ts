@@ -1,16 +1,19 @@
 /** Attempt-scoped artifact directory and report registration. */
 
 import { createHash } from 'node:crypto';
-import { createReadStream, mkdirSync } from 'node:fs';
-import { readdir, readFile, rm, rmdir, stat } from 'node:fs/promises';
+import { createReadStream, mkdirSync, readFileSync } from 'node:fs';
+import { mkdir, readdir, readFile, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { buffer } from 'node:stream/consumers';
 import { pipeline } from 'node:stream/promises';
+import { EngineError } from '../engine/contract.ts';
 import { writeFileAtomic } from '../internal/atomic-write.ts';
+import { joinInside } from '../internal/paths.ts';
 import type { SecretLedger } from '../internal/redact.ts';
-import type { ArtifactStore } from '../types.ts';
+import { withAbort } from '../internal/time.ts';
+import type { ArtifactStore, ArtifactStoreCallOptions, StoredArtifact } from '../types.ts';
 import type { ArtifactRegistration, ArtifactSink } from './fixtures.ts';
-import type { ArtifactRecord, SessionScreenshot } from './records.ts';
+import type { ArtifactRecord, SessionRecording, SessionScreenshot } from './records.ts';
 import { redactsDownloads } from './secrecy.ts';
 
 /**
@@ -28,6 +31,20 @@ const REDACTION_BY_KIND: Readonly<Record<ArtifactRecord['kind'], ArtifactRecord[
   download: 'incomplete',
   log: 'complete',
 };
+
+/**
+ * Where an artifact at `relativePath` under the attempt artifact directory
+ * `dir` lives. A path that is absolute or climbs out of `dir` is refused
+ * with `ENGINE_FAILURE` before anything reads, moves, or deletes it: the
+ * paths here are the ones an engine reported.
+ */
+export function artifactFile(dir: string, relativePath: string): string {
+  const absolute = joinInside(dir, relativePath);
+  if (absolute === undefined) {
+    throw new EngineError('ENGINE_FAILURE', `artifact path is outside the attempt's artifact directory: ${JSON.stringify(relativePath)}`, { retryable: false });
+  }
+  return absolute;
+}
 
 /** Media types whose bytes are text the secret redactor can rewrite. */
 function isTextLike(mediaType: string): boolean {
@@ -76,6 +93,8 @@ export function createAttemptArtifacts(options: {
   ledger?: () => SecretLedger | undefined;
   /** Called when a screenshot artifact is registered on this sink, while its file is on disk. */
   onScreenshot?: (screenshot: SessionScreenshot) => void;
+  /** Called when a recording of `app.startRecording` is registered on this sink, while its file is on disk. */
+  onRecording?: (recording: SessionRecording) => void;
   /**
    * Report identity handed to the store with each artifact. `attemptId` is
    * the attempt the REPORT files the artifact under; a serial member's
@@ -84,7 +103,10 @@ export function createAttemptArtifacts(options: {
    * the member. Defaults to `attemptId`.
    */
   identity?: { readonly runId: string; readonly testId: string; readonly attemptId?: string };
+  /** How long each store call may take; only tests shorten it. */
+  storeTimeoutMs?: number;
 }): AttemptArtifacts {
+  const storeTimeoutMs = options.storeTimeoutMs ?? STORE_CALL_TIMEOUT_MS;
   const dir = path.join(options.artifactsRoot, ...options.segments);
   mkdirSync(dir, { recursive: true });
   const records: ArtifactRecord[] = [];
@@ -93,8 +115,10 @@ export function createAttemptArtifacts(options: {
   const sink: ArtifactSink = {
     dir,
     register: (kind, relativePath, registration?: ArtifactRegistration) => {
+      const absolute = artifactFile(dir, relativePath);
+      // Normalized, with `/`: the report and the store take no other spelling.
+      const canonical = path.relative(dir, absolute).split(path.sep).join('/');
       const id = `${options.attemptId}:artifact:${records.length}`;
-      const absolute = path.join(dir, relativePath);
       const stepId = registration?.stepId ?? (registration?.actor === undefined ? options.currentStepId?.() : undefined);
       const startedAt = registration?.startedAt;
       const record: ArtifactRecord = {
@@ -107,8 +131,9 @@ export function createAttemptArtifacts(options: {
         producer: stepId === undefined ? { kind: 'attempt' } : { kind: 'step', stepId },
       };
       records.push(record);
-      if (kind === 'screenshot') options.onScreenshot?.({ path: absolute, relativePath, ...(stepId === undefined ? {} : { stepId }) });
-      const reportPath = path.posix.join(...options.segments, relativePath);
+      if (kind === 'screenshot') options.onScreenshot?.({ path: absolute, relativePath: canonical, ...(stepId === undefined ? {} : { stepId }) });
+      if (registration?.recording === true) options.onRecording?.({ path: absolute, relativePath: canonical, ...(stepId === undefined ? {} : { stepId }), ...(startedAt === undefined ? {} : { startedAt }) });
+      const reportPath = path.posix.join(...options.segments, canonical);
       const ledger = kind === 'download' ? options.ledger?.() : undefined;
       pending.push(
         (async () => {
@@ -116,48 +141,38 @@ export function createAttemptArtifacts(options: {
           if (ledger !== undefined && isTextLike(record.mediaType) && redactsDownloads(ledger)) {
             redaction = await redactDownload(absolute, ledger);
           }
-          // Without a store the file is streamed for its size and digest only;
-          // with one it is read whole, since the store needs the bytes anyway,
-          // and hashed from that same buffer. A file that never appeared stays
-          // without path, size, or digest, and keeps its incomplete redaction
-          // either way.
-          if (options.store === undefined) {
-            const measured = await measure(absolute);
-            if (measured === undefined) return;
-            record.path = reportPath;
-            record.size = measured.size;
-            record.sha256 = measured.sha256;
-            record.redaction = redaction;
-            return;
-          }
-          const bytes = await readFile(absolute).catch(() => undefined);
-          if (bytes === undefined) return;
+          // The file is streamed for its size and digest, and a store reads
+          // it from its path, so no artifact is held in memory whole. A file
+          // that never appeared stays without path, size, or digest, and
+          // keeps its incomplete redaction.
+          const measured = await measure(absolute);
+          if (measured === undefined) return;
           record.path = reportPath;
-          record.size = bytes.byteLength;
-          record.sha256 = createHash('sha256').update(bytes).digest('hex');
+          record.size = measured.size;
+          record.sha256 = measured.sha256;
           record.redaction = redaction;
-          // The store's failure is its own: the record keeps its local path and
-          // simply carries no ref, and the run is never failed by evidence
-          // that did not upload.
-          try {
-            const { ref } = await options.store.put({
-              kind,
-              mediaType: record.mediaType,
-              bytes,
-              size: record.size,
-              sha256: record.sha256,
-              path: reportPath,
-              redaction: record.redaction,
-              runId: options.identity?.runId ?? '',
-              testId: options.identity?.testId ?? '',
-              attemptId: options.identity?.attemptId ?? options.attemptId,
-              ...(stepId === undefined ? {} : { stepId }),
-              ...(startedAt === undefined ? {} : { startedAt }),
-            });
-            if (typeof ref === 'string' && ref !== '') record.ref = ref;
-          } catch {
-            // best-effort by contract
-          }
+          const { store } = options;
+          if (store === undefined) return;
+          let bytes: Uint8Array | undefined;
+          const artifact: StoredArtifact = {
+            kind,
+            mediaType: record.mediaType,
+            file: absolute,
+            get bytes() {
+              return (bytes ??= readFileSync(absolute));
+            },
+            size: record.size,
+            sha256: record.sha256,
+            path: reportPath,
+            redaction: record.redaction,
+            runId: options.identity?.runId ?? '',
+            testId: options.identity?.testId ?? '',
+            attemptId: options.identity?.attemptId ?? options.attemptId,
+            ...(stepId === undefined ? {} : { stepId }),
+            ...(startedAt === undefined ? {} : { startedAt }),
+          };
+          const ref = await storeRef(storeTimeoutMs, (call) => store.put(artifact, call));
+          if (ref !== undefined) record.ref = ref;
         })(),
       );
       return id;
@@ -176,27 +191,24 @@ export function createAttemptArtifacts(options: {
         producer: stepId === undefined ? { kind: 'attempt' } : { kind: 'step', stepId },
       };
       records.push(record);
-      const putLink = options.store?.putLink;
+      const { store } = options;
+      const putLink = store?.putLink;
       if (putLink !== undefined) {
         pending.push(
           (async () => {
             // Best-effort like `put`: the record keeps its URL either way.
-            try {
-              const { ref } = await putLink.call(options.store, {
-                kind: 'video',
-                url,
-                mediaType: link.mediaType,
-                redaction: 'incomplete',
-                runId: options.identity?.runId ?? '',
-                testId: options.identity?.testId ?? '',
-                attemptId: options.identity?.attemptId ?? options.attemptId,
-                startedAt: link.startedAt,
-                ...(stepId === undefined ? {} : { stepId }),
-              });
-              if (typeof ref === 'string' && ref !== '') record.ref = ref;
-            } catch {
-              // best-effort by contract
-            }
+            const ref = await storeRef(storeTimeoutMs, (call) => putLink.call(store, {
+              kind: 'video',
+              url,
+              mediaType: link.mediaType,
+              redaction: 'incomplete',
+              runId: options.identity?.runId ?? '',
+              testId: options.identity?.testId ?? '',
+              attemptId: options.identity?.attemptId ?? options.attemptId,
+              startedAt: link.startedAt,
+              ...(stepId === undefined ? {} : { stepId }),
+            }, call));
+            if (ref !== undefined) record.ref = ref;
           })(),
         );
       }
@@ -214,6 +226,41 @@ export function createAttemptArtifacts(options: {
 
 /** What a `--last-failed` rerun's attempt directory is called, `rerun-<n>`, numbered from 1. */
 const RERUN_DIR = /^rerun-([1-9][0-9]*)$/;
+
+/**
+ * Writes `bytes` into an artifact directory at `relative`, a path under it,
+ * and returns the path it took: `relative` itself, or the first free `-2`,
+ * `-3`, ... before the extension when that is taken. Each name is created
+ * exclusively (`wx`), so a file an earlier artifact record names is never
+ * replaced, even by a write racing this one across an await.
+ */
+export async function writeNumberedArtifact(dir: string, relative: string, bytes: Uint8Array): Promise<string> {
+  await mkdir(path.dirname(path.join(dir, relative)), { recursive: true });
+  const extension = path.extname(relative);
+  const stem = relative.slice(0, relative.length - extension.length);
+  for (let copy = 1; ; copy += 1) {
+    const taken = copy === 1 ? relative : `${stem}-${String(copy)}${extension}`;
+    try {
+      await writeFile(path.join(dir, taken), bytes, { flag: 'wx' });
+      return taken;
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code !== 'EEXIST') throw cause;
+    }
+  }
+}
+
+/** Characters of a label a screenshot's file name keeps, well inside a file system's 255-byte name limit. */
+const MAX_LABEL_CHARS = 100;
+
+/**
+ * Writes a screenshot an executor or tool attaches into an artifact
+ * directory as `<label>.png`, the label cut to file-name characters and to
+ * `MAX_LABEL_CHARS`, numbered when the name is taken
+ * (`writeNumberedArtifact`). Returns the file's name.
+ */
+export async function writeScreenshot(dir: string, label: string, bytes: Uint8Array): Promise<string> {
+  return writeNumberedArtifact(dir, `${label.replace(/[^A-Za-z0-9_-]+/g, '-').slice(0, MAX_LABEL_CHARS)}.png`, bytes);
+}
 
 /**
  * Empties an artifact tree down to the files `keep` names, by their report
@@ -304,6 +351,30 @@ async function redactDownload(absolute: string, ledger: SecretLedger): Promise<A
   }
 }
 
+/** How long the attempt waits for one store call before it records no `ref` and moves on. */
+const STORE_CALL_TIMEOUT_MS = 5 * 60_000;
+
+/**
+ * The reference one store call returns, or undefined when it failed, ran
+ * past `timeoutMs`, or returned no reference. The store's failure is its
+ * own: the record keeps its local path, and evidence that did not upload
+ * never fails the run. A call past its time is abandoned with its signal
+ * aborted.
+ */
+async function storeRef(timeoutMs: number, call: (options: ArtifactStoreCallOptions) => Promise<{ readonly ref: string }>): Promise<string | undefined> {
+  // A held timer, unlike `AbortSignal.timeout`: a store that hangs with nothing else open must not let the process exit before the deadline.
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), timeoutMs);
+  try {
+    const { ref } = await withAbort(() => call({ signal: deadline.signal }), deadline.signal, () => new Error('artifact store call timed out'));
+    return typeof ref === 'string' && ref !== '' ? ref : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Size and SHA-256 of one file, streamed; undefined when it cannot be read. */
 async function measure(absolute: string): Promise<{ size: number; sha256: string } | undefined> {
   try {
@@ -366,14 +437,29 @@ export function resultSegment(result: { readonly id: string; readonly file: stri
   return [file, title, result.id.slice(0, RESULT_DIGEST_CHARS)].filter((part) => part !== '').join('-');
 }
 
+/**
+ * The media type of a registered artifact, from its extension alone. The
+ * comparison ignores case: the page names its own downloads, and a text
+ * export a page called `DUMP.TXT` is the text download the ledger must scan.
+ * A name that is only an extension, such as `.txt`, still counts as text.
+ */
 function mediaTypeFor(relativePath: string): string {
-  if (relativePath.endsWith('.png')) return 'image/png';
-  if (relativePath.endsWith('.zip')) return 'application/zip';
-  if (relativePath.endsWith('.webm')) return 'video/webm';
-  if (relativePath.endsWith('.mp4')) return 'video/mp4';
-  if (relativePath.endsWith('.txt')) return 'text/plain';
-  if (relativePath.endsWith('.csv')) return 'text/csv';
-  if (relativePath.endsWith('.json')) return 'application/json';
-  if (relativePath.endsWith('.html') || relativePath.endsWith('.htm')) return 'text/html';
+  const name = relativePath.toLowerCase();
+  for (const [extension, mediaType] of Object.entries(MEDIA_TYPES)) {
+    if (name.endsWith(extension)) return mediaType;
+  }
   return 'application/octet-stream';
 }
+
+/** Every extension the runner recognises, text-like ones included. */
+const MEDIA_TYPES: Readonly<Record<string, string>> = {
+  '.png': 'image/png',
+  '.zip': 'application/zip',
+  '.webm': 'video/webm',
+  '.mp4': 'video/mp4',
+  '.txt': 'text/plain',
+  '.csv': 'text/csv',
+  '.json': 'application/json',
+  '.html': 'text/html',
+  '.htm': 'text/html',
+};

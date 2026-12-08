@@ -66,7 +66,7 @@ need Xcode with an iOS simulator runtime, or the Android SDK with an emulator.
   ```
   </CodeGroup>
 
-  Choose **Web (Playwright)** or **Mobile (iOS/Android)**, then a
+  Choose **Web** or **Mobile**, then a
   subscription, a model provider, or **Skip for now** for tests without AI. The
   wizard writes a config and an example test, adds dependencies, and offers
   to set up your coding agent. It keeps existing files.
@@ -188,8 +188,9 @@ test('Settings opens', async ({ app, screen }) => {
 
   <ModelProvider show="env" />
 
-  The wizard writes the config for Vercel AI Gateway, OpenRouter, and
-  OpenAI-compatible endpoints. For another provider, replace the model import
+  The wizard writes the config for Vercel AI Gateway, OpenRouter,
+  OpenAI-compatible endpoints, and from `e2e` 0.27.0 for
+  [Claude Code and Codex](/subscriptions#use-your-coding-agent). For another provider, replace the model import
   and `model` value in `e2e.config.ts`, and use `agent` as `agents.default`:
 
   <ModelProvider show="model" />

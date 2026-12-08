@@ -16,6 +16,14 @@ describe('electron()', () => {
     expect(engine.session?.back).toBeTypeOf('function');
     expect(engine.session?.restart).toBeTypeOf('function');
     expect(engine.session?.open).toBeUndefined();
+    // Its windows are screens a call can name; only the app opens one.
+    expect([...engine.capabilities]).toContain('screens');
+    expect(engine.screens?.list).toBeTypeOf('function');
+    expect(engine.screens?.activate).toBeTypeOf('function');
+    expect(engine.screens?.close).toBeTypeOf('function');
+    expect(engine.screens?.open).toBeUndefined();
+    expect(engine.members?.screen).toBeTypeOf('function');
+    expect(engine.members?.context).toBeUndefined();
   });
 
   it('needs app.appPath unless a packaged app names its own', () => {

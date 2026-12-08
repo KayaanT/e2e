@@ -682,9 +682,37 @@ const conditions = browser.locator(
 - `locator` berhenti di shadow root tertutup, yang dijangkau query `screen`.
   Lihat [Shadow DOM](#shadow-dom).
 
+Berikan `within` untuk menjalankan selector di dalam locator lain, seperti
+`within.locator(selector)` milik Playwright:
+
+```ts
+const row = screen.getByRole('row', { name: /Ada Lovelace/ });
+await expect(browser.locator('td.price', { within: row })).toHaveText('$12');
+```
+
+- Selector berjalan dari setiap elemen yang cocok dengan `within`. Locator
+  mencocokkan setiap elemen yang dijangkau dari semuanya, satu kali, menurut
+  urutan Playwright: kecocokan di bawah hasil `within` pertama, lalu kecocokan
+  baru di bawah hasil berikutnya. Jika hasil `within` bersarang, urutannya
+  tidak selalu sama dengan urutan dokumen.
+- Posisi dalam selector berlaku pada gabungan kecocokan itu, bukan pada setiap
+  hasil `within`: `browser.locator('.price >> nth=0', { within: rows })` adalah
+  harga pertama dari semua baris, satu elemen, seperti di Playwright.
+- Awalan `//`, `:scope`, dan `xpath=..` dimulai dari elemen tersebut, seperti
+  di Playwright.
+- `within` dapat berupa locator apa pun dari `screen` atau `browser`, dengan
+  filter maupun tanpa filter. Locator dari `frameLocator` mempertahankan
+  frame-nya, jadi hasilnya tetap berada di dalam frame itu.
+- Jika `within` berada di dalam shadow root tertutup, kombinator `:scope`
+  (`:scope > li`) pada anak langsung root tidak mencocokkan apa pun. Gunakan
+  `li` atau `xpath=./li`.
+
 | Melempar | Kapan |
 | --- | --- |
 | `INVALID_LOCATOR` | Selector kosong, atau tangkapan `*` sebelum bagian terakhir (`*css=article >> text=Hello`). |
+| `INVALID_LOCATOR` | `within` bukan locator e2e dari `screen` atau `browser` tes ini, atau opsi memuat kunci lain. |
+| `INVALID_LOCATOR` | Argumen kedua bukan objek opsi, seperti `selectors.map(browser.locator)` yang meneruskan indeks. |
+| `UNSUPPORTED_CAPABILITY` | `within` adalah query `getByDisplayValue` saat locator berhasil ditemukan. |
 
 #### `frameLocator`
 
@@ -1894,7 +1922,7 @@ export interface Browser extends Expectable<BrowserExpectation> {
   url(): Promise<string>;
   title(): Promise<string>;
   waitForURL(url: string | RegExp, options?: { timeout?: number }): Promise<void>;
-  locator(selector: string): Locator;
+  locator(selector: string, options?: { within?: Locator }): Locator;
   frameLocator(selector: string): FrameScreen;
   evaluate<T extends JsonValue>(fn: string | (() => T | Promise<T>)): Promise<T>;
   evaluate<T extends JsonValue, Arg extends JsonValue>(

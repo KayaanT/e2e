@@ -5,7 +5,7 @@ keywords: [desktop app, Chromium]
 ---
 
 `@e2e-dev/electron` is the engine for Electron apps. It starts the app, reads
-each window's accessibility tree, and drives it with trusted input. It
+each window's page the way the web engine reads one, and drives it with trusted input. It
 contributes the `electron` fixture.
 `agent`, `app`, `screen`, and `expect` work as they do everywhere; this page
 covers what is specific to an Electron target.
@@ -27,18 +27,19 @@ export default {
 } satisfies E2EConfig;
 ```
 
-Import `test` from the package to have `electron` typed:
+Import `test` from the package to have `electron`, `context`, and `screen`
+typed:
 
 ```ts title="tests/settings.e2e.ts"
 import { expect } from 'e2e';
 import { test } from '@e2e-dev/electron';
 
-test('opens settings in its own window', async ({ app, electron, screen }) => {
+test('opens settings in its own window', async ({ app, context, screen }) => {
   await app.open();
-  const settings = await electron.waitForWindow(() =>
+  const settings = await context.waitForScreen(() =>
     screen.getByRole('button', 'Open settings').tap(),
   );
-  await expect(screen.getByRole('heading', 'Settings')).toBeVisible();
+  await expect(settings.getByRole('heading', 'Settings')).toBeVisible();
   await settings.close();
 });
 ```
@@ -186,11 +187,11 @@ export default {
   such as `--lang=en-US`.
 - `app.open()` launches the app and waits for a window to load. Any window
   counts, so a splash screen may close first. `screen` then reads the window
-  that loaded.
+  that loaded, and stays on it for the whole test.
 - Every test starts on an empty user-data directory of its own and ends with
   the app quit. `app.restart()` relaunches on the same data, and
   `app.clearState()` relaunches on empty data.
-- `app.back()` goes to the active window's previous history entry and returns
+- `app.back()` goes to the first window's previous history entry and returns
   once the window shows it. A navigation the app or one of its frames starts
   meanwhile can end that wait early. It fails with `NOT_ACTIONABLE` when there
   is no entry, and with `ACTION_MAY_HAVE_COMMITTED` when the step's timeout
@@ -248,10 +249,11 @@ Neither layer can set `ELECTRON_RUN_AS_NODE` or `NODE_OPTIONS`.
 
 | Contract member | On Electron |
 | --- | --- |
-| `observe` | The active window's accessibility tree. Nothing is observed in a window that shows a `file:` page outside the app's directory; see [Security](#security). |
+| `observe` | A window's page, with the roles and names `web()` reads: the first window for `screen`, the active one for the agent. Nothing is observed in a window that shows a `file:` page outside the app's directory; see [Security](#security). |
 | `perform` | `tap`, `doubleTap`, `multiTap`, `secondaryTap`, `longPress`, `fill`, `clear`, `press`, `check`, `uncheck`, `focus`, `blur`, `hover`, `scrollIntoView`, `selectOption`, `setInputFiles` with paths or in-memory files, `dragTo`, and `swipe`, with tap `modifiers`. `scrollTo` is `UNSUPPORTED_CAPABILITY`. `press` takes the named keys and the characters of a US keyboard; any other character is `UNSUPPORTED_CAPABILITY`. |
 | `performAt` | `tap`, `doubleTap`, `secondaryTap`, `longPress`, `hover`, `dragTo`, `swipe`, and `swipeTo` at a point of the window. |
-| `keyboard` | `type` and `press` into whatever has focus in the active window. |
+| `keyboard` | `type` and `press` into whatever has focus in a window: [`screen.keyboard`](/reference/screen#keyboard) on that screen's window, the agent on the active one. |
+| `screens` | Each window is a [screen of the test's `context`](/reference/context): `context.screens()` and `context.waitForScreen()`, and on each screen `title`, `url`, `locator`, `evaluate`, `isClosed`, `activate`, and `close`. No `newScreen`: only the app opens a window. `context.create()` starts a second app process on a user-data directory of its own. |
 | `locate` | Every `screen` query, and CSS selectors through [`electron.locator`](#locator). |
 | `readStyle`, `viewportIntersection` | Declared: computed CSS values of a node, and [`toBeInViewport`](/reference/expect#tobeinviewport). |
 | `validateApp` | See [The app under test](#the-app-under-test). |
@@ -415,6 +417,8 @@ await electron.evaluate(({ dialog }, filePath) => {
 windows(): readonly ElectronWindow[];
 ```
 
+Deprecated from `@e2e-dev/electron` 0.2.0: use [`context.screens()`](/reference/context#screens). It will be removed no earlier than June 7, 2027.
+
 ```ts
 const [main] = electron.windows();
 await main.activate();
@@ -436,6 +440,8 @@ await main.activate();
 activeWindow(): ElectronWindow;
 ```
 
+Deprecated from `@e2e-dev/electron` 0.2.0: use [`isActive()`](/reference/context#screen-isactive) on a screen. It will be removed no earlier than June 7, 2027.
+
 ```ts
 const window = electron.activeWindow();
 ```
@@ -450,6 +456,8 @@ const window = electron.activeWindow();
 waitForWindow(trigger: () => Promise<void>, options?: { readonly timeout?: number }): Promise<ElectronWindow>;
 ```
 
+Deprecated from `@e2e-dev/electron` 0.2.0: use [`context.waitForScreen()`](/reference/context#waitforscreen), then `activate()` on the screen when `electron` or the agent must act on it. It will be removed no earlier than June 7, 2027.
+
 ```ts
 const settings = await electron.waitForWindow(() =>
   screen.getByRole('button', 'Open settings').tap(),
@@ -457,6 +465,9 @@ const settings = await electron.waitForWindow(() =>
 ```
 
 - It takes the first window that was not open before the trigger ran.
+- `screen` stays on the first window: read the new one through
+  [`context.waitForScreen()`](/reference/context#waitforscreen) or
+  `context.screens()`.
 - The wait includes the trigger's own time. A trigger that throws fails with
   its own error.
 
@@ -470,6 +481,8 @@ const settings = await electron.waitForWindow(() =>
 ```ts
 window(which: WindowMatcher, options?: { readonly timeout?: number }): Promise<ElectronWindow>;
 ```
+
+Deprecated from `@e2e-dev/electron` 0.2.0: use [`context.waitForScreen({ title, url })`](/reference/context#waitforscreen). It will be removed no earlier than June 7, 2027.
 
 ```ts
 const main = await electron.window({ title: 'My App' });
@@ -574,8 +587,10 @@ locator(selector: string): Locator;
 await electron.locator('.toolbar [data-action="export"]').tap();
 ```
 
-- The selector matches in the window `screen` reads: in its document and in
-  each open shadow root, one root at a time. It never enters a frame.
+- The selector matches in the active window: in its document and in each
+  shadow root, one root at a time: an open one, or a closed one a script
+  attached. It never enters a frame. For another window, use that screen's
+  [`locator`](/reference/context#screen-locator).
 - Use it for an element no role, label, text, or test id names.
 
 | Throws | When |
@@ -721,11 +736,21 @@ await expect(electron).not.toHaveTitle('Sign in');
 
 #### Windows and the active window
 
-Windows work like [tabs in a browser test](/reference/web#tabs). `screen`,
-`expect`, and the agent act on one active window, starting with the window
-that loaded when the app launched. A window the app opens does not become
-active on its own: [`waitForWindow`](#waitforwindow) or `activate()` makes it
-so.
+Windows work like [tabs in a browser test](/reference/web#tabs). The
+`electron` fixture, `expect(electron)`, and the agent act on one active
+window, starting with the window that loaded when the app launched. A window
+the app opens does not become active on its own: `activate()` on its
+screen makes it so.
+
+From `@e2e-dev/electron` 0.2.0 with `e2e` 0.27.0, `screen` does not follow
+the active window; in earlier releases it does. It stays on the first window,
+and each other window is a screen of the test's
+[`context`](/reference/context), from `context.waitForScreen()` or
+`context.screens()`.
+
+The window handle below, `ElectronWindow`, is deprecated from
+`@e2e-dev/electron` 0.2.0: a window's [screen](/reference/context#which-screen-a-call-goes-to)
+has every method of it, with `isActive()` and `isClosed()` async there. It will be removed no earlier than June 7, 2027.
 
 ```ts
 const window = electron.activeWindow();
@@ -760,6 +785,10 @@ await window.reload();
 - The async methods are recorded steps named `window.<method>`, bounded by
   `actionTimeout`.
 - [`ElectronWindow`](#types) has the declaration.
+- A window's screen, from `context.screens()`, has these methods too, and
+  takes `screen` queries. Its `title`, `url`, `evaluate`, and `reload` fail
+  with `ACTION_FAILED` once the window has closed, and on `screen` while the
+  app has no open window or is not running.
 
 | Throws | When |
 | --- | --- |
@@ -774,8 +803,8 @@ These hold on an Electron target and differ from a web target.
 
 | Area | On Electron |
 | --- | --- |
-| Finding elements | An element inside an `inert` subtree, such as the page behind a modal, has no role or label: `getByRole` and `getByLabel` don't find it. `getByText`, `getByTestId`, and [`electron.locator()`](#locator) do, and input to it, such as `tap()` or `fill()`, fails with `it is inert`. |
-| `aria-owns` | An element `aria-owns` names reads under its owner, so query results, `.or()`, and `first()` order it there, not in document order. |
+| Finding elements | Every query finds an element inside an `inert` subtree, such as the page behind a modal. Input to it, such as `tap()` or `fill()`, fails with `it is inert`. |
+| Large windows | A locator fails in a window with more than 50,000 elements. |
 | Parallel workers | Each test gets its own user-data directory, so tests run in parallel. If your app overrides `app.setPath('userData', ...)`, set `workers: 1`. |
 | Clipboard | The app uses your OS clipboard, so a test's copy overwrites yours. Set `workers: 1` for clipboard tests. |
 | Theme and locale | `prefers-color-scheme` follows `nativeTheme` and the OS. Chromium UI strings follow the OS locale; add `--lang=en-US` to `app.launchArguments` to pin English. |
@@ -802,10 +831,14 @@ These hold on an Electron target and differ from a web target.
 - **Password fields:** password values can't be read and are painted black in
   screenshots, below the window's edge too in a `fullPage` one. If a password field sits inside a closed shadow root where
   masks can't reach, screenshots of that window are withheld with
-  `POLICY_DENIED`.
+  `POLICY_DENIED`. A page script that replaces a built-in the reader calls,
+  such as `Element.prototype.matches`, can hide a password field from e2e,
+  which then reads its value as a plain field's. See
+  [where redaction stops](/reference/security#where-redaction-stops).
 - **Local file boundary:** if a window navigates to a `file:` path outside
-  your app's directory, the agent gets no observation and screenshots and
-  video frames of it are refused. The app's directory is what the main
+  your app's directory, the agent gets no observation, screenshots and
+  video frames of it are refused, and `context.screens()` lists it with an
+  empty title. The app's directory is what the main
   process reports, else `app.appPath`, else the directory or `.asar` archive
   of the first local page the app showed. When `app.appPath` names a main
   script, it is the script's package inside the project. When none is known,
@@ -820,12 +853,13 @@ These hold on an Electron target and differ from a web target.
 ## Types
 
 `ElectronEngine`, `ElectronOptions`, `Electron`, `ElectronFixtures`,
-`ElectronWindow`, `ElectronKeyboard`, `ElectronMouse`,
-`ElectronExpectation`, `ElectronLaunchOptions`, `ElectronMainModule`, `WindowMatcher`, `Dialog`, and
+`ElectronWindow`, `ElectronContext`, `ElectronScreen`, `ElectronKeyboard`,
+`ElectronMouse`, `ElectronExpectation`, `ElectronLaunchOptions`, `ElectronMainModule`, `WindowMatcher`, `Dialog`, and
 `DialogHandler` are exported from `@e2e-dev/electron`. The runtime exports
 are `electron`, also the default export, and `test`, `describe`,
 `beforeEach`, `afterEach`, `beforeAll`, and `afterAll`, typed with the
-`electron` fixture.
+`electron` fixture and with `context` and `screen` as
+[`ElectronContext` and `ElectronScreen`](/reference/context#types).
 
 `@e2e-dev/electron/engine` exports `electron` and the types without `test`,
 for a program that drives an Electron app with

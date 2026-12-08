@@ -212,6 +212,44 @@ Sem `--target`, o explore usa o primeiro alvo.
 Um agente que roda no [seu agente de código](/subscriptions#use-your-coding-agent)
 explora com ele e não precisa de modelo.
 
+## Deixe de fora achados que você já revisou
+
+Uma execução não sabe quais achados uma execução anterior relatou. Liste os que
+a sua equipe descartou no [`context`](/reference/config#context) de um agente
+e explore como esse agente com `--agent explorer`:
+
+```ts title="e2e.config.ts"
+import type { E2EConfig } from 'e2e';
+import { web } from '@e2e-dev/web';
+import { gateway } from 'ai';
+
+const vocabulary = 'The catalog lists books. A backorder is a book sold before it is in stock.';
+
+const reviewed = `
+Already reviewed by the team. Do not report these again unless the app now
+behaves clearly differently or worse, and then say what changed:
+- /catalog: a book shows a negative stock count (intended: backorders)
+- /checkout: "Recieve" is misspelled on the newsletter label (already filed)
+`;
+
+export default {
+  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  agents: {
+    default: { model: gateway('openai/gpt-6-luna-fast'), context: vocabulary },
+    explorer: { model: gateway('openai/gpt-6-luna-fast'), context: `${vocabulary}\n${reviewed}` },
+  },
+} satisfies E2EConfig;
+```
+
+- Os agentes não herdam de `default`, então o `explorer` repete o vocabulário
+  compartilhado antes da lista.
+- Nomeie a tela e o motivo. Uma entrada ampla demais esconde bugs reais.
+- A lista orienta o modelo e não filtra nada, então um achado ainda pode
+  voltar.
+- Para uma lista longa, aumente
+  [`maxContextBytes`](/reference/config#maxcontextbytes) e
+  [`maxInputTokens`](/reference/config#maxinputtokens) juntos.
+
 ## Explore a partir do código
 
 Para iniciar uma exploração a partir do seu próprio código, com um valor de
@@ -335,7 +373,7 @@ teste de regressão.
   <Card title="Agentes e personas" icon="users" href="/agents">
     Os agentes com os quais o explore pode rodar.
   </Card>
-  <Card title="Servidor MCP" icon="plug" href="/coding-agents">
+  <Card title="Servidor MCP" icon="plug" href="/coding-agents#let-the-agent-use-the-app">
     Sessões ao vivo para agentes de código, várias ao mesmo tempo.
   </Card>
 </CardGroup>

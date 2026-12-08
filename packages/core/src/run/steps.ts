@@ -119,7 +119,9 @@ export interface StepModelInfo {
  * How the trace cache participated in one agent step. `self-finalized` means
  * the full trace replayed and the step passed with zero model calls;
  * `agent-concluded` means a replayed prefix handed the step to the executor;
- * `missed` means the executor ran the step from the top.
+ * `missed` means the executor ran the step from the top, or under
+ * `cache.strict` that the step failed without reaching the executor
+ * (`replayedActions` says how far a replay got).
  */
 export interface StepCacheInfo {
   mode: 'self-finalized' | 'agent-concluded' | 'missed';
@@ -1247,17 +1249,24 @@ export class StepRecorder {
    * Files a step another session runs (`run/guest-steps.ts`) and tells
    * reporters it started. The step takes the next index, so the report tells
    * both sessions' steps in the order they began. It is the other session's
-   * in every other way: never the running step here, so it is not held and
-   * it verifies nothing.
+   * in every other way: never the running step here, so it is not held, and
+   * it verifies nothing unless the session says it did (`GuestRecord.verified`).
    */
   guest(step: Pick<StepRecord, 'kind' | 'api' | 'label' | 'actor'> & { readonly source: SourceLocation | undefined }): GuestRecord {
     const group = this.enclosingGroup();
+    // The test's own call the session's step began inside, such as an `agent.act` whose `onAction` drives the session.
+    const enclosing = this.current();
     const record = this.file({ ...step, label: this.redactText(step.label), parent: group?.record.index });
     let ended = (): void => undefined;
     this.runsInside(group, new Promise<void>((resolve) => { ended = resolve; }));
     this.publishStart(record);
     return {
       id: record.id,
+      index: record.index,
+      verified: () => {
+        // As a check nested in one of the test's own calls: it confirms what came before that call, never the call.
+        this.lastVerified = Math.max(this.lastVerified, enclosing !== undefined && enclosing.kind !== 'step' ? enclosing.index : record.index);
+      },
       attachArtifact: (artifactId) => {
         record.artifacts.push(artifactId);
       },

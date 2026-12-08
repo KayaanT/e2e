@@ -169,7 +169,7 @@ interface Probe {
 const LINE_TOOLS: ReadonlySet<string> = new Set([
   'tap', 'double_tap', 'long_press', 'right_click', 'hover', 'type', 'type_secret', 'press', 'select', 'check',
   'drag', 'upload', 'scroll', 'scroll_to', 'navigate', 'back', 'resize_viewport', 'switch_tab', 'close_tab', 'dismiss_keyboard',
-  'tap_at', 'hover_at', 'drag_at', 'type_at', 'press_at', 'select_at',
+  'tap_at', 'hover_at', 'drag_at', 'swipe_at', 'type_at', 'press_at', 'select_at',
 ]);
 
 /** The tools whose value may go in through the keyboard rather than as a fill, which no locator line repeats. */
@@ -193,6 +193,8 @@ export class SessionTestLines {
   /** The screens before the newest one, oldest first. */
   private readonly earlier: Screen[] = [];
   private readonly entries: Entry[] = [];
+  /** The tab the newest observation showed, numbered as `switch_tab` counts them; undefined with one tab open. */
+  private tab: number | undefined;
   /** The step context `watch` wrapped, whose hit test places a point tool's target. */
   private context: StepExecutorContext | undefined;
 
@@ -297,6 +299,7 @@ export class SessionTestLines {
    * or from before, as for the step.
    */
   private keep(observation: ExecutorObservation): void {
+    this.tab = observation.tabs?.active;
     if (observation.tree === undefined) {
       this.screen = undefined;
       this.earlier.length = 0;
@@ -353,9 +356,16 @@ export class SessionTestLines {
     return {
       ...tool,
       execute: async (input: unknown, options: Parameters<typeof execute>[1]) => {
-        const plan = await this.plan(name, isRecord(input) ? input : {}).catch(
+        // Read before the action: it ran on the tab shown then, which a `switch_tab` leaves.
+        const tab = this.tab;
+        const planned = await this.plan(name, isRecord(input) ? input : {}).catch(
           (cause: unknown): Plan => ({ reason: `trying its locator failed: ${codedMessage(cause)}` }),
         );
+        // A test's `screen` and `app` stay on the first tab, so a line for an action on another would run on the wrong one.
+        const plan: Plan =
+          planned !== undefined && 'line' in planned && tab !== undefined && tab > 1
+            ? { reason: `it ran on tab ${String(tab)}, and a test's screen and app stay on the first tab; take that tab from context.screens() and call it on that screen` }
+            : planned;
         if (options.abortSignal?.aborted === true) throw new InfrastructureError('CANCELLED', 'the tool call was cancelled');
         const output = (await execute(input, options)) as ScreenOutput;
         return this.annotate(name, output, plan);
@@ -427,14 +437,16 @@ export class SessionTestLines {
       case 'resize_viewport':
         return { reason: `set ${String(input['width'])}x${String(input['height'])} with the engine fixture's viewport call` };
       case 'switch_tab':
-        return { reason: `show tab ${String(input['tab'])} with the engine fixture's tab call` };
+        return { reason: `a test's screen stays on the first tab; take tab ${String(input['tab'])} from context.screens() and act on that screen` };
       case 'close_tab':
-        return { reason: `close tab ${String(input['tab'])} with the engine fixture's tab call` };
+        return { reason: `take tab ${String(input['tab'])} from context.screens() and close() it` };
       case 'tap_at':
       case 'hover_at':
         return this.pointVerb(name, input);
       case 'drag_at':
         return this.pointDrag(input);
+      case 'swipe_at':
+        return this.pointSwipe(input);
       case 'type_at':
       case 'press_at':
       case 'select_at':
@@ -470,6 +482,15 @@ export class SessionTestLines {
     if (this.context?.target.verbs.has('dragAt') === true) return { reason: 'a drag between bare points has no screen call; drag a listed node onto another by id for a line' };
     if (from.control === undefined || to.control === undefined || from.control.id === to.control.id) return { reason: 'the points are not on two different listed controls' };
     return this.drag(from.control.id, to.control.id);
+  }
+
+  /** A point swipe: `screen.swipe` between the two points, the call the step's engine runs it through. */
+  private async pointSwipe(input: Readonly<Record<string, unknown>>): Promise<Plan> {
+    const from = await this.hitAt(input, 'x', 'y');
+    if (from === undefined || 'reason' in from) return from;
+    const to = await this.hitAt(input, 'to_x', 'to_y');
+    if (to === undefined || 'reason' in to) return to;
+    return { line: `await screen.swipe({ from: ${pointCode(from.point)}, to: ${pointCode(to.point)} }); // bare points hold only while the layout does` };
   }
 
   /**

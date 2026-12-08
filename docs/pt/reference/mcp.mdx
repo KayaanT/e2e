@@ -204,6 +204,14 @@ O que `call` pode rodar depende do alvo da sessão.
 Uma observação nova, um nó por linha no formato `#id role "name" ...`, com o
 caminho e a revisão atuais. Não recebe argumentos.
 
+Em uma tela grande, nós ocultos e listas longas, como linhas de tabela, são
+agrupados em uma linha que os conta: `… 94 more rows like these`. Os nós
+agrupados mantêm os ids, [`locate`](#locate) os encontra e `run_code` os lê.
+O agrupamento pode manter visíveis nós com foco ou selecionados em listas
+longas. Nós ocultos e os descendentes deles não contam para o limite de
+preservação de nós marcados. O limite geral da saída ainda pode omitir um nó
+marcado visível.
+
 - O `href` de um link é o caminho dele quando está na origem da URL do app;
   caso contrário, origem e caminho.
 - Destinos `mailto:`, `tel:` e `blob:` mantêm o esquema.
@@ -400,12 +408,13 @@ Test line: await screen.getByRole("button", "Sign in").tap();
 | `tap_at` onde a engine aceita um ponto solto | `screen.tapAt({ x, y })` em pixels CSS do viewport, com um comentário dizendo que um ponto só vale enquanto o layout não muda |
 | `tap_at`, `hover_at`, `type_at`, `press_at`, `select_at` no controle listado sob o ponto | A linha do controle, como em `tap`, `hover`, `type`, `press` e `select` por id |
 | `drag_at` entre dois controles listados | `dragTo(locator)` |
+| `swipe_at` | `screen.swipe({ from, to })` em pixels do viewport, com o mesmo comentário |
 
 Sem linha: `type` ou `press` sem alvo, `press` com `times` acima de 1,
 `scroll`, `scroll_to` até um texto, `dismiss_keyboard`, `resize_viewport`
 (defina o tamanho com a fixture embutida da engine, `browser.setViewport` na
-web), `switch_tab` e `close_tab` (`browser.tabs()[tab - 1].activate()` e
-`.close()` na web), um `type` ou `type_at` que o nó recebeu pelo teclado,
+web), `switch_tab` e `close_tab` (`activate()` e `close()` em uma tela de
+`context.screens()`), um `type` ou `type_at` que o nó recebeu pelo teclado,
 `hover_at` e `drag_at` em pontos soltos (nenhuma chamada de `screen` os
 repete), `type_at` e `press_at` em um ponto onde nada está listado, e uma
 [ferramenta de ponto](#point-tools) chamada antes da primeira captura de
@@ -432,13 +441,14 @@ O viewport mascarado como imagem.
 #### Ferramentas de ponto
 
 Cada uma recebe `x` e `y` em pixels da captura de tela mais recente. `drag_at`
-recebe o ponto onde soltar como `to_x` e `to_y`.
+e `swipe_at` recebem o ponto final como `to_x` e `to_y`.
 
 | Ferramenta | Entradas | Faz | Listada quando a engine declara |
 | --- | --- | --- | --- |
 | `tap_at` | `x`, `y` | Toca o ponto diretamente pelo `performAt` da engine. Sem `performAt`, o ponto precisa cair em um controle listado, que é tocado pelo id. | `tap` ou `performAt` |
 | `hover_at` | `x`, `y` | Passa o mouse da mesma forma: no ponto diretamente pelo `performAt`, com o tipo `hover`; caso contrário, sobre um controle listado sob o ponto, pelo id. | a ação ou o tipo de ponteiro `hover` |
 | `drag_at` | `x`, `y`, `to_x`, `to_y` | Arrasta do primeiro ponto ao segundo pelo `performAt`, com o tipo `dragTo`. Sem esse tipo, os pontos precisam cair em dois controles listados diferentes, que são arrastados pelo id, ou a chamada falha com `UNSUPPORTED_CAPABILITY`. | a ação ou o tipo de ponteiro `dragTo` |
+| `swipe_at` | `x`, `y`, `to_x`, `to_y` | Desliza do primeiro ponto ao segundo pelo `performAt`, com o tipo `swipeTo`. Disponível a partir do `e2e` 0.27.0. | o tipo de ponteiro `swipeTo` e nenhum `dragTo` |
 | `type_at` | `x`, `y`, `value`; `replace` em uma engine com teclado | Preenche pelo id um input listado sob o ponto. Com teclado, qualquer outra coisa é tocada para receber o foco e recebe o texto digitado, na posição do cursor, a menos que `replace` esteja definido. Sem teclado, um ponto sobre nada listado falha. | `type` ou um teclado |
 | `press_at` | `x`, `y`, `key` | Envia a tecla pelo id a um controle listado sob o ponto. Com teclado, qualquer outra coisa é tocada para receber o foco, e a tecla passa pelo teclado. | `press` ou um teclado |
 | `select_at` | `x`, `y`, `value` (o rótulo visível da opção) | Escolhe a opção no controle do tipo select listado sob o ponto. Um ponto sem nada listado falha. | `select` |
@@ -492,9 +502,8 @@ comum durante a gravação fica legível no vídeo.
 
 As ferramentas do projeto em `agents.default.tools` vêm em seguida no
 catálogo, com os próprios nomes, restritas à plataforma do alvo. Um projeto
-mobile que passa `mobileTools(...)` também recebe `open_app`, `swipe` e
-`alert`, e um que passa `foldTools(...)` recebe `fold` para um dispositivo
-dobrável.
+mobile que passa `mobileTools(...)` também recebe `open_app` e `alert`, e um
+que passa `foldTools(...)` recebe `fold` para um dispositivo dobrável.
 
 | Lança | Quando |
 | --- | --- |
@@ -567,10 +576,11 @@ Yarn 1) ou `bunx e2e mcp`. Manualmente:
   </Tab>
 </Tabs>
 
-- **O plugin.** O [plugin do e2e](/coding-agents#install-the-skill) para Codex e
-  Cursor inclui o servidor como `npx -y e2e@<version> mcp`, que roda a release
-  do e2e que vem com o plugin mesmo quando o projeto tem outra versão instalada.
-  No Claude Code, ou sem o plugin, registre o servidor no projeto.
+- **O plugin.** O [plugin do e2e](/coding-agents#install-the-skill) inclui o
+  servidor como `npx -y e2e@<version> mcp`, que roda a release do e2e que vem
+  com o plugin mesmo quando o projeto tem outra versão instalada. Sem o plugin,
+  registre o servidor no projeto. Com o plugin e o registro no projeto, o agente
+  vê cada ferramenta duas vezes, então remova um dos dois.
 - **`Connection closed`.** Quando o cliente mostra essa mensagem e o comando
   falha em um terminal com `EBADDEVENGINES`, o `devEngines` do projeto fixa
   outro gerenciador de pacotes. Registre o comando desse gerenciador, como
@@ -874,6 +884,17 @@ assim: cada um abre uma sessão e passa o id dela em todo `tools`, `call` e
   sessão o inicia, e ele é encerrado quando a última delas fecha. Uma URL
   declarada com a porta `0` recebe uma porta própria em cada sessão e,
   portanto, um processo próprio.
+- Quando um comando de app compartilhado se encerra sozinho (inclusive com
+  código de saída `0`, como no `e2e run`), o servidor encerra o que sobrou do
+  grupo de processos dele (no macOS e no Linux), registra o encerramento como
+  um aviso (com a saída recente do comando quando o comando define
+  [`log`](/web#let-the-runner-start-it)) e inicia o comando de novo para a
+  próxima sessão. As sessões que já estavam abertas não são reiniciadas; em uma
+  porta fixa, o próximo carregamento de página delas só chega ao app reiniciado
+  enquanto uma sessão aberta depois do encerramento continuar aberta, porque
+  fechar a última sessão mais nova encerra o comando reiniciado. Feche e abra
+  de novo as sessões mais antigas para que elas segurem o comando reiniciado e
+  comecem do zero.
 - No mobile, cada sessão precisa do próprio simulador ou emulador: declare um
   alvo por dispositivo, cada um indicando o seu `device`, e abra cada sessão
   no próprio alvo.

@@ -3,7 +3,8 @@
   "version": "0.1.0",
   "spiVersion": 1,
   "methods": [
-    "engine/viewportIntersection"
+    "engine/viewportIntersection",
+    "screens/list"
   ],
   "fileApps": "yes",
   "fullPageScreenshots": "yes",

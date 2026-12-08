@@ -8,6 +8,7 @@ import { resolveConfig, type ResolvedRunConfig, type RunCliOverrides } from '../
 import { collect, collectInMemory, collectSetups, type Collection } from '../collect/collect.ts';
 import type { ModuleRegistration } from '../collect/registry.ts';
 import {
+  consumesSession,
   repeatEach,
   select,
   selectTargets,
@@ -43,7 +44,7 @@ import { builtinId } from '../report/builtin-id.ts';
 import { failureLine } from '../report/format.ts';
 import { foldLastRun } from '../report/fold.ts';
 import { writeJsonReport } from '../report/write.ts';
-import { toEventResult, type CollectedTestInfo, type RunEventSink, type RunExitCode, type RunStatus, type RunEventFact, type SetupOutcome, type SetupStep } from './events.ts';
+import { toEventAttempt, toEventResult, type CollectedTestInfo, type RunEventSink, type RunExitCode, type RunStatus, type RunEventFact, type SetupOutcome, type SetupStep } from './events.ts';
 import { allocateAppPorts } from './app-ports.ts';
 import { inProcessSpawner } from './in-process.ts';
 import { cleanupErrorsOf, someSkippedAfterFailure, tracedResultIds, type ResultRecord, type RunError, type SerialGroupRecord } from '@e2e-dev/core/lib/run/records';
@@ -55,7 +56,7 @@ import { SessionStore } from '@e2e-dev/core/lib/run/sessions';
 import { outputLayout } from '@e2e-dev/core/lib/run/output';
 import type { RunnerOutput } from './process-output.ts';
 import { refuseBun } from './public-ownership.ts';
-import { processSecrets, registerProviderKeys, registerStaticSecrets, staticOutputLedger } from '@e2e-dev/core/lib/run/secrecy';
+import { processSecrets, redactProviderKeys, registerProviderKeys, registerStaticSecrets, staticOutputLedger } from '@e2e-dev/core/lib/run/secrecy';
 import { warnOfNodeDebug } from './node-debug.ts';
 import { nextRerunDir, pruneArtifacts } from '@e2e-dev/core/lib/run/artifacts';
 import { failedSkipIds, recordSinceLastRun, type SinceLastRun } from './since-last-run.ts';
@@ -66,9 +67,11 @@ import { copyServiceValues, NO_SERVICES, startServices, type RunServices } from 
 import { setSecretRegistry } from '@e2e-dev/core/lib/secrets';
 import type { RecordingMode } from '@e2e-dev/core/lib/types';
 import type { BuiltinReporter, E2EConfig, Reporter } from '../run-types.ts';
-import { modelLabel } from '@e2e-dev/core/lib/config/agent';
+import { checkAgentTools, modelLabel } from '@e2e-dev/core/lib/config/agent';
 import { boundedInt, describeValue, positiveInt, timerMs } from '@e2e-dev/core/lib/config/validate';
-import { detectVcs, type VcsInfo } from '../internal/vcs.ts';
+import { detectGit, redactGit, type GitInfo } from '../internal/git-info.ts';
+import { detectCi, redactCi, type CiInfo } from '../internal/ci.ts';
+import { machineInfo, runnerInfo } from '../report/run-context.ts';
 import type { EnginePrepareResult } from '@e2e-dev/core/lib/engine/index';
 import type { AppProcesses } from '@e2e-dev/core/lib/run/managed-process';
 import { PreparedEngines, recordingNotices, startDeclaredProcesses, validateEngine, type EngineGrade, type PrepareScope } from '@e2e-dev/core/lib/run/provision';
@@ -208,7 +211,9 @@ export interface RunOptions {
    * project root, over `E2E_CACHE_DIR` and the config's `cache.dir`.
    */
   cacheDir?: string | undefined;
-  /** Turns `cache.strict` on (`--strict-cache`): a recording that no longer replays fails its step. */
+  /** Every `toHaveScreenshot` passes without comparing (`--ignore-snapshots`), over the config's `ignoreSnapshots`. */
+  ignoreSnapshots?: boolean | undefined;
+  /** Turns `cache.strict` on (`--strict-cache`): an `agent.act` replays its recording or fails, and never calls a model. */
   strictCache?: boolean | undefined;
   /** Rewrites the stored screenshots `toHaveScreenshot` finds different (`--update-snapshots`). */
   updateSnapshots?: boolean | undefined;
@@ -319,11 +324,6 @@ export interface InMemoryTests {
 export interface InMemoryExplore {
   snapshot(): ReportExplore;
   subscribe(listener: (progress: ExploreProgress) => void): void;
-}
-
-/** Whether a test of the registration consumes a session a setup test produces. */
-function consumesSession(registration: ModuleRegistration): boolean {
-  return registration.tests.some((test) => test.options.session !== undefined);
 }
 
 /** How long a reporter's `onRunFinished` may take before the run stops waiting for it. */
@@ -522,6 +522,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   if (options.actionTimeout !== undefined) cli.actionTimeout = options.actionTimeout;
   if (options.assertionTimeout !== undefined) cli.assertionTimeout = options.assertionTimeout;
   if (options.reporters !== undefined) cli.reporters = options.reporters;
+  if (options.ignoreSnapshots === true) cli.ignoreSnapshots = true;
   if (options.noCache === true) cli.cache = 'off';
   if (options.strictCache === true) cli.cacheStrict = true;
   if (options.updateSnapshots === true) cli.updateSnapshots = true;
@@ -662,9 +663,12 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       ].filter((code) => code !== 130 || !(runAborted || stoppedEarly)),
     );
 
-  // Detected once the config names the project root; a report written before
-  // that (a config failure) has no checkout to describe.
-  let vcs: VcsInfo | undefined;
+  // The checkout is detected once the config names the project root, so a
+  // report written before that (a config failure) has none. The CI run needs
+  // only the environment, so even that report names it. Both carry text a
+  // person wrote, so both are redacted like the rest of what the run writes.
+  let git: GitInfo | undefined;
+  const ci: CiInfo | undefined = redactCi(await detectCi(env), redactStaticSecrets(loaded.config?.allSecrets));
   // The report `--last-failed` selected from, once collection has read it;
   // reporters get it beside this run's report to fold the rerun into it, and
   // this run's report carries what it owed that this run left out.
@@ -697,7 +701,8 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     const document = buildReport({
       runId,
       config: loaded.config,
-      vcs,
+      git,
+      ci,
       startedAt,
       heldMs,
       status: statusOf(exitCode),
@@ -927,7 +932,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     return finish();
   }
   const config = loaded.config;
-  vcs = await detectVcs(config.projectRoot, env);
+  git = redactGit(await detectGit(config.projectRoot, env), redactStaticSecrets(config.allSecrets));
 
   setSecretRegistry(config);
   // Several run agents have no one model to name; each step names its own.
@@ -943,7 +948,11 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     projectId: config.projectId,
     projectRoot: config.projectRoot,
     artifactsRoot: outputLayout(config.output).results,
-    ci: isCiMode(env),
+    runner: runnerInfo(),
+    environment: machineInfo(),
+    ...(git === undefined ? {} : { git }),
+    ...(ci === undefined ? {} : { ci }),
+    ...(options.shard === undefined ? {} : { shard: { index: options.shard.index, total: options.shard.total } }),
     targets: (selected.targets ?? config.targets).map((target) => target.name),
     ...(config.agentNames.length === 1 && config.agentNames[0] === 'default' ? {} : { agents: config.agentNames }),
     // Redacted for every subscriber: a key given as a model id would otherwise head the terminal output.
@@ -1194,9 +1203,12 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       return;
     }
 
-    processes = hasWork
-      ? await startDeclaredProcesses(targets, config.projectRoot, processHooks, interrupted, debug, { services: copyServiceValues(services.wire, services.call) })
-      : undefined;
+    if (hasWork) {
+      const serviceValues = copyServiceValues(services.wire, services.call);
+      // The in-memory tests' agents replace the config's of the same name, as `explore` replaces the one it explores as.
+      checkAgentTools(options.tests?.agents === undefined ? config.agents : new Map([...config.agents, ...options.tests.agents]), serviceValues);
+      processes = await startDeclaredProcesses(targets, config.projectRoot, processHooks, interrupted, debug, { services: serviceValues });
+    }
 
     // A run cancelled while the app was starting runs no test: the interrupt
     // alone decides the outcome.
@@ -1317,6 +1329,10 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
           },
           onTestStart: (start, targetName) =>
             emit({ type: 'test-started', ...start, target: targetName }),
+          onAttemptStarted: (pair, index, targetName) =>
+            emit({ type: 'attempt-started', ...pair, target: targetName, index }),
+          onAttemptFinished: (pair, attempt, targetName) =>
+            emit({ type: 'attempt-finished', ...pair, target: targetName, attempt: toEventAttempt(attempt) }),
           onProgress: (pair, targetName, progress) =>
             emit({ type: 'step', testId: pair.testId, agent: pair.agent, repeat: pair.repeat, target: targetName, progress }),
           onOutput: (output, targetName) => emit({ type: 'output', target: targetName, ...output }),
@@ -1697,9 +1713,9 @@ function verdictExitCodes(results: readonly ResultRecord[], serialGroups: readon
   return codes;
 }
 
-/** `FinishedRun.redact`: the config's fixed secret values; a config that never loaded declared none. */
+/** `FinishedRun.redact`: the config's fixed secret values and the provider keys; a config that never loaded declared no values. */
 function redactStaticSecrets(secrets: ResolvedRunConfig['allSecrets'] | undefined): (text: string) => string {
-  if (secrets === undefined) return (text) => String(text);
+  if (secrets === undefined) return (text) => redactProviderKeys(String(text));
   const { redactFragments } = staticOutputLedger(secrets);
   return (text) => redactFragments(String(text));
 }

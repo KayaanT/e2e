@@ -78,8 +78,7 @@ export function defineConfig<
 | [`timeout`](#timeout) | `number` | `120000` |
 | [`launchTimeout`](#launchtimeout) | `number` | `60000` |
 | [`actionTimeout`](#actiontimeout) | `number` | `30000` |
-| [`assertionTimeout`](#assertiontimeout) | `number` | `5000` |
-| [`toPass`](#topass) | `PassOptions` | [See defaults](#topass) |
+| [`expect`](#expect) | `object` | [See defaults](#expect) |
 | [`cleanupTimeout`](#cleanuptimeout) | `number` | `30000` |
 | [`retries`](#retries) | `number` | `0`, `1` in CI |
 | [`failOnSkippedFailure`](#failonskippedfailure) | `boolean` | `false` |
@@ -88,6 +87,7 @@ export function defineConfig<
 | [`fullyParallel`](#fullyparallel) | `boolean` | `false` |
 | [`reporters`](#reporters) | `(BuiltinReporter \| Reporter)[]` | `['list']` |
 | [`output`](#output) | `string` | `'.e2e'` |
+| [`snapshotPathTemplate`](#snapshotpathtemplate) | `string` | beside the test file |
 | [`artifacts`](#artifacts) | `ArtifactsConfig` | local only |
 | [`trace`](#trace) | `RecordingMode` | `'retain-on-failure'` |
 | [`video`](#video) | `RecordingMode` | `'off'` |
@@ -98,12 +98,14 @@ export function defineConfig<
 | [`credentials`](#credentials) | `Record<string, CredentialConfig \| undefined>` | - |
 | [`secrets`](#secrets) | `Record<string, SecretConfig \| undefined>` | - |
 | [`telemetry`](#telemetry) | `boolean` | `true` |
+| [`ignoreSnapshots`](#ignoresnapshots) | `boolean` | `false` |
 
 The full declaration is [`E2EConfig`](#e2econfig).
 
 - An unknown key at any level is `INVALID_CONFIG`. There is no top-level
   `app` key: each target declares [the app it tests](#the-app-under-test).
-- Every numeric value must be a safe integer.
+- Every numeric value must be a safe integer, apart from the fractions in
+  [`expect.toHaveScreenshot`](#expect-tohavescreenshot).
 - Every timeout in milliseconds, here and in `app.command` and `agents`, is at
   most 2147483647 (about 24 days). A larger one is `INVALID_CONFIG`.
 - An optional key takes a value or is left out. Under
@@ -187,27 +189,47 @@ actionTimeout: 10_000, // default: 30000
   bounds it.
 - `--action-timeout <ms>` overrides it for one run.
 
-#### `assertionTimeout`
+#### `expect`
 
-The default `expect` deadline, in milliseconds.
+Available from `e2e` 0.27.0. Earlier releases take
+[`assertionTimeout`](#assertiontimeout) and [`toPass`](#topass) at the top
+level.
+
+The defaults of the matchers.
 
 ```ts
-assertionTimeout: 10_000, // default: 5000
+expect: {
+  timeout: 10_000,
+  toPass: { timeout: 10_000, intervals: [100, 250, 500] },
+  toHaveScreenshot: { maxDiffPixelRatio: 0.01 },
+},
 ```
+
+| Option | Type | Default |
+| --- | --- | --- |
+| [`timeout`](#expect-timeout) | `number` | `5000` |
+| [`toPass`](#expect-topass) | `PassOptions` | [See defaults](#expect-topass) |
+| [`toHaveScreenshot`](#expect-tohavescreenshot) | `object` | [See defaults](#expect-tohavescreenshot) |
+
+Invalid values or unknown keys are reported as `INVALID_CONFIG` at config load.
+
+#### `expect.timeout`
+
+Available from `e2e` 0.27.0, as `assertionTimeout` before.
+
+The default `expect` deadline, in milliseconds.
 
 - A matcher's own `timeout` option wins over it. `timeout: 0` sets no deadline
   for that matcher; the test timeout, or `cleanupTimeout` in `afterEach`,
   still bounds it.
 - `--assertion-timeout <ms>` overrides it for one run.
 
-#### `toPass`
+#### `expect.toPass`
+
+Available from `e2e` 0.27.0, as a top-level `toPass` before.
 
 The default timeout and pauses for [retrying a block](/reference/expect#retrying-a-block).
 Each call option takes precedence over the corresponding config field.
-
-```ts
-toPass: { timeout: 10_000, intervals: [100, 250, 500] },
-```
 
 | Option | Type | Default |
 | --- | --- | --- |
@@ -219,11 +241,39 @@ toPass: { timeout: 10_000, intervals: [100, 250, 500] },
 - `intervals` is a non-empty list of positive integers in milliseconds.
   The last pause is repeated.
 
-Invalid values or unknown keys are reported as `INVALID_CONFIG` at config load.
-
 In `beforeAll`, `afterAll`, and worker fixture teardown, the configured
 defaults apply to `expect.poll` and `toPass`. Retries are capped by the
 hook deadline.
+
+#### `expect.toHaveScreenshot`
+
+Available from `e2e` 0.27.0.
+
+The default tolerance of every [`toHaveScreenshot`](/reference/expect#screenshot-matchers)
+call.
+
+| Option | Type | Default |
+| --- | --- | --- |
+| `threshold` | `number` | `0.2` |
+| `maxDiffPixels` | `number` | unset |
+| `maxDiffPixelRatio` | `number` | unset |
+
+- With neither budget set, no pixel may differ. With both, the smaller one
+  applies.
+- `threshold` and `maxDiffPixelRatio` are numbers from 0 to 1.
+- `maxDiffPixels` is a whole number, 0 or more.
+- A call's `threshold` replaces the config's. A call that sets `maxDiffPixels`
+  or `maxDiffPixelRatio` uses neither of the config's.
+
+#### `assertionTimeout`
+
+The older spelling of [`expect.timeout`](#expect-timeout). It still works;
+setting both is `INVALID_CONFIG`.
+
+#### `toPass`
+
+The older spelling of [`expect.toPass`](#expect-topass). It still works;
+setting both is `INVALID_CONFIG`.
 
 #### `cleanupTimeout`
 
@@ -243,6 +293,16 @@ retries: 2, // default: 1 in CI, else 0
 ```
 
 - 0 through 10.
+- A failed or timed-out attempt is retried whether the test, the engine, the
+  device, the app, or the model provider failed. A test that then passes is
+  `flaky`. Retrying engine, device, app, and model provider failures is
+  available from `e2e` 0.27.0: earlier releases retry only test failures and
+  timeouts.
+- Not retried: a configuration failure (exit code 2), which fails the same
+  way again; an engine that could not start on its worker; a
+  [`HOOK_FAILED`](/reference/test#hooks) suite hook failure; an
+  [expected failure](/reference/test#test-fail); and an attempt whose worker
+  process crashed or hung.
 
 #### `failOnSkippedFailure`
 
@@ -337,7 +397,43 @@ reporters: ['list', 'junit'], // default: ['list']
 An id is its factory called with no options. An unknown id is
 `INVALID_CONFIG`, and so are two of `list`, `dot`, and `line` together. See [Reporters](/reference/reporters).
 
+#### `snapshotPathTemplate`
+
+Available from `e2e` 0.27.0.
+
+Where [`toHaveScreenshot`](/reference/expect#screenshot-matchers) keeps each
+stored screenshot, as a path from the project root.
+
+```ts
+snapshotPathTemplate: '__screenshots__/{testFilePath}/{arg}-{target}{ext}',
+// default: '{testFilePath}-snapshots/{arg}-{target}-{platform}{ext}'
+```
+
+| Token | Value |
+| --- | --- |
+| `{testFilePath}` | The test file from the project root: `tests/checkout.e2e.ts` |
+| `{testFileDir}` | Its directory: `tests` |
+| `{testFileName}` | Its name: `checkout.e2e.ts` |
+| `{arg}` | The screenshot's name without `.png`, or the name an unnamed call gets |
+| `{target}` | The target's name |
+| `{platform}` | The operating system of the machine running e2e: `darwin`, `linux`, `win32` |
+| `{ext}` | `.png` |
+
+- It must contain `{arg}`, end with `{ext}` or `.png`, and stay inside the
+  project: an absolute path or a `..` segment is `INVALID_CONFIG`, and so is
+  an unknown token or one of `< > : " | ? *` outside a token.
+- Without a test file token, two test files share a screenshot of the same
+  name.
+- Without `{target}`, every target compares against the same file. Without
+  `{platform}`, so does every operating system.
+- Keep it out of [`output`](#output): a run clears the results there.
+- [`decisionFilter`](/filters) finds a test's changed screenshots only at
+  the default path.
+- It doesn't change the replay cache.
+
 #### `telemetry`
+
+Available from `e2e` 0.27.0.
 
 Turns anonymous usage [telemetry](/telemetry) off for the project, on every
 machine and in CI.
@@ -356,6 +452,26 @@ telemetry: false, // default: true
 - `e2e telemetry` loads the config too, and names it as the reason.
 - `true` leaves the choice to `e2e telemetry` and the environment variables.
 - It doesn't change the replay cache.
+
+#### `ignoreSnapshots`
+
+Available from `e2e` 0.27.0.
+
+Passes every [`toHaveScreenshot`](/reference/expect#screenshot-matchers)
+without comparing, for a machine with no stored screenshots of its own.
+
+```ts
+ignoreSnapshots: process.platform !== 'linux', // default: false
+```
+
+- The matcher still checks its arguments, then passes without reading the
+  screen or a stored screenshot. `.not` passes too.
+- It writes nothing, with `--update-snapshots` too.
+- `--ignore-snapshots` turns it on for one run. No flag turns it off.
+- The replay cache counts it as a pass: an `agent.act` recording it follows
+  is kept as checked.
+- [`--since-last-run`](/reference/cli#since-last-run) keeps the passes of a
+  run with it on apart, so the next run without it runs those tests.
 
 ### targets
 
@@ -380,7 +496,8 @@ targets: [
 | [`fullyParallel`](#fullyparallel) | `boolean` | the config's |
 
 - `{ engine: web(), app: { url } }` is a complete target.
-- A test whose `platforms` leaves out the target's platform is skipped for
+- A test whose `platforms` leaves out the target's platform, or whose
+  [`targets`](/reference/test#targets) leaves out its name, is skipped for
   it. A `test.setup` that a selected test depends on must be runnable there,
   or selection fails with `COLLECTION_ERROR`.
 
@@ -461,7 +578,8 @@ target. A target with `app` needs an [engine](#engine).
   mobile target is not supported yet.
 - A `desktop()` target needs `app.bundleId` or `app.appPath` and refuses
   `app.url` and `app.permissions`. With both, it launches the `appPath`
-  build, whose bundle id must equal `bundleId`.
+  build, which `bundleId` must name: its bundle id on macOS, its executable
+  name on Windows (with or without `.exe`, in any case).
 - `app.linkBase` needs an engine that opens links, such as `mobile()`.
 - An unknown key in `app` or `app.command` fails with a did-you-mean.
 
@@ -501,7 +619,8 @@ url: 'http://localhost:3000',
 
 The installed app a device launches: a bundle id, an Android package name, or
 a display name the device resolves (`Settings`). On a `desktop()` target, the
-bundle id or name of an installed macOS app.
+bundle id or name of an installed macOS app, or the executable name of an
+installed Windows app (`mspaint`).
 
 ```ts
 bundleId: 'com.example.app',
@@ -513,7 +632,7 @@ A link is `INVALID_CONFIG`: a test opens one with `device.openLink`.
 
 The build the suite runs against, an iOS `.app` bundle or an Android `.apk`,
 resolved against the project root. On a `desktop()` target, a macOS `.app`
-bundle.
+bundle or a Windows `.exe`.
 
 ```ts
 appPath: './build/App.app',
@@ -863,8 +982,8 @@ local only.
 ```ts
 artifacts: {
   store: {
-    async put(artifact) {
-      const key = await bucket.upload(artifact.path, artifact.bytes);
+    async put(artifact, { signal }) {
+      const key = await bucket.upload(artifact.path, await openAsBlob(artifact.file), { signal });
       return { ref: key };
     },
   },
@@ -880,6 +999,10 @@ artifacts: {
   captures a failure's screenshot and screen text whenever the engine can.
 - Each worker constructs its own store from the config module.
 - A failed `put` or `putLink` never fails the run.
+- The attempt waits for each call at most 5 minutes. Then it aborts the
+  call's `signal`, records no `ref`, and moves on, so a store that hangs
+  delays its test by 5 minutes at most. Retry inside that time. The limit
+  and `signal` are available from `e2e` 0.27.0.
 
 The removed forms (a kinds list, `artifacts.kinds`, `artifacts.trace`, and
 `artifacts.video`) fail with `INVALID_CONFIG` naming the `trace` mode or
@@ -893,12 +1016,17 @@ Receives every artifact once it is complete on disk and returns a reference
 the report records as `ref` beside the local path.
 
 ```ts
-async put(artifact) {
-  return { ref: await bucket.upload(artifact.path, artifact.bytes) };
+async put(artifact, { signal }) {
+  return { ref: await bucket.upload(artifact.path, createReadStream(artifact.file), { signal }) };
 },
 ```
 
 - Required on every store.
+- `artifact.file` is the file's absolute path. Stream it from there, so a
+  long video never sits in memory. It's available from `e2e` 0.27.0: earlier
+  releases pass the contents as `artifact.bytes`.
+- `artifact.bytes` is deprecated: it reads the whole file synchronously the
+  first time you access it. It's removed no earlier than April 1, 2027.
 - `artifact.redaction` is the report's label. A store that exports only what
   the runner vouches for keeps back an `incomplete` artifact: a video or a
   download the runner did not rewrite.
@@ -910,8 +1038,8 @@ Receives a video a hosted service keeps (a
 no bytes, so `put` never receives it.
 
 ```ts
-async putLink(link) {
-  return { ref: await index.record(link.url, link.attemptId) };
+async putLink(link, { signal }) {
+  return { ref: await index.record(link.url, link.attemptId, { signal }) };
 },
 ```
 
@@ -970,7 +1098,7 @@ export type RecordingMode = 'off' | 'on' | 'retain-on-failure' | 'on-first-retry
 | `on-all-retries` | each test that was retried | every attempt after the first |
 
 Under a retry mode, a test with `retries: 0` records nothing, and neither
-does a failure the runner does not retry, such as `LAUNCH_TIMEOUT`. The run
+does a failure the runner does not retry, such as `REPLAY_STALE`. The run
 prints a notice before the tests start when such a test will run.
 
 Four places set a mode, lowest first. Each replaces the one before it, for
@@ -1115,7 +1243,7 @@ export default {
 | [`judge`](#judge) | `ModelInstance` | `model` |
 | [`context`](#context) | `string` | - |
 | [`system`](#system) | `string` | - |
-| [`tools`](#tools) | `Record<string, AgentTool \| undefined>` | - |
+| [`tools`](#tools) | `Record<string, AgentToolEntry \| undefined>` | - |
 | [`executor`](#executor) | `StepExecutor` | the built-in agent |
 | [`maxSteps`](#maxsteps) | `number` | `25` |
 | [`maxModelCalls`](#maxmodelcalls) | `number` | `25` |
@@ -1161,7 +1289,7 @@ the [`e2e/oauth/*` models](/subscriptions).
 | Gateway | Constructor | Package | Reads |
 | --- | --- | --- | --- |
 | [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) | `gateway('openai/gpt-6-luna-fast')` | `ai` | `AI_GATEWAY_API_KEY`, or a Vercel OIDC token without it |
-| [OpenRouter](https://openrouter.ai/models) | `openrouter('openai/gpt-6-luna-fast')` | `@openrouter/ai-sdk-provider` | `OPENROUTER_API_KEY` |
+| [OpenRouter](https://openrouter.ai/models) | `openrouter('openai/gpt-6-luna')` | `@openrouter/ai-sdk-provider` | `OPENROUTER_API_KEY` |
 | Any OpenAI-compatible endpoint | `createOpenAICompatible({ name, baseURL, apiKey? }).chatModel('llama3.2')` | `@ai-sdk/openai-compatible` | `apiKey`, when the endpoint needs one |
 | A provider directly | `openai('gpt-6-luna')`, `anthropic(...)`, ... | `@ai-sdk/openai`, `@ai-sdk/anthropic`, ... | the provider's own variable |
 
@@ -1212,15 +1340,36 @@ With `executor` it is `INVALID_CONFIG`: the executor brings its own prompt.
 
 #### `tools`
 
-Project tools from `defineTool` (`e2e/agent`), offered beside the built-in
-toolset.
+Custom tools the agent can call alongside the built-in actions. Each entry is
+a `defineTool` value (`e2e/agent`), or a synchronous function
+`({ services }) => defineTool(...)` to read configured [services](#services).
+Function entries are available from `e2e` 0.27.0.
 
 ```ts
-tools: { lookupOrder },
+tools: {
+  lookupOrder,
+  readInbox: ({ services }) =>
+    defineTool(
+      tool({
+        inputSchema: z.object({ address: z.string() }),
+        execute: async ({ address }) => (await services.email.received(address)).length,
+      }),
+      { mutates: false },
+    ),
+},
 ```
 
-`tools` beside `executor` is `INVALID_CONFIG`: the executor brings its own
-tools. An entry set to `undefined` is the tool left out.
+- Return the `defineTool` value synchronously with no side effects, and call
+  services inside `execute`. An invalid function fails the run before your app
+  command starts.
+- `tools` beside `executor` is `INVALID_CONFIG`: the executor brings its own
+  tools. An entry set to `undefined` is the tool left out.
+
+| Throws | When |
+| --- | --- |
+| `INVALID_CONFIG` | A tool takes a reserved name, an entry isn't a `defineTool` value or function, or a function throws, returns a `Promise`, or returns anything but a `defineTool` value with `execute`. |
+
+See [Project tools](/tools#use-a-service-from-a-tool).
 
 #### `executor`
 
@@ -1289,6 +1438,10 @@ maxInputTokens: 128_000, // default: 64000
 
 - 1 through 1000000.
 - A dense screen is cut to fit under it.
+- The step's instruction and `params` count against it and leave the screen
+  less room. An `agent.act` step, and an `agent.assert` that explores or runs
+  on a custom executor, count their `params` from `e2e` 0.27.0: earlier
+  releases count only their instruction.
 
 #### `maxContextBytes`
 
@@ -1405,9 +1558,9 @@ entry set to `undefined` starts nothing, and its value in tests is
 `undefined`.
 
 One instance of each service is shared across all workers. The values are
-available in tests through the [`services` fixture](/reference/test#services)
-and in the argument to an [`env` function](#command) on `app.command`. See
-[Services](/services) for a full example.
+available in tests through the [`services` fixture](/reference/test#services),
+in the argument to an [`env` function](#command) on `app.command`, and in a
+[`tools`](#tools) function. See [Services](/services) for a full example.
 
 | Throws | When |
 | --- | --- |
@@ -1621,8 +1774,9 @@ cache: { dir: '.cache/e2e' }, // default: '.e2e/cache'
 
 #### `strict`
 
-Fails a step whose recording exists but no longer replays with
-`REPLAY_STALE`, instead of handing it to the agent.
+`agent.act` replays its recording or fails, and never calls a model. A
+recording that no longer replays fails with `REPLAY_STALE`, and a step with
+no replayable recording fails with `REPLAY_MISSING`.
 
 ```ts
 cache: { strict: true }, // default: false
@@ -1630,6 +1784,16 @@ cache: { strict: true }, // default: false
 
 - `--strict-cache` turns it on for one run.
 - The run then never writes the cache.
+- `REPLAY_MISSING` is available from `e2e` 0.27.0: earlier releases run a
+  step with no replayable recording live.
+- With `mode: 'off'` it is `INVALID_CONFIG`. `--no-cache` still overrides a
+  config that sets it.
+- `agent.assert`, `agent.waitFor`, and `agent.extract` still call their model.
+- It applies where the cache does: `e2e explore`, `e2e mcp` sessions (except
+  [`open_session {test}`](/reference/mcp#running-a-test)), and `openHost`
+  sessions don't use the cache, so they still run `agent.act` live.
+- An [executor](/executors) with `cache: 'off'` fails its `act` steps with
+  `REPLAY_MISSING`.
 
 See [Fail on a stale recording](/cache#fail-on-a-stale-recording).
 
@@ -1821,9 +1985,6 @@ way TypeScript resolves it:
 
 ### `E2EConfig`
 
-`Services` is the type of `services` passed to an `env` function, inferred
-by `defineConfig`.
-
 ```ts
 export interface E2EConfig<Services = Readonly<Record<string, unknown>>> {
   projectId?: string;
@@ -1832,7 +1993,14 @@ export interface E2EConfig<Services = Readonly<Record<string, unknown>>> {
   timeout?: number;
   launchTimeout?: number;
   actionTimeout?: number;
+  expect?: {
+    timeout?: number;
+    toPass?: PassOptions;
+    toHaveScreenshot?: Pick<ScreenshotOptions, 'threshold' | 'maxDiffPixels' | 'maxDiffPixelRatio'>;
+  };
+  /** The older spelling of `expect.timeout`. */
   assertionTimeout?: number;
+  /** The older spelling of `expect.toPass`. */
   toPass?: PassOptions;
   cleanupTimeout?: number;
   retries?: number;
@@ -1844,14 +2012,16 @@ export interface E2EConfig<Services = Readonly<Record<string, unknown>>> {
   trace?: RecordingMode;
   video?: RecordingMode;
   output?: string;
+  snapshotPathTemplate?: string;
   reporters?: readonly (BuiltinReporter | Reporter)[];
-  agents?: Readonly<Record<string, AgentConfig | undefined>>;
+  agents?: Readonly<Record<string, AgentConfig<Services> | undefined>>;
   filters?: readonly TestFilter[];
   services?: Readonly<Record<string, Service | undefined>>;
   cache?: CacheMode | CacheConfig;
   credentials?: Readonly<Record<string, CredentialConfig | undefined>>;
   secrets?: Readonly<Record<string, SecretConfig | undefined>>;
   telemetry?: boolean;
+  ignoreSnapshots?: boolean;
 }
 ```
 
@@ -1921,13 +2091,18 @@ export interface ArtifactsConfig {
 }
 
 export interface ArtifactStore {
-  put(artifact: StoredArtifact): Promise<{ readonly ref: string }>;
-  putLink?(link: StoredArtifactLink): Promise<{ readonly ref: string }>;
+  put(artifact: StoredArtifact, options: ArtifactStoreCallOptions): Promise<{ readonly ref: string }>;
+  putLink?(link: StoredArtifactLink, options: ArtifactStoreCallOptions): Promise<{ readonly ref: string }>;
+}
+
+export interface ArtifactStoreCallOptions {
+  readonly signal: AbortSignal;
 }
 
 export interface StoredArtifact {
   readonly kind: 'screenshot' | 'video' | 'download' | 'log';
   readonly mediaType: string;
+  readonly file: string;
   readonly bytes: Uint8Array;
   readonly size: number;
   readonly sha256: string;
@@ -1955,6 +2130,9 @@ export interface StoredArtifactLink {
 
 | Field | Description |
 | --- | --- |
+| `ArtifactStoreCallOptions.signal` | Aborts when the attempt stops waiting for the call, after 5 minutes. |
+| `StoredArtifact.file` | The file's absolute path, there until the call settles or runs out of time. |
+| `StoredArtifact.bytes` | Deprecated: the whole file, read synchronously on first access. Use `file`. |
 | `StoredArtifact.path` | Report-relative, with `/` separators, and stable across runs of the same test. |
 | `StoredArtifact.redaction` | How much of the file the runner masked, as the report records it. |
 | `StoredArtifact.stepId` | The step that produced the artifact, when one was running. |
@@ -1965,6 +2143,8 @@ export interface StoredArtifactLink {
 | `StoredArtifactLink.stepId` | The step that was running when the recording was registered, if any. |
 
 ### `AgentConfig`
+
+`AgentToolFactory` and `AgentToolEntry` are available from `e2e` 0.27.0.
 
 ```ts
 export interface AgentTool {
@@ -1985,11 +2165,19 @@ export interface AgentOptions {
   providerOptions?: Readonly<Record<string, ProviderOptions[string] | undefined>>;
 }
 
-export type AgentConfig = AgentOptions &
+export type AgentToolFactory<Services = Readonly<Record<string, unknown>>> = (
+  context: { readonly services: Services },
+) => AgentTool;
+
+export type AgentToolEntry<Services = Readonly<Record<string, unknown>>> =
+  | AgentTool
+  | AgentToolFactory<Services>;
+
+export type AgentConfig<Services = Readonly<Record<string, unknown>>> = AgentOptions &
   (
     | {
         system?: string;
-        tools?: Readonly<Record<string, AgentTool | undefined>>;
+        tools?: Readonly<Record<string, AgentToolEntry<Services> | undefined>>;
       }
     | {
         executor: StepExecutor;
@@ -2025,6 +2213,7 @@ interface TestFilterCandidate {
   readonly titlePath: readonly string[];
   readonly tags: readonly string[];
   readonly setupFile?: string;
+  readonly setupFiles?: readonly string[];
 }
 
 interface TestFilterContext {
@@ -2057,6 +2246,7 @@ interface TestFilterResult {
 | `TestFilterCandidate.titlePath` | The describe titles, then the test title. |
 | `TestFilterCandidate.tags` | The describe chain's tags, then the test's own. |
 | `TestFilterCandidate.setupFile` | Project-relative path of the setup test file that saves the test's session. Absent without one. |
+| `TestFilterCandidate.setupFiles` | Project-relative paths of the setup test files that save the test's `session` and each of its [`sessions`](/reference/test#sessions). Absent without any. Available from `e2e` 0.27.0. |
 | `TestFilterContext.projectRoot` | Absolute project root, spelled as on disk like `changes.root`. |
 | `TestFilterContext.configFile` | The config file the run loaded, relative to `changes.root` like `changes.files`. `undefined` for a config object or a file outside the repository. |
 | `TestFilterContext.signal` | Aborts when the run is interrupted, or with a `TimeoutError` after 5 minutes. |

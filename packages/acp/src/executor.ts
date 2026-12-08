@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { AgentError, type ExecutorExtension, type JsonValue, type StepExecutor, type StepExecutorContext, type StepVerdict } from 'e2e';
-import { BASE_RULES, redactSecrets, redactStepText, registerProviderKeys, VERDICT_RULES } from 'e2e/agent';
+import { BASE_RULES, redactSecrets, redactStepText, VERDICT_RULES } from 'e2e/agent';
 import { ConfigurationError } from 'e2e/engine';
 import { claudeCodeLaunch, codexLaunch, registerSavedCodexLogin } from './presets.ts';
+import { antigravityLaunch, devinLaunch } from './native-presets.ts';
 import { holdSession, type HeldSession } from './held.ts';
-import type { AcpSession, AgentLaunch, TurnReport } from './session.ts';
+import { agentEnvironment, registerAgentProviderKeys, type AcpSession, type AgentLaunch, type TurnReport } from './session.ts';
 import { activeStep, missingTools, openingScreen, stepTools, verdictOf, type ActiveStep, type ExtraTools, type StepSlot } from './tools.ts';
 import type { ServedTool } from './mcp.ts';
-import type { AcpAgentOptions, AcpOptions } from './types.ts';
+import type { AcpAgentOptions, AcpOptions, NativeAcpOptions } from './types.ts';
 import { createAnswer } from './judgment.ts';
 import { message, turnUsage, untilAborted } from './turns.ts';
 
@@ -35,8 +36,7 @@ interface Held {
  * Runs agent steps on any agent that speaks ACP on stdio: one agent session
  * per test attempt for `agent.act` and `agent.assert`, started by its first
  * agent step and closed when the attempt ends, and one more for
- * `agent.waitFor` and `agent.extract` (`judgment.ts`). `claudeCode()` and `codex()` start those
- * agents with the step tools as their only tools.
+ * `agent.waitFor` and `agent.extract` (`judgment.ts`).
  */
 export function acp(options: AcpOptions): StepExecutor {
   if (typeof options !== 'object' || options === null || typeof options.command !== 'string' || options.command === '') {
@@ -66,6 +66,16 @@ export function codex(options: AcpAgentOptions = {}): StepExecutor {
   return executor(options.name ?? 'codex', options, { launch: codexLaunch(options), registerLogin: () => registerSavedCodexLogin(options.env), extra: {} });
 }
 
+/** Devin CLI through its native ACP command. Model aliases are resolved by the CLI. */
+export function devin(options: NativeAcpOptions = {}): StepExecutor {
+  return executor(options.name ?? 'devin', options, { launch: async () => devinLaunch(options), registerLogin: NO_LOGIN, extra: {} });
+}
+
+/** Google Antigravity CLI through its native ACP command. */
+export function antigravity(options: NativeAcpOptions = {}): StepExecutor {
+  return executor(options.name ?? 'antigravity', options, { launch: async () => antigravityLaunch(options), registerLogin: NO_LOGIN, extra: {} });
+}
+
 /** How one executor starts its agent, and what it adds to the agent's session. */
 interface Agent {
   readonly launch: () => Promise<AgentLaunch>;
@@ -85,8 +95,8 @@ const NO_LOGIN = (): void => undefined;
 
 function executor(name: string, options: AcpAgentOptions, agent: Agent): StepExecutor {
   const { launch, registerLogin, extra } = agent;
-  // A key only the agent's own `env` holds, known before the first step's text is built.
-  registerProviderKeys(options.env ?? {});
+  // Know the agent's keys before the first step's text is built.
+  registerAgentProviderKeys(agentEnvironment(process.env, options.env));
   // A login the agent saved before this run, known before its first start: that start's stderr or the first step's text may quote it.
   registerLogin();
   // Where an attempt's session lives in `attempt.memory`: one key per executor, so two ACP agents never share a session.
@@ -101,7 +111,13 @@ function executor(name: string, options: AcpAgentOptions, agent: Agent): StepExe
       ctx.signal.throwIfAborted();
       const active = activeStep(ctx, extra);
       // With the step's own redactor, and only now: `system` is the config's text, which core never saw, and a key the agent's start or its saved login made known may be in step text core built before it knew the key.
-      const text = redactStepText(ctx, await untilAborted(stepMessage(active, held.tools, held.agent.introduced ? undefined : [RULES, options.system, ctx.agentContext]), ctx.signal));
+      const rules = held.agent.introduced ? undefined : [
+        RULES,
+        `Use the tools on the ${session.serverName} MCP server. If they are not listed directly, use your MCP discovery and call tools with that server name.`,
+        options.system,
+        ctx.agentContext,
+      ];
+      const text = redactStepText(ctx, await untilAborted(stepMessage(active, held.tools, rules), ctx.signal));
       // A step that ended while its screen was read sends no prompt, which no cancel would reach.
       ctx.signal.throwIfAborted();
       held.agent.introduced = true;

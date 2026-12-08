@@ -101,6 +101,78 @@ fn installed(target: &str) -> Option<Retained<NSURL>> {
     Some(NSURL::fileURLWithPath(&path))
 }
 
+/// The bundle a launch or a look for running copies means, and its bundle id: a `.app` path as it is, else an installed
+/// app by bundle id or name.
+fn resolve(path: Option<&str>, target: Option<&str>) -> Outcome<(String, String)> {
+    let url = match (path, target) {
+        (Some(path), _) => {
+            if !Path::new(path).join("Contents/Info.plist").exists() {
+                return Err(Failure::refused(codes::APP_NOT_FOUND, format!("{path} is not an app bundle")));
+            }
+            NSURL::fileURLWithPath(&NSString::from_str(path))
+        }
+        (None, Some(target)) => {
+            installed(target).ok_or_else(|| Failure::refused(codes::APP_NOT_FOUND, format!("no installed app has the name or bundle id \"{target}\"")))?
+        }
+        (None, None) => return Err(Failure::refused(codes::INVALID_ARGS, "a launch needs a bundle path or a bundle id")),
+    };
+    let bundle = url.path().map(|path| path.to_string()).ok_or_else(|| Failure::refused(codes::APP_NOT_FOUND, "the app has no path on disk"))?;
+    let bundle_id = bundle_id_of(&url).ok_or_else(|| Failure::refused(codes::APP_NOT_FOUND, format!("{bundle} declares no CFBundleIdentifier")))?;
+    Ok((bundle, bundle_id))
+}
+
+/// A copy of an app that runs now, which a session may attach to.
+#[derive(Serialize)]
+pub struct RunningCopy {
+    pub pid: i32,
+    pub app: String,
+    pub bundle_id: String,
+    /// When the process started, in microseconds since the epoch: it tells the process from a later one the OS gives
+    /// the same id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started: Option<f64>,
+    /// The app is the active one, in front of every other.
+    pub active: bool,
+}
+
+/// The copies of an app that run now. For a `.app` path, only copies started from that bundle, so a copy of another
+/// build with the same bundle id is not taken; for a bundle id or a name, every copy of that bundle id. A copy that
+/// is quitting, or whose start time cannot be read, or that quit while it was read, is left out, and so is a copy an e2e
+/// run launched, or one that cannot be told from such a copy.
+pub fn running(path: Option<&str>, target: Option<&str>) -> Outcome<Vec<RunningCopy>> {
+    let (bundle, bundle_id) = resolve(path, target)?;
+    let wanted = path.map(|_| std::fs::canonicalize(&bundle).unwrap_or_else(|_| bundle.clone().into()));
+    let mut copies = Vec::new();
+    for app in NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(&bundle_id)).iter() {
+        if app.isTerminated() {
+            continue;
+        }
+        if let Some(wanted) = &wanted {
+            let Some(at) = app.bundleURL().and_then(|url| url.path()).map(|path| path.to_string()) else { continue };
+            if std::fs::canonicalize(&at).unwrap_or_else(|_| at.into()) != *wanted {
+                continue;
+            }
+        }
+        let pid = app.processIdentifier();
+        let Some(started) = crate::process::started(pid) else { continue };
+        // A copy an e2e run launched is that run's, which its end or a later sweep quits; one that cannot be read may be.
+        if crate::process::launched_by_engine(pid) != Some(false) {
+            continue;
+        }
+        // The copy may have quit between the listing and the read, and its process id gone to another process: the start time is
+        // that copy's only while the id still names a live copy of the bundle.
+        let still = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+            .is_some_and(|now| !now.isTerminated() && now.bundleIdentifier().is_some_and(|id| id.to_string() == bundle_id));
+        if !still {
+            continue;
+        }
+        let name = app.localizedName().map(|name| name.to_string());
+        let app_name = name.unwrap_or_else(|| Path::new(&bundle).file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default());
+        copies.push(RunningCopy { pid, app: app_name, bundle_id: bundle_id.clone(), started: Some(started as f64), active: app.isActive() });
+    }
+    Ok(copies)
+}
+
 /// The process ids of an app's copies running now.
 pub fn running_copies(bundle_id: &str) -> Vec<i32> {
     NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(bundle_id)).iter().map(|app| app.processIdentifier()).collect()
@@ -151,20 +223,7 @@ fn hidden_by(signature: &str) -> bool {
 pub fn launch(request: LaunchRequest) -> Outcome<Launched> {
     let started = request.asked;
     let run = crate::input::TypingRun::start(request.input_id);
-    let url = match (&request.path, &request.bundle_id) {
-        (Some(path), _) => {
-            if !Path::new(path).join("Contents/Info.plist").exists() {
-                return Err(Failure::refused(codes::APP_NOT_FOUND, format!("{path} is not an app bundle")));
-            }
-            NSURL::fileURLWithPath(&NSString::from_str(path))
-        }
-        (None, Some(target)) => {
-            installed(target).ok_or_else(|| Failure::refused(codes::APP_NOT_FOUND, format!("no installed app has the name or bundle id \"{target}\"")))?
-        }
-        (None, None) => return Err(Failure::refused(codes::INVALID_ARGS, "a launch needs a bundle path or a bundle id")),
-    };
-    let bundle = url.path().map(|path| path.to_string()).ok_or_else(|| Failure::refused(codes::APP_NOT_FOUND, "the app has no path on disk"))?;
-    let bundle_id = bundle_id_of(&url).ok_or_else(|| Failure::refused(codes::APP_NOT_FOUND, format!("{bundle} declares no CFBundleIdentifier")))?;
+    let (bundle, bundle_id) = resolve(request.path.as_deref(), request.bundle_id.as_deref())?;
     let before = running_copies(&bundle_id);
     let token = request.token.clone();
 

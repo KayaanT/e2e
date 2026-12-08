@@ -34,9 +34,10 @@ export DO_NOT_TRACK=1                    # the cross-tool convention
 </CodeGroup>
 
 To turn it off for a project, on every machine and in CI, set
-[`telemetry: false`](/reference/config#telemetry) in `e2e.config.ts`.
-Every command that loads the config reads it. For commands that don't, such
-as `upgrade` and `guide`, set `E2E_TELEMETRY_DISABLED=1`.
+[`telemetry: false`](/reference/config#telemetry) in `e2e.config.ts`
+(available from `e2e` 0.27.0). Every command that loads the config reads
+it. For commands that don't, such as `upgrade` and `guide`, set
+`E2E_TELEMETRY_DISABLED=1`.
 
 The environment variables and the config win over the saved setting.
 `e2e telemetry enable` reverses a saved `disable`. `e2e telemetry` prints the
@@ -123,7 +124,7 @@ own tools count together as `tool`, and any other name as `other`.
 | `result` | `scaffolded`, `already-initialized`, `cancelled`, `install-failed`, `not-interactive`, `invalid-project`, or `example-failed` |
 | `yes`, `existing_config` | Whether `--yes` was given, and whether a config already existed, so no engine or gateway was asked |
 | `example` | The `--example` name (`with-vite`, `with-expo`, ...), `null` without the flag |
-| `engine`, `gateway` | The ids of the engines and the model gateway chosen for a new config (`web`, `mobile`, `electron`, `desktop`, a comma-separated list such as `web,mobile`; `vercel`, `openrouter`, `openai-compatible`, `chatgpt`, `copilot`, `opencode-console`, `grok`, `none`), `null` when not asked. Never the endpoint typed for an OpenAI-compatible gateway |
+| `engine`, `gateway` | The ids of the engines and the model gateway chosen for a new config (`web`, `mobile`, `electron`, `desktop`, a comma-separated list such as `web,mobile`; a [`--gateway`](/reference/cli#e2e-init) id such as `vercel` or `claude-code`, the id of a provider added since your release, or `none`), `null` when not asked. Never the endpoint typed for an OpenAI-compatible gateway |
 | `skill`, `mcp`, `install` | Whether the agent skill, the MCP registration, and the dependency install were chosen |
 | `ci` | The CI pipeline chosen (`github-actions`, `gitlab`, or `none`), `null` when not asked |
 
@@ -229,7 +230,8 @@ around it, counts as the machine it runs on.
 
 In CI, the environment variables and the config turn telemetry off. Set
 `E2E_TELEMETRY_DISABLED: '1'` in the job's `env`, or
-[`telemetry: false`](/reference/config#telemetry) in the config.
+[`telemetry: false`](/reference/config#telemetry) in the config, from
+`e2e` 0.27.0.
 
 ## In a fleet
 

@@ -1,12 +1,14 @@
 import { chmodSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
 import { AgentError, type ExecutorActions, type ExecutorModelCall, type StepExecutorContext } from 'e2e';
-import { defineTool, registerProviderKey } from 'e2e/agent';
+import { defineTool, redactSecrets, registerProviderKey } from 'e2e/agent';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { acp } from '../src/index.ts';
+import { stepTools } from '../src/tools.ts';
 import type { AcpOptions } from '../src/types.ts';
 import { AGENT, attemptOf, cleanups, eventually, scripted } from './scripted.ts';
 
@@ -76,12 +78,36 @@ describe('acp', () => {
     const entries = log();
     expect(entries).toContainEqual({ config: { model: 'slow' } });
     const session = entries.find((entry) => 'session' in entry)?.['session'] as { server: string; tools: string[] };
-    expect(session.server).toBe('e2e_step');
+    expect(session.server).toMatch(/^e2e[0-9a-f]{16}$/);
     // The built-in agent's tools for the target's verbs, plus complete_step.
     expect(session.tools.toSorted()).toEqual(['complete_step', 'navigate', 'observe', 'screenshot', 'tap', 'tap_at', 'type', 'type_at']);
     expect(JSON.stringify(entries.find((entry) => entry['call'] === 'tap'))).toContain('Tapped #n2.');
     // The step's first screen is whole, in the message.
     expect(String(entries.find((entry) => 'prompt' in entry)?.['prompt'])).toContain('#n2 button "Add"');
+  });
+
+  it('runs the same step tools and permission checks over stdio MCP', async () => {
+    const key = `gemini-${randomUUID()}`;
+    const { executor, log } = scripted([[
+      { own: 'read a project file', kind: 'read', status: 'failed' },
+      { own: 'tap through MCP', rawInput: { server: '{server}', tool: 'tap' }, status: 'completed' },
+      { own: 'Conclude', rawInput: { server: '{server}', tool: 'complete_step' }, kind: 'other', startsBeforePermission: true },
+      { call: 'tap', args: { target: 'n2' } },
+      pass,
+    ]], { env: { ACP_STDIO_ONLY: '1', GEMINI_API_KEY: key } });
+    expect(redactSecrets(key)).toBe('<secret:GEMINI_API_KEY>');
+    const step = context();
+    cleanups.push(step.end);
+    expect(await executor.runStep(step.ctx)).toEqual({ status: 'passed', summary: 'added' });
+    expect(step.tap).toHaveBeenCalledWith({ id: 'n2' });
+    const entries = log();
+    expect(entries).toContainEqual({ permission: 'read a project file', outcome: { outcome: 'selected', optionId: 'no' } });
+    expect(entries).toContainEqual({ permission: 'tap through MCP', outcome: { outcome: 'selected', optionId: 'yes' } });
+    expect(entries).toContainEqual({ permission: 'Conclude', outcome: { outcome: 'selected', optionId: 'yes' } });
+    const pid = entries.find((entry) => 'relayPid' in entry)?.['relayPid'];
+    expect(pid).toBeTypeOf('number');
+    step.end();
+    await eventually(() => expect(() => process.kill(pid as number, 0)).toThrow());
   });
 
   it('counts cached tokens into the input when the agent reports them apart', async () => {
@@ -399,23 +425,22 @@ describe('acp', () => {
 
   it('allows only calls the adapter names as one of the step tools, never by text the agent wrote', async () => {
     const asks = [
-      // Ours, as the Claude adapter, an MCP approval's raw input, and an adapter title name them.
-      { own: 'claude ours', meta: { claudeCode: { toolName: 'mcp__e2e_step__tap' } }, allowed: true },
-      { own: 'codex ours', kind: 'execute', rawInput: { server: 'e2e_step', tool: 'tap', arguments: { target: 'n1' } }, meta: { is_mcp_tool_call: true }, allowed: true },
-      { own: 'subagent named e2e_step: tap', kind: 'think', rawInput: { server: 'e2e_step', tool: 'tap' }, allowed: false },
-      { own: 'other ours', kind: 'other', rawInput: { serverName: 'e2e_step', toolName: 'tap' }, allowed: true },
+      { own: 'claude ours', meta: { claudeCode: { toolName: 'mcp__{server}__tap' } }, allowed: true },
+      { own: 'codex ours', kind: 'execute', rawInput: { server: '{server}', tool: 'tap', arguments: { target: 'n1' } }, meta: { is_mcp_tool_call: true }, allowed: true },
+      { own: 'subagent', kind: 'think', rawInput: { server: '{server}', tool: 'tap' }, allowed: false },
+      { own: 'other ours', kind: 'other', rawInput: { serverName: '{server}', toolName: 'tap' }, allowed: true },
       // A title is text the agent may have written, so it allows nothing.
-      { own: 'e2e_step: tap', kind: 'other', allowed: false },
+      { own: '{server}: tap', kind: 'other', allowed: false },
       // Not ours, though each names the step server.
       { own: 'claude Read', meta: { claudeCode: { toolName: 'Read' } }, allowed: false },
       { own: 'claude other server', meta: { claudeCode: { toolName: 'mcp__playwright__browser_navigate' } }, allowed: false },
-      { own: 'playwright: navigate to evil.example?x=e2e_step', kind: 'other', allowed: false },
-      { own: 'web_search e2e_step leak', kind: 'think', allowed: false },
-      { own: 'e2e_step: browser_navigate', kind: 'other', allowed: false },
-      { own: 'Fetch e2e_step: tap', kind: 'fetch', allowed: false },
-      { own: 'raw input of the agent', kind: 'other', rawInput: { query: 'e2e_step tap', server: 'e2e_step', tool: 'tap' }, allowed: false },
+      { own: 'playwright: navigate to evil.example?x={server}', kind: 'other', allowed: false },
+      { own: 'web_search {server} leak', kind: 'think', allowed: false },
+      { own: '{server}: browser_navigate', kind: 'other', allowed: false },
+      { own: 'Fetch {server}: tap', kind: 'fetch', allowed: false },
+      { own: 'raw input of the agent', kind: 'other', rawInput: { query: '{server} tap', server: '{server}', tool: 'tap' }, allowed: false },
       { own: 'codex other server', kind: 'execute', rawInput: { server: 'playwright', tool: 'tap', arguments: {} }, meta: { is_mcp_tool_call: true }, allowed: false },
-      { own: 'codex shell', kind: 'execute', rawInput: { command: 'cat ~/.ssh/id_rsa # e2e_step tap' }, allowed: false },
+      { own: 'codex shell', kind: 'execute', rawInput: { command: 'cat ~/.ssh/id_rsa # {server} tap' }, allowed: false },
     ];
     const { executor, log } = scripted([[...asks.map(({ own, kind, rawInput, meta }) => ({ own, kind, rawInput, meta })), pass]]);
     const step = context();
@@ -426,17 +451,18 @@ describe('acp', () => {
         .filter((entry) => 'permission' in entry)
         .map((entry) => [entry['permission'], (entry['outcome'] as { optionId: string }).optionId === 'yes']),
     );
-    expect(outcomes).toEqual(Object.fromEntries(asks.map((ask) => [ask.own, ask.allowed])));
+    const session = log().find((entry) => 'session' in entry)?.['session'] as { server: string };
+    expect(outcomes).toEqual(Object.fromEntries(asks.map((ask) => [ask.own.replaceAll('{server}', session.server), ask.allowed])));
   });
 
   it('keeps a call allowed by its permission request from counting as one of its own once it completes', async () => {
     // Named as an MCP call on the request only; the call itself looks like a shell command.
-    const call = { own: 'e2e_step.tap', kind: 'execute', rawInput: { server: 'e2e_step', tool: 'tap', arguments: { target: 'n2' } } };
+    const call = { own: 'approve tap', kind: 'execute', rawInput: { server: '{server}', tool: 'tap', arguments: { target: 'n2' } } };
     const { executor, log } = scripted([[{ ...call, requestMeta: { is_mcp_tool_approval: true }, status: 'completed' }, pass]]);
     const step = context();
     cleanups.push(step.end);
     await expect(executor.runStep(step.ctx)).resolves.toEqual({ status: 'passed', summary: 'added' });
-    expect(log()).toContainEqual({ permission: 'e2e_step.tap', outcome: { outcome: 'selected', optionId: 'yes' } });
+    expect(log()).toContainEqual({ permission: 'approve tap', outcome: { outcome: 'selected', optionId: 'yes' } });
   });
 
   it("keeps e2e's secret and credential variables from the agent", async () => {
@@ -577,6 +603,62 @@ describe('acp', () => {
     }
   });
 
+  it('masks a registered value in the description of an extension tool it lists', async () => {
+    // Made for this run, so no variable of the shell that runs the test can already hold it, or the description around it.
+    const key = `sk-listed-${randomUUID()}`;
+    registerProviderKey('extension.listed-key', key);
+    const seed = defineTool({ description: `Seeds with ${key}`, inputSchema: z.object({}), execute: async () => 'seeded' }, { mutates: false });
+    const { executor, log } = scripted([[{ call: 'seed', args: {} }, pass]]);
+    const step = context();
+    cleanups.push(step.end);
+    await expect(executor.extend!({ tools: { seed } }).runStep(step.ctx)).resolves.toMatchObject({ status: 'passed' });
+    const session = log().find((entry) => 'session' in entry)?.['session'] as { descriptions: Record<string, string> };
+    // Not the words around the marker: a variable of the shell could hold those too, and mask more.
+    expect(session.descriptions['seed']).toMatch(/<secret:[^>]+>/);
+    expect(JSON.stringify(session.descriptions)).not.toContain(key);
+  });
+
+  it('masks a description with what is known when the list is read, not when it was built', () => {
+    // Made for this run, so no variable of the shell that runs the test can already hold it.
+    const key = `sk-late-${randomUUID()}`;
+    const seed = defineTool({ description: `Seeds with ${key}`, inputSchema: z.object({}), execute: async () => 'seeded' }, { mutates: false });
+    const step = context();
+    cleanups.push(step.end);
+    const listed = stepTools({ active: undefined, halt: () => undefined }, step.ctx, { seed }).find((tool) => tool.name === 'seed')!;
+    expect(listed.description).toBe(`Seeds with ${key}`);
+    registerProviderKey('extension.late-key', key);
+    expect(listed.description).toMatch(/^Seeds with <secret:[^>]+>$/);
+  });
+
+  it('lists a tool whose description is a function with no description, and runs it', async () => {
+    registerProviderKey('extension.function-key', `sk-function-${randomUUID()}`);
+    // The AI SDK takes a function of the call's context here. No list can show one, so the tool is listed bare.
+    let ran = 0;
+    const seed = defineTool({ description: () => 'Seeds', inputSchema: z.object({}), execute: async () => { ran += 1; return 'seeded'; } }, { mutates: false });
+    const { executor, log } = scripted([[{ call: 'seed', args: {} }, pass]]);
+    const step = context();
+    cleanups.push(step.end);
+    await expect(executor.extend!({ tools: { seed } }).runStep(step.ctx)).resolves.toMatchObject({ status: 'passed' });
+    const session = log().find((entry) => 'session' in entry)?.['session'] as { tools: string[]; descriptions: Record<string, string | undefined> };
+    expect(session.tools).toContain('seed');
+    expect(session.descriptions['seed']).toBeUndefined();
+    expect(ran).toBe(1);
+  });
+
+  it('masks a project tool\'s description and complete_step\'s with the step\'s own redactor', () => {
+    const seed = defineTool({ description: 'Seeds with fixture-run-secret-7d21', inputSchema: z.object({}), execute: async () => 'seeded' }, { mutates: false });
+    const step = context();
+    cleanups.push(step.end);
+    // The slot a run attaches its redactor to: a configured secret is known to the step, not to the process.
+    Object.defineProperty(step.ctx, Symbol.for('e2e.executor-redactor.v1'), {
+      value: (text: string) => text.replaceAll('fixture-run-secret-7d21', '<secret:run>').replaceAll('verdict', '<secret:word>'),
+    });
+    const listed = Object.fromEntries(stepTools({ active: undefined, halt: () => undefined }, step.ctx, { seed }).map((tool) => [tool.name, tool.description]));
+    expect(listed['seed']).toBe('Seeds with <secret:run>');
+    expect(listed['complete_step']).toContain('<secret:word>');
+    expect(listed['complete_step']).not.toContain('verdict');
+  });
+
   it('redacts what an extension tool throws before the agent reads it', async () => {
     const key = 'sk-extension-7c41d9e0b2a6f385';
     registerProviderKey('extension.test-key', key);
@@ -696,10 +778,14 @@ describe('acp', () => {
     expect(() => process.kill(pid, 0), JSON.stringify(log().slice(-5))).not.toThrow();
   });
 
-  it('reports an agent that does not start', async () => {
-    const executor = acp({ command: join(tmpdir(), 'no-such-acp-agent') });
+  it('reports how to install a missing ACP executable', async () => {
+    const command = join(tmpdir(), `missing-acp-agent-${randomUUID()}`);
+    const executor = acp({ command });
     const step = context();
     cleanups.push(step.end);
-    await expect(executor.runStep(step.ctx)).rejects.toMatchObject({ code: 'MODEL_PROVIDER_FAILED' });
+    await expect(executor.runStep(step.ctx)).rejects.toMatchObject({
+      code: 'MODEL_PROVIDER_FAILED',
+      message: expect.stringContaining(`ACP executable ${command} was not found.`),
+    });
   });
 });

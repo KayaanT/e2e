@@ -10,7 +10,7 @@ import { ConfigurationError } from '../internal/errors.ts';
 import type { ResolvedRecording } from '../internal/recording-modes.ts';
 import type { FixtureScope, Target } from '../types.ts';
 import { checkTargetApp, digestTargetApp, resolveTargetApp, TARGET_KEYS, unknownTargetKey, type ResolvedApp, type TargetAppDeclaration } from './app.ts';
-import { isRecord } from './command.ts';
+import { isRecord } from '../internal/objects.ts';
 import { describeValue } from './validate.ts';
 
 /** The free port the run assigned to each target whose URL asked for one, by target name. */

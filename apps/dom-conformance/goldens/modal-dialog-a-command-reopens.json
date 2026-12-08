@@ -1,0 +1,14 @@
+{
+  "documents": [
+    [
+      {"role":"document","name":"","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":-1},
+      {"role":"dialog","name":"Reopened by a command","labels":["Reopened by a command"],"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{"aria-label":"Reopened by a command"},"testId":null,"rect":"box","origin":"box","parent":0},
+      {"role":"button","name":"Reopened dialog button","labels":null,"text":"Reopened dialog button","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":"box","parent":1}
+    ]
+  ],
+  "tree": [
+    {"depth":0,"role":"document","name":"","text":"","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":1,"role":"dialog","name":"Reopened by a command","text":"","inputPurpose":"none","states":{},"attributes":{"aria-label":"Reopened by a command"},"rect":"box","origin":"box"},
+    {"depth":2,"role":"button","name":"Reopened dialog button","text":"Reopened dialog button","inputPurpose":"none","states":{},"attributes":{},"rect":"box","origin":"box"}
+  ]
+}

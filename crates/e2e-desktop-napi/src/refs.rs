@@ -1,9 +1,13 @@
 //! The elements snapshots handed out refs for, held in this process: an
 //! action names a ref, and acts on that very element. An element whose
-//! control is gone answers `AX_INVALID_ELEMENT`, a stale ref. The oldest
-//! refs are dropped first once there are too many.
+//! control is gone answers `AX_INVALID_ELEMENT` on macOS and
+//! `UIA_E_ELEMENTNOTAVAILABLE` on Windows, a stale ref. The oldest refs are
+//! dropped first once there are too many.
 
+#[cfg(target_os = "macos")]
 use crate::ax::Element;
+#[cfg(windows)]
+use crate::win::uia::Element;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};

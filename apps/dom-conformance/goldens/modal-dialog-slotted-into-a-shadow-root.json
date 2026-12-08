@@ -1,0 +1,14 @@
+{
+  "documents": [
+    [
+      {"role":"document","name":"","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":-1},
+      {"role":"dialog","name":"Slotted dialog","labels":["Slotted dialog"],"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{"aria-label":"Slotted dialog"},"testId":null,"rect":"box","origin":"box","parent":0},
+      {"role":"button","name":"Slotted dialog button","labels":null,"text":"Slotted dialog button","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":true,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":"box","parent":1}
+    ]
+  ],
+  "tree": [
+    {"depth":0,"role":"document","name":"","text":"","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":1,"role":"dialog","name":"Slotted dialog","text":"","inputPurpose":"none","states":{},"attributes":{"aria-label":"Slotted dialog"},"rect":"box","origin":"box"},
+    {"depth":2,"role":"button","name":"Slotted dialog button","text":"Slotted dialog button","inputPurpose":"none","states":{"focused":true},"attributes":{},"rect":"box","origin":"box"}
+  ]
+}

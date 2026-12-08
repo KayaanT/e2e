@@ -93,6 +93,7 @@ These calls fail with `POLICY_DENIED`.
 | A password into a field that isn't a password field | Purpose must match. A generic secret fills any editable input. `run_code`'s code is not held to this. |
 | A mutating project tool requesting an observation | Observe in a separate call. |
 | `vision: 'only'` when pixels are withheld | There is nothing to fall back to. |
+| A tool's input schema, or an `agent.extract` schema, nested too deep to mask its descriptions | A secret value in it can't be shown to be masked, so nothing is sent. |
 | `browser.setCookies` with a cookie URL that isn't `http:` or `https:` | Only a web origin holds cookies. |
 | `toHaveScreenshot()` when the engine can't prove every secure field is masked | The screenshot isn't kept. |
 | An agent, executor, or MCP `upload` of a file outside the project root, a hidden file, or a file under a hidden directory | Only project files, and the sample files e2e ships (`sample:photo.png` and the rest), can leave the computer through a form. |
@@ -236,7 +237,13 @@ export default {
 
 The runner replaces every registered secret value with `<secret:name>` in:
 
-- model input, including project tool results, structured text fields, and tool or engine error messages,
+- model input, including project tool results, structured text fields, tool
+  or engine error messages, and a tool's description with the `description`,
+  `title` and `$comment` texts of its input schema (in the
+  [ACP executor](/subscriptions#use-your-coding-agent)'s tool list, the
+  tool's own description only), and the same three texts in an
+  `agent.extract` schema, as the model and a custom executor's `answer`
+  read it,
 - reports and trace pages, including skip reasons and AI trace tool results,
 - text downloads,
 - what your code prints during `e2e run`: tests, the top-level code of the
@@ -250,7 +257,7 @@ agent's `system`, and an `e2e explore` goal.
 
 | Rule | Detail |
 | --- | --- |
-| Forms matched | As written, JSON-escaped, HTML-escaped, and percent-encoded, in any letter case (so CSS `text-transform` doesn't hide it), and with whitespace collapsed. |
+| Forms matched | As written, JSON-escaped, HTML-escaped, percent-encoded, and as `console.log` prints a string inside a value (a long multi-line one continued over lines included), in any letter case (so CSS `text-transform` doesn't hide it), and with whitespace collapsed. |
 | Cut text | Text cut at a length limit is masked when it ends with the first 8 or more characters of a value, or half of a value shorter than 16, as written or whitespace collapsed. |
 | Observed screen | Every string (names, text, values, test ids, attributes, selectors, frame paths) is redacted once, before the model, an executor's tree, a replay cache descriptor, or an end anchor reads it. |
 | Titles | Redacted when the runner collects the test file. The test id, `--grep`, reporters, and artifact and failure-page file names see `<secret:name>`. Two titles that differ only in a secret value are a duplicate title path. |
@@ -262,17 +269,23 @@ agent's `system`, and an `e2e explore` goal.
 
 ### Provider keys
 
-The keys your model provider or coding agent signs in with are redacted from
-the terminal, reports, trace pages, and what the run sends the model of
-the screen, tool results, the model's own prose, and a `system` text a config writes, of the built-in agent or of `acp()`. Each shows as `<secret:NAME>`.
+e2e replaces the provider credentials listed below with `<secret:NAME>` in
+the terminal, reports, trace pages, and model input. For the built-in agent
+and `acp()`, model input includes the screen, tool results, the model's
+earlier replies, and the config's `system` text.
 
 | Source | Name in the marker |
 | --- | --- |
-| The key variable of each [model provider](/models), such as `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `AI_GATEWAY_API_KEY`, and `OPENROUTER_API_KEY`, plus `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`, `LLM_API_KEY`, `OPENCODE_API_KEY`, and `VERCEL_OIDC_TOKEN`, in the environment of the run or of an `acp()` agent | The variable |
+| The key variable of each [model provider](/models), such as `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `AI_GATEWAY_API_KEY`, and `OPENROUTER_API_KEY`, plus `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`, `GEMINI_API_KEY`, `LLM_API_KEY`, `OPENCODE_API_KEY`, `VERCEL_OIDC_TOKEN`, and `WINDSURF_API_KEY`, in the environment of the run or of an `acp()` agent | The variable |
 | A [subscription login](/subscriptions) the run sends | `<provider>.access-token`, `<provider>.refresh-token` |
 | The login `codex()` finds in `auth.json` under the agent's `CODEX_HOME`, or `.codex` in its home | `codex.api-key`, `codex.id-token`, `codex.access-token`, `codex.refresh-token` |
 | The API key in an explicit `DEFAULT_AUTH_REQUEST` that `codex()` sends to its adapter | `codex.api-key` |
 | A key you register with [`registerProviderKey`](/executors#provider-keys) | The name you give |
+
+Redaction of `WINDSURF_API_KEY` and `GEMINI_API_KEY` is available from
+`e2e` 0.27.0. Starting with `@e2e-dev/acp` 0.1.6, configuring `acp()`
+registers both keys on older `e2e` installations in the supported peer range
+(`>=0.25.1 <1`).
 
 | Rule | Detail |
 | --- | --- |
@@ -327,13 +340,15 @@ Redaction matches strings. These pass through:
   are redacted before any provider runs,
 - console output of tests that run in the runner's own process, when an
   embedding host passes the config or tests in memory,
-- on the web engine, a password field that a page script hides from e2e, for
+- on the web and Electron engines, a password field that a page script hides from e2e, for
   example by replacing `Element.prototype.matches`. e2e reads it as a plain
   field: the observed screen and `inputValue` show its value, and a failed
   `toHaveValue` prints it. `getAttribute` and `toHaveAttribute` do the same
   when the HTML `value` attribute holds it. A configured secret's value is
-  still `<secret:name>`. Screenshots still mask the field, unless it is in a
-  closed shadow root and the page also replaces `querySelectorAll`,
+  still `<secret:name>`. Screenshots still mask the field. On the web engine
+  they miss one in a closed shadow root when the page also replaces
+  `querySelectorAll`; on Electron a field in a closed shadow root withholds
+  the screenshot,
 - a screenshot, including one sent to the model: it masks secure fields
   only, so a value the app shows elsewhere is in the image,
 - video: it masks nothing and is labeled `redaction: "incomplete"`. A
@@ -342,7 +357,28 @@ Redaction matches strings. These pass through:
 - in an `e2e explore --changed-since` brief, a run of fewer than 8
   characters of a value, such as a short last line of a multiline key that
   git prints on a line of its own,
-- `command.log`: the runner captures your app's output as written.
+- `command.log`: the runner captures your app's output as written,
+- a [project tool](/tools)'s definition outside its descriptions: its name,
+  its input schema's field names, allowed and default values, limits,
+  patterns, examples and keys JSON Schema does not define, its input
+  examples, its provider options, and a provider-defined tool's id and
+  arguments. The model repeats them to call the tool, or the provider reads
+  them, so masking them would change the tool. The
+  [ACP executor](/subscriptions#use-your-coding-agent) lists tools itself:
+  it masks each tool's own description with the values known when its
+  coding agent reads the list, and not field descriptions,
+- a description that is not a text string, and one inside a part of a
+  tool's input schema that is not plain data: a class instance, a proxy, or
+  an object or list with a `toJSON` method of its own or with a property
+  behind a getter or setter. e2e runs none of a schema's code and passes
+  such a part, with everything inside it, to the provider untouched. An
+  instance of a class that extends `null` and has no getter, setter or
+  `toJSON` is read as plain data.
+
+A schema nested deeper than the mask can walk is not sent: the step fails
+with `POLICY_DENIED` before the request, naming the tool for an input
+schema, or the response schema for an `agent.extract` schema. How deep that
+is depends on the machine and the process.
 
 ### Downloads
 
@@ -414,7 +450,7 @@ project-relative path you configure.
 | `results/.../*.webm`, `*.mp4` | Video, opt-in through `video` or `--video`. | incomplete |
 | `results/.../downloads/*` | Files the app served. See [Downloads](#downloads). | complete or incomplete |
 | `results/.../screen-at-failure.txt` | The redacted tree at the moment of failure. | complete |
-| `ai-trace.json` | Every model call except a test filter's, opt-in through `--ai-trace`. Prompts are the redacted ones the model saw. Inline image bytes are replaced by their size. | as the prompt |
+| `ai-trace.json` | Every model call except a test filter's, opt-in through `--ai-trace`. Prompts are the redacted ones the model saw. Inline image bytes, and binary values such as a `Buffer` or `Uint8Array` in a call's output or a tool result, are replaced by their size. | as the prompt |
 | `sessions/<runId>/` | Encrypted sessions, deleted at cleanup. | encrypted |
 | `videos/<session>/*.webm`, `*.mp4` | Videos an `e2e mcp` session recorded with `start_recording`, kept until you delete them. Never handed to `artifacts.store`. | none |
 | `cache.dir` (default `.e2e/cache/`) | Replay cache entries. | secret-free by construction |
@@ -429,7 +465,7 @@ after download redaction, with the `redaction` label the report records.
 | --- | --- |
 | `eu.i.posthog.com` | One telemetry request per CLI invocation or per `run()` or `explore()` from `e2e/runner` that returns a report, plus at most one per session `e2e mcp` serves, unless you opt out ([Telemetry](/telemetry)). One request per `e2e feedback` report sent: none under `--dry-run` or `E2E_TELEMETRY_DEBUG`, for a bug without `--repro`, or under `E2E_TELEMETRY_DISABLED` or `DO_NOT_TRACK`. |
 | Your model provider | Agent steps that call a model. Deterministic tests and fully replayed steps make no model call. |
-| A subscription provider's sign-in and model-list endpoints | `e2e login` and `e2e models` ([Subscriptions](/subscriptions)). |
+| A subscription provider's sign-in and model-list endpoints | `e2e login` and `e2e models` ([Subscriptions](/subscriptions)). From `e2e` 0.27.0, a token request answered with a redirect fails instead of following it, and `opencodeConsole()` sends its login only over `https:` to `opencode.ai` and hosts under it. |
 | The app's `readyUrl` | Readiness probes for an app the runner starts. |
 | Playwright's browser download | One time, when the browser is missing. |
 | The DevTools endpoint in `web({ connect })` | Every run of that target. |
@@ -462,3 +498,20 @@ plugins, and app can make more connections.
 | `e2e mcp` | Uses stdio and the same action authorization as a test run. Four open sessions by default ([`--max-sessions`](/reference/mcp), 1 through 16). Closes idle sessions. `open_session {engine}` loads the installed packages the agent names and calls the exports it names. That code runs with the server's full authority, like a config's imports. `engine` names packages only, never a path or a URL, and the server installs nothing. |
 | `e2e explore` | Offers every configured credential to every step. The explorer sees account names and usernames. Passwords stay handles and need an engine that supports sensitive fills; without one, the explorer skips them. With no credentials, it may sign in with made-up test credentials, typed as plain text. |
 | `e2e explore --changed-since` | Sends the commit messages, the changed files' names, and the committed patches since the base to the model, cut to fit its context. In a GitHub Actions `pull_request` or `pull_request_target` job, or a GitLab merge request pipeline, it also sends the pull request's title and description. A file no commit changed, such as one CI wrote, and a committed file's later local edits go by name only, never read. Secret values the config gives as strings, and runs of 8 or more of their characters, are redacted from all of it. A secret provider's value, and a secret committed to the repository that the config doesn't name, reach the model. |
+
+### Attached desktop apps
+
+Available from `@e2e-dev/desktop` 0.2.0 with `e2e` 0.27.0.
+
+[`desktop({ attach: true })`](/reference/desktop#attach) lets an `e2e mcp`
+session drive a copy of a macOS app that you started. A test run never does.
+
+| Rule | Detail |
+| --- | --- |
+| Who may attach | Only a worker on macOS that serves an `e2e mcp` session that runs no test. In a test run (`e2e run`, `openHost`, `open_session {test}`), the worker fails to start with `INVALID_CONFIG`, so a test always starts from a copy the engine launched. |
+| Which copy | Only one you started. A copy that another e2e run or session launched carries that run's launch token, and the engine never attaches to it, since that run quits it at its end. |
+| Quitting | The engine never quits an attached copy. Closing the session lets it go, `desktop.closeApp()` refuses with `UNSUPPORTED_CAPABILITY`, and no launch record names it, so no later run's cleanup ends it. |
+| Environment | The copy keeps the environment you started it with. Nothing of the run's environment reaches it, so the [environment rule](/reference/desktop#environment) has nothing to cut. |
+| Launch arguments | A running copy cannot be given the target's `launchArguments`, so `app.open()` fails with `INVALID_STATE` rather than drive a copy set up otherwise. |
+| Model input | The same as for a launched app: the redacted tree, and screenshots with secure fields masked or withheld. What the copy shows outside a secure field, such as your messages and documents, reaches your model provider. |
+| Secret fills | Authorized as in any session. See [secret fills](#secret-fills). |

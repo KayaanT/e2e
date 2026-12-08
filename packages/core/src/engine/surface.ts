@@ -24,12 +24,12 @@ import type {
   ViewportPoint,
   ViewportSize,
 } from './contract.ts';
-import type { AppLogEntry, EngineObserveOptions, EngineScreenshotOptions, EngineSnapshot, EngineState, EngineTabs, VideoSegment } from './index.ts';
+import type { AppLogEntry, EngineObserveOptions, EngineScreen, EngineScreenshotOptions, EngineSnapshot, EngineState, EngineTabs, VideoSegment } from './index.ts';
 import type { ComputedStyleProperty, ComputedStyleValues } from './computed-style.ts';
 
 export type * from './contract.ts';
 export { EngineError } from './contract.ts';
-export type { EngineObserveOptions, EngineState, VideoSegment } from './index.ts';
+export type { EngineObserveOptions, EngineScreen, EngineState, VideoSegment } from './index.ts';
 
 /**
  * The agent's action grammar, by verb. A session derives which verbs its
@@ -70,6 +70,8 @@ export type GrammarVerb =
   | 'hoverAt'
   /** A drag from one viewport point to another (`dragTo` in `pointerActions`), for a drag the tree does not list. */
   | 'dragAt'
+  /** A swipe between two bare viewport points, through the `swipeTo` pointer kind. */
+  | 'swipeAt'
   /** Keyboard input to whatever holds focus: `type` and `press` without a target. */
   | 'typeText'
   | 'pressKey'
@@ -139,6 +141,23 @@ export interface SessionApp {
   restart(operation: OperationContext): Promise<void>;
   /** Clears persisted client state and recreates the context; shows nothing until `open`. */
   reset(operation: OperationContext): Promise<void>;
+}
+
+/**
+ * The session's tabs or windows (`EngineScreens`). Named `windows` here,
+ * since `TargetSession.screens` is the trace's route. Each member fails with
+ * UNSUPPORTED_CAPABILITY when the engine lacks it.
+ */
+export interface SessionWindows {
+  /** Whether the engine declared `screens`: only then may an operation name a screen. */
+  readonly addressable: boolean;
+  /** Whether the engine opens a blank screen on request (`EngineScreens.open`). */
+  readonly opens: boolean;
+  /** The open screens, the first one (`EngineScreen.first`) at the front, the rest in the engine's order. */
+  list(operation: OperationContext): Promise<readonly EngineScreen[]>;
+  activate(id: string, operation: OperationContext): Promise<void>;
+  close(id: string, operation: OperationContext): Promise<void>;
+  open(operation: OperationContext): Promise<EngineScreen>;
 }
 
 export interface SessionArtifacts {
@@ -240,6 +259,7 @@ export interface TargetSession {
     dismiss(operation: OperationContext): Promise<void>;
   };
   readonly app: SessionApp;
+  readonly windows: SessionWindows;
   readonly artifacts: SessionArtifacts;
   readonly appLog: AppLogRoute;
   readonly screens: ScreenRoute;

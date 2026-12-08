@@ -2,7 +2,7 @@
 
 import * as clack from '@clack/prompts';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { redactError } from '@e2e-dev/core/lib/run/secrecy';
@@ -20,7 +20,6 @@ import { CONFIG_NAMES, JS_CONFIG_NAMES } from '../config/names.ts';
 import { DOCS_URL } from './docs-url.ts';
 import { initStarStrip } from './star.ts';
 import {
-  describeCopy,
   describeDuplicate,
   describeLinks,
   describeObstacles,
@@ -29,6 +28,7 @@ import {
   findPackageSkillLinks,
   holdsCopyAfter,
   holdsSkill,
+  linkReplaces,
   linkedAtSkillName,
   planSkillInstall,
   planSkillLink,
@@ -36,7 +36,6 @@ import {
   SKILL_LOCATIONS,
   splitSkillDirs,
   type SkillInstall,
-  writeSkillCopy,
 } from './init/agent-skill.ts';
 import {
   CI_SERVICES,
@@ -76,13 +75,15 @@ import {
   type ExampleCopy,
   type ExamplePreset,
 } from './init/examples.ts';
-import { DEFAULT_ENDPOINT, GATEWAYS, getGatewayPreset, validateEndpoint, type GatewayId } from './init/gateways.ts';
+import { chooseModel, DEFAULT_GATEWAY } from './init/model-choice.ts';
+import { isCancelled } from './init/prompts.ts';
 import { isCiMode } from '@e2e-dev/core/lib/config/resolve';
 import { isLoopbackHost } from '@e2e-dev/core/lib/internal/urls';
-import { planAgentInstructions, writeAgentInstructions } from './init/agent-instructions.ts';
+import { planAgentInstructions } from './init/agent-instructions.ts';
 import { findRegisteredMcpFiles, linkOnPath, planMcpRegistration } from './init/mcp-config.ts';
 import { addDependencies, addScripts, declaresDependency, describeManifestError, readPackage, serializePackage } from './init/package.ts';
 import { createScaffold, runnerDependency, type NonEmpty, type ScaffoldModel } from './init/scaffold.ts';
+import { planGitignore, writeChanges, type PlannedFile } from './init/write.ts';
 import { MISSING_SKILL_MESSAGE, readSkillFiles } from './skill.ts';
 import { playWordmark } from './wordmark.ts';
 import type { InitOutcome, InitResult } from '../telemetry/events.ts';
@@ -114,6 +115,8 @@ export interface InitOptions {
   gateway?: GatewayChoice;
   /** The base URL for the `openai-compatible` gateway. */
   endpoint?: string;
+  /** The model id for a gateway that takes one; its default otherwise. */
+  model?: string;
   skills?: readonly string[];
   mcp?: readonly string[];
   install?: boolean;
@@ -136,33 +139,14 @@ export interface InitOptions {
 /** How init ended, with its exit code and whether the caller's `continueWith` command can run now. */
 type InitRunOutcome = InitOutcome & { readonly exitCode: number; readonly ready: boolean };
 
-const CACHE_IGNORE_ENTRY = '.e2e/cache/';
-
-const GITIGNORE_ENTRIES = [
-  'node_modules/',
-  '.e2e/results/',
-  CACHE_IGNORE_ENTRY,
-  '.e2e/sessions/',
-  '.e2e/report.json',
-  '.e2e/ai-trace.json',
-  '.e2e/timings.json',
-  '.e2e/junit.xml',
-  '.e2e/summary.md',
-  '.e2e/ctrf.json',
-  '.e2e/logs/',
-  '.e2e/videos/',
-];
-
 const RUN_SCRIPT = 'test:e2e';
 const SCRIPTS = { [RUN_SCRIPT]: 'e2e run' };
 
-/** The gateway `--yes` picks; the choice is written into the config either way. */
-const DEFAULT_GATEWAY: GatewayId = 'vercel';
-
-export type GatewayChoice = GatewayId | 'none';
+/** A provider id from `providers.json`, or `none`. */
+export type GatewayChoice = string;
 
 /** The wizard's answers, each from a flag, an earlier run, or `--yes`; a missing one is asked. */
-type Answers = Pick<InitOptions, 'engines' | 'gateway' | 'endpoint' | 'skills' | 'mcp' | 'install' | 'ci'>;
+type Answers = Pick<InitOptions, 'engines' | 'gateway' | 'skills' | 'mcp' | 'install' | 'ci'>;
 
 /**
  * Runs `e2e init`. Every prompt happens before the first write, existing
@@ -236,30 +220,10 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
   }
   if (example !== undefined) {
     facts.example = example.id;
-    // The spinner takes over SIGINT and SIGTERM while it spins; its cancel stops the download and removes the partial copy.
-    const interrupt = new AbortController();
-    const spinner = clack.spinner({ onCancel: () => interrupt.abort() });
-    spinner.start(`Downloading the ${example.id} example from GitHub`);
-    let fellBack: string | undefined;
-    try {
-      exampleCopy = await copyExample(example, root, {
-        onFallback: (tag) => {
-          fellBack = tag;
-        },
-        signal: interrupt.signal,
-      });
-    } catch (cause) {
-      if (cause instanceof ExampleCopyCancelled) {
-        clack.cancel('Cancelled; no changes were made');
-        return done('cancelled', 130);
-      }
-      spinner.error(`Could not download the ${example.id} example`);
-      const reason = cause instanceof ExampleDownloadError ? cause.message : String(cause);
-      clack.log.error(`${reason}; check the connection and retry, or copy it from https://github.com/e2e-inc/e2e/tree/main/examples/${example.id}`);
-      return done('example-failed', 2);
-    }
-    spinner.stop(`Copied the ${example.id} example (${exampleCopy.ref})`);
-    if (fellBack !== undefined) clack.log.warn(`GitHub has no ${fellBack} tag; used the examples on main`);
+    const copied = await downloadExample(example, root);
+    if (copied === 'cancelled') return done('cancelled', 130);
+    if (copied === 'failed') return done('example-failed', 2);
+    exampleCopy = copied;
   }
   // The e2e project: the directory itself, or the example's folder for it beside a native app.
   const cwd = example === undefined ? root : path.join(root, example.project);
@@ -282,17 +246,13 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
   facts.existingConfig = existingConfig !== undefined;
   if (existingConfig !== undefined && example === undefined) clack.log.warn(`Exists, not touching: ${existingConfig}`);
 
-  const gitignorePath = path.join(cwd, '.gitignore');
-  const existingIgnore = existsSync(gitignorePath) ? readFileSync(gitignorePath, 'utf8') : '';
-  const ignoreLines = existingIgnore.split(/\r?\n/);
-  const missingIgnore = GITIGNORE_ENTRIES.filter((entry) => !ignoreLines.includes(entry));
+  const gitignore = planGitignore(cwd);
 
   // A flag answers its question, an earlier run's locations stand when no flag names others, and --yes answers the rest.
   const defaults: Answers = options.yes
     ? {
         engines: DEFAULT_ENGINE_IDS,
         gateway: DEFAULT_GATEWAY,
-        endpoint: DEFAULT_ENDPOINT,
         skills: SKILL_LOCATIONS.map(({ dir }) => dir),
         mcp: MCP_LOCATIONS.map(({ file }) => file),
         install: false,
@@ -311,7 +271,6 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
   const given = {
     engines: options.engines ?? defaults.engines,
     gateway: options.gateway ?? defaults.gateway,
-    endpoint: options.endpoint ?? defaults.endpoint,
     skills: options.skills ?? (foundSkillDirs.length > 0 ? foundSkillDirs : defaults.skills),
     mcp: options.mcp ?? (foundMcpFiles.length > 0 ? foundMcpFiles : defaults.mcp),
     install: options.install ?? defaults.install,
@@ -321,7 +280,7 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
   // Engine and model gateway are choices for a new config only; an existing config's dependencies come from its imports.
   let newEngines: NonEmpty<EngineId> | undefined;
   let model: ScaffoldModel | undefined;
-  const configFlags = ([['engines', 'engine'], ['gateway', 'gateway'], ['endpoint', 'endpoint']] as const)
+  const configFlags = ([['engines', 'engine'], ['gateway', 'gateway'], ['endpoint', 'endpoint'], ['model', 'model']] as const)
     .filter(([option]) => options[option] !== undefined)
     .map(([, flag]) => `--${flag}`);
   if (existingConfig !== undefined && configFlags.length > 0) {
@@ -346,30 +305,11 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
       if (host !== undefined && host !== os.platform()) clack.log.warn(`${label} does not run on this operating system: pick the other targets here with --target`);
     }
 
-    // The gateway is a visible choice, not a runner default: the config imports
-    // its provider package and constructs the model.
-    const gateway = given.gateway ?? await clack.select<GatewayChoice>({
-      message: 'Which model for agent steps? No API key needed during setup.',
-      initialValue: DEFAULT_GATEWAY,
-      options: [
-        ...GATEWAYS.map(({ id, label, hint }) => ({ value: id, label, hint })),
-        { value: 'none', label: 'Skip for now', hint: 'deterministic tests only; add a model later' },
-      ],
-    });
-    if (isCancelled(gateway)) return cancel();
-    if (gateway === 'openai-compatible') {
-      const endpoint = given.endpoint ?? await clack.text({
-        message: 'Base URL of the OpenAI-compatible API',
-        placeholder: DEFAULT_ENDPOINT,
-        validate: validateEndpoint,
-      });
-      if (isCancelled(endpoint)) return cancel();
-      model = { gateway, endpoint: endpoint.trim() };
-    } else if (gateway !== 'none') {
-      model = { gateway };
-    }
+    const chosen = await chooseModel({ gateway: given.gateway, endpoint: options.endpoint, model: options.model, yes: options.yes === true });
+    if (isCancelled(chosen)) return cancel();
+    model = chosen;
     facts.engine = newEngines.join(',');
-    facts.gateway = model?.gateway ?? 'none';
+    facts.gateway = model?.gateway.id ?? 'none';
   }
   const engines: readonly EngineId[] = newEngines ?? [];
 
@@ -514,7 +454,7 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
   }
 
   // An example's package.json, config, and tests stay as the example has them.
-  const files = example !== undefined ? [] : [
+  const files: readonly PlannedFile[] = example !== undefined ? [] : [
     ...(pkg.original === undefined || dependencies.additions.length > 0 || scripts.length > 0
       ? [{ relative: 'package.json', content: serializePackage(manifest, pkg.original), existing: pkg.original !== undefined }]
       : []),
@@ -523,7 +463,7 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
   ];
 
   if (
-    example === undefined && files.length === 0 && skillInstalls.length === 0 && mcpRegistrations.length === 0 && missingIgnore.length === 0
+    example === undefined && files.length === 0 && skillInstalls.length === 0 && mcpRegistrations.length === 0 && gitignore.missing.length === 0
     && instructions.writes.length === 0 && !writesCi
   ) {
     clack.outro('Nothing to create; project already initialized');
@@ -539,7 +479,7 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
         : `${install.links.length > 0 ? 'Replace' : install.existing ? 'Update' : 'Create'} ${install.relative}/`),
       ...instructions.writes.map((write) => `${write.existing ? 'Update' : 'Create'} ${write.relative}`),
       ...mcpRegistrations.map((registration) => `${registration.existing ? 'Update' : 'Create'} ${registration.relative}`),
-      ...(missingIgnore.length > 0 ? ['Update .gitignore'] : []),
+      ...(gitignore.missing.length > 0 ? ['Update .gitignore'] : []),
       ...(writesCi ? [`Create ${ciRelative}`] : []),
     ];
     // One change per line: a dozen paths in one sentence is unreadable.
@@ -552,54 +492,7 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
   if (isCancelled(install)) return cancel();
   facts.install = install;
 
-  // The first write; a directory named on the command line comes into being here.
-  mkdirSync(cwd, { recursive: true });
-  for (const file of files) {
-    const absolute = path.join(cwd, file.relative);
-    mkdirSync(path.dirname(absolute), { recursive: true });
-    writeFileSync(absolute, file.content, 'utf8');
-    clack.log.success(`${file.existing ? 'Updated' : 'Created'} ${file.relative}`);
-  }
-  for (const skill of skillInstalls) {
-    for (const link of skill.links) unlinkSync(path.join(cwd, link.relative));
-    if (skill.kind === 'link') {
-      const absolute = path.join(cwd, skill.relative);
-      if (skill.existing) rmSync(absolute, { recursive: true });
-      mkdirSync(path.dirname(absolute), { recursive: true });
-      symlinkSync(skill.target, absolute, process.platform === 'win32' ? 'junction' : 'dir');
-      clack.log.success(`Linked ${skill.relative} -> ${skill.target}${linkReplaces(skill, 'replaced')}`);
-      continue;
-    }
-    writeSkillCopy(cwd, skill);
-    const verb = skill.links.length > 0 ? 'Replaced' : skill.existing ? 'Updated' : 'Created';
-    clack.log.success(`${verb} ${skill.relative}/ (${describeCopy(skill)})`);
-  }
-  if (skillDirs.length === 0) {
-    clack.log.info(`Skipped the agent skill; agents can still print it with ${execCommand(manager, 'e2e guide')}`);
-  }
-  for (const { write, error } of writeAgentInstructions(instructions)) {
-    if (error === undefined) clack.log.success(`${write.existing ? 'Updated' : 'Created'} ${write.relative} (e2e skill pointer)`);
-    else clack.log.warn(`Could not update ${write.relative} (${error}); add the line: ${write.line}`);
-  }
-  for (const registration of mcpRegistrations) {
-    mkdirSync(path.dirname(registration.absolute), { recursive: true });
-    writeFileSync(registration.absolute, registration.content, 'utf8');
-    clack.log.success(`${registration.existing ? 'Updated' : 'Created'} ${registration.relative} (e2e mcp server)`);
-    if (registration.relative === '.codex/config.toml') {
-      clack.log.info('Codex loads project MCP settings only in trusted projects; start a new Codex session after installing dependencies.');
-    }
-  }
-  if (mcpFiles.length === 0) {
-    clack.log.info('Skipped the MCP server; register it later with: e2e init --yes --skills none --mcp .codex/config.toml,.mcp.json,.cursor/mcp.json');
-  }
-  if (missingIgnore.length > 0) {
-    const prefix = existingIgnore === '' || existingIgnore.endsWith('\n') ? '' : '\n';
-    writeFileSync(gitignorePath, `${existingIgnore}${prefix}${missingIgnore.join('\n')}\n`, 'utf8');
-    clack.log.success(`Updated .gitignore (${missingIgnore.length} entries)`);
-    if (missingIgnore.includes(CACHE_IGNORE_ENTRY)) {
-      clack.log.info(`${CACHE_IGNORE_ENTRY} is ignored; committing agent.act replays is opt-in, see ${DOCS_URL}/cache#commit-the-replay-cache`);
-    }
-  }
+  writeChanges({ cwd, manager, files, skillDirs, skillInstalls, instructions, mcpFiles, mcpRegistrations, gitignore });
   let installed: ReturnType<typeof spawnSync> | undefined;
   if (install) {
     const { args, env } = installCommand(manager);
@@ -636,7 +529,10 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
     ? runScriptCommand(manager, RUN_SCRIPT)
     : execCommand(manager, 'e2e run');
   // A subscription gateway has no key to set; the sign-in is the step before the first run.
-  const subscription = model === undefined ? undefined : getGatewayPreset(model.gateway).login;
+  const subscription = model?.gateway.login;
+  // A coding agent signs in with its own command, unless a key in the environment already does; an empty one does not.
+  const signIn = model?.gateway.keys?.some((key) => (process.env[key] ?? '') !== '') === true ? undefined : model?.gateway.signIn;
+  const signInStep = signIn === undefined ? undefined : `${signIn} to sign in`;
   const projectDir = example === undefined || example.project === '.'
     ? options.directory
     : path.join(options.directory ?? '.', example.project);
@@ -644,6 +540,7 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
     projectDir === undefined ? undefined : `cd ${shellArgument(projectDir)}`,
     install ? undefined : `${manager} install`,
     subscription === undefined ? undefined : execCommand(manager, `e2e login ${subscription}`),
+    signInStep,
     // A native app's README.md sits beside the e2e/ folder the line has just changed into.
     example?.build === true ? `build and install the app as ${example.project === '.' ? '' : '../'}README.md describes` : undefined,
     ...(options.continueWith === undefined || existingConfig !== undefined ? [] : continueSteps(engines, model)),
@@ -656,7 +553,8 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
   };
   if (options.continueWith !== undefined) {
     const command = options.continueWith.map(shellArgument).join(' ');
-    if (before.length === 0) {
+    // Init cannot see an agent's own sign-in, so that step alone does not hold the command back.
+    if (before.every((step) => step === signInStep)) {
       const target = app !== undefined
         ? ` on ${app.url}`
         : needsAppUrl ? ` on ${process.env['APP_URL'] ?? 'http://localhost:3000'} (set APP_URL for another URL)` : '';
@@ -668,6 +566,36 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
   const last = example === undefined ? runCommand : runScriptCommand(manager, example.script);
   const appUrl = example === undefined && needsAppUrl ? 'APP_URL=http://localhost:3000 ' : '';
   return finish(`Next: ${[...before, `${appUrl}${last}`].join(', then ')}`);
+}
+
+/** Copies an example into `root` behind a spinner, reporting how it went; the copy, or how it ended without one. */
+async function downloadExample(example: ExamplePreset, root: string): Promise<ExampleCopy | 'cancelled' | 'failed'> {
+  // The spinner takes over SIGINT and SIGTERM while it spins; its cancel stops the download and removes the partial copy.
+  const interrupt = new AbortController();
+  const spinner = clack.spinner({ onCancel: () => interrupt.abort() });
+  spinner.start(`Downloading the ${example.id} example from GitHub`);
+  let fellBack: string | undefined;
+  let copy: ExampleCopy;
+  try {
+    copy = await copyExample(example, root, {
+      onFallback: (tag) => {
+        fellBack = tag;
+      },
+      signal: interrupt.signal,
+    });
+  } catch (cause) {
+    if (cause instanceof ExampleCopyCancelled) {
+      clack.cancel('Cancelled; no changes were made');
+      return 'cancelled';
+    }
+    spinner.error(`Could not download the ${example.id} example`);
+    const reason = cause instanceof ExampleDownloadError ? cause.message : String(cause);
+    clack.log.error(`${reason}; check the connection and retry, or copy it from https://github.com/e2e-inc/e2e/tree/main/examples/${example.id}`);
+    return 'failed';
+  }
+  spinner.stop(`Copied the ${example.id} example (${copy.ref})`);
+  if (fellBack !== undefined) clack.log.warn(`GitHub has no ${fellBack} tag; used the examples on main`);
+  return copy;
 }
 
 /** The pipeline init writes, and what the user still has to do for it to pass. */
@@ -705,7 +633,7 @@ function planWorkflow(input: {
   const packageManagerField = readPackageManifest(installRoot)?.['packageManager'];
   const packageManager = typeof packageManagerField === 'string' ? packageManagerField : '';
   const gateways = input.existingConfigText === undefined
-    ? input.model === undefined ? [] : [getGatewayPreset(input.model.gateway)]
+    ? input.model === undefined ? [] : [input.model.gateway]
     : gatewaysInConfig(input.existingConfigText);
   const secrets = gateways.flatMap((gateway) => gateway.keys?.slice(0, 1) ?? []);
   const nodeVersionFile = findNodeVersionFile(cwd, repositoryRoot);
@@ -732,7 +660,7 @@ function planWorkflow(input: {
     // A new config starts only an app init detected; otherwise it leaves app.command commented out.
     startsApp: input.existingConfigText === undefined ? input.newStartsApp : configStartsApp(input.existingConfigText),
     localModel: input.existingConfigText === undefined
-      ? input.model?.gateway === 'openai-compatible' && isLoopbackHost(new URL(input.model.endpoint ?? DEFAULT_ENDPOINT).hostname)
+      ? input.model?.endpoint !== undefined && isLoopbackHost(new URL(input.model.endpoint).hostname)
       : configUsesLocalModel(input.existingConfigText),
   };
 }
@@ -888,7 +816,8 @@ function noJobEngines(): string[] {
  * target pointed at the user's app rather than a placeholder.
  */
 function continueSteps(engines: readonly EngineId[], model: ScaffoldModel | undefined): string[] {
-  const keys = model === undefined ? [] : getGatewayPreset(model.gateway).keys ?? [];
+  // A coding agent signed in on this machine needs no key here.
+  const keys = model === undefined || model.gateway.signIn !== undefined ? [] : model.gateway.keys ?? [];
   return [
     ...(model === undefined ? ['add a model to agents in e2e.config.ts'] : []),
     ...(keys.length > 0 && !keys.some((key) => process.env[key] !== undefined) ? [`set ${keys[0]}`] : []),
@@ -926,12 +855,6 @@ async function confirmSkillInstall(planned: SkillInstall, yes: boolean | undefin
   return clack.confirm({ message: `Replace the symlink ${describeLinks(planned)} with ${replacement}?`, initialValue: false });
 }
 
-/** What a link takes the place of, for the summary (`replacing`) and the success line (`replaced`); empty when nothing is there. */
-function linkReplaces(install: SkillInstall, verb: 'replacing' | 'replaced'): string {
-  const what = install.links.length > 0 ? 'the symlink' : install.existing ? 'the copy' : undefined;
-  return what === undefined ? '' : ` (${verb} ${what})`;
-}
-
 /** Asks where an agent-facing artifact (the skill, the MCP registration) goes, every location preselected. */
 async function askLocations(
   locations: readonly { readonly value: string; readonly hint: string }[],
@@ -943,15 +866,6 @@ async function askLocations(
     initialValues: locations.map((location) => location.value),
     required: false,
   });
-}
-
-/**
- * `@clack/core` 1.5 narrows `isCancel` to its unique cancel symbol while the
- * prompts still resolve to `Value | symbol`, so the guard alone no longer
- * removes `symbol` from a prompt result. This one does.
- */
-function isCancelled<Value>(value: Value | symbol): value is symbol {
-  return clack.isCancel(value);
 }
 
 /** Cancellation is only reachable before the first write, so nothing needs undoing. */

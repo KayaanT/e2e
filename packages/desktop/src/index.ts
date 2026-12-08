@@ -6,6 +6,7 @@
  * when used.
  */
 
+import type { TestAPI, TestFixtures, WorkerFixtures } from 'e2e';
 import type { DesktopFixtures } from './fixtures.ts';
 import { runnerTest } from './runner-test.ts';
 
@@ -17,7 +18,7 @@ export { default } from './engine-entry.ts';
  * `test` typed with this engine's contributed `desktop` fixture. The same
  * runtime `test` as `e2e`'s; only the fixture types differ.
  */
-export const test = runnerTest().extend<DesktopFixtures>();
+export const test: TestAPI<Omit<TestFixtures, 'context'> & DesktopFixtures, WorkerFixtures> = runnerTest().extend<DesktopFixtures>();
 
 /** `describe` and the hooks, the same functions as `test.describe` and `test.beforeEach`, typed with the `desktop` fixture. */
 export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;

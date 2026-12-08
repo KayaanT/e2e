@@ -20,6 +20,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { createElectronFixture } from './electron.ts';
 import type { ElectronFixtures } from './fixtures.ts';
+import { createScreenMembers } from './screen-members.ts';
 import { ownedArgument, resolveOptions, type ElectronOptions } from './options.ts';
 import { ElectronSurface } from './surface.ts';
 
@@ -35,7 +36,8 @@ export interface ElectronEngine extends EngineHandle<ElectronFixtures, 'electron
  * an empty user-data directory of its attempt's own; `app.restart()`
  * relaunches it on the same data, `app.clearState()` on empty data, and every
  * test ends with the app quit. Its windows are the tabs the agent and
- * a window's `activate()` switch between.
+ * a window's `activate()` switch between, and the screens of a test's
+ * `context`: `screen` stays on the first, whichever one is active.
  */
 export function electron(options: ElectronOptions = {}): ElectronEngine {
   const resolved = resolveOptions(options);
@@ -81,9 +83,20 @@ export function electron(options: ElectronOptions = {}): ElectronEngine {
       startVideo: (operation) => surface.startVideo(operation),
       stopVideo: () => surface.stopVideo(),
     },
+    // No `open`: only the app opens a window.
+    screens: {
+      list: (operation) => surface.screens(operation),
+      activate: async (id, operation) => surface.activateWindow(surface.screenWindow(id), operation),
+      close: async (id, operation) => surface.closeWindow(surface.screenWindow(id), operation),
+    },
     fixtures: {
       electron: (context) => createElectronFixture(surface, context),
     },
+    members: {
+      screen: (context) => createScreenMembers(surface, context),
+    },
+    // Each launch gets a user-data directory of its attempt's own, so a second app process shares nothing with the first.
+    sibling: () => electron(options),
   });
 }
 

@@ -77,6 +77,7 @@ export type * from './contract.ts';
 export {
   ENGINE_ERROR_CODES,
   ENGINE_SPI_VERSION,
+  FIRST_SCREEN,
   EngineError,
   KEY_MODIFIERS,
   KEY_NAMES,
@@ -107,6 +108,7 @@ export type EngineCapability =
   | 'location'
   | 'pointer'
   | 'keyboard'
+  | 'screens'
   | 'state'
   | 'artifacts'
   | (string & {});
@@ -272,6 +274,13 @@ export interface EngineFixtureContext {
   attachViewport(viewport: { width: number; height: number; scale: number }): void;
   /** Mints a public locator from a raw expression (a platform selector, say). */
   locator(expression: LocatorExpression): Locator;
+  /**
+   * The expression behind a test's locator, to build a new one on (a
+   * platform selector scoped inside it, say). Throws `INVALID_LOCATOR`
+   * naming `api` for a value that is not an e2e locator, or one made by
+   * another target's screen or another engine session.
+   */
+  expressionOf(api: string, locator: Locator): LocatorExpression;
   /** Mints a screen scope whose every query is wrapped by `scope` (a nested document, say). */
   screen(scope: (expression: LocatorExpression) => LocatorExpression): Screen;
   /**
@@ -504,6 +513,15 @@ export interface EngineInitInfo extends EngineHostIdentity {
   /** Whether the run asked for a visible surface (`--headed`). */
   readonly headed: boolean;
   /**
+   * True when the worker serves a live session that a coding agent drives
+   * (`e2e mcp`), and never for a test run (`e2e run`, `openHost`, a
+   * `launch()` host, or an `e2e mcp` session that runs a test first,
+   * `open_session {test}`). An engine can offer a session what a test must not
+   * do, such as driving an app the user already has open. Absent from a
+   * harness older than this field: treat absent as a test run.
+   */
+  readonly liveSession?: boolean | undefined;
+  /**
    * This worker's 0-based slot among the target's workers: the lowest slot
    * free when the worker was spawned, so a replacement worker takes over the
    * slot of the one that exited. An engine with several devices hands each
@@ -661,6 +679,38 @@ export interface EngineObserveOptions {
    * it. Only an engine that declares `fullPageScreenshots` receives it.
    */
   readonly fullPage?: boolean;
+}
+
+/** One open screen of a session: a tab, or a window. */
+export interface EngineScreen {
+  /** Names the screen in `OperationContext.screen` for as long as it is open; never reused within an attempt, and never `FIRST_SCREEN` (`first`), which is not an id: the harness refuses a screen listed under it. */
+  readonly id: string;
+  /** Its title as a user reads it: a document's title, a window's title bar. Empty when it has none. */
+  readonly title: string;
+  /** Where it is, as `EngineSnapshot.location` would say. */
+  readonly location?: string;
+  /** Whether a call that names no screen goes to it. */
+  readonly active: boolean;
+  /** Whether `FIRST_SCREEN` names it. */
+  readonly first: boolean;
+}
+
+/**
+ * capability: screens - requires observation. The screens of a session,
+ * each addressable on its own: an engine that declares it honors
+ * `OperationContext.screen` on every call that reads or acts on a screen,
+ * without making that screen the active one. Every `id` parameter takes
+ * `FIRST_SCREEN` too. An id that names no open screen is `ACTION_FAILED`.
+ */
+export interface EngineScreens {
+  /** The open screens, in the order they opened. A session that has shown nothing yet has none. */
+  list(context: OperationContext): Promise<readonly EngineScreen[]>;
+  /** Makes a screen the active one, and brings it to the front where the platform has a front. */
+  activate(id: string, context: OperationContext): Promise<void>;
+  /** Closes a screen. The engine picks the next active one when it was active. */
+  close(id: string, context: OperationContext): Promise<void>;
+  /** Opens a blank screen, which becomes neither active nor first. Absent where only the app opens screens. */
+  open?(context: OperationContext): Promise<EngineScreen>;
 }
 
 /** The tabs a surface has open, as `EngineSnapshot.tabs` reports them. */
@@ -834,7 +884,7 @@ export interface Engine {
   /**
    * capability: pointer - requires observation. Performs one pointer action
    * at a viewport point, in the CSS pixels of `SemanticNode.rect`, with no
-   * node behind it: the agent's `tap_at`, `hover_at`, and `drag_at` verbs land
+   * node behind it: the agent's `tap_at`, `hover_at`, `drag_at`, and `swipe_at` verbs land
    * here with the point the model named in a screenshot (a shape on a canvas, a pin on
    * a map, a control in a system sheet or one the tree lists), and so do a test's
    * `screen.tapAt`, `screen.swipe({ from, to })`, and `tap({ position })`.
@@ -900,12 +950,42 @@ export interface Engine {
   readonly fullPageScreenshots?: boolean;
   /** capability: keyboard - requires observation. Input to whatever holds focus; see `EngineKeyboard`. */
   readonly keyboard?: EngineKeyboard;
+  /** capability: screens - requires observation. The session's tabs or windows, each addressable; see `EngineScreens`. */
+  readonly screens?: EngineScreens;
   /**
    * Named deterministic surfaces this engine contributes to TestFixtures
    * (a device fixture, a document fixture - anything). Keys become fixture and
    * capability names.
    */
   readonly fixtures?: Readonly<Record<string, EngineFixtureFactory>>;
+  /**
+   * What this engine adds to the core `context` and to each `screen`,
+   * instead of a fixture of its own: `url` and `goto` on a browser's
+   * screens. A factory declares its surface through
+   * `context.fixture('context' | 'screen', ...)`, as a fixture does, and the
+   * harness copies the members onto the core object, so a member two engines
+   * give the same name and type works in one test on both. `screen` runs
+   * once per screen, and `context.operation()` there names that screen
+   * (`OperationContext.screen`); it requires `screens`. A member may not
+   * shadow a core one. Return a plain object: only the surface's own
+   * properties are copied, so what a class keeps on its prototype is left
+   * behind, and a copied getter, or a method that is no declared operation,
+   * runs with the core object as `this`.
+   */
+  readonly members?: {
+    readonly context?: EngineFixtureFactory;
+    readonly screen?: EngineFixtureFactory;
+  };
+  /**
+   * A fresh handle with the same options: a host on it is isolated from
+   * this one's, with cookies, storage, and app data of its own, and both
+   * run at once. `context.create()` hosts the context it makes on one. It
+   * may borrow what keeps the two apart, such as the first handle's browser
+   * for a browser context of its own.
+   * Without it the engine cannot host a second context beside the test's.
+   * Read in the process that holds the handle, never over the protocol.
+   */
+  sibling?(): EngineHandle;
   /**
    * How long the state behind this engine's `fixtures`, `app`, and `screen`
    * lives; see `EngineIsolation`. Defaults to `attempt`.

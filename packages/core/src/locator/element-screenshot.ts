@@ -1,11 +1,11 @@
 /** `locator.screenshot()`: the engine's screenshot of the screen, cut to one match's box. */
 
 import { rmSync } from 'node:fs';
-import path from 'node:path';
 import type { LocatorExpression, SemanticNode, ViewportSize } from '../engine/surface.ts';
 import { asEngineError, TestError } from '../internal/errors.ts';
 import { cutScreenshotFile } from '../internal/screenshot-region.ts';
 import { pollReads, type ReadWindow } from '../internal/time.ts';
+import { artifactFile } from '../run/artifacts.ts';
 import { isNodeVisible, locatorDetails, translateLocatorError, type LocatorEngine } from './engine.ts';
 import { describeExpression } from './expression.ts';
 
@@ -63,7 +63,7 @@ export async function captureMatch(
         }
         if (deadline.expired()) return false;
         const relative = await engine.session.artifacts.screenshot(label, engine.operationWithin(deadline));
-        file = path.join(artifactsDir, relative);
+        file = artifactFile(artifactsDir, relative);
         const after = await boxOf(reads);
         const settled = await viewportOf(reads);
         if (after === undefined || !sameBox(before, after) || settled.width !== viewport.width || settled.height !== viewport.height) {
@@ -71,7 +71,7 @@ export async function captureMatch(
           return false;
         }
         const visible = visiblePart(after, viewport);
-        if (visible === undefined || !cutScreenshotFile(file, viewport.width, visible, 'locator.screenshot()')) {
+        if (visible === undefined || !(await cutScreenshotFile(file, viewport.width, visible, 'locator.screenshot()', engine.signal))) {
           missing = `locator is outside the screenshot the engine took, so it has no pixels to capture: ${shown}`;
           return false;
         }

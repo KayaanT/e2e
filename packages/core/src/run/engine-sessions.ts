@@ -5,7 +5,6 @@
  */
 
 import { rm } from 'node:fs/promises';
-import path from 'node:path';
 import type { EngineDisposeContext, EngineSnapshot, EngineState, ResolveSecretOptions } from '../engine/index.ts';
 import type { TargetSession, OperationContext, VideoSegment } from '../engine/surface.ts';
 import type { ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
@@ -24,6 +23,7 @@ import { targetIdentity, type SessionIdentity, type SessionStore } from './sessi
 import { EngineError } from '../engine/contract.ts';
 import { hostedVideoUrl } from '../engine/recording.ts';
 import { sessionRecordings } from './recordings.ts';
+import { artifactFile } from './artifacts.ts';
 
 /** What a worker's engine sessions need: the target, its config, and the worker's place in the run. */
 export interface EngineSessionsOptions {
@@ -34,6 +34,8 @@ export interface EngineSessionsOptions {
   readonly hostId?: string | undefined;
   readonly sessionStore: SessionStore;
   readonly headed: boolean;
+  /** Whether the worker serves a live `e2e mcp` session; see `EngineInitInfo.liveSession`. */
+  readonly liveSession?: boolean | undefined;
   /** This worker's slot among the target's workers; see `EngineInitInfo.workerSlot`. */
   readonly workerSlot: number;
   /** This worker's environment; see `EngineInitInfo.env`. */
@@ -43,6 +45,13 @@ export interface EngineSessionsOptions {
   readonly events?: { onNotice?(message: string): void };
   /** Values of services started by the worker's entry point for the `services` fixture. Empty when omitted. */
   readonly services?: Readonly<Record<string, unknown>> | undefined;
+  /**
+   * Takes what stops sharing an ended attempt's secrets, in place of running
+   * it at the attempt's end: a test that closed a session it opened can go on
+   * reading screens that show what the session knew, so its owner runs it
+   * when the test ends.
+   */
+  readonly holdSecrets?: ((release: () => void) => void) | undefined;
 }
 
 /**
@@ -93,6 +102,7 @@ export class EngineSessions {
   protected readonly sessionIdentity: SessionIdentity;
   /** Resolves once the engine's init hook completed for this worker. */
   private engineReady: Promise<void> | undefined;
+  private engineInitFailed = false;
 
   constructor(protected readonly options: EngineSessionsOptions) {
     this.target = options.target;
@@ -144,13 +154,26 @@ export class EngineSessions {
             app: engineAppInfo(this.target.app),
             env: this.options.env,
             headed: this.options.headed,
+            ...(this.options.liveSession === true ? { liveSession: true } : {}),
             workerSlot: this.options.workerSlot,
             signal,
             log: (line) => this.options.events?.onNotice?.(`${this.target.name} worker ${String(this.options.workerSlot)}: ${line}`),
           }),
       ),
     );
+    this.engineReady.catch(() => {
+      this.engineInitFailed = true;
+    });
     return this.engineReady;
+  }
+
+  /**
+   * Whether another attempt on this worker can end differently. False once
+   * the engine failed to boot: the failure is memoized, so a retry would only
+   * record it again.
+   */
+  get canRetry(): boolean {
+    return !this.engineInitFailed;
   }
 
   /**
@@ -323,7 +346,11 @@ export class EngineSessions {
       'CLEANUP_TIMEOUT',
       NEVER_ABORTS,
       (signal) => session.close(this.op(attemptId, this.config.cleanupTimeout, signal)),
-    ).finally(() => releaseSessionLedger(session));
+    ).finally(() => {
+      const release = (): void => releaseSessionLedger(session);
+      if (this.options.holdSecrets === undefined) release();
+      else this.options.holdSecrets(release);
+    });
   }
 
   /**
@@ -346,9 +373,8 @@ export class EngineSessions {
         const segments = await recordings.stopAttemptVideo(operation);
         // Recorded so a failure could be looked at; a pass has nothing to show.
         if (!keeps(video.keep, record.status)) {
-          await Promise.all(
-            segments.flatMap((segment) => ('path' in segment ? [rm(path.join(artifactSink.dir, segment.path), { force: true })] : [])),
-          );
+          const files = segments.flatMap((segment) => ('path' in segment ? [artifactFile(artifactSink.dir, segment.path)] : []));
+          await Promise.all(files.map((file) => rm(file, { force: true })));
           return;
         }
         registerVideos(artifactSink, segments);

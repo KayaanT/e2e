@@ -84,7 +84,7 @@ the same data, or `app.clearState()` to relaunch on empty data.
 import { test } from '@e2e-dev/electron';
 import { credentials, expect } from 'e2e';
 
-test('signs in and opens settings', async ({ app, screen, electron }) => {
+test('signs in and opens settings', async ({ app, screen, context, electron }) => {
   const ada = credentials.user('ada');
   await app.open();
   await screen.getByRole('textbox', 'Username').fill(ada.username);
@@ -92,8 +92,8 @@ test('signs in and opens settings', async ({ app, screen, electron }) => {
   await screen.getByRole('button', 'Sign in').tap();
   await expect(screen.getByTestId('status')).toContainText('Signed in as ada');
 
-  await electron.waitForWindow(() => screen.getByRole('button', 'Open settings').tap());
-  await expect(screen.getByRole('heading', 'Settings')).toBeVisible();
+  const settings = await context.waitForScreen(() => screen.getByRole('button', 'Open settings').tap());
+  await expect(settings.getByRole('heading', 'Settings')).toBeVisible();
 
   const userData = await electron.evaluate(({ app: main }) => main.getPath('userData'));
   expect(userData).toContain('e2e-electron-');
@@ -137,35 +137,40 @@ To launch this way in every test, call `electron.launch()` from a
 
 ## Work with several windows
 
-Windows work like [tabs in a browser test](/reference/web#tabs). `screen` reads one
-active window, starting with the first that loads. A window the app opens
-doesn't become active on its own: `electron.waitForWindow()` runs the step
-that opens it and makes it active. When the active window closes, the window
-that opened it is active again, or else the one active before it.
+Available from `e2e` 0.27.0 with `@e2e-dev/electron` 0.2.0: earlier
+releases read the active window through `screen`.
+
+Each window is a screen of the test's [`context`](/reference/context).
+`screen` is the first window for the whole test.
+`context.waitForScreen()` runs the step that opens another window and
+returns it as a screen of its own:
 
 ```ts
-const settings = await electron.waitForWindow(() =>
+const settings = await context.waitForScreen(() =>
   screen.getByRole('button', 'Open settings').tap(),
 );
-await expect(screen.getByRole('heading', 'Settings')).toBeVisible();
-
-const [main] = electron.windows();
-await main.activate();
+await expect(settings.getByRole('heading', 'Settings')).toBeVisible();
 await settings.close();
+await expect(screen.getByRole('button', 'Open settings')).toBeVisible();
 ```
 
-For a window the app opens by itself, such as the main window after a splash
-screen, find it with `electron.window()`:
+A screen has everything `screen` has, and `title()`, `url()`, `locator()`,
+`evaluate()`, `reload()`, `isClosed()`, `isActive()`, `activate()`, and
+`close()`. It's driven in the background, whichever window is active. For a
+window the app opens by itself, wait for it by title or URL:
 
 ```ts
-const main = await electron.window({ title: 'My App' });
-await main.activate();
+const updates = await context.waitForScreen({ title: 'Updates' });
 ```
 
-`title` and `url` take an exact string or a `RegExp`. The agent sees windows
-as tabs and switches between them on its own. See
+The `electron` fixture, `expect(electron)`, and the agent act on one active
+window instead, starting with the first that loads. A window the app opens
+doesn't become active on its own: `activate()` on its screen or the agent
+makes it active. The agent sees
+windows as tabs and switches between them on its own. See
 [Windows and the active window](/reference/electron#windows-and-the-active-window)
-for every window method, including [`evaluate()`](#run-code-in-a-window).
+for the `electron` window methods, including
+[`evaluate()`](#run-code-in-a-window).
 
 ## Run code in the main process
 
@@ -349,8 +354,8 @@ folders. Name the `.exe` inside the version folder.
 
 - If the build disables the `EnableNodeCliInspectArguments` fuse, `screen`,
   `expect`, and the agent still work, but `electron.evaluate()` and
-  `electron.waitForDownload()` fail and `electron.window({ title })` matches
-  document titles only. On Windows and
+  `electron.waitForDownload()` fail and a screen's `title()` is the
+  document's only. On Windows and
   Linux, a screenshot of a window the app hid with `hide()` also times out,
   and a recording of one has no frames.
 - On macOS, an unsigned build that reads the keychain (`safeStorage`) can
@@ -381,13 +386,14 @@ The engine adds `--no-sandbox` on Linux automatically.
 
 | Area | On Electron |
 | --- | --- |
-| Finding elements | An element inside an `inert` subtree, such as the page behind a modal, has no role or label: `getByRole` and `getByLabel` don't find it. `getByText`, `getByTestId`, and `electron.locator()` do, and input to it, such as `tap()` or `fill()`, fails with `it is inert` |
+| Finding elements | Every query finds an element inside an `inert` subtree, such as the page behind a modal. Input to it, such as `tap()` or `fill()`, fails with `it is inert` |
 | Launch arguments | The engine adds [switches of its own](/reference/electron#launch-arguments), such as `--inspect=0` and `--user-data-dir=...`. Strict argument parsers must allow them |
 | Parallel workers | Each test gets its own user-data directory, so tests run in parallel. If your app overrides `app.setPath('userData', ...)`, set `workers: 1` |
 | Clipboard | The app uses your OS clipboard, so a test's copy overwrites yours. Set `workers: 1` for clipboard tests |
 | Theme and locale | `prefers-color-scheme` follows `nativeTheme` and the OS. Chromium UI strings follow the OS locale; add `--lang=en-US` to `app.launchArguments` to pin English |
 | Long press | Holds for 800 ms by default, compared to 500 ms on the web |
-| CSS selectors | `electron.locator()` searches the window document and open shadow roots one root at a time, and never enters frames |
+| CSS selectors | `electron.locator()` searches the window document and its shadow roots one root at a time, and never enters frames. A closed root is searched when a script attaches it; a declarative one (`shadowrootmode="closed"`) is not, and one attached while the app starts can be missed |
+| Large windows | A locator fails in a window with more than 50,000 elements |
 | Crashed renderers | A crashed window fails reads until you reload it with `electron.evaluate()` or restart the app |
 
 [Behavior on Electron](/reference/electron#behavior-on-electron) has the full
@@ -419,7 +425,7 @@ details.
 
 ### Not supported yet
 
-- Content inside an `iframe` or `webview` (a `webview` guest is listed as a window, so `electron.window()` reaches it)
+- Content inside an `iframe` or `webview` (a `webview` guest is listed as a window, so `context.screens()` reaches it)
 - Routes and cookies (use `session.defaultSession` in `electron.evaluate()` instead)
 - Session save and restore
 - Reading the app's console from a test

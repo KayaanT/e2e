@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { CaptureSnapshotResult } from 'agent-device';
-import type { LocatorExpression, TextPattern } from '@e2e-dev/core/engine';
+import type { LocatorExpression, SemanticQuery, TextPattern } from '@e2e-dev/core/engine';
 import { resolveExpression } from '../../src/locate.ts';
 import { projectSnapshot, type RawNode } from '../../src/nodes.ts';
 import type { MobilePlatform } from '../../src/options.ts';
@@ -37,6 +37,23 @@ describe('locator expressions over a device snapshot', () => {
     expect(names(query('role', 'button', { name: { kind: 'regexp', source: '^ba', flags: 'i' } }))).toEqual(['Back']);
     expect(names(query('role', 'switch', { states: { checked: true } }))).toEqual([]);
     expect(names(query('role', 'switch', { states: { checked: false } }))).toEqual(['Airplane Mode']);
+  });
+
+  it('matches expanded: false on a collapsed node only, not on one that cannot expand', () => {
+    const nodes: RawNode[] = [
+      { ref: '@e1', index: 0, depth: 0, type: 'application', label: 'Shop', rect: { x: 0, y: 0, width: 390, height: 844 } },
+      { ref: '@e2', index: 1, parentIndex: 0, depth: 1, type: 'Other', label: 'Size', value: 'combo box, collapsed', rect: { x: 0, y: 100, width: 390, height: 44 } },
+      { ref: '@e3', index: 2, parentIndex: 0, depth: 1, type: 'Other', label: 'Color', value: 'combo box, expanded', rect: { x: 0, y: 150, width: 390, height: 44 } },
+      { ref: '@e4', index: 3, parentIndex: 0, depth: 1, type: 'Other', label: 'Store', value: 'combo box', rect: { x: 0, y: 200, width: 390, height: 44 } },
+    ];
+    let counter = 0;
+    const { index } = projectSnapshot(nodes, { mintId: () => `n${++counter}` });
+    const combos = (states: SemanticQuery['states']): string[] =>
+      resolveExpression(query('role', 'combobox', { states }), index, 'ios').map((entry) => entry.node.name ?? '');
+    expect(combos({ expanded: false })).toEqual(['Size']);
+    expect(combos({ expanded: true })).toEqual(['Color']);
+    expect(combos({})).toEqual(['Size', 'Color', 'Store']);
+    expect(combos({ pressed: false })).toEqual(['Size', 'Color', 'Store']);
   });
 
   it('drops hidden nodes from any query kind when it says visible', () => {
@@ -180,6 +197,12 @@ describe('locator expressions over a device snapshot', () => {
     expect(names({ kind: 'selector', selector: 'id=ABOUT' })).toEqual(['About']);
     expect(names({ kind: 'selector', selector: 'id=NOPE || label="Airplane Mode"' })).toEqual(['Airplane Mode']);
     expect(() => names({ kind: 'selector', selector: '@e3' })).toThrow(/invalid agent-device selector/);
+    // A scoped selector matches among the scope's descendants only, and still parses when the scope matches nothing.
+    const bar = query('testId', 'General');
+    expect(names({ kind: 'selector', selector: 'label="Back"', scope: bar })).toEqual(['Back']);
+    expect(names({ kind: 'selector', selector: 'id=ABOUT', scope: bar })).toEqual([]);
+    expect(names({ kind: 'selector', selector: 'id=General', scope: bar })).toEqual([]);
+    expect(() => names({ kind: 'selector', selector: '@e3', scope: query('testId', 'NOPE') })).toThrow(/invalid agent-device selector/);
     expect(() => names({ kind: 'frame', selector: 'iframe', source: query('role', 'button') })).toThrowError(
       expect.objectContaining({ code: 'FRAME_NOT_FOUND' }),
     );

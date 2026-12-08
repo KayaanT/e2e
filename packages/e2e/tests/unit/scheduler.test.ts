@@ -27,8 +27,9 @@ import { stubEngine } from '../helpers/fake-engine.ts';
 const defaultOptions: ResolvedTestOptions = {
   timeout: 30_000,
   retries: 0,
-  platforms: undefined,
+  platforms: undefined, targets: undefined,
   session: undefined,
+  sessions: [],
   agents: ['default'],
   agentContext: undefined,
   skipReason: undefined,

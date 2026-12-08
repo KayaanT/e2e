@@ -34,6 +34,15 @@ describe('web({ connect })', () => {
     expect(engine.session?.restart).toBeTypeOf('function');
   });
 
+  it('names why a second context is refused on the persistent one, and hands a fresh handle without it', () => {
+    const cdpEndpoint = (): string => 'ws://localhost:0';
+    expect(() => web({ connect: { cdpEndpoint, reconnectEndpoint: cdpEndpoint } }).sibling!()).toThrow(expect.objectContaining({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: 'context.create() is unavailable with connect.reconnectEndpoint: it makes a second browser context, and the attempt rides one persistent context',
+    }));
+    expect(web({ connect: { cdpEndpoint } }).sibling!()).toMatchObject({ name: 'web' });
+  });
+
   it('rejects creation-time credentials, headers, user agent, locale, and time zone with persistent recovery', () => {
     const connect = { cdpEndpoint: () => 'ws://localhost:0', reconnectEndpoint: () => 'ws://localhost:0' };
     expect(() => web({ connect, headers: { 'x-preview': 'synthetic' } })).toThrow(/persistent context/);

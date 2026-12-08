@@ -16,12 +16,14 @@ https://e2e.com/docs/<path>.
 - expect
 - Sign-in sessions
 - Start near the screen under test
+- Popups, windows, and a second user
 - The browser fixture (browser only)
 - Habits
 
 Always read "A complete file", "Structure", "Cases", and "Review" first. Load
 later API sections (`Registration`, `Fixtures`, `Locators`, `expect`,
-`Sign-in sessions`, `The browser fixture`) only as needed: each keeps the
+`Sign-in sessions`, `Popups, windows, and a second user`,
+`The browser fixture`) only as needed: each keeps the
 rules that trip agents up and names the docs page with the full API.
 
 ## A complete file
@@ -343,22 +345,34 @@ confirm the runner collects and executes the intended test.
   teardown with a `created` or `mutated` flag (or clean up only what this
   attempt wrote) so skipped or failed-before-mutation attempts never touch
   shared state.
-- **Route by tag, not by sniffing.** To split tests across same-platform
-  targets (desktop and mobile viewports), tag tests (`{ tags: [...] }`) and
-  run each target with `--target <name> --tag <tag>` rather than reading
-  `window.innerWidth` or `timeZone` in `beforeEach`, which boots every test
-  on every target and turns a misconfigured target into a green skip.
+- **Route by `targets`, not by sniffing.** To split tests across
+  same-platform targets (desktop and mobile viewports, two builds of one
+  app), name the targets on the test or `describe`
+  (`{ targets: ['desktop'] }`) rather than reading `window.innerWidth` or
+  `timeZone` in `beforeEach`, which boots every test on every target and
+  turns a misconfigured target into a green skip.
 - **Extend a built-in.** A fixture named like an existing one extends it
   (`app: async ({ app }, use) => { await app.open('/x'); await use(app); }`).
 - **Worker fixtures** (`[fn, { scope: 'worker' }]`, second type argument of
-  `extend`) are set up once per worker and target. Declare them in a module
-  the test files import, never in a test file, which reloads after a
-  failure.
+  `extend`) are set up once per worker and target. Put shared worker
+  fixtures in a module your test files import, especially on Bun, where
+  reloading a test file creates another instance of its fixtures. On Node.js,
+  keep fixture registration synchronous. A top-level `await` in the fixture
+  module or one of its dependencies can cause another setup on reload.
+  Await setup inside the fixture function. A Node.js reload keeps the
+  fixture's value, not the module's variables, so pass shared state to tests
+  through the value. ES module imports with different URL queries or
+  fragments get separate instances, unless an older e2e version in the same
+  process registered the loader first, or `test.extend` from an older
+  version, 0.25.0 or later, declares the fixture: then fixtures go by file
+  path and those imports can share one.
 - **Typing across targets:** `as const satisfies E2EConfig` on the config,
   then `base.extend<{}, {}, typeof config>()`. Passing `typeof config` also
   types the `services` fixture.
 
-Built-in fixtures: `app` and `screen` always; `agent` with a configured
+Built-in fixtures: `app` and `screen` always; `context`, which holds them
+and the test's other tabs or windows ("Popups, windows, and a second
+user"); `agent` with a configured
 model (else `MODEL_UNAVAILABLE`, topic `agent`); `request` for HTTP calls;
 `platform` (`web`, `ios`, `android`, or an engine's label); `services`, the
 values the config's services yield (topic `setup`); `browser` from
@@ -431,6 +445,8 @@ await expect(browser).toHaveURL('/dashboard');   // relative to the base URL, or
 expect(order).toMatchObject({ id: expect.any(Number), lines: [{ sku: 'a' }] });
 expect(response).toBeOK();                                  // status 200-299
 const users = expect(await response.json()).toMatchSchema(z.array(User)); // any Standard Schema; typed output
+expect(() => parsePrice('abc')).toThrow(/not a price/);     // a string, RegExp, class, or error; none = any throw
+await expect(loadOrder(-1)).rejects.toThrow(NotFoundError); // resolves/rejects: every value matcher, awaited
 ```
 
 - `expect.poll(read)` re-reads a computed value until a value matcher
@@ -439,7 +455,9 @@ const users = expect(await response.json()).toMatchSchema(z.array(User)); // any
 - Screenshots: `await expect(screen).toHaveScreenshot('home.png')`. The
   first run writes the file and fails: look at it, commit it, rerun.
   Files are per target and OS, so write CI's from a CI job with `-u`
-  (docs/visual-testing.mdx). `{ clip: { x, y, width, height } }` compares
+  (docs/visual-testing.mdx). On a machine with no files of its own,
+  `ignoreSnapshots: true` or `--ignore-snapshots` passes every call
+  without comparing. `{ clip: { x, y, width, height } }` compares
   one rectangle, and on the web and Electron `{ fullPage: true }` the whole page;
   `app.screenshot(label, options)` takes the same two.
 
@@ -452,13 +470,9 @@ Save sign-in state under a name in a setup test, and declare it with
 
 For a test of two users interacting, use distinct accounts in separate
 sessions. Restore the primary user's named session through `session`.
-For the second user, import `launch` from `@e2e-dev/core` and `web` from
-`@e2e-dev/web/engine`, call `launch(web(), options)` from the test with a
-fresh engine, then `host.newSession()`. `launch(web(), options)` starts a
-local default browser rather than reusing target provider options. Sign in
-with that user's test credentials and check the outcome on the screen of
-the user who should see it. See the [chat example](https://e2e.com/docs/core#open-a-host-inside-a-test)
-for sign-in and cleanup.
+For the second user, call `context.create({ name, session })` and list that
+session in the test's `sessions` option ("Popups, windows, and a second
+user"). Check the outcome on the screen of the user who should see it.
 
 ```ts
 // tests/auth.setup.e2e.ts
@@ -564,12 +578,81 @@ describe('project settings', { session: 'admin' }, () => {
 
 Grow multi-screen tests one screen at a time locally with `--retries 0` (outside `CI` so the cache records), keeping titles and passing goal wording stable so confirmed `agent.act` steps replay while you finish the rest. Pass run-unique values to goal `params` via `unique(value)` (topic `agent`).
 
+## Popups, windows, and a second user
+
+`screen` and `app` stay on the first screen for the whole test: the first
+tab on the web, the first window on Electron and the desktop. They never
+follow a popup or a new window, so a `screen` query for something in one
+fails with `LOCATOR_NOT_FOUND` and a hint that points at `context`. Take
+the new screen from `context`:
+
+```ts
+test('pays in the popup', async ({ app, screen, context }) => {
+  await app.open('/cart');
+  const checkout = await context.waitForScreen(() => screen.getByRole('button', 'Pay').tap());
+  await checkout.getByRole('button', 'Confirm').tap(); // every screen query and action
+  await expect(screen.getByRole('status')).toHaveText('Paid'); // still the first tab
+});
+```
+
+- `context.waitForScreen(() => trigger)` returns the tab or window the
+  trigger opens; `context.screens({ title? })` lists the open ones, the
+  first being `screen`. Web and bidi only: `context.newScreen()` opens a
+  blank tab.
+- A screen is driven in the background, with no switching; only desktop
+  keyboard input, or `physicalInput`, brings its window to the front. It adds
+  `title()`, `isClosed()`, `isActive()`, `activate()`, `close()`; on web
+  also `url()`, `goto()`, `locator(css)`, `evaluate()`; on Electron `url()`,
+  `locator(css)`, `evaluate()`, `reload()`.
+- `screen.keyboard.type(text)` and `screen.keyboard.press(key)` send keys
+  to whatever has focus on that screen, on every engine.
+- The agent and the engine fixtures (`browser`, `electron`, `desktop`) act
+  on the active screen, which a popup does not become. Call
+  `popup.activate()` before an `agent.act` that works in it. The fixtures'
+  own tab and window methods (`browser.waitForPopup`, `electron.window`,
+  `desktop.windows`, and the like) are deprecated: use `context`.
+  `context.waitForScreen({ title })` waits for a screen the app opens on its
+  own.
+- A mobile target has one screen and none of these members. Its
+  `screen.keyboard.dismiss()` hides the on-screen keyboard.
+
+A second user in the same test is `context.create()`: a second browser
+context in the test's own browser (a second browser on bidi, a second app
+process on Electron), with its own cookies, `app`, `screen`, and `agent`.
+
+```ts
+test('a reviewer sees the comment', { session: 'author', sessions: ['reviewer'] }, async ({ app, screen, context }) => {
+  const reviewer = await context.create({ name: 'reviewer', session: 'reviewer' });
+  await app.open('/documents/42');
+  await reviewer.app.open('/documents/42');
+  await screen.getByLabel('Comment').fill('Ready for review');
+  await screen.getByRole('button', 'Post').tap();
+  await expect(reviewer.screen.getByText('Ready for review')).toBeVisible();
+});
+```
+
+- `session` names a saved session, and the test must list it in `sessions`
+  (or `session`), else `INVALID_CONFIG`. Without it the context starts
+  signed out. Electron saves no sessions.
+- `name` labels the context's steps and video in the report: 1 to 64
+  letters, numbers, `_`, `-`, or `.`, unique in the test whatever the case,
+  never `default`, `video`, or `launch-<n>`.
+- It closes with the test, or earlier with `reviewer.close()`.
+- Web, bidi, and Electron only (`UNSUPPORTED_CAPABILITY` on mobile, desktop,
+  and a web target on `connect.reconnectEndpoint` or an attempt-scoped
+  provider). There, or for a user on another device, open a host with
+  `launch` from `@e2e-dev/core`: see the
+  [chat example](https://e2e.com/docs/core#open-a-host-inside-a-test).
+
+Full reference: docs/reference/context.mdx.
+
 ## The browser fixture (browser only)
 
 Prefer `app` and `screen`; `browser` is for what only a browser has, and a
 portable suite declares `platforms: ['web']`. Page methods act on the one
-active tab. A tab the app opens (`target="_blank"`) opens in the
-background: `waitForPopup(() => trigger)` makes it active and returns it.
+active tab, which is the first tab unless a test activates another. For a
+tab the app opens (`target="_blank"`), see "Popups, windows, and a second
+user".
 
 - **Navigation:** `goto(path)`, `reload()`, `back()`, `url()`, `title()`,
   `waitForURL(glob | RegExp)`. `toHaveURL` compares a string exactly.
@@ -592,8 +675,9 @@ background: `waitForPopup(() => trigger)` makes it active and returns it.
 - **Identity:** `name` (`'chromium'`, `'firefox'`, or `'webkit'`; always
   `'chromium'` over CDP) and `version` are properties. Skip on a browser in
   the body: `test.skip(browser.name === 'firefox', 'reason')`.
-- `locator(css)` and `keyboard`/`mouse` are last resorts: prefer a
-  `screen` locator.
+- `locator(css, { within? })` and `keyboard`/`mouse` are last resorts:
+  prefer a `screen` locator. `within: row` runs the selector inside another
+  locator, like Playwright's `row.locator(css)`.
 
 Patterns use Playwright's glob grammar (`*` within one path segment, `**`
 across `/`); a relative one resolves against the base URL. In strings that

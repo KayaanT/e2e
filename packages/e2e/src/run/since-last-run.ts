@@ -14,12 +14,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { E2EError, ConfigurationError, errorMessage } from '@e2e-dev/core/lib/internal/errors';
 import { compareCodePoints } from '@e2e-dev/core/lib/internal/globs';
-import { resultId } from '@e2e-dev/core/lib/internal/ids';
+import { resultId, sha256Hex } from '@e2e-dev/core/lib/internal/ids';
 import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
 import { isStrictlyInside, onDiskPath } from '@e2e-dev/core/lib/internal/paths';
 import { outputLayout } from '@e2e-dev/core/lib/run/output';
-import { failureBeforeSkip, skippedItself, type ResultRecord, type SerialGroupRecord } from '@e2e-dev/core/lib/run/records';
-import type { TestTargetPair } from '../collect/select.ts';
+import { failureBeforeSkip, isOffTarget, skippedItself, type ResultRecord, type SerialGroupRecord } from '@e2e-dev/core/lib/run/records';
+import { consumedSessions, type TestTargetPair } from '../collect/select.ts';
 import type { ResolvedRunConfig } from '../config/resolve-run.ts';
 import { COMMIT_HASH, GitFailure, gitOutput, repositoryRoot, runGit, withGitBudget, type GitBudgetFailure } from '../internal/git.ts';
 import type { Report1Document } from '../report/build.ts';
@@ -74,7 +74,7 @@ export interface SinceLastRun extends LastRunRecord {
  * cannot record in `budgetMs` (2 minutes unless given) or at all, is
  * `SINCE_LAST_RUN_UNAVAILABLE`; an abort of `interrupt` is `INTERRUPTED`.
  */
-export function measureSinceLastRun(config: Pick<ResolvedRunConfig, 'projectRoot' | 'output' | 'cache' | 'configDigest' | 'configPath'>, interrupt: AbortSignal, budgetMs = RECORD_BUDGET_MS): Promise<SinceLastRun> {
+export function measureSinceLastRun(config: Pick<ResolvedRunConfig, 'projectRoot' | 'output' | 'cache' | 'configDigest' | 'configPath' | 'ignoreSnapshots'>, interrupt: AbortSignal, budgetMs = RECORD_BUDGET_MS): Promise<SinceLastRun> {
   return withGitBudget(
     interrupt,
     budgetMs,
@@ -82,7 +82,9 @@ export function measureSinceLastRun(config: Pick<ResolvedRunConfig, 'projectRoot
       const root = await repositoryRoot(onDiskPath(config.projectRoot), signal);
       // What one run wrote under the output and the cache is no change for the next to judge.
       const [tree, record] = await Promise.all([recordWorkingTree(root, [config.output, config.cache.dir], signal), readRecord(outputLayout(config.output).sinceLastRun)]);
-      const own = { configDigest: config.configDigest, configFile: config.configPath === undefined ? undefined : path.relative(config.projectRoot, config.configPath).split(path.sep).join('/') };
+      // A pass with the screenshots ignored compared none of them, so it is a record of its own: it settles no test for a run that compares.
+      const configDigest = config.ignoreSnapshots ? sha256Hex(`${config.configDigest}\nignoreSnapshots`) : config.configDigest;
+      const own = { configDigest, configFile: config.configPath === undefined ? undefined : path.relative(config.projectRoot, config.configPath).split(path.sep).join('/') };
       if ('missing' in record) return { tree, ...own, settled: new Map(), missing: record.missing };
       const other = record.configDigest === own.configDigest && record.configFile === own.configFile ? undefined : "the last run's record is of another config";
       return { tree, ...own, settled: other === undefined ? record.settled : new Map(), missing: other };
@@ -252,7 +254,7 @@ function owedIds(document: Report1Document, owes: RunOwes): ReadonlySet<string> 
     if (test.kind !== 'test') continue;
     const id = resultId(test.id, target.name, agent);
     const unreported = disposition === 'run' && (unplaced || !reported.has(id));
-    if (unreported || (options.session !== undefined && owedSessions.has(`${target.name}\0${options.session}`))) owed.add(id);
+    if (unreported || consumedSessions(options).some((session) => owedSessions.has(`${target.name}\0${session}`))) owed.add(id);
   }
   return owed;
 }
@@ -272,7 +274,7 @@ function settledAfter(measured: SinceLastRun, document: Report1Document, collect
     if (result.kind !== 'test') continue;
     const id = resultId(result.testId, result.targetId, result.agent);
     if (result.selected !== false) settled.set(id, { testId: result.testId, tree: measured.tree });
-    else if (result.skip?.cause === 'platform-unavailable') settled.delete(id);
+    else if (isOffTarget(result.skip?.cause)) settled.delete(id);
   }
   for (const id of owedIds(document, owes)) settled.delete(id);
   return settled;

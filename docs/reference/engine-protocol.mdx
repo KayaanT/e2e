@@ -59,6 +59,8 @@ export interface ConnectEngineOptions {
   readonly initializationOptions?: JsonValue;
   readonly secrets?: readonly Secret[];
   readonly fixtures?: Engine['fixtures'];
+  readonly members?: Engine['members'];
+  readonly sibling?: Engine['sibling'];
   readonly validateApp?: Engine['validateApp'];
   readonly resolveLocators?: boolean;
   readonly session?: EngineSession;
@@ -181,6 +183,8 @@ them to `connectEngine`; they run in the runner's process:
 | Option | Runs on the client |
 | --- | --- |
 | `fixtures` | Fixture factories, such as a `device` fixture. They reach the server through the engine's members. |
+| `members` | What the engine adds to `context` and each `screen`. See [Context and screen members](/reference/engine#context-and-screen-members). |
+| `sibling` | A fresh connection of the same engine for `context.create()`. See [`sibling`](/reference/engine#sibling). |
 | `validateApp` | The app check at config load. |
 | `secrets` | The `secrets.get()` handles the server may resolve. |
 | `session` | Session hooks that replace the server's, such as relaunching an app with `simctl`. |
@@ -347,6 +351,9 @@ params are the member's arguments by name, with every `OperationContext` as
 | `keyboard/type` | `{ text, options: { replace }, operation }` | `null` |
 | `keyboard/press` | `{ key, operation }` | `null` |
 | `keyboard/dismiss` | `{ operation }` | `null` |
+| `screens/list` | `{ operation }` | `EngineScreen[]` |
+| `screens/activate`, `screens/close` | `{ id, operation }` | `null` |
+| `screens/open` | `{ operation }` | `EngineScreen` |
 | `state/capture` | `{ operation }` | `EngineState` |
 | `state/restore` | `{ state, operation }` | `null` |
 | `artifacts/screenshot` | `{ label?, operation, options? }` | `{ path }` or `{ data, mediaType }` |
@@ -373,6 +380,14 @@ Bytes that arrive once `lifecycle/endAttempt` has been sent for the attempt
 that asked, or after that attempt has ended, are dropped, and the call fails
 with `INVALID_STATE`.
 Observation pixels cross the same way: `pixels.data` is base64. File payload buffers also cross as base64 in `engine/perform`; engines receive them as `Uint8Array` bytes.
+
+A `path` a server returns, from `artifacts/screenshot` or in a segment from
+`artifacts/stopVideo`, must name a file under the artifact directory of the
+attempt that asked. One that is absolute, climbs above that directory with
+`..`, or leads out through a symbolic link fails the call with
+`ENGINE_FAILURE`, and so does a `stopVideo` answer that is not a list of
+`{ path, startedAt }` files and `{ url, mediaType, startedAt }` links. A path
+returned with no attempt started fails with `INVALID_STATE`.
 
 `screens` in `lifecycle/startAttempt` says whether the attempt keeps a
 trace, which is when the server may send `attempt/screen`.

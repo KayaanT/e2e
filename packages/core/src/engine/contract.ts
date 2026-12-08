@@ -29,6 +29,17 @@ export type SelectOption =
 export const ENGINE_SPI_VERSION = 1;
 export type EngineSpiVersion = typeof ENGINE_SPI_VERSION;
 
+/**
+ * Names the first screen of a session wherever a screen id goes
+ * (`OperationContext.screen`, `EngineScreens`): the one the app showed first
+ * since the last launch, restart, or reset. A test's `screen` is pinned to
+ * it. Once it has closed it stays closed, and a call that names it fails,
+ * until the session has no open screen and opens one again. It shares the
+ * namespace of `EngineScreen.id` and is never one: no engine may give a
+ * screen this id.
+ */
+export const FIRST_SCREEN = 'first';
+
 /** What every engine call carries: budget, ids, and who is acting. */
 export interface OperationContext {
   /**
@@ -54,6 +65,15 @@ export interface OperationContext {
    * transition to end first.
    */
   readonly origin: 'test' | 'agent';
+  /**
+   * The screen the call reads or acts on: an id `EngineScreens.list` gave,
+   * or `FIRST_SCREEN`. Omitted, the call goes to the active screen. Only an
+   * engine that declares `screens` receives one. Naming a screen never makes
+   * it the active one. A screen that has closed is `ACTION_FAILED`, never a
+   * read of another screen in its place. A call with no screen of its own (a
+   * restart, a state capture) ignores it.
+   */
+  readonly screen?: string;
 }
 
 export type TextPattern =
@@ -75,7 +95,7 @@ export interface SemanticQuery {
   readonly states?: Readonly<
     Partial<Record<'checked' | 'disabled' | 'selected' | 'expanded' | 'pressed', boolean>>
   >;
-  /** Heading level a role query requires; matches `SemanticNode.level` exactly. */
+  /** Level a role query requires; matches `SemanticNode.level` exactly. */
   readonly level?: number;
   /**
    * When true, an engine MUST exclude every match whose `states.hidden` would
@@ -92,6 +112,17 @@ export interface SemanticQuery {
  * selector string (CSS or XPath on a document platform, a predicate on a
  * device platform); `frame` scopes a query inside one nested document;
  * `union` matches either side, each node once, in document order.
+ *
+ * A `selector` with a `scope` runs from each node the scope matches, the way
+ * the platform chains one selector after another (Playwright's
+ * `scope.locator(selector)` on a document platform), each match once. The
+ * order is the platform's: Playwright returns the matches under the first
+ * scope match, then the new ones under the next. A position inside the
+ * selector (Playwright's `>> nth=`) picks from those combined matches, not
+ * from each scope match's. A tree-only resolver (`resolveExpression`)
+ * answers it over the scope's descendants, in document order, and
+ * `expressionSelectors` lists the scope's selectors too. An engine that resolves expressions itself must honor `scope`:
+ * ignoring it matches the whole screen.
  */
 export type LocatorExpression =
   | {
@@ -115,6 +146,7 @@ export type LocatorExpression =
   | {
       readonly kind: 'selector';
       readonly selector: string;
+      readonly scope?: LocatorExpression;
     }
   | {
       readonly kind: 'frame';
@@ -177,6 +209,12 @@ export interface SemanticNode {
   /**
    * Boolean states the platform reports. `pressed` is a toggle button's
    * pressed state; `secure` marks a field whose value is never observed.
+   * `expanded` is present only when the platform reports an expand state:
+   * absent means the node cannot expand or its platform does not say (the
+   * mobile engine reads it only from React Native's iOS accessibility
+   * value, so an Android spinner has none), never that it is collapsed, so
+   * a role query's `expanded: false` skips it, as Playwright's role
+   * selector does.
    * `readonly` is present only on a node that has a read-only state, as
    * Playwright's `getReadonly` decides on the web (an input, textarea, or
    * select by its `readonly` attribute, an element whose ARIA role takes
@@ -207,7 +245,7 @@ export interface SemanticNode {
       >
     >
   >;
-  /** Heading level of a heading node (`1` through `6` on a document platform); absent elsewhere. */
+  /** Level of a heading node (`1` through `6` for a heading tag), or the one a list item, row, or tree item states; absent elsewhere. */
   readonly level?: number;
   /** Platform attributes, what `getAttribute` reads. */
   readonly attributes?: Readonly<Record<string, string>>;

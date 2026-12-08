@@ -172,7 +172,10 @@ and `platform` is optional; the members an engine implements decide its
 | [`fileApps`](#capabilities) | `boolean` |
 | [`fullPageScreenshots`](#capabilities) | `boolean` |
 | [`keyboard`](#keyboard) | `EngineKeyboard` |
+| [`screens`](#screens) | `EngineScreens` |
 | [`fixtures`](#contributed-fixtures) | factories |
+| [`members`](#context-and-screen-members) | factories |
+| [`sibling`](#sibling) | method |
 | [`isolation`](#fixture-isolation) | `'attempt' \| 'worker'` |
 | [`state`](#state) | `EngineStateCapability` |
 | [`artifacts`](#artifacts) | `EngineArtifacts` |
@@ -206,7 +209,13 @@ export interface Engine {
   readonly fileApps?: boolean;
   readonly fullPageScreenshots?: boolean;
   readonly keyboard?: EngineKeyboard;
+  readonly screens?: EngineScreens;
   readonly fixtures?: Readonly<Record<string, EngineFixtureFactory>>;
+  readonly members?: {
+    readonly context?: EngineFixtureFactory;
+    readonly screen?: EngineFixtureFactory;
+  };
+  sibling?(): EngineHandle;
   readonly isolation?: EngineIsolation;
   readonly state?: EngineStateCapability;
   readonly artifacts?: EngineArtifacts;
@@ -247,11 +256,13 @@ export interface OperationContext {
   readonly runId: string;
   readonly attemptId: string;
   readonly origin: 'test' | 'agent';
+  readonly screen?: string;
 }
 ```
 
 | Field | Description |
 | --- | --- |
+| `screen` | The [screen](#screens) the call reads or acts on: an id `screens.list` gave, or `FIRST_SCREEN`. Omitted, the call goes to the active screen. Only an engine that declares `screens` receives one. |
 | `signal` | Aborts when the attempt, or the hook running the call, ends. It does not abort at `timeoutMs`: bound each call by that budget yourself. |
 | `timeoutMs` | The operation budget left when the call starts. A waiting call's last locate or read can get more than its deadline leaves: as long as the slowest one it has seen. |
 | `origin` | `'test'` for a test's own deterministic step, `'agent'` for the agent acting on a screen it observed. A deterministic step verifies its outcome with `expect`, so an engine may act as soon as the target holds still. An agent reads the screen right after acting, so an engine may wait for the transition to end first. |
@@ -280,9 +291,10 @@ member. Two gaps end differently:
 | `grantsAllPermissions: true` | - | - | `app.permissions: 'all'`, which the engine receives as `EngineAppInfo.allPermissions`. Without it, config load refuses `'all'`. |
 | `launchArgumentValues: true` | - | - | The object form of `app.launchArguments`, in `EngineAppInfo.launchArgumentValues`. |
 | `fileApps: true` | - | - | A target whose `app.url` is a `file:` URL, read from the disk of the machine the harness runs on. `validateApp` is told with `fileApp: true`. Without it, config load refuses a file `app.url`. |
-| `fullPageScreenshots: true` | - | `artifacts` | `app.screenshot({ fullPage })` and `expect(screen).toHaveScreenshot({ fullPage })`, with every secure field on the page masked. A `clip` of the viewport needs no flag: the harness cuts it. |
+| `fullPageScreenshots: true` | - | `artifacts` | `app.screenshot({ fullPage })` and `expect(screen).toHaveScreenshot({ fullPage })`, with every secure field on the page masked. A `clip` of the viewport needs no flag: the harness cuts it. Available from `e2e` 0.27.0. |
 | `performAt` + `pointerActions` | `pointer` | `observe` | One pointer action at a viewport point, with no node behind it. |
 | `keyboard.{type,press,dismiss?}` | `keyboard` | `observe` | Input to whatever holds focus. |
+| `screens.{list,activate,close,open?}` | `screens` | `observe` | `context.screens()`, `context.waitForScreen()`, the window members of each screen, and with `open`, `context.newScreen()`. See [Screens](#screens). |
 | `fixtures.<name>` | `<name>` | - | A contributed fixture. |
 | `state` | `state` | - | `test.setup` sessions and the `session:` option. |
 | `artifacts` | `artifacts` | - | Screenshots and videos. |
@@ -365,6 +377,7 @@ An undeclared verb is absent from the toolset.
 | `close_tab` | `session.closeTab` |
 | `tap_at`, `hover_at` | the `tap` or `hover` kind, in `actions` or in `pointerActions` |
 | `drag_at` | the `dragTo` kind, in `actions` or in `pointerActions` |
+| `swipe_at` | the `swipeTo` kind in `pointerActions`, with no `dragTo` there. Available from `e2e` 0.27.0 |
 | `type_at` | `fill` or `keyboard` |
 | `press_at` | `press` or `keyboard` |
 | `select_at` | `selectOption` |
@@ -377,6 +390,9 @@ An undeclared verb is absent from the toolset.
 - `drag_at` goes through `performAt` with the `dragTo` pointer kind and the
   second point as its `target`. Without that kind it goes through `perform`
   when its two points land on two different listed nodes.
+- `swipe_at` goes through `performAt` with the `swipeTo` pointer kind and
+  the second point as its `target`. An engine that also declares the
+  `dragTo` pointer kind gets `drag_at` alone.
 - `type_at`, `press_at`, and `select_at` go through `perform` when the point
   lands on a node the tree lists. Elsewhere `type_at` and `press_at` fall
   back to `keyboard`.
@@ -401,8 +417,8 @@ engine.
 | `test.setup` sessions, the `session:` option | `state` |
 | `app.screenshot()`, assertion evidence, the failure screenshot | `artifacts` |
 | `locator.screenshot()` | `artifacts`, with `observe` and `locate`; the `scrollIntoView` action when declared |
-| `app.screenshot({ clip })` | `artifacts`, with `observe` |
-| `app.screenshot({ fullPage })`, `toHaveScreenshot({ fullPage })` | `fullPageScreenshots: true` |
+| `app.screenshot({ clip })` | `artifacts`, with `observe`. Available from `e2e` 0.27.0 |
+| `app.screenshot({ fullPage })`, `toHaveScreenshot({ fullPage })` | `fullPageScreenshots: true`. Available from `e2e` 0.27.0 |
 | every [`video` mode](/reference/config#recording) but `off`, from the config, a target, a test, or `--video` | `artifacts` |
 | `app.open()` | `session.open`; on a target with no app URL, `session.restart`, or `session.openLink` for a path on a target with `app.linkBase` |
 | `app.back()` | `session.back` |
@@ -650,6 +666,7 @@ export interface EngineInitInfo extends EngineHostIdentity {
   readonly app: EngineAppInfo;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly headed: boolean;
+  readonly liveSession?: boolean | undefined;
   readonly workerSlot: number;
   readonly signal: AbortSignal;
   readonly log: (line: string) => void;
@@ -662,6 +679,7 @@ export interface EngineInitInfo extends EngineHostIdentity {
 | `app` | The app the target declares; see [`EngineAppInfo`](#engineappinfo). |
 | `env` | This worker's environment: the run's, plus what this target's `prepare` returned in its result's `env`. Read what `prepare` provisioned from here, never from `process.env`: an in-process worker shares its process with the runner and every other target. |
 | `headed` | Whether the run asked for a visible surface (`--headed`). |
+| `liveSession` | `true` when the worker serves a live session that a coding agent drives (`e2e mcp`), never for a test run (`e2e run`, `openHost`, a `launch()` host, or `open_session {test}`, which runs a test first). An engine can offer a session what a test must not do, such as driving an app the user already has open. An older harness leaves it out: treat absent as a test run. Available from `e2e` 0.27.0. |
 | `workerSlot` | This worker's 0-based slot among the target's workers: the lowest slot free when the worker was spawned, so a replacement worker takes over the slot of the one that exited. An engine with several devices hands each slot its own. `config.workers` bounds the slots a target can reach. |
 | `signal` | Aborts on interrupt and when `init` exceeds the launch timeout; `init` must stop promptly. |
 | `log` | Reports one line of progress. The runner streams it as a `notice` run event, prefixed with the target and worker slot, to the reporter and every host sink. Use it for a fact that only exists once the worker is up, such as the URL a hosted browser can be watched at. A line logged after `init` is delivered while the worker lives and dropped once it has exited. The line is shown as is, so keep tokens and other secrets out of it. |
@@ -862,7 +880,7 @@ export interface EngineObserveOptions {
 | `options.pixels` | Requests masked pixels of the viewport, or of the whole page with `fullPage`, for the same revision as the tree. |
 | `options.pixelFallback` | Permits the [pixel fallback](#pixel-fallback). |
 | `options.comparable` | The pixels are compared against a stored screenshot: hold system chrome, such as a status bar's clock and battery, in a fixed state where the platform can. |
-| `options.fullPage` | With `pixels`, the whole scrollable page rather than the viewport. Mask every secure field on the page and count them all in `maskedRegionCount`: the harness checks the count against the tree's secure nodes, so a tree read only to the viewport proves nothing below it. Only an engine that declares `fullPageScreenshots` receives it. |
+| `options.fullPage` | With `pixels`, the whole scrollable page rather than the viewport. Mask every secure field on the page and count them all in `maskedRegionCount`: the harness checks the count against the tree's secure nodes, so a tree read only to the viewport proves nothing below it. Only an engine that declares `fullPageScreenshots` receives it. Available from `e2e` 0.27.0. |
 
 Full-page pixels set `ObservationPixels.scroll` to how far the page is
 scrolled, in CSS pixels, and `scale` to image pixels per CSS pixel of the
@@ -1332,6 +1350,106 @@ export interface EngineSession {
 | --- | --- |
 | `ACTION_FAILED`, which the model reads | `switchTab` or `closeTab` with an index that has no open tab, or `closeTab` on the last open tab. |
 
+### Screens
+
+Available from `e2e` 0.27.0.
+
+An engine with tabs or windows declares `screens`, so a test can address
+each one through its [`context`](/reference/context). All of it is optional
+and additive: `spiVersion` stays `1`.
+
+```ts
+export const FIRST_SCREEN = 'first';
+
+export interface EngineScreen {
+  readonly id: string;
+  readonly title: string;
+  readonly location?: string;
+  readonly active: boolean;
+  readonly first: boolean;
+}
+
+export interface EngineScreens {
+  list(context: OperationContext): Promise<readonly EngineScreen[]>;
+  activate(id: string, context: OperationContext): Promise<void>;
+  close(id: string, context: OperationContext): Promise<void>;
+  open?(context: OperationContext): Promise<EngineScreen>;
+}
+```
+
+| Hook | Does |
+| --- | --- |
+| `list` | Returns the open screens in the order they opened. A session that has shown nothing yet has none. |
+| `activate(id)` | Makes a screen the active one, and brings it to the front where the platform has a front. |
+| `close(id)` | Closes a screen. The engine picks the next active one when it was active. |
+| `open` | Opens a blank screen, which becomes neither active nor first. Leave it out where only the app opens screens. |
+
+- An engine that declares `screens` honors `OperationContext.screen` on every
+  call that reads or acts on a screen, without making that screen active. A
+  call with no screen of its own, such as a restart or a state capture,
+  ignores it.
+- `FIRST_SCREEN` names the screen the app showed first since the last
+  launch, restart, or reset. A test's `screen` and `app` send it on every
+  call. Every `id` parameter takes it too.
+- An `id` is never reused within an attempt, and is never `FIRST_SCREEN`'s
+  value, `first`.
+- Once the first screen has closed it stays closed, until the session has no
+  open screen and a navigation, or `open` with none open, opens one. The
+  screen `open` returns is never the first.
+
+| Throws | When |
+| --- | --- |
+| `ACTION_FAILED` | A call names a screen that is not open. Never read another screen in its place. |
+| `ENGINE_FAILURE` | From the harness: `list` or `open` returned a screen whose `id` is `first`. |
+| `INVALID_CONFIG` | From `defineEngine`: `screens` without `observe`, or `members.screen` without `screens`. |
+
+#### Context and screen members
+
+`members` adds methods to the core `context` and to each `screen`, in place
+of a new fixture: `url` and `goto` on a browser's screens.
+`context.newScreen()` comes from [`screens.open`](#screens), not from a
+member.
+
+```ts title="src/index.ts"
+members: {
+  screen: (context) =>
+    context.fixture('screen', {
+      url: () => client.url(context.operation()),
+    }, { url: { kind: 'resource' } }),
+},
+```
+
+- Each factory declares its members through `context.fixture('context', ...)`
+  or `context.fixture('screen', ...)`, as a [fixture](#contributed-fixtures)
+  does.
+- `screen` runs once per screen, and `context.operation()` there names that
+  screen. It requires `screens`.
+- A member that has the name of a core one fails with `INVALID_CONFIG`.
+- Type them by adding `context` and `screen` to the fixtures type of
+  `defineEngine` and of the package's `test`.
+
+#### `sibling`
+
+`sibling()` returns a fresh handle of the same engine with the same options.
+A host on it shares no cookies, storage, or app data with this one, and both
+run at once. `context.create()` hosts the context it makes on one. Without
+`sibling`, `context.create()` fails with `UNSUPPORTED_CAPABILITY`. The
+handle may borrow what keeps the two apart, as the web engine's does: its
+sibling opens browser contexts on the first handle's browser.
+
+```ts title="src/index.ts"
+export function hyperdrive(options: HyperdriveOptions = {}) {
+  return defineEngine({
+    // ...
+    sibling: () => hyperdrive(options),
+  });
+}
+```
+
+It runs in the process that holds the handle, never over the
+[engine protocol](/reference/engine-protocol): pass it to `connectEngine`.
+A sibling of another engine name, version, or platform is `INVALID_CONFIG`.
+
 ### Errors
 
 An engine throws `EngineError` with one code of a closed set. The runner maps
@@ -1525,14 +1643,19 @@ async locate(expression) {
 - With `textQuery: 'text'` a `text` query matches the `text` alone, as a
   browser does, for a tree that carries every element's text. A scoped text
   query then also answers with the scope element when the text is its own.
+- With `offTree`, a `role` query leaves out each node the option answers
+  `true` for: one out of the accessibility tree that still renders, as under
+  `aria-hidden` on the web. Other query kinds and `visible` still keep it.
+  Available from `e2e` 0.27.0.
 - An engine whose tree is the whole truth (a device, a desktop app) calls
   it. A browser engine answers with its own query engine, where `text` reads
   text content and never an accessible name.
 - A `selector` expression needs the `selector` option, which answers
-  synchronously. An engine whose selector language is asynchronous (a
-  DevTools query, a device daemon) queries every selector
-  `expressionSelectors(expression)` returns first, then answers from those
-  results.
+  synchronously. With a `scope`, the option gets the descendants of the
+  scope's matches, in one call. An engine whose selector language is
+  asynchronous (a DevTools query, a device daemon) queries every selector
+  `expressionSelectors(expression)` returns first, a scope's included, then
+  answers from those results.
 - A `frame` expression is `FRAME_NOT_FOUND`.
 - A `union` expression matches either branch in document order, without duplicate nodes.
 
@@ -1879,9 +2002,9 @@ or at a provider.
 screenshot is redacted: mask secure fields at the source. Every path is
 relative to the attempt artifact directory the engine received in
 `startAttempt`.
-Only an engine that declares `fullPageScreenshots` receives `options`: the
-whole page, at the density a viewport screenshot has, and a `clip` in the
-page's CSS pixels to cut it to. Mask every secure field on the page, not only
+Only an engine that declares `fullPageScreenshots` receives `options`, from
+`e2e` 0.27.0: the whole page, at the density a viewport screenshot has, and a
+`clip` in the page's CSS pixels to cut it to. Mask every secure field on the page, not only
 those in the viewport, and throw `TestError('INVALID_ARGUMENT')` when none of
 the clip is on the page.
 
@@ -1948,7 +2071,7 @@ returns before the next start.
 
 | Segment field | Description |
 | --- | --- |
-| `path` | A `VideoFile`'s path, relative to the attempt artifact directory. |
+| `path` | A `VideoFile`'s path, relative to the attempt artifact directory. A path that is absolute or leads out of it fails the stop with `ENGINE_FAILURE`. |
 | `url` | A `VideoLink`'s `http(s)` URL, for a recording a hosted service keeps. The report links to it and the runner never downloads it. |
 | `mediaType` | The media type of what the URL serves: `video/mp4`, or `text/html` for a player page. |
 | `startedAt` | When the segment started recording, as an ISO timestamp. Its first frame is at or just after it. |
@@ -2077,9 +2200,10 @@ The factory runs once per attempt with an `EngineFixtureContext`:
 | `timeouts` | The `test`, `action`, and `assertion` budgets. |
 | `signal` | The running phase's signal: the attempt's through `beforeEach` and the body, then a fresh one per `afterEach` hook, so teardown can still drive the app after a body timeout. Read it per call; a factory that captures it once keeps a signal that is dead by teardown. |
 | `operation(timeoutMs?)` | A per-call `OperationContext`: the action timeout, or the one passed, plus the attempt signal. |
-| `attachArtifact(kind, relativePath)` | Registers a file the current step produced under the attempt artifact directory. |
+| `attachArtifact(kind, relativePath)` | Registers a file the current step produced under the attempt artifact directory. A path that is absolute or leads out of it throws `ENGINE_FAILURE`. |
 | `attachViewport(viewport)` | Records the viewport the current step established. |
 | `locator(expression)` | Mints a public locator from a raw expression, such as a platform selector. |
+| `expressionOf(api, locator)` | Reads the expression behind a test's locator. Available from `e2e` 0.27.0. |
 | `screen(scope)` | Mints a screen scope whose every query is wrapped by `scope`, such as a nested document. |
 | [`expectable(target, factory)`](#expectations) | Makes `expect(fixture)` return matchers. |
 
@@ -2088,6 +2212,7 @@ The factory runs once per attempt with an `EngineFixtureContext`:
 | `INVALID_CONFIG` | The factory returns a plain surface, not one declared through `context.fixture`, the first time a test reaches for it. |
 | `APP_URL_REQUIRED` | `app.resolveUrl` on a target that declares no URL. |
 | `POLICY_DENIED` | `app.resolveUrl` with any scheme but `http:` and `https:` (`about:blank` aside). |
+| `INVALID_LOCATOR` | `expressionOf` with a value that is not an e2e locator, or one from another target's screen or another engine session. The message names `api`. |
 
 ```ts
 export type EngineFixtureFactory = (context: EngineFixtureContext) => object;
@@ -2111,6 +2236,7 @@ export interface EngineFixtureContext {
   ): void;
   attachViewport(viewport: { width: number; height: number; scale: number }): void;
   locator(expression: LocatorExpression): Locator;
+  expressionOf(api: string, locator: Locator): LocatorExpression;
   screen(scope: (expression: LocatorExpression) => LocatorExpression): Screen;
   expectable<T extends object, E extends object>(target: T, factory: () => E): T & Expectable<E>;
 }
@@ -2207,7 +2333,7 @@ return context.fixture('printer', printer, { print: { kind: 'resource' } });
 `NodeRef`, `SemanticNode`, `ViewportPoint`, `ViewportSize`,
 `ObservationPixels`, `LocatorAction`, `LocatorActionKind`, `PointerAction`,
 `PointerActionKind`, `ScrollDirection`, `ScrollEdge`, `Momentum`, `SelectOption`, `Key`,
-`KeyModifier`, `KeyName`, `ParsedKey`, `ENGINE_SPI_VERSION`,
+`KeyModifier`, `KeyName`, `ParsedKey`, `ENGINE_SPI_VERSION`, `FIRST_SCREEN`,
 `LOCATOR_ACTION_KINDS`, `KNOWN_LOCATOR_ACTION_KINDS`, `POINTER_ACTION_KINDS`, `KEY_MODIFIERS`,
 `KEY_NAMES`, `parseKey`, `ENGINE_ERROR_CODES`, `RETRYABLE_ENGINE_ERROR_CODES`,
 `Secret`, `isSecret`, `TextMatch`, `JsonValue`, `JsonValueRules`,
@@ -2271,6 +2397,7 @@ export interface SemanticNode {
 | `inputPurpose` | What a field takes, deciding which secrets may fill it. |
 | `states.pressed` | A toggle button's pressed state. |
 | `states.secure` | Marks a field whose value is never observed. |
+| `states.expanded` | Present only when the platform reports an expand state: absent means the node cannot expand or its platform does not say, never that it is collapsed, so a role query's `expanded: false` skips it, as Playwright's role selector does. The mobile engine reads it only from React Native's iOS accessibility value, so an Android spinner or a native iOS disclosure has none. |
 | `states.readonly` | Present only on a node that has a read-only state, and only where the platform knows, as Android does: absent means there is no read-only state to read, not `false`. On the web it is what Playwright's `getReadonly` decides: an input, textarea, or select by its `readonly` attribute, an element whose ARIA role takes `aria-readonly` by that attribute, any other editing host `false`. |
 | `states.empty` | Whether the node holds nothing. On the web it is what Playwright's `toBeEmpty` reads: an input or textarea by its raw value, any other element by its trimmed text content. On a device it is a text field by its value, any other node by the text and values in its subtree. Report it on the nodes `locate` returns, never in an observation, and never on a secure field: absent means the engine does not say. |
 | `level` | A heading node's level, `1` through `6` on a document platform. Absent elsewhere. |
@@ -2297,6 +2424,15 @@ export interface SemanticNode {
 
 The `selector` expression kind carries a platform-native selector string;
 `frame` scopes a query into a nested document.
+
+A `selector` with a `scope` runs from each node the scope matches, the way
+the platform chains one selector after another. `scope` is available from
+`e2e` 0.27.0. The web engine uses
+Playwright's `scope.locator(selector)`, and `resolveExpression` searches the
+scope's descendants. `browser.locator(selector, { within })` builds one
+through [`expressionOf`](#contributed-fixtures). An engine that resolves
+expressions itself must honor `scope`: one that ignores it matches the whole
+screen.
 
 ```ts
 export type QueryKind = 'role' | 'label' | 'placeholder' | 'text' | 'displayValue' | 'testId';

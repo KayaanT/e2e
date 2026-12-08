@@ -212,9 +212,11 @@ class AsyncExpectationImpl implements AsyncExpectation {
             if (!this.conditionEvaluable(spec, sample)) return undefined;
             return spec.predicate(sample);
           },
-          onTimeout: (cause) => {
+          onTimeout: async (cause) => {
             const expected = `${this.negated ? 'not ' : ''}${spec.describeExpected}`;
             const observed = observedOf(spec, lastSample);
+            // With nothing matched, the element may be on a screen the app opened since: `screen` stays on the first.
+            const hint = lastSample.count === 0 ? await engine.missHint() : '';
             return new TestError(
               'ASSERTION_FAILED',
               [
@@ -222,6 +224,7 @@ class AsyncExpectationImpl implements AsyncExpectation {
                 `locator: ${this.label}`,
                 `expected: ${expected}`,
                 `observed: ${observed} (match count ${lastSample.count})`,
+                ...(hint === '' ? [] : [hint]),
               ].join('\n'),
               {
                 // The same facts, one per field, for a reporter that lays them out.
@@ -584,6 +587,9 @@ class AsyncExpectationImpl implements AsyncExpectation {
 
   toHaveCount(expected: number, options?: { timeout?: number }): Promise<void> {
     this.readOptions('toHaveCount', options);
+    if (!Number.isInteger(expected) || expected < 0) {
+      throw new TestError('INVALID_ARGUMENT', `${this.api('toHaveCount')} count must be a non-negative integer`);
+    }
     return this.poll(
       {
         name: 'toHaveCount',

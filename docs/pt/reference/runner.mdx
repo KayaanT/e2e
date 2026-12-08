@@ -66,11 +66,14 @@ process.exitCode = result.exitCode;
 | `config` | `'e2e.ci.config.ts'` | `string \| E2EConfig` | o `e2e.config.ts` descoberto |
 | `files` | `['tests/signup.e2e.ts:12']` | `readonly string[]` | a suíte configurada |
 | `changedSince` | `'origin/main'` | `string` | - |
+| `sinceLastRun` | `true` | `boolean` | - |
 | `interruptSignal` | `controller.signal` | `AbortSignal` | - |
 | `onEvent` | `(event) => {}` | `RunEventSink` | - |
 
 - `files` aceita caminhos, globs, nomes simples ou `file:line`.
 - `changedSince` funciona como [`--changed-since`](/filters).
+- `sinceLastRun` funciona como [`--since-last-run`](/reference/cli#since-last-run).
+  Disponível a partir do `e2e` 0.27.0.
 - Abortar `interruptSignal` interrompe os testes e roda a desmontagem.
 - `onEvent` recebe eventos de progresso tipados. O progresso no terminal fica
   desligado. O callback não pode bloquear. Um callback que lança ou rejeita é
@@ -204,7 +207,8 @@ Cada exploração que retorna um relatório envia um evento anônimo
 
 `list(options?: ListOptions)` coleta e seleciona como
 [`e2e list`](/reference/cli#e2e-list) faz, e termina aí. Nenhum processo de
-app, engine ou worker inicia, e nada é escrito.
+app, engine ou worker inicia, e nada é escrito, exceto os objetos do git que
+`sinceLastRun` registra.
 
 ```ts
 import { isE2EError, list } from 'e2e/runner';
@@ -235,6 +239,7 @@ posterior no mesmo processo enxerga uma edição.
 | `lastFailed` | `true` | `boolean` | - |
 | `shard` | `{ index: 1, total: 4 }` | `{ index, total }` | - |
 | `changedSince` | `'origin/main'` | `string` | - |
+| `sinceLastRun` | `true` | `boolean` | - |
 | `passWithNoTests` | `true` | `boolean` | - |
 | `output` | `'.e2e'` | `string` | o `output` da configuração |
 | `env` | `{ ...process.env, CI: '1' }` | `NodeJS.ProcessEnv` | `process.env` |
@@ -249,6 +254,9 @@ posterior no mesmo processo enxerga uma edição.
   de `grepInvert`.
 - `lastFailed` mantém só os testes que não passaram na execução anterior,
   lidos do `report.json` em `output`.
+- `sinceLastRun` funciona como `--since-last-run`. Ele registra a árvore de
+  trabalho no git e não escreve nenhum `since-last-run.json`. Disponível a
+  partir do `e2e` 0.27.0.
 - `changedSince` funciona como `--changed-since`. Os
   [filtros de testes](/filters) rodam no processo que chama; `list` não
   imprime nenhuma das linhas deles, e `e2e list` imprime.
@@ -296,6 +304,7 @@ e depois falha pode citar essa chave.
 | `NO_TESTS` | A seleção está vazia e `passWithNoTests` não está definido. Um `ConfigurationError`. Quando os filtros de testes não deixam nada para rodar, `list` resolve em vez de lançar, com todos os pares `filtered` ou `skip`. |
 | `UNKNOWN_TARGET` | Um nome em `targets` não é um alvo configurado. |
 | `INVALID_CHANGED_SINCE` | `changedSince` está vazio ou começa com `-`, ou os filtros de testes rodam e ele nomeia uma ref a partir da qual o git não consegue medir uma mudança. |
+| `SINCE_LAST_RUN_UNAVAILABLE` | `sinceLastRun` está definido e o git não conseguiu registrar a árvore de trabalho: não há repositório git, não há git, o `git add` recusou um arquivo ou não houve resposta a tempo. |
 | Os códigos que `run` registra | A configuração não existe, o loader a recusou ou a coleta falhou. |
 
 #### `openHost`

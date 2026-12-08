@@ -1,0 +1,28 @@
+{
+  "documents": [
+    [
+      {"role":"document","name":"","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":-1},
+      {"role":null,"name":null,"labels":null,"text":"Code","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":"textbox","name":"Code","labels":["Code"],"text":"","value":"","selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":false,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":"box","parent":1},
+      {"role":"button","name":"Apply","labels":null,"text":"Apply","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":"box","parent":0},
+      {"role":"button","name":"Nested content","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{"role":"button"},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":null,"name":null,"labels":null,"text":"Nested","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":4},
+      {"role":null,"name":null,"labels":null,"text":"content","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":4},
+      {"role":"textbox","name":"Editor","labels":["Editor"],"text":"Hello","value":"Hello","selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":false,"empty":null},"level":null,"attributes":{"aria-label":"Editor"},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":"textbox","name":"Decorated editor","labels":["Decorated editor"],"text":"","value":"Editor title","selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":false,"empty":null},"level":null,"attributes":{"aria-label":"Decorated editor"},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":"presentation","name":null,"labels":null,"text":"Editor title","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":false,"empty":null},"level":null,"attributes":{"role":"presentation"},"testId":null,"rect":"box","origin":null,"parent":8}
+    ]
+  ],
+  "tree": [
+    {"depth":0,"role":"document","name":"","text":"","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":1,"text":"Code","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":2,"role":"textbox","name":"Code","text":"","value":"","inputPurpose":"none","states":{"readonly":false},"attributes":{},"rect":"box","origin":"box"},
+    {"depth":1,"role":"button","name":"Apply","text":"Apply","inputPurpose":"none","states":{},"attributes":{},"rect":"box","origin":"box"},
+    {"depth":1,"role":"button","name":"Nested content","text":"","inputPurpose":"none","states":{},"attributes":{"role":"button"},"rect":"box"},
+    {"depth":2,"text":"Nested","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":2,"text":"content","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":1,"role":"textbox","name":"Editor","text":"Hello","value":"Hello","inputPurpose":"none","states":{"readonly":false},"attributes":{"aria-label":"Editor"},"rect":"box"},
+    {"depth":1,"role":"textbox","name":"Decorated editor","text":"","value":"Editor title","inputPurpose":"none","states":{"readonly":false},"attributes":{"aria-label":"Decorated editor"},"rect":"box"},
+    {"depth":2,"role":"presentation","text":"Editor title","inputPurpose":"none","states":{"readonly":false},"attributes":{"role":"presentation"},"rect":"box"}
+  ]
+}

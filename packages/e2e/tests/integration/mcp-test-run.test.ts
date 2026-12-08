@@ -24,6 +24,7 @@ import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { E2EConfig } from '../../src/index.ts';
+import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
 import { loopCalls } from '../helpers/fake-loop-model.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { createProject, runExisting, webTarget, type FixtureProject } from '../helpers/run-project.ts';
@@ -453,6 +454,30 @@ describe('open_session {test}', { timeout: 120_000 }, () => {
       headed: false,
       log: () => undefined,
     });
+
+  it('tells the engine a session that runs a test first is a test run, not a live session', async () => {
+    const project = createProject({ 'tests/noop.e2e.ts': "import { test } from 'e2e';\n\ntest('does nothing', async () => {});\n" });
+    try {
+      const fake = createFakeEngine();
+      const sessions = new SessionHost({
+        locateConfig: () => path.join(project.dir, 'e2e.config.ts'),
+        loadConfig: async (configPath) => ({
+          ...resolveConfig({ targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }] } as E2EConfig as never, { projectRoot: project.dir, env: {}, configPath }),
+          configPath,
+        }),
+        loadEngineConfig: () => Promise.reject(new Error('these sessions open on the config')),
+        env: {},
+        headed: false,
+        log: () => undefined,
+      });
+      expect(await sessions.open({ test: 'tests/noop.e2e.ts' })).toMatch(/^Test "does nothing" \(tests\/noop\.e2e\.ts:\d+\) passed/);
+      await sessions.close('done');
+      // The test must not reach what only a live session may, such as an app the user already runs.
+      expect(fake.inits[0]?.liveSession).toBeUndefined();
+    } finally {
+      project.cleanup();
+    }
+  });
 
   describe('the replay cache', () => {
     const counter = FLOWS.find((flow) => flow.title === 'increments the counter')!;

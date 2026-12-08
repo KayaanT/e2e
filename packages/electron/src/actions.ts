@@ -51,6 +51,8 @@ export interface ActionContext {
   readonly devtools: DevTools;
   readonly windows: Windows;
   readonly projectRoot: string;
+  /** The window the operation names (`OperationContext.screen`), which a ref the action carries is bound in. */
+  readonly screen: string | undefined;
 }
 
 /** One action on one node: the node it waits on, and the budget its input goes through. */
@@ -441,11 +443,11 @@ function isGone(cause: unknown): boolean {
 }
 
 async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
-  const target = step.context.windows.bind(action.target);
+  const target = await step.devtools.backendNodeOf(step.window.page, step.context.windows.bind(action.target, step.context.screen).node);
   // The source is pressed where it is now; only then does the target scroll into view, under the held pointer. It is
   // waited for as the source was: in view, and the topmost element at the point the drop lands on.
   await drag(step.budget, step.window, await actionablePoint(step, true), () =>
-    actionablePoint({ ...step, backendNodeId: target.backendNodeId }, false).catch((cause: unknown) => {
+    actionablePoint({ ...step, backendNodeId: target }, false).catch((cause: unknown) => {
       if (cause instanceof EngineError && cause.code === 'NOT_ACTIONABLE') {
         throw new EngineError('ACTION_MAY_HAVE_COMMITTED', `the drop target ${cause.message.replace(/^the element /, '')}, and the source was already pressed`, { retryable: false, cause });
       }

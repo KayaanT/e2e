@@ -162,27 +162,27 @@ test.describe('TaskBoard (SwiftUI)', () => {
     await expect(screen.getByTestId('detail-estimate')).toHaveText('Estimate: 1 h');
   });
 
-  test('drives a second window with tabs, and sees its effect in the first', async ({ screen, desktop }) => {
+  test('drives a second window with tabs, and sees its effect in the first', async ({ screen, context }) => {
     await screen.getByRole('checkbox', 'Buy milk').check();
-    const preferences = await desktop.waitForWindow(() => screen.getByRole('button', 'Preferences').tap());
+    const preferences = await context.waitForScreen(() => screen.getByRole('button', 'Preferences').tap());
     expect(await preferences.title()).toBe('Preferences');
-    await screen.getByRole('checkbox', 'Show completed').uncheck();
-    await screen.getByRole('combobox', 'Theme').selectOption('Dark');
-    await expect(screen.getByRole('combobox', 'Theme')).toHaveValue('Dark');
-    await screen.getByRole('slider', 'Font size').fill('18');
-    await expect(screen.getByTestId('font-size')).toHaveText('Font size 18');
-    await screen.getByRole('tab', 'Advanced').tap();
-    await screen.getByTestId('server').fill('https://staging.test');
-    await expect(screen.getByTestId('server-echo')).toHaveText('Server is https://staging.test');
-    await (await desktop.window({ title: 'Inbox' })).activate();
+    await preferences.getByRole('checkbox', 'Show completed').uncheck();
+    await preferences.getByRole('combobox', 'Theme').selectOption('Dark');
+    await expect(preferences.getByRole('combobox', 'Theme')).toHaveValue('Dark');
+    await preferences.getByRole('slider', 'Font size').fill('18');
+    await expect(preferences.getByTestId('font-size')).toHaveText('Font size 18');
+    await preferences.getByRole('tab', 'Advanced').tap();
+    await preferences.getByTestId('server').fill('https://staging.test');
+    await expect(preferences.getByTestId('server-echo')).toHaveText('Server is https://staging.test');
     await expect(screen.getByTestId('count')).toHaveText('1 shown');
     await expect(screen.getByRole('checkbox', 'Buy milk')).toBeHidden();
   });
 
-  test('sends keys to a window with no control that takes keyboard focus', async ({ screen, desktop }) => {
+  test('sends keys to a window with no control that takes keyboard focus', async ({ screen, context, desktop }) => {
     const keypad = await desktop.waitForWindow(() => screen.getByRole('button', 'Keypad').tap());
     expect(await keypad.title()).toBe('Keypad');
-    const display = screen.getByTestId('keypad-display');
+    const [keypadScreen] = await context.screens({ title: 'Keypad' });
+    const display = keypadScreen!.getByTestId('keypad-display');
     await expect(display).toHaveText('Empty');
     await desktop.keyboard.press('4');
     await desktop.keyboard.press('2');

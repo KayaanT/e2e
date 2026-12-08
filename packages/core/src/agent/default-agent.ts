@@ -10,7 +10,7 @@
 import { redactToolResult } from './redaction.ts';
 import type { ModelMessage, Tool, ToolExecutionOptions, ToolSet } from 'ai';
 
-import { BUILT_IN_AGENT } from './agent-brand.ts';
+import { BUILT_IN_AGENT, BUILT_IN_CAPABILITIES } from './agent-brand.ts';
 import { AgentError } from './error.ts';
 import type { ExecutorObservation, ExecutorObserveOptions, ReplayedPrefix, StepExecutor, StepExecutorContext } from './executor.ts';
 import { interactiveNodeCount } from './observation.ts';
@@ -20,7 +20,7 @@ import { ScreenPresenter } from './screen-update.ts';
 import { compactScreenHistory, compactScreenshotHistory } from './transcript-compaction.ts';
 import { createToolLoopExecutor, type ToolLoopHelpers } from './tool-loop.ts';
 import { toolAppliesTo, withToolContext } from './tool.ts';
-import { boundToolOutput } from './tool-output.ts';
+import { boundToolResult } from './tool-output.ts';
 import type { AgentTool } from '../types.ts';
 
 /**
@@ -38,7 +38,7 @@ Rules:
 - You may issue several actions in one turn when each targets a node already on screen and no earlier action in the turn changes what a later one targets: fill several fields, then press the submit button as the last action. Actions run in order; each result reports its own changes. Anything that changes the page (a tap on a link or button, a navigation, a submit) should be the last action of its turn.
 - If the target is not on screen, bring it on screen with the tools you have (scroll_to for a node the screen lists, scroll, navigate) or conclude. Scrolling may repeat (times) or be issued several times in one turn to move far; each result reports what came into the tree.
 - tap is the default gesture for a listed control. The other verbs are offered only when this app's engine can perform them, and each one's description says what it is for; none of them makes a tap stronger.
-- Pixel tools, when offered: screenshot attaches the viewport's pixels when the tree lacks what you need (a shape on a canvas, a pin on a map, a region of an image, a control inside a system sheet) or contradicts what you expect; once you have one, every action result carries a fresh screenshot so you can see what the action did. tap_at, hover_at, drag_at, type_at, press_at, and select_at act at a point in the latest screenshot's pixel coordinates. tap_at, hover_at, and drag_at act on the bare points where the engine can, and on the listed controls under them by id where it cannot; type_at, press_at, and select_at act on a listed control under the point by its id. Prefer ids: tap, hover, drag, type, press, and select by id whenever the screen lists the target, use the point tools only for a target the screen does not list, and take a screenshot before guessing a point rather than aiming from memory or from what you expect to be drawn.
+- Pixel tools, when offered: screenshot attaches the viewport's pixels when the tree lacks what you need (a shape on a canvas, a pin on a map, a region of an image, a control inside a system sheet) or contradicts what you expect; once you have one, every action result carries a fresh screenshot so you can see what the action did. tap_at, hover_at, drag_at, swipe_at, type_at, press_at, and select_at act at a point in the latest screenshot's pixel coordinates. tap_at, hover_at, and drag_at act on the bare points where the engine can, and on the listed controls under them by id where it cannot; swipe_at moves a finger between two bare points; type_at, press_at, and select_at act on a listed control under the point by its id. Prefer ids: tap, hover, drag, type, press, and select by id whenever the screen lists the target, use the point tools only for a target the screen does not list, and take a screenshot before guessing a point rather than aiming from memory or from what you expect to be drawn.
 - When type and press accept no target: a field the screen does not list still takes text. tap_at it to give it focus, then type without a target (and press Enter without a target to submit). A field the screen lists is typed by id, and a listed node that is not an input (a canvas, a widget with its own key handling) is focused and typed into through the keyboard by the same call: never spell a value out with one press per character. dismiss_keyboard, when offered, hides an on-screen keyboard covering the target.
 - On a touch screen, a tap made while the keyboard is up may only close the keyboard; the result says so when the keyboard went away. Then act on the control again rather than concluding.
 - Conclude "passed" only when the latest result shows the outcome the step asked for. Never describe an unchanged screen as the outcome. A result that reports only the keyboard closing means the tap was spent closing the keyboard: act on the control again. A result that says only that no listed node changed has not ruled out a drawn change: take a screenshot, when offered, before deciding.
@@ -79,7 +79,7 @@ export function createBuiltInAgent(options: BuiltInAgentOptions = {}): StepExecu
   const assertion = createAssertionLoop(options);
   return {
     ...act,
-    vision: true,
+    ...BUILT_IN_CAPABILITIES,
     runStep: (context) => (context.step.kind === 'assert' ? assertion : act).runStep(context),
   };
 }
@@ -151,14 +151,14 @@ function rules(base: string, system: string | undefined): string {
   return system === undefined || system.trim() === '' ? base : `${base}\n\n${system}`;
 }
 
-/** The grammar for the step's kind beside the project tools that apply to it, each under the loop's guard. */
+/** The grammar for the step's kind beside the project tools that apply to it (the agent's, then the call's), each under the loop's guard. */
 function loopTools(
   context: StepExecutorContext,
   helpers: ToolLoopHelpers,
   tools: Readonly<Record<string, AgentTool>> = {},
 ): ToolSet {
   return {
-    ...guardedTools(helpers, createProjectTools(context, tools)),
+    ...guardedTools(helpers, createProjectTools(context, { ...tools, ...context.step.tools })),
     ...grammarTools(context, { guard: helpers.guard, screen: presenterFor(context), secretsListedByCaller: true }),
   };
 }
@@ -232,7 +232,7 @@ function formatReplayedPrefix(prefix: ReplayedPrefix): string {
  * accounting pipeline as the grammar: every call is recorded, a mutating tool
  * consumes an action-budget slot (refused before it runs once the ceiling is
  * reached, consumed whether it succeeds or fails, exactly like a grammar
- * action), and a text result is bounded like everything else the model reads.
+ * action), and a result is bounded like everything else the model reads.
  * Failures propagate: the model loop turns them into text through its guard,
  * and a host outside the loop reports them its own way.
  */
@@ -269,8 +269,11 @@ export function createProjectTools(
           })),
         );
         // Redact before cutting text so the cut cannot retain a secret prefix.
+        // A tool with its own `toModelOutput` decides what the model reads of
+        // a structured result; its text result is still cut.
         const redacted = redactToolResult(context, result);
-        return typeof redacted === 'string' ? boundToolOutput(redacted).text : redacted;
+        if (typeof redacted !== 'string' && tool.toModelOutput !== undefined) return redacted;
+        return boundToolResult(redacted);
       },
     } as ToolSet[string];
   }

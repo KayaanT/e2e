@@ -16,10 +16,10 @@
     "e2e": "workspace:*"
   },
   "devDependencies": {
-    "@napi-rs/image": "1.16.0",
+    "@swc/anyfiles-image": "0.2.2",
     "@types/node": "26.6.11",
-    "ai": "7.0.186",
-    "electron": "45.5.0",
+    "ai": "7.1.1",
+    "electron": "45.6.1",
     "typescript": "7.0.2"
   }
 }

@@ -52,7 +52,6 @@ export default {
       engine: mobile({
         platform: 'ios',
         device: expoSimulators({ buildId: process.env.E2E_IOS_BUILD_ID }),
-        videoTouches: false,
       }),
       app: { bundleId: 'com.example.app' },
     },
@@ -199,8 +198,8 @@ Uma tentativa que grava [vídeo](/reference/config#video) grava pelo
 agent-device, como faz localmente, em `video/video.mp4` no diretório de
 artefatos da tentativa.
 
-Defina `videoTouches: false` na engine mobile, como em
-[Configuração](#setup). O agent-device desenha os toques em uma gravação
+Deixe o [`videoTouches`](/reference/mobile#videotouches) da engine mobile
+desativado. Com ele ativado, o agent-device desenha os toques em uma gravação
 quando ela termina, o que leva minutos em um simulador iOS do Expo. A
 tentativa então esgota o próprio `cleanupTimeout` e não mantém nenhum
 arquivo. Sem os toques, encerrar a gravação leva cerca de dois segundos.

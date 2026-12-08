@@ -1,0 +1,132 @@
+/**
+ * What a locator finds in a window, where the web engines' own locators
+ * decide the answer: on real pages in an Electron window.
+ */
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { LocatorExpression, SemanticNode } from '@e2e-dev/core/engine';
+import { DevTools } from '../../src/devtools.ts';
+import { locateIn } from '../../src/locate.ts';
+import { ROOT_ID, Windows, type AppWindow } from '../../src/windows.ts';
+import { openTestWindow, type TestWindow } from './test-window.ts';
+
+const devtools = new DevTools();
+const windows = new Windows();
+let opened: TestWindow;
+let window: AppWindow;
+
+beforeAll(async () => {
+  opened = await openTestWindow();
+  window = windows.add(opened.page)!;
+});
+
+afterAll(async () => {
+  await opened.close();
+});
+
+const text = (value: string): { readonly kind: 'string'; readonly value: string; readonly exact: true } => ({ kind: 'string', value, exact: true });
+const role = (value: string, name?: string): LocatorExpression => ({ kind: 'query', query: { kind: 'role', value: text(value), ...(name === undefined ? {} : { name: text(name) }) } });
+const css = (selector: string): LocatorExpression => ({ kind: 'selector', selector });
+
+async function locate(expression: LocatorExpression): Promise<readonly SemanticNode[]> {
+  return (await locateIn(devtools, window, expression, { testIdAttribute: 'data-testid', open: [window] })).nodes;
+}
+
+describe('a role query', () => {
+  it('leaves out a control under aria-hidden, which a selector and a text query still find, shown', async () => {
+    await opened.setContent(`<div aria-hidden="true"><button id="copy">Save</button></div><button>Save</button><div aria-hidden="TRUE"><span id="host"></span></div>`);
+    await opened.inPage(() => {
+      document.querySelector('#host')!.attachShadow({ mode: 'open' }).innerHTML = '<button>Inner</button>';
+    });
+    expect(await locate(role('button', 'Save'))).toHaveLength(1);
+    expect(await locate(role('button', 'Inner'))).toHaveLength(0);
+    expect(await locate({ kind: 'query', query: { kind: 'text', value: text('Save') } })).toHaveLength(2);
+    // It paints, so it is visible: only the accessibility tree leaves it out.
+    expect((await locate(css('#copy'))).map((node) => [node.role, node.states?.hidden])).toEqual([['button', undefined]]);
+    // Scoped to the hidden subtree, a role query still finds nothing.
+    expect(await locate({ ...role('button'), scope: css('[aria-hidden="true"]') } as LocatorExpression)).toHaveLength(0);
+  });
+
+  it('leaves out a control a slot draws under aria-hidden in the shadow tree', async () => {
+    await opened.setContent(`<div id="host"><button>Slotted</button></div><button>Outside</button>`);
+    await opened.inPage(() => {
+      document.querySelector('#host')!.attachShadow({ mode: 'open' }).innerHTML = '<div aria-hidden="true"><slot></slot></div>';
+    });
+    expect((await locate(role('button'))).map((node) => node.name)).toEqual(['Outside']);
+    expect((await locate(css('button'))).map((node) => node.name)).toEqual(['Slotted', 'Outside']);
+  });
+
+  it('finds the controls of a form that has one named children', async () => {
+    await opened.setContent(`<form><input name="children"><button>Submit</button></form>`);
+    expect(await locate(role('button', 'Submit'))).toHaveLength(1);
+  });
+
+  it('matches a level only where the element states one', async () => {
+    await opened.setContent(`<div role="heading">Bare</div><div role="heading" aria-level="2">Stated</div><h2>Tag</h2>`);
+    const level2: LocatorExpression = { kind: 'query', query: { kind: 'role', value: text('heading'), level: 2 } };
+    expect((await locate(level2)).map((node) => node.name)).toEqual(['Stated', 'Tag']);
+  });
+
+  it('answers in the order a selector does around a shadow host', async () => {
+    await opened.setContent(`<div id="host"><button>light</button></div><button>after</button>`);
+    await opened.inPage(() => {
+      document.querySelector('#host')!.attachShadow({ mode: 'open' }).innerHTML = '<slot></slot><button>shadow</button>';
+    });
+    const names = ['light', 'shadow', 'after'];
+    expect((await locate(role('button'))).map((node) => node.name)).toEqual(names);
+    expect((await locate(css('button'))).map((node) => node.name)).toEqual(names);
+  });
+
+  it('finds a checkbox its label draws, and not one a display: none ancestor hides', async () => {
+    const box = 'style="position:absolute;width:0;height:0;margin:0;border:0;padding:0"';
+    await opened.setContent(`
+      <label for="drawn">Drawn</label><input type="checkbox" id="drawn" ${box}>
+      <label for="gone">Gone</label><div style="display:none"><input type="checkbox" id="gone" ${box}></div>
+      <label for="unlisted">Unlisted</label><div hidden><span><input type="checkbox" id="unlisted" ${box}></span></div>`);
+    expect((await locate(role('checkbox'))).map((node) => node.name)).toEqual(['Drawn']);
+    expect((await locate(css('#gone, #unlisted'))).map((node) => node.states?.hidden)).toEqual([true, true]);
+  });
+});
+
+describe('a selector', () => {
+  it('finds an element the reader does not read: the head\'s, a column, a canvas\'s fallback content', async () => {
+    await opened.setContent(`<html><head><title>Invoices</title><meta name="theme-color" content="#123456"></head><body>
+      <table><colgroup><col data-testid="amount"></colgroup><tr><td>1</td></tr></table>
+      <canvas><button id="fallback">Redraw</button></canvas></body></html>`);
+    expect((await locate(css('head > title'))).map((node) => node.text)).toEqual(['Invoices']);
+    expect((await locate(css('meta[name="theme-color"]'))).map((node) => node.attributes?.['content'])).toEqual(['#123456']);
+    expect(await locate({ kind: 'query', query: { kind: 'testId', value: text('amount') } })).toHaveLength(1);
+    expect((await locate(css('#fallback'))).map((node) => node.name)).toEqual(['Redraw']);
+    // Only what a locator asks for is listed: the title's text is no match for a text query of its own.
+    expect(await locate({ kind: 'query', query: { kind: 'text', value: text('Invoices') } })).toHaveLength(0);
+  });
+
+  it('answers the document\'s element as a node its operations take', async () => {
+    await opened.setContent(`<html style="color: rgb(1, 2, 3)"><body><p>Text</p></body></html>`);
+    const [html] = await locate(css('html'));
+    expect(html?.ref.id).not.toBe(ROOT_ID);
+    const { node } = windows.bind(html!.ref);
+    const backend = await devtools.backendNodeOf(window.page, node);
+    expect(await devtools.callOn(window.page, backend, 'readStyle', ['color'])).toEqual({ color: 'rgb(1, 2, 3)' });
+    expect((await devtools.callOn(window.page, backend, 'viewportIntersection')).ratio).toBeGreaterThan(0);
+  });
+});
+
+describe('the screen a locator hands the trace', () => {
+  it('is the observation: links by origin and path, and nothing hidden', async () => {
+    await opened.setContent(`<a href="https://example.com/confirm?code=SECRET#part">Confirm</a><p style="display:none">Unseen</p>`);
+    const expression = css('a');
+    const { nodes, screen } = await locateIn(devtools, window, expression, { testIdAttribute: 'data-testid', open: [window] }, true);
+    // The locator itself reads the attribute whole, as `toHaveAttribute` needs it.
+    expect(nodes[0]?.attributes?.['href']).toBe('https://example.com/confirm?code=SECRET#part');
+    expect(screen?.root.ref.id).toBe(ROOT_ID);
+    const shown = JSON.stringify(screen?.root);
+    expect(shown).toContain('https://example.com/confirm');
+    expect(shown).not.toContain('SECRET');
+    expect(shown).not.toContain('Unseen');
+    // The same element under the same id, so a trace's screens line up with what a step acted on.
+    const link = screen?.root.children?.find((child) => child.role === 'link');
+    expect(link?.ref.id).toBe(nodes[0]?.ref.id);
+    expect((await locateIn(devtools, window, expression, { testIdAttribute: 'data-testid', open: [window] })).screen).toBeUndefined();
+  });
+});

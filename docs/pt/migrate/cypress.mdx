@@ -93,11 +93,14 @@ describe('todos', () => {
 | Cypress | e2e |
 | --- | --- |
 | `cy.visit(path)`, `cy.reload()`, `cy.viewport(w, h)`, `cy.setCookie()` | `app.open(path)`, `browser.reload()`, `browser.setViewport({ width, height })`, `browser.setCookies()` |
+| `cy.screenshot()`, `cy.get(selector).screenshot()` | `app.screenshot('label', { fullPage: true })`, `locator.screenshot('label')`. `fullPage` está disponível a partir do `e2e` 0.27.0 e precisa do `@e2e-dev/web` 0.18.0 |
 | `cy.get('[data-cy=x]')`, `.find('[data-cy=x]')` | `screen.getByTestId('x')`, `row.getByTestId('x')` |
 | `cy.get('css')` | `browser.locator('css')`, somente na web; prefira um papel ou um rótulo |
+| `.find('css')` | `browser.locator('css', { within: subject })`, em que `subject` é um localizador, disponível a partir do `e2e` 0.27.0 e do `@e2e-dev/web` 0.18.0. Versões anteriores usam um único seletor: `browser.locator('li.active >> .title')` |
 | `cy.contains('text')`, `cy.contains('li', 'text')` | `screen.getByText('text', { exact: false })`, `screen.getByRole('listitem').filter({ hasText: 'text' })` |
 | `.click()`, `.dblclick()`, `.clear()`, `.check()`, `.uncheck()`, `.focus()`, `.blur()`, `.first()`, `.last()`, `.scrollIntoView()` | Os mesmos |
 | `.rightclick()`, `.eq(n)`, `.selectFile(path)` | `.secondaryTap()`, `.nth(n)`, `.setInputFiles(path)` |
+| `.selectFile({ contents: Cypress.Buffer.from('...'), fileName, mimeType })` | `.setInputFiles({ name: fileName, mimeType, buffer: Buffer.from('...') })`. `name` e `mimeType` são obrigatórios, e `lastModified` é recusado |
 | `cy.scrollTo('bottom')`, `cy.get('.feed').scrollTo('right')` | `screen.scrollTo('bottom')`, `screen.getByTestId('feed').scrollTo('right')`. Só até uma borda: para uma posição como `cy.scrollTo(0, 500)`, use `browser.evaluate(() => { scrollTo(0, 500); return null; })` |
 | `.type('text')`, `.type('{enter}')`, `.clear().type('text')` | `.pressSequentially('text')` acrescenta o texto com eventos de tecla, `.press('Enter')`, `.fill('text')` |
 | `.select('Pro')` | `.selectOption('Pro')` corresponde ao rótulo; um valor precisa de `{ value: 'pro' }`, um índice de `{ index: 1 }` |
@@ -123,7 +126,7 @@ As lacunas em “Planejado” estão no roadmap, e as lacunas em “Ainda não�
 
 | Cypress | Use hoje |
 | --- | --- |
-| `.find('css')`, `.filter('css')`, `.not('css')` | Encadeie uma consulta `getBy*` ou escreva um único seletor: `browser.locator('li.active >> .title')` |
+| `.filter('css')`, `.not('css')` | Escreva um único seletor: `browser.locator('li.active')`, `browser.locator('li:not(.disabled)')` |
 | `.invoke()`, `.its()`, `.then($el => ...)` | `getAttribute()`, `textContent()`, `inputValue()` ou `browser.evaluate`; envolva em `expect.poll` para tentar novamente |
 | `have.class`, `have.css`, `have.prop`, `be.empty` | `expect(browser).toHaveClass(locator, /regexp/)`, `expect(locator).toBeEmpty()` para um campo vazio ou um nó sem texto (o `be.empty` do Cypress significa nenhum nó filho), ou `expect.poll(() => browser.evaluate(...))` |
 | `.trigger()` | `hover()`, `dragTo()`; para outros eventos sintéticos, use `browser.evaluate` |
@@ -144,6 +147,7 @@ As lacunas em “Planejado” estão no roadmap, e as lacunas em “Ainda não�
 | `cypress run --record --parallel`, Cypress Cloud | `--shard` em cada job da CI, os reporters `junit` e `github()`, `.e2e` enviado como artefato |
 | `cy.visit()` falhando em uma página 4xx ou 5xx | `app.open` ignora o status. Faça asserções sobre o conteúdo da página |
 | `cy.stub()`, `cy.spy()`, `cy.clearLocalStorage()` | Envolva a função em `browser.addInitScript`; leia as chamadas ou limpe o armazenamento com `browser.evaluate` |
+| `.selectFile(file, { action: 'drag-drop' })` | `.setInputFiles(path)`, ou a forma em memória, no input de arquivo da área de soltar ou no controle que abre o diálogo de escolha de arquivos. Isso pula os handlers de soltar: para testar o próprio soltar, ou uma área de soltar sem nenhum dos dois, deixe o teste no Cypress |
 
 ### Não planejado
 
@@ -151,7 +155,7 @@ As lacunas em “Planejado” estão no roadmap, e as lacunas em “Ainda não�
 | --- | --- |
 | `cy.wait(ms)` | Uma asserção de localizador sobre o estado pelo qual o teste espera |
 | `it`, `context`, `specify`, `xit` | `test`, `describe`, `test.skip` |
-| chai `expect(x).to...`, `assert.*` | `toEqual`, `toContain`, `toMatchObject` em `expect(value)`, ou importe o `chai` você mesmo |
+| chai `expect(x).to...`, `assert.*` | `toEqual`, `toStrictEqual`, `toContain`, `toMatchObject`, `toBeInstanceOf`, `toThrow` em `expect(value)`, ou importe o `chai` você mesmo. `toStrictEqual`, `toBeInstanceOf` e `toThrow` estão disponíveis a partir do `e2e` 0.27.0 |
 | `cy.window()`, `cy.document()`, `onBeforeLoad(win)` | `browser.evaluate` e `browser.addInitScript` com valores JSON. Os testes rodam no Node, não na página |
 | Reporters do Mocha, `reporterOptions` | `list`, `dot`, `line`, `json`, `junit`, `markdown`, `ctrf`, `htmlReporter()`, `github()` ou seu próprio [reporter](/reference/reporters) |
 | Arquivos `.feature` do Cucumber, `file:preprocessor` | Reescreva as features como testes. O TypeScript não precisa de pré-processador |

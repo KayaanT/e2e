@@ -81,10 +81,12 @@ test('signs in', async ({ app, screen, browser }) => {
 | --- | --- |
 | `driver.get(url)`, `navigate().back()`, `.forward()`, `.refresh()` | `app.open(path)`, `app.back()`, `browser.forward()`, `browser.reload()` |
 | `getCurrentUrl()`, `getTitle()`, `manage().addCookie`, `getScreenshotAs` | `browser.url()`, `browser.title()`, `browser.setCookies`, `app.screenshot('label')` |
+| `element.getScreenshotAs()`, `getFullPageScreenshotAs()` | `locator.screenshot('label')`, `app.screenshot('label', { fullPage: true })`. `fullPage` está disponível a partir do `e2e` 0.27.0 e precisa do `@e2e-dev/web` 0.18.0 |
 | `By.id('x')` | `browser.locator('#x')`, ou `'[id="x"]'` quando o id tem `:`, `.`, `$` ou começa com um dígito |
 | `By.name`, `By.cssSelector`, `By.xpath` | `browser.locator('[name="x"]')`, `browser.locator('css or xpath')` |
 | `By.linkText`, `By.partialLinkText` | `screen.getByRole('link', { name })`, `name: /part/` |
 | `findElements(...).size()`, `.get(n)` | `await locator.count()`, `locator.nth(n)` |
+| `element.findElement(By.cssSelector)`, `$('a').$('b')` do WebdriverIO | `browser.locator('b', { within: a })`, em que `a` é um localizador, disponível a partir do `e2e` 0.27.0 e do `@e2e-dev/web` 0.18.0. Versões anteriores usam um único seletor: `browser.locator('a >> b')` |
 | `.click()`, `.clear()`, `Actions.moveToElement`, `Actions.dragAndDrop` | `.tap()`, `.clear()`, `.hover()`, `.dragTo(target)` |
 | `.sendKeys('text')` | `.fill('text')` substitui o conteúdo, `.pressSequentially('text')` acrescenta ao final |
 | `.sendKeys(Keys.ENTER)`, `Actions.keyDown(CONTROL).sendKeys('a')` | `.press('Enter')`, `.press('ControlOrMeta+a')` |
@@ -93,7 +95,8 @@ test('signs in', async ({ app, screen, browser }) => {
 | `.getAttribute('value')`, `.getAttribute('checked')` | `.inputValue()`, `.isChecked()`. O `.getAttribute()` do e2e lê o atributo do DOM, não a propriedade |
 | `wait.until(visibilityOf(...))`, `textToBe(...)`, `urlContains(...)` | `expect(locator).toBeVisible()`, `.toHaveText(...)`, `expect(browser).toHaveURL(/.../)` |
 | `switchTo().frame()`, `switchTo().alert().accept()` | `browser.frameLocator('#frame')`, `browser.onDialog('accept')` antes da ação |
-| `switchTo().window(handle)`, `getWindowHandles()`, `switchTo().newWindow()` | `tab.activate()`, `browser.tabs()`, `browser.newTab()`; `browser.waitForPopup(() => trigger)` para uma aba que o app abre, veja [Abas](/reference/web#tabs) |
+| `switchTo().window(handle)`, `getWindowHandles()`, `switchTo().newWindow()` | Não há troca de aba: cada aba é uma tela que você controla diretamente. `context.screens()`, `context.newScreen()` e `context.waitForScreen(() => trigger)` para uma aba que o app abre, veja [Abas](/reference/web#tabs) |
+| Dois drivers em um teste, `multiremote` do WebdriverIO | `await context.create({ name: 'reviewer', session: 'reviewer' })` com `sessions: ['reviewer']` no teste, veja [Dois usuários em um teste](/authentication#two-users-in-one-test) |
 | `getCapabilities().getBrowserName()`, `getBrowserVersion()`, `browser.capabilities` do WebdriverIO | [`browser.name`](/reference/web#name-version), que é `chromium`, `firefox` ou `webkit` e nunca uma marca, e `browser.version` |
 | `getCapabilities().getPlatformName()` | `process.platform` para um navegador na máquina do runner; para um navegador hospedado, `browser.evaluate(() => navigator.platform)` |
 | `executeScript(script, args)` | `browser.evaluate(fn, arg)`, só JSON na entrada e na saída |
@@ -109,7 +112,6 @@ que o e2e deixa de fora de propósito.
 | Selenium | Use hoje |
 | --- | --- |
 | `executeScript(script, element)`, `getDomProperty`, `getCssValue` | Uma ação de localizador como `.tap()` ou `.scrollIntoView()`, ou `browser.evaluate` com um seletor CSS |
-| `element.findElement(By.cssSelector)`, `$('a').$('b')` do WebdriverIO | Um único seletor `browser.locator('a >> b')`, ou consultas `getBy*` encadeadas |
 | `ChromeOptions.addArguments`, `setBinary`, `Proxy`, `acceptInsecureCerts` | Inicie o Chrome ou o Edge com as flags e depois conecte-se com `web({ connect })` |
 | `@BeforeSuite`, `@AfterSuite`, fixtures do pytest com escopo de sessão, `onPrepare` do WebdriverIO | Uma vez por execução: o script que `app.command` inicia, ou um wrapper em volta de `e2e run`. Uma vez por arquivo: `beforeAll` e `afterAll`. Login: um `test.setup` de nível superior que salva uma sessão |
 | BrowserStack ou Sauce Labs para web | Seu próprio [provedor de navegadores](/reference/web#write-a-provider), se o fornecedor tiver um endpoint CDP |
@@ -121,7 +123,6 @@ que o e2e deixa de fora de propósito.
 | Selenium | Use hoje |
 | --- | --- |
 | `new RemoteWebDriver(gridUrl)`, Firefox ou Safari em nós remotos | `web({ connect })` para um endpoint CDP. Rode alvos `firefox` e `webkit` localmente |
-| Dois drivers em um teste, `multiremote` do WebdriverIO | Controle o segundo usuário pela API do app |
 | `getPageSource()`, `getLocalStorage()`, `getSessionStorage()` | `browser.evaluate`, como `() => localStorage.getItem('k')` |
 | Bindings para Java, Python, C# ou Ruby | Os testes são em TypeScript ou JavaScript |
 

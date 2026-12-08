@@ -1,0 +1,26 @@
+{
+  "documents": [
+    [
+      {"role":"document","name":"","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":-1},
+      {"role":"article","name":null,"labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":null,"name":"article-shadow header","labels":["article-shadow header"],"text":"Heading","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{"aria-label":"article-shadow header"},"testId":null,"rect":"box","origin":null,"parent":1},
+      {"role":null,"name":"article-shadow footer","labels":["article-shadow footer"],"text":"Footer","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{"aria-label":"article-shadow footer"},"testId":null,"rect":"box","origin":null,"parent":1},
+      {"role":"region","name":"News","labels":["News"],"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{"role":"region","aria-label":"News"},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":null,"name":"region-shadow header","labels":["region-shadow header"],"text":"Heading","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{"aria-label":"region-shadow header"},"testId":null,"rect":"box","origin":null,"parent":4},
+      {"role":null,"name":"region-shadow footer","labels":["region-shadow footer"],"text":"Footer","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{"aria-label":"region-shadow footer"},"testId":null,"rect":"box","origin":null,"parent":4},
+      {"role":"banner","name":"page-shadow header","labels":["page-shadow header"],"text":"Heading","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{"aria-label":"page-shadow header"},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":"contentinfo","name":"page-shadow footer","labels":["page-shadow footer"],"text":"Footer","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{"aria-label":"page-shadow footer"},"testId":null,"rect":"box","origin":null,"parent":0}
+    ]
+  ],
+  "tree": [
+    {"depth":0,"role":"document","name":"","text":"","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":1,"role":"article","text":"","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":2,"name":"article-shadow header","text":"Heading","inputPurpose":"none","states":{},"attributes":{"aria-label":"article-shadow header"},"rect":"box"},
+    {"depth":2,"name":"article-shadow footer","text":"Footer","inputPurpose":"none","states":{},"attributes":{"aria-label":"article-shadow footer"},"rect":"box"},
+    {"depth":1,"role":"region","name":"News","text":"","inputPurpose":"none","states":{},"attributes":{"role":"region","aria-label":"News"},"rect":"box"},
+    {"depth":2,"name":"region-shadow header","text":"Heading","inputPurpose":"none","states":{},"attributes":{"aria-label":"region-shadow header"},"rect":"box"},
+    {"depth":2,"name":"region-shadow footer","text":"Footer","inputPurpose":"none","states":{},"attributes":{"aria-label":"region-shadow footer"},"rect":"box"},
+    {"depth":1,"role":"banner","name":"page-shadow header","text":"Heading","inputPurpose":"none","states":{},"attributes":{"aria-label":"page-shadow header"},"rect":"box"},
+    {"depth":1,"role":"contentinfo","name":"page-shadow footer","text":"Footer","inputPurpose":"none","states":{},"attributes":{"aria-label":"page-shadow footer"},"rect":"box"}
+  ]
+}

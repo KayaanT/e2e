@@ -7,7 +7,7 @@ import { SKILL_LOCATIONS } from './agent-skill.ts';
 import { CI_IDS, MCP_LOCATIONS } from './choices.ts';
 import { getEnginePresets, type EngineId } from './engines.ts';
 import { EXAMPLES, findExample } from './examples.ts';
-import { GATEWAYS, validateEndpoint } from './gateways.ts';
+import { GATEWAYS, LINE_BREAK, validateEndpoint } from './gateways.ts';
 
 /** The values commander parses the init flags to, before {@link checkInitFlags}. */
 export type InitFlagValues = Omit<InitOptions, 'directory' | 'interactive' | 'engines' | 'skills' | 'mcp'> & {
@@ -42,6 +42,7 @@ export function addInitOptions(command: Command): Command {
         .argParser(parseEndpoint)
         .implies({ gateway: 'openai-compatible' }),
     )
+    .option('--model <id>', 'model id for the gateway, such as openai/gpt-6-luna-fast; the gateway\'s default when omitted', parseModel)
     .option('--skills <dirs>', `where to install the agent skill and point AGENTS.md or CLAUDE.md at it, comma-separated: ${SKILL_DIRS.join(', ')}, or none for neither`, parseNames('skill directory'))
     .option('--mcp <files>', `where to register the MCP server, comma-separated: ${MCP_FILES.join(', ')}, or none`, parseNames('MCP config file'))
     .addOption(
@@ -65,7 +66,7 @@ export function checkInitFlags(options: InitFlagValues, command: Command): Omit<
     command.error(`error: --example without a name asks which example, and --yes skips the prompts; name one of ${EXAMPLE_IDS}`, { exitCode: 2 });
   }
   if (options.example !== undefined) {
-    const conflicts = (['engine', 'gateway', 'endpoint'] as const).filter((flag) => options[flag] !== undefined);
+    const conflicts = (['engine', 'gateway', 'endpoint', 'model'] as const).filter((flag) => options[flag] !== undefined);
     if (conflicts.length > 0) {
       command.error(`error: an example brings its own e2e.config.ts; drop ${conflicts.map((flag) => `--${flag}`).join(', ')}`, { exitCode: 2 });
     }
@@ -122,4 +123,11 @@ function parseEndpoint(value: string): string {
   const problem = validateEndpoint(value);
   if (problem !== undefined) throw new InvalidArgumentError(problem);
   return value;
+}
+
+/** The `--model` id, trimmed; it is written into the config as a one-line string. */
+function parseModel(value: string): string {
+  const id = value.trim();
+  if (id === '' || LINE_BREAK.test(id)) throw new InvalidArgumentError('expected a model id on one line');
+  return id;
 }

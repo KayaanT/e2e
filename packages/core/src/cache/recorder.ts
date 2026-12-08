@@ -80,14 +80,23 @@ export class TraceRecorder {
 
   /** Records one committed grammar action. */
   record(action: RecordableAction): void {
+    // Past the cap after a gap, `push` drops the action anyway. Returning
+    // before `toRecorded` keeps it from marking the trace truncated for an
+    // action replay never reaches.
+    const merges = action.name === 'scroll' && this.actions.at(-1)?.name === 'scroll';
+    if (this.actions.length >= this.maxActions && this.actions.some((entry) => entry.name === 'tool') && !merges) {
+      this.lastActionAt = Date.now();
+      return;
+    }
     this.push(this.toRecorded(action, describeAction(action, { redact: this.redact, redactCut: this.redactCut })));
     this.lastActionAt = Date.now();
   }
 
   /**
-   * Records one mutating project-tool call as a gap. Replay ends here rather
-   * than skipping it: the grammar cannot reproduce the mutation, and a replay
-   * that silently dropped a state change would prove nothing.
+   * Records one project-tool call as a gap: a mutating one, or one that reads
+   * `services`. Replay ends here rather than skipping it: the grammar cannot
+   * reproduce the call, and a replay that silently dropped it would prove
+   * nothing.
    */
   recordGap(toolName: string): void {
     this.push({ name: 'tool', summary: bound(`tool ${this.redact(toolName)}`, MAX_TRACE_SUMMARY_CHARS) });
@@ -271,6 +280,17 @@ export class TraceRecorder {
           ...(within === undefined ? {} : { within }),
         };
       }
+      // A swipe keeps its path from wherever its start lands, so only the start is placed inside a node.
+      case 'swipeAt': {
+        const within = withinOf(target, action.from.under, action.from.point);
+        return {
+          name: 'swipeAt',
+          summary,
+          from: { point: action.from.point, ...(within === undefined ? {} : { within }) },
+          to: { point: action.to.point },
+          viewport: { width: action.viewport.width, height: action.viewport.height },
+        };
+      }
       case 'dragAt': {
         const end = (descriptor: TraceTargetDescriptor | undefined, placed: PlacedPoint): TracePointEnd => {
           const within = withinOf(descriptor, placed.under, placed.point);
@@ -314,7 +334,9 @@ export class TraceRecorder {
       return;
     }
     if (this.actions.length >= this.maxActions) {
-      this.truncated = true;
+      // An earlier gap already ends replay, so extra actions past the cap do
+      // not invalidate the replayable prefix.
+      if (!this.actions.some((entry) => entry.name === 'tool')) this.truncated = true;
       return;
     }
     this.actions.push(action);
@@ -372,7 +394,8 @@ export function recordedProvenance(provenance: TraceProvenance, redact: (text: s
   const testId = redact(provenance.testId);
   const targetId = redact(provenance.targetId);
   const agent = provenance.agent === undefined ? undefined : redact(provenance.agent);
-  const ambiguous = [testId, targetId, agent ?? ''].some((text) => boundIsAmbiguous(text, MAX_TRACE_DESCRIPTOR_CHARS));
+  const actor = provenance.actor === undefined ? undefined : redact(provenance.actor);
+  const ambiguous = [testId, targetId, agent ?? '', actor ?? ''].some((text) => boundIsAmbiguous(text, MAX_TRACE_DESCRIPTOR_CHARS));
   return {
     testId: bound(testId, MAX_TRACE_DESCRIPTOR_CHARS),
     targetId: bound(targetId, MAX_TRACE_DESCRIPTOR_CHARS),
@@ -380,6 +403,8 @@ export function recordedProvenance(provenance: TraceProvenance, redact: (text: s
     ...(provenance.paramsDigest === undefined ? {} : { paramsDigest: provenance.paramsDigest }),
     ...(provenance.callIndex === undefined ? {} : { callIndex: provenance.callIndex }),
     ...(agent === undefined ? {} : { agent: bound(agent, MAX_TRACE_DESCRIPTOR_CHARS) }),
-    ...(ambiguous ? { identityDigest: sha256Hex(JSON.stringify([testId, targetId, agent ?? null])) } : {}),
+    ...(actor === undefined ? {} : { actor: bound(actor, MAX_TRACE_DESCRIPTOR_CHARS) }),
+    // A made context's name joins the digest only when the step has one, so a step of the test's own context keeps the digest it had.
+    ...(ambiguous ? { identityDigest: sha256Hex(JSON.stringify([testId, targetId, agent ?? null, ...(actor === undefined ? [] : [actor])])) } : {}),
   };
 }

@@ -55,7 +55,7 @@ describe('the provider key variables the run redacts', () => {
     expect(processSecrets.redact(`rejected ${key}`)).toBe(`rejected <secret:${name}>`);
   });
 
-  it.each(['ANTHROPIC_AUTH_TOKEN', 'CODEX_API_KEY', 'LLM_API_KEY', 'OPENCODE_API_KEY', 'VERCEL_OIDC_TOKEN'])('redacts the key in %s, which a coding agent, a gateway, or `e2e init` reads', (name) => {
+  it.each(['ANTHROPIC_AUTH_TOKEN', 'CODEX_API_KEY', 'GEMINI_API_KEY', 'LLM_API_KEY', 'OPENCODE_API_KEY', 'VERCEL_OIDC_TOKEN', 'WINDSURF_API_KEY'])('redacts the key in %s, which a coding agent, a gateway, or `e2e init` reads', (name) => {
     const key = `key-for-${name.toLowerCase()}-0123456789`;
     registerProviderKeys({ [name]: key });
     expect(processSecrets.redact(key)).toBe(`<secret:${name}>`);

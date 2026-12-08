@@ -119,7 +119,7 @@ test('shows the home screen', async ({ agent, app, screen }) => {
 | `.atIndex(n)` | `.nth(n)` |
 | `.tap()`, `.tap({ x, y })`, `.longPress()`, `.multiTap(2)`, `.multiTap(3)` | `.tap()`, `.tap({ position: { x, y } })`, `.longPress()`, `.doubleTap()`, `.tap({ count: 3 })` |
 | `.typeText(t)` | `.pressSequentially(t)` |
-| `.replaceText(t)`, `.clearText()`, `.tapReturnKey()` | `.fill(t)`, `.clear()`, `.press('Enter')` |
+| `.replaceText(t)`, `.clearText()`, `.tapReturnKey()`, `.tapBackspaceKey()` | `.fill(t)`, `.clear()`, `.press('Enter')`, `.press('Backspace')`. Em um dispositivo Android do BrowserStack, do TestMu AI ou do Revyl, e no iOS do Revyl, o Backspace é [`UNSUPPORTED_CAPABILITY`](/reference/mobile#keyboard): use `.fill()` com o texto mais curto nesses casos |
 | `.swipe('up', 'fast')` | `.swipe({ direction: 'down', momentum: 'fast' })`. O Detox nomeia a direção do dedo, e o e2e, a do conteúdo |
 | `list.scroll(200, 'down')` | `list.swipe({ direction: 'down' })`, sem deslocamento |
 | `waitFor(el).toBeVisible().whileElement(list).scroll(...)` | `list.scrollUntilVisible(el)`, com `{ direction: 'up' }` quando o Detox rola para cima |
@@ -154,7 +154,7 @@ test('shows the home screen', async ({ agent, app, screen }) => {
 | `device.shake()` | `device.shake()`, em um simulador ou emulador local |
 | `device.setBiometricEnrollment(true)` | `device.enrollBiometrics('faceid', true)` |
 | `device.matchFace()`, `unmatchFace()`, `matchFinger()`, `unmatchFinger()` | `device.setBiometrics('faceid' \| 'touchid', 'match' \| 'nonmatch')` |
-| `device.takeScreenshot()` | `app.screenshot('label')`, ou [`toHaveScreenshot`](/visual-testing) para comparar |
+| `device.takeScreenshot()`, `element.takeScreenshot(name)` | `app.screenshot('label')`, `locator.screenshot('label')`, ou [`toHaveScreenshot`](/visual-testing) para comparar |
 | `device.getPlatform()` | A fixture `platform` |
 | `:ios:` / `:android:` no nome de um teste | `{ platforms: ['ios'] }` no teste |
 
@@ -171,7 +171,6 @@ deixado de fora de propósito.
 | `by.id('x').and(by.text('y'))` | `.filter({ hasText })` ou `device.locator('id=x label="y"')` |
 | `system.element(by.system.label('Allow'))` | `device.alert('accept' \| 'dismiss')`, ou `app.permissions` para que nenhum prompt apareça |
 | `.longPressAndDrag()`, deslocamento de `.swipe()` | `.dragTo(target)`, `screen.swipe({ from, to })` |
-| `.tapBackspaceKey()` | `.fill(t)` com o texto mais curto |
 | `.setDatePickerDate()`, `.setColumnToValue()`, `.adjustSliderToPosition()` | Um objetivo `agent.act`, ou `screen.swipe({ from, to })` em um slider |
 | `permissions` para `health`, `homekit`, `speech`, `faceid`, `userTracking`; valores `always`, `inuse`, `limited` | Toque no botão do prompt ou use `device.alert('accept')` |
 | `device.sendUserNotification()`, `.pinch()` | `client.apps.push()`, `client.interactions.pinch()` em [`unstable_raw`](/reference/mobile#unstable_raw) |

@@ -2,12 +2,13 @@
 
 import { createHash } from 'node:crypto';
 import type { LocatorExpression } from '@e2e-dev/core/lib/engine/surface';
+import { isFraction, isPixelCount } from '@e2e-dev/core/lib/config/screenshot-tolerance';
 import { TestError } from '@e2e-dev/core/lib/internal/errors';
 import type { ImageTolerance } from '@e2e-dev/core/lib/internal/image';
 import { checkStepTimeout } from '@e2e-dev/core/lib/internal/time';
 import { isPlainObject, rejectUnknownOptions } from '@e2e-dev/core/lib/internal/options';
 import { parseScreenshotRegion, type ScreenshotRegion } from '@e2e-dev/core/lib/internal/screenshot-region';
-import { locatorInternals } from '@e2e-dev/core/lib/locator/screen';
+import { locatorInternals, ownedLocator, type ScreenContext } from '@e2e-dev/core/lib/locator/screen';
 import type { ScreenshotContext } from '@e2e-dev/core/lib/run/screenshots';
 import type { ScreenScreenshotOptions } from '@e2e-dev/core/lib/types';
 
@@ -28,13 +29,12 @@ export type ScreenshotTarget =
   | { readonly kind: 'screen'; readonly region: ScreenshotRegion };
 
 const OPTION_KEYS = ['threshold', 'maxDiffPixels', 'maxDiffPixelRatio', 'mask', 'maskColor', 'timeout', 'fullPage', 'clip'] as const;
-const DEFAULT_THRESHOLD = 0.2;
 const DEFAULT_MASK_COLOR: readonly [number, number, number] = [255, 0, 255];
 /** Characters a stored screenshot's name may not hold: path separators, controls, and what Windows refuses in a file name. */
 const UNSAFE_NAME = /[\\/<>:"|?*\p{Cc}]/u;
 /**
  * UTF-8 bytes a name may take. A file name holds 255 bytes on every common
- * file system; the target and system suffix, an attachment's `-expected`,
+ * file system; the default target and system suffix, an attachment's `-expected`,
  * and an atomic write's temporary suffix take the rest.
  */
 const MAX_NAME_BYTES = 150;
@@ -51,6 +51,7 @@ const unnamedCalls = new WeakMap<ScreenshotContext, number>();
  */
 export function parseScreenshotCall(
   api: string,
+  context: ScreenContext,
   store: ScreenshotContext,
   subject: LocatorExpression | undefined,
   nameOrOptions: string | ScreenScreenshotOptions | undefined,
@@ -66,19 +67,22 @@ export function parseScreenshotCall(
     throw new TestError('INVALID_ARGUMENT', `${api} on a locator compares the match's box and takes no ${options.fullPage === undefined ? 'clip' : 'fullPage'}; call it on screen for the whole page or a part of it`);
   }
   const maxDiffPixels: unknown = options?.maxDiffPixels;
-  if (maxDiffPixels !== undefined && !(typeof maxDiffPixels === 'number' && Number.isInteger(maxDiffPixels) && maxDiffPixels >= 0)) {
+  if (maxDiffPixels !== undefined && !isPixelCount(maxDiffPixels)) {
     throw new TestError('INVALID_ARGUMENT', `${api} option maxDiffPixels must be a whole number of pixels, 0 or more`);
   }
   const timeout: unknown = options?.timeout;
   checkStepTimeout(timeout, `${api} option`);
+  const maxDiffPixelRatio = fraction(api, 'maxDiffPixelRatio', options?.maxDiffPixelRatio);
+  // The two budgets combine as the smaller, so a call that sets either sets both: the config's other one would cap it.
+  const budget = maxDiffPixels === undefined && maxDiffPixelRatio === undefined ? store.tolerance : { maxDiffPixels, maxDiffPixelRatio };
   return {
     stem: named ? namedStem(api, nameOrOptions) : unnamedStem(store),
     tolerance: {
-      threshold: fraction(api, 'threshold', options?.threshold) ?? DEFAULT_THRESHOLD,
-      maxDiffPixels,
-      maxDiffPixelRatio: fraction(api, 'maxDiffPixelRatio', options?.maxDiffPixelRatio),
+      threshold: fraction(api, 'threshold', options?.threshold) ?? store.tolerance.threshold,
+      maxDiffPixels: budget.maxDiffPixels,
+      maxDiffPixelRatio: budget.maxDiffPixelRatio,
     },
-    masks: maskExpressions(api, options?.mask),
+    masks: maskExpressions(api, context, options?.mask),
     maskColor: options?.maskColor === undefined ? DEFAULT_MASK_COLOR : parseColor(api, options.maskColor),
     timeout,
     target: subject === undefined
@@ -90,7 +94,7 @@ export function parseScreenshotCall(
 /** A number option from 0 to 1. */
 function fraction(api: string, option: string, value: unknown): number | undefined {
   if (value === undefined) return undefined;
-  if (typeof value === 'number' && value >= 0 && value <= 1) return value;
+  if (isFraction(value)) return value;
   throw new TestError('INVALID_ARGUMENT', `${api} option ${option} must be a number from 0 to 1`);
 }
 
@@ -110,6 +114,8 @@ function namedStem(api: string, name: string): string {
  * A name for an unnamed call: the test's title path, lowercase so titles that
  * differ only in case never share a file on a case-insensitive disk, and a
  * count, `checkout-pays-by-card-1`. A title cut to fit keeps a hash of the whole.
+ * A context `context.create()` made adds its key: `checkout-pays-by-card--alice-1`,
+ * and `checkout-pays-by-card--alice~2-1` for the second context of the name.
  */
 function unnamedStem(store: ScreenshotContext): string {
   const count = (unnamedCalls.get(store) ?? 0) + 1;
@@ -120,7 +126,9 @@ function unnamedStem(store: ScreenshotContext): string {
   const title = dashed.slice(dashed.startsWith('-') ? 1 : 0, dashed.length > 1 && dashed.endsWith('-') ? -1 : undefined);
   const cut = cutToBytes(title, MAX_TITLE_NAME_BYTES);
   const fitted = cut === title ? title : `${cut}-${createHash('sha256').update(whole).digest('hex').slice(0, 8)}`;
-  return `${fitted === '' ? 'screenshot' : fitted}-${count}`;
+  // A dashed title holds no `--` (only one cut right before a dash does, ahead of its hash), so a made context's key after one is no name the test's own context, or another test, gives.
+  const context = store.context === undefined ? '' : `--${store.context.toLowerCase()}`;
+  return `${fitted === '' ? 'screenshot' : fitted}${context}-${count}`;
 }
 
 /** The longest start of `text` that takes at most `maxBytes` UTF-8 bytes, cut between code points. */
@@ -135,14 +143,13 @@ function cutToBytes(text: string, maxBytes: number): string {
   return text.slice(0, end);
 }
 
-/** The `mask` option's locators as expressions. */
-function maskExpressions(api: string, mask: unknown): readonly LocatorExpression[] {
+/** The `mask` option's locators as expressions; `INVALID_LOCATOR` for one another screen made, which would resolve on this one. */
+function maskExpressions(api: string, context: ScreenContext, mask: unknown): readonly LocatorExpression[] {
   if (mask === undefined) return [];
   if (!Array.isArray(mask)) throw new TestError('INVALID_ARGUMENT', `${api} option mask must be an array of locators`);
   return mask.map((entry: unknown) => {
-    const internals = locatorInternals(entry);
-    if (internals === undefined) throw new TestError('INVALID_ARGUMENT', `${api} option mask must be an array of locators`);
-    return internals.expression;
+    if (locatorInternals(entry) === undefined) throw new TestError('INVALID_ARGUMENT', `${api} option mask must be an array of locators`);
+    return ownedLocator(context, entry, `${api} option mask`).expression;
   });
 }
 

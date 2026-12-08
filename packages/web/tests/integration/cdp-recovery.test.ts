@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { chromium, type Page } from 'playwright-core';
-import type { EngineFixtureContext, EngineHandle, OperationContext } from '@e2e-dev/core/engine';
+import { FIRST_SCREEN, type EngineFixtureContext, type EngineHandle, type OperationContext } from '@e2e-dev/core/engine';
 import { web as webEngine, surfaceOf, type WebConnectOptions, type WebOptions, type Browser } from '../../src/index.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
@@ -330,6 +330,38 @@ describe('CDP session recovery', () => {
     expect(own!.isActive()).toBe(true);
     await background!.activate();
     expect(await browser.url()).toBe(`${app.url}/login`);
+  }, 60_000);
+
+  it('keeps each screen, its id, and the first one across a reconnect, and asks each tab for new evidence', async () => {
+    const remote = await host();
+    const engine = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
+    const browser = fixtureOf(engine);
+    const on = (screen: string): OperationContext => ({ ...operation(), screen });
+    await browser.evaluate(`void window.open(${JSON.stringify(`${app.url}/login`)}, '_blank')`);
+    await expect.poll(async () => (await engine.screens!.list(operation())).length).toBe(2);
+    const blank = await engine.screens!.open!(operation());
+    const before = await engine.screens!.list(operation());
+    expect(before.map(({ active, first }) => ({ active, first }))).toEqual([
+      { active: true, first: true }, { active: false, first: false }, { active: false, first: false },
+    ]);
+    const popup = before[1]!;
+    const [onFirst] = await engine.locate!(heading, on(FIRST_SCREEN));
+    const [onPopup] = await engine.locate!(heading, on(popup.id));
+    await engine.observe!(on(popup.id));
+
+    await surfaceOf(engine)!.context().browser()!.close();
+    expect(await engine.screens!.list(operation())).toEqual(before);
+    await expect(engine.perform!(onFirst!.ref, { kind: 'tap' }, on(FIRST_SCREEN))).rejects.toMatchObject({ code: 'NODE_STALE' });
+    await expect(engine.perform!(onPopup!.ref, { kind: 'tap' }, on(popup.id))).rejects.toMatchObject({ code: 'NODE_STALE' });
+    // Evidence is each tab's own: observing the first tab says nothing of the popup.
+    await engine.observe!(on(FIRST_SCREEN));
+    await engine.keyboard!.press('Tab', on(FIRST_SCREEN));
+    await expect(engine.keyboard!.press('Tab', on(popup.id))).rejects.toMatchObject({ code: 'NODE_STALE' });
+    await engine.observe!(on(popup.id));
+    await engine.keyboard!.press('Tab', on(popup.id));
+    expect((await engine.locate!(heading, on(popup.id))).length).toBeGreaterThan(0);
+    expect((await engine.observe!(on(blank.id))).location).toBe('about:blank');
+    expect((await engine.screens!.list(operation())).map((screen) => screen.active)).toEqual([true, false, false]);
   }, 60_000);
 
   it('bounds a hung reconnect resolver and propagates cancellation to it', async () => {

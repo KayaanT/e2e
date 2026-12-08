@@ -45,5 +45,5 @@ export function handOffClause(lead: string, before: readonly number[]): string {
   if (copies.length === 0) return '';
   const one = copies.length === 1;
   const running = one ? `a copy of it was already running (process ${copies[0]})` : `copies of it were already running (processes ${copies.join(', ')})`;
-  return `${lead}${running}, and an app that runs one copy at a time hands the launch to ${one ? 'that copy' : 'a running copy'} and exits. If this app does, quit the running ${one ? 'copy' : 'copies'} first: the engine drives only a copy it launched`;
+  return `${lead}${running}, and an app that runs one copy at a time hands the launch to ${one ? 'that copy' : 'a running copy'} and exits. If this app does, quit the running ${one ? 'copy' : 'copies'} first, or work in ${one ? 'it' : 'one'} from an e2e mcp session with desktop({ attach: true }): otherwise the engine drives only a copy it launched`;
 }

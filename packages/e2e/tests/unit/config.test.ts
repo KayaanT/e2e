@@ -90,6 +90,20 @@ describe('resolveConfig', () => {
     }
   });
 
+  it('resolves ignoreSnapshots, the flag over the config, without invalidating recordings', () => {
+    const resolved = (config: Partial<E2EConfig>, cli: CliOverrides = {}): boolean =>
+      resolveConfig({ targets: TARGETS, ...config }, { projectRoot: ROOT, env: BASE_ENV, cli }).ignoreSnapshots;
+    expect(resolved({})).toBe(false);
+    expect(resolved({ ignoreSnapshots: true })).toBe(true);
+    expect(resolved({ ignoreSnapshots: false }, { ignoreSnapshots: true })).toBe(true);
+    expect(resolve({ ignoreSnapshots: true }).configDigest).toBe(resolve({}).configDigest);
+    for (const value of ['true', 1, null]) {
+      expect(() =>
+        resolveConfig(invalid({ targets: TARGETS, ignoreSnapshots: value }), { projectRoot: ROOT, env: BASE_ENV, cli: { ignoreSnapshots: true } }),
+      ).toThrow(/^ignoreSnapshots must be a boolean/);
+    }
+  });
+
   it('resolves fullyParallel for each target, the flag over the target over the config, without invalidating recordings', () => {
     const targets: Target[] = [
       { name: 'plain', engine: stubEngine('web') },
@@ -170,6 +184,60 @@ describe('resolveConfig', () => {
     expect(() => resolve(invalid({ toPass: value }))).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message }));
   });
 
+  it('defaults each expect.toHaveScreenshot tolerance independently, and keeps it out of the config digest', () => {
+    const defaults = { threshold: 0.2, maxDiffPixels: undefined, maxDiffPixelRatio: undefined };
+    expect(resolve({}).toHaveScreenshot).toEqual(defaults);
+    expect(resolve({ expect: { toHaveScreenshot: {} } }).toHaveScreenshot).toEqual(defaults);
+    expect(resolve({ expect: { toHaveScreenshot: { maxDiffPixels: 0 } } }).toHaveScreenshot).toEqual({ ...defaults, maxDiffPixels: 0 });
+    const loose = resolve({ expect: { toHaveScreenshot: { threshold: 0, maxDiffPixels: 50, maxDiffPixelRatio: 1 } } });
+    expect(loose.toHaveScreenshot).toEqual({ threshold: 0, maxDiffPixels: 50, maxDiffPixelRatio: 1 });
+    expect(loose.configDigest).toBe(resolve({}).configDigest);
+  });
+
+  it.each([
+    { value: null, message: 'expect.toHaveScreenshot must be an object, got null' },
+    { value: 0.1, message: 'expect.toHaveScreenshot must be an object, got 0.1' },
+    { value: { treshold: 0.1 }, message: 'expect.toHaveScreenshot has unknown key "treshold"; did you mean "threshold"?' },
+    { value: { mask: [] }, message: 'expect.toHaveScreenshot has unknown key "mask"; expected one of threshold, maxDiffPixels, maxDiffPixelRatio' },
+    { value: { threshold: 1.5 }, message: 'expect.toHaveScreenshot.threshold must be a number from 0 to 1, got 1.5' },
+    { value: { threshold: '0.1' }, message: 'expect.toHaveScreenshot.threshold must be a number from 0 to 1, got "0.1"' },
+    { value: { maxDiffPixelRatio: -0.1 }, message: 'expect.toHaveScreenshot.maxDiffPixelRatio must be a number from 0 to 1, got -0.1' },
+    { value: { maxDiffPixelRatio: 1.5 }, message: 'expect.toHaveScreenshot.maxDiffPixelRatio must be a number from 0 to 1, got 1.5' },
+    { value: { maxDiffPixelRatio: Number.NaN }, message: 'expect.toHaveScreenshot.maxDiffPixelRatio must be a number from 0 to 1, got NaN' },
+    { value: { maxDiffPixels: 1.5 }, message: 'expect.toHaveScreenshot.maxDiffPixels must be a whole number of pixels, 0 or more, got 1.5' },
+    { value: { maxDiffPixels: -1 }, message: 'expect.toHaveScreenshot.maxDiffPixels must be a whole number of pixels, 0 or more, got -1' },
+  ])('refuses invalid expect.toHaveScreenshot config with "$message"', ({ value, message }) => {
+    expect(() => resolve(invalid({ expect: { toHaveScreenshot: value } }))).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message }));
+  });
+
+  it('reads timeout and toPass from expect as it reads their top-level spellings', () => {
+    const grouped = resolve({ expect: { timeout: 250, toPass: { timeout: 200 } } });
+    const flat = resolve({ assertionTimeout: 250, toPass: { timeout: 200 } });
+    expect(grouped.assertionTimeout).toBe(250);
+    expect(grouped.toPass).toEqual({ timeout: 200, intervals: [100, 250, 500, 1000] });
+    expect(grouped.configDigest).toBe(flat.configDigest);
+    expect(grouped.configDigest).not.toBe(resolve({}).configDigest);
+    expect(resolveConfig({ targets: TARGETS, expect: { timeout: 250 } }, { projectRoot: ROOT, env: BASE_ENV, cli: { assertionTimeout: 900 } }).assertionTimeout).toBe(900);
+  });
+
+  it.each([
+    { raw: { expect: { timeout: 250 }, assertionTimeout: 250 }, message: 'assertionTimeout and expect.timeout are both set; keep expect.timeout' },
+    { raw: { expect: { toPass: {} }, toPass: {} }, message: 'toPass and expect.toPass are both set; keep expect.toPass' },
+    { raw: { expect: { timeout: '5s' } }, message: 'expect.timeout must be a positive safe integer of milliseconds, got "5s"' },
+    { raw: { expect: { toPass: { tiemout: 200 } } }, message: 'expect.toPass has unknown key "tiemout"; did you mean "timeout"?' },
+    { raw: { expect: { toPass: { intervals: [0] } } }, message: 'expect.toPass.intervals[0] must be a positive safe integer of milliseconds, got 0' },
+  ])('refuses expect defaults with "$message"', ({ raw, message }) => {
+    expect(() => resolve(invalid(raw))).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message }));
+  });
+
+  it.each([
+    { value: null, message: 'expect must be an object, got null' },
+    { value: { toHaveScreenshots: {} }, message: 'expect has unknown key "toHaveScreenshots"; did you mean "toHaveScreenshot"?' },
+    { value: { assertionTimeout: 250 }, message: 'expect has unknown key "assertionTimeout"; expected one of timeout, toPass, toHaveScreenshot' },
+  ])('refuses invalid expect config with "$message"', ({ value, message }) => {
+    expect(() => resolve(invalid({ expect: value }))).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message }));
+  });
+
   it('validates tests as globs at resolution, not at collection', () => {
     /** The code and message of the error `resolve` throws for `raw`. */
     const failure = (raw: Partial<E2EConfig>): { code: string; message: string } => {
@@ -227,6 +295,31 @@ describe('resolveConfig', () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it('keeps snapshotPathTemplate as written, defaults it beside the test file, and leaves it out of the config digest', () => {
+    expect(resolve({}).snapshotPathTemplate).toBe('{testFilePath}-snapshots/{arg}-{target}-{platform}{ext}');
+    const moved = resolve({ snapshotPathTemplate: '__screenshots__/{testFileDir}/{testFileName}/{arg}.png' });
+    expect(moved.snapshotPathTemplate).toBe('__screenshots__/{testFileDir}/{testFileName}/{arg}.png');
+    expect(moved.configDigest).toBe(resolve({}).configDigest);
+    expect(resolve({ snapshotPathTemplate: '{testFileDir}/__screenshots__/{arg}{ext}' }).snapshotPathTemplate).toBe('{testFileDir}/__screenshots__/{arg}{ext}');
+  });
+
+  it.each([
+    { value: 42, message: 'snapshotPathTemplate must be a non-empty string, got 42' },
+    { value: ' ', message: 'snapshotPathTemplate must be a non-empty string, got " "' },
+    { value: '{testDir}/{arg}{ext}', message: 'snapshotPathTemplate has unknown token {testDir}; expected one of {testFilePath}, {testFileDir}, {testFileName}, {arg}, {target}, {platform}, {ext}' },
+    { value: '{platfrom}/{arg}{ext}', message: 'snapshotPathTemplate has unknown token {platfrom}; did you mean "platform"?' },
+    { value: 'shots/{testFileName}{ext}', message: "snapshotPathTemplate must contain {arg}, the screenshot's name, or every screenshot of a test file would share one file" },
+    { value: 'shots/{arg}', message: 'snapshotPathTemplate must end with {ext} or .png, got "shots/{arg}"' },
+    { value: '/shots/{arg}{ext}', message: 'snapshotPathTemplate must be a path inside the project, relative to its root, got "/shots/{arg}{ext}"' },
+    { value: '.{testFileDir}./{arg}{ext}', message: 'snapshotPathTemplate must be a path inside the project, relative to its root, got ".{testFileDir}./{arg}{ext}"' },
+    { value: 'shots/{target}:{arg}{ext}', message: 'snapshotPathTemplate must not contain <, >, :, ", |, ?, *, or a control character, which Windows refuses in a file name, got "shots/{target}:{arg}{ext}"' },
+    { value: 'C:\\shots\\{arg}{ext}', message: 'snapshotPathTemplate must not contain <, >, :, ", |, ?, *, or a control character, which Windows refuses in a file name, got "C:\\\\shots\\\\{arg}{ext}"' },
+    { value: '../shots/{arg}{ext}', message: 'snapshotPathTemplate must be a path inside the project, relative to its root, got "../shots/{arg}{ext}"' },
+    { value: 'shots/{target}/../../{arg}{ext}', message: 'snapshotPathTemplate must be a path inside the project, relative to its root, got "shots/{target}/../../{arg}{ext}"' },
+  ])('refuses invalid snapshotPathTemplate config with "$message"', ({ value, message }) => {
+    expect(() => resolve(invalid({ snapshotPathTemplate: value }))).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message }));
   });
 
   it('applies the config bounds to CLI overrides too', () => {

@@ -46,7 +46,7 @@ bun add @e2e-dev/core @e2e-dev/web
 
 Instale `@e2e-dev/mobile` no lugar de `@e2e-dev/web` (ou junto com ele) para
 controlar dispositivos mobile, ou `@e2e-dev/desktop` para controlar apps para
-Mac. `@e2e-dev/core` não precisa do runner de testes `e2e` instalado e roda no
+Mac e Windows. `@e2e-dev/core` não precisa do runner de testes `e2e` instalado e roda no
 Node.js 22.22.3+ ou 24.8+.
 
 <Note>
@@ -181,8 +181,8 @@ O simulador iOS pode interromper um link de esquema personalizado em um prompt
 
 ## Controle um app desktop
 
-Passe `desktop()` e um app para Mac: `appPath` para um bundle `.app` já
-compilado, ou `bundleId` para um app instalado. A sessão contém uma fixture
+Passe `desktop()` e um app para Mac ou Windows: `appPath` para um bundle `.app`
+ou um `.exe` já compilado, ou `bundleId` para um app instalado. A sessão contém uma fixture
 `desktop` ao lado de `screen` e `app`.
 
 ```ts title="sign-in.ts"
@@ -199,9 +199,9 @@ console.log(await Promise.all(windows.map((window) => window.title())));
 ```
 
 <Note>
-A engine desktop é [experimental](/desktop) e roda somente no macOS 13 ou
-posterior. O programa que inicia o seu script precisa das permissões de
-Acessibilidade e de Gravação de Tela: veja [Desktop](/desktop#set-up). O core
+A engine desktop é [experimental](/desktop) e roda no macOS 13 ou
+posterior e no Windows 10 ou posterior (x64). No macOS, o programa que inicia o
+seu script precisa das permissões de Acessibilidade e de Gravação de Tela: veja [Desktop](/desktop#set-up). O core
 não precisa do pacote `e2e`; só a verificação `e2e doctor` daquela página usa
 o pacote.
 </Note>
@@ -338,8 +338,10 @@ if (order.total <= 39_000) {
 ```
 
 `createAgent` aceita as mesmas opções de uma [entrada de `agents`](/reference/config#agents)
-(`model`, `judge`, `maxSteps`, `context`), além de `cache`. Não há modelo
-padrão, então sempre passe um. `agent.act` tem um tempo limite padrão de 120s
+(`model`, `judge`, `maxSteps`, `context`), além de `cache`. O tipo
+`CreateAgentOptions` dele aceita somente valores de `defineTool` em `tools`, já
+que um programa não inicia serviços e factories de ferramentas só funcionam na
+configuração. Não há modelo padrão, então sempre passe um. `agent.act` tem um tempo limite padrão de 120s
 (substitua por chamada com `timeout`).
 
 ### Reproduza passos gravados
@@ -361,16 +363,18 @@ Veja [Cache](/cache) para entender como o replay e a autocorreção funcionam.
 | --- | --- | --- |
 | `dir` | `.e2e/cache` | Diretório do cache (relativo ao que `launch` recebe como `cwd`). |
 | `mode` | `read-write` | Defina `read-only` para reproduzir sem escrever. |
-| `strict` | `false` | Falha com gravações desatualizadas em vez de recorrer ao modelo. |
+| `strict` | `false` | Falha com gravações desatualizadas ou ausentes em vez de chamar o modelo. Uma gravação ausente falha a partir do `@e2e-dev/core` 0.27.0; versões anteriores rodam o passo ao vivo. |
 | `store` | - | [`CacheStore`](/cache) personalizado em vez de arquivos locais. |
 
 ## Abra um host dentro de um teste
 
-Um teste pode abrir uma segunda sessão para outro usuário ou dispositivo.
-Neste exemplo de navegador, um [teste de preparação](/authentication) salva o
-login do remetente como `sender`. O destinatário faz login em um host separado
-apontado para o mesmo app. Use contas de teste e uma conversa reservada para o
-teste.
+Um teste pode abrir uma segunda sessão para outro usuário ou dispositivo. Para
+um segundo usuário no próprio alvo web, bidi ou Electron do teste,
+[`context.create()`](/authentication#two-users-in-one-test) é mais curto, e na
+web e no bidi ele restaura uma sessão salva pelo nome. Neste exemplo de
+navegador, um [teste de preparação](/authentication) salva o login do
+remetente como `sender`. O destinatário faz login em um host separado apontado
+para o mesmo app. Use contas de teste e uma conversa reservada para o teste.
 
 ```ts title="tests/chat.e2e.ts"
 import { randomUUID } from 'node:crypto';
@@ -412,6 +416,7 @@ O relatório do teste cobre a sessão:
 | --- | --- |
 | Passos | Cada passo da sessão, sob `launch-1`, `launch-2`, na ordem em que o teste abriu as sessões. |
 | Uso do modelo | Contado junto com o do teste. |
+| Capturas de tela | Anexadas à tentativa do teste e ao passo que as capturou, ao lado das capturas de tela do próprio teste (também quando `artifactsDir` está definido). |
 | Vídeo | Mantido ao lado do vídeo do teste quando o teste grava um, como `video/launch-1.webm`. A sessão precisa ser aberta dentro do teste, e `app.startRecording()` nela falha enquanto ela grava. |
 | Segredos | O host oculta os segredos da configuração, e o relatório oculta os do host até o teste terminar. |
 | Um host ou uma sessão que o teste abriu | Fechado quando o teste termina, se ainda estiver aberto. Um que uma fixture de worker ou um hook `beforeAll` abriu continua aberto e não grava vídeo. |

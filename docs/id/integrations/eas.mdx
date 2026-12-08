@@ -52,7 +52,6 @@ export default {
       engine: mobile({
         platform: 'ios',
         device: expoSimulators({ buildId: process.env.E2E_IOS_BUILD_ID }),
-        videoTouches: false,
       }),
       app: { bundleId: 'com.example.app' },
     },
@@ -198,11 +197,11 @@ Percobaan yang merekam [video](/reference/config#video) merekam melalui
 agent-device, seperti secara lokal, ke `video/video.mp4` di direktori
 artefaknya.
 
-Atur `videoTouches: false` pada engine mobile, seperti di
-[Penyiapan](#setup). agent-device menggambar sentuhan ke dalam rekaman saat
-berhenti, yang memakan waktu beberapa menit pada simulator iOS Expo. Percobaan
-kemudian menghabiskan `cleanupTimeout`-nya dan tidak menyimpan file. Tanpa
-sentuhan, penghentian memakan sekitar dua detik.
+Biarkan [`videoTouches`](/reference/mobile#videotouches) pada engine mobile
+tetap nonaktif. Jika aktif, agent-device menggambar sentuhan ke dalam rekaman
+saat berhenti, yang memakan waktu beberapa menit pada simulator iOS Expo.
+Percobaan kemudian menghabiskan `cleanupTimeout`-nya dan tidak menyimpan file.
+Tanpa sentuhan, penghentian memakan sekitar dua detik.
 
 ## Saat sesi gagal dimulai
 

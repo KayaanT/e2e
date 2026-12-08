@@ -28,6 +28,10 @@ function failsWith(fn: () => void, pattern: RegExp): void {
   vexpect.fail('expected assertion to fail');
 }
 
+function refuses(fn: () => void, message: string): void {
+  vexpect(fn).toThrow(vexpect.objectContaining({ code: 'INVALID_ARGUMENT', message }));
+}
+
 describe('value matchers', () => {
   it('toBe uses Object.is', () => {
     e2eExpect(1).toBe(1);
@@ -129,6 +133,23 @@ describe('value matchers', () => {
     failsWith(() => e2eExpect(60).not.toBeCloseTo(60), /not to be close/);
     failsWith(() => e2eExpect(60).toBeCloseTo(60, -1), /non-negative integer/);
     failsWith(() => e2eExpect('60' as unknown as number).toBeCloseTo(60), /requires a number/);
+  });
+
+  it('refuses an expected value that is not a number, negated too', () => {
+    const missing = undefined as unknown as number;
+    refuses(() => e2eExpect(500).not.toBeGreaterThan(missing), 'toBeGreaterThan expected must be a number, got undefined');
+    refuses(() => e2eExpect(500).toBeGreaterThanOrEqual('10' as unknown as number), 'toBeGreaterThanOrEqual expected must be a number, got "10"');
+    refuses(() => e2eExpect(500).not.toBeLessThan(missing), 'toBeLessThan expected must be a number, got undefined');
+    refuses(() => e2eExpect(500).not.toBeLessThanOrEqual(null as unknown as number), 'toBeLessThanOrEqual expected must be a number, got null');
+    refuses(() => e2eExpect(0.3).not.toBeCloseTo(missing), 'toBeCloseTo expected must be a number, got undefined');
+    refuses(() => e2eExpect([1, 2, 3]).not.toHaveLength(missing), 'toHaveLength expected must be a non-negative integer, got undefined');
+    refuses(() => e2eExpect('ab').toHaveLength(-1), 'toHaveLength expected must be a non-negative integer, got -1');
+    refuses(() => e2eExpect('ab').not.toHaveLength(1.5), 'toHaveLength expected must be a non-negative integer, got 1.5');
+  });
+
+  it('keeps comparing a number with a bigint bound', () => {
+    e2eExpect(5).toBeGreaterThan(3n as unknown as number);
+    failsWith(() => e2eExpect(5).not.toBeGreaterThan(3n as unknown as number), /not to be greater than 3/);
   });
 
   it('toBeOK passes on a 2xx status and fails on the statuses around it', () => {

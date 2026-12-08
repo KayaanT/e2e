@@ -15,11 +15,11 @@ mesmas APIs `agent`, `screen` e `expect` dos testes de navegador.
 ## Configuração
 
 Instale o Xcode com um runtime de simulador iOS, ou o Android SDK com um
-emulador. Depois siga o [Início rápido](/quickstart) e escolha **Mobile
-(iOS/Android)**. O assistente seleciona iOS no macOS e Android nos demais
-sistemas, e aponta o alvo para o app Settings com um worker, para que um teste
-rode antes de você apontá-lo para o seu app. O boot do dispositivo acontece
-antes de começar a contagem de tempo dos testes e não conta para o
+emulador. Depois siga o [Início rápido](/quickstart) e escolha **Mobile**.
+O assistente seleciona iOS no macOS e Android nos demais sistemas, e aponta
+o alvo para o app Settings com um worker, para que um teste rode antes de
+você apontá-lo para o seu app. O boot do dispositivo acontece antes de
+começar a contagem de tempo dos testes e não conta para o
 `launchTimeout`. Veja os [projetos de exemplo](/example-projects) para
 configurações prontas.
 
@@ -468,10 +468,11 @@ test('the sheet slides up', { video: 'off' }, async ({ app, screen }) => {
 });
 ```
 
-Inicie a gravação depois de `app.open()`. Uma gravação iniciada depois de
-`device.closeApp()` encerra a sessão do dispositivo quando para, então abra o
-app de novo depois dela. Os toques aparecem, a menos que
-[`videoTouches`](/reference/mobile#videotouches) seja `false`.
+Inicie a gravação depois de `app.open()`. Quando uma gravação iniciada depois
+de `device.closeApp()` é encerrada, ela também encerra a sessão do dispositivo,
+então abra o app de novo depois dela. Os toques aparecem quando
+[`videoTouches`](/reference/mobile#videotouches) é `true`, exceto na gravação
+do próprio provedor de dispositivos.
 
 ## Vários dispositivos
 
@@ -527,9 +528,8 @@ A execução controla esse único dispositivo, no lugar do `device` do alvo.
 ## Ferramentas do agente
 
 O agente já tem ações básicas como `tap`, `type` e `scroll`. Adicione
-`mobileTools` para troca de apps, gestos de deslizar livres e alertas do
-sistema. Passe todas as engines de dispositivo da configuração para uma única
-chamada:
+`mobileTools` para troca de apps e alertas do sistema. Passe todas as engines
+de dispositivo da configuração para uma única chamada:
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
@@ -550,8 +550,8 @@ export default {
 } satisfies E2EConfig;
 ```
 
-As chamadas vão para a engine que roda a tentativa atual. `open_app`, `swipe`
-e `alert` alteram o estado do dispositivo, então o agente as roda ao vivo
+As chamadas vão para a engine que roda a tentativa atual. `open_app` e
+`alert` alteram o estado do dispositivo, então o agente as roda ao vivo
 durante um replay do cache. A
 [referência da engine mobile](/reference/mobile#agent-tools) descreve cada
 ferramenta. Para adicionar as suas ao lado delas, veja
@@ -577,16 +577,18 @@ bunx agent-device devices --platform ios
 ```
 </CodeGroup>
 
-Depois, nomeie o aparelho em `device` como ele aparece na lista:
+Depois, nomeie o aparelho em `device` pelo nome ou pelo id:
 
 ```ts
 mobile({ platform: 'ios', device: 'QA iPhone' })
+mobile({ platform: 'ios', device: '00008030-001A2B3C0E12802E' })
 ```
 
-Use o nome, não o id. A engine lê uma string `device` como id somente quando
-ela é um UDID de simulador ou um serial `emulator-<port>`. O primeiro
-dispositivo com nome correspondente vence, então dê a cada aparelho um nome
-único. Sem `device`, um iPhone ou iPad pareado que esteja acessível (USB ou
+O id é o que essa lista mostra: no iOS, o UDID de hardware do aparelho (não a
+coluna Identifier de `xcrun devicectl list devices`, que é outro id); no
+Android, o serial que `adb devices` lista. Use o id para distinguir dois
+aparelhos do mesmo modelo. Pelo nome, o primeiro dispositivo correspondente
+vence. Sem `device`, um iPhone ou iPad pareado que esteja acessível (USB ou
 rede), ou um aparelho Android conectado, conta como inicializado e entra no
 pool ao lado dos simuladores inicializados.
 
@@ -868,7 +870,7 @@ export function cloudDevices(options: { provider: string; device: string; osVers
 | `app.open('/path')` e o verbo `navigate` do agente | Não há URL de app nem `navigate`. `app.open()` inicia `app.bundleId` do zero, e `device.openLink(url)` abre um link nele. Com [`app.linkBase`](/reference/config#linkbase), `app.open('/path')` abre o caminho como um link |
 | `test.setup` salva uma sessão, `session:` a restaura | Não disponível. Um simulador não tem snapshot de sessão portátil; faça login em cada teste ou pré-carregue dados no app |
 | Entrada de segredos | `type_secret` e `screen.getByLabel(...).fill(secret)` preenchem segredos declarados em campos seguros |
-| `--video` grava um screencast WebM | `--video` grava um MP4 da tela do dispositivo com os toques visíveis (`videoTouches: false` os esconde), ou mantém a gravação do próprio provedor de dispositivos |
+| `--video` grava um screencast WebM | `--video` grava um MP4 da tela do dispositivo (`videoTouches: true` mostra os toques), ou mantém a gravação do próprio provedor de dispositivos |
 | O cache se ancora no caminho da página | O cache se ancora na localização `<bundle id> / <screen title>`, com o título lido da barra de navegação no iOS e da toolbar no Android |
 
 ### Limitações conhecidas de dispositivos

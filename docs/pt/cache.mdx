@@ -142,7 +142,17 @@ confirmados são reproduzidos sem chamadas ao modelo:
 1. **Verificar a tela inicial** para garantir que o app está na mesma rota.
 2. **Reproduzir cada ação gravada**, identificando os controles por papel,
    nome, test ID e contexto ao redor. O e2e espera os controles aparecerem e
-   interrompe o replay se uma correspondência for ambígua.
+   interrompe o replay se uma correspondência for ambígua. Um toque, hover ou
+   arrasto em um ponto gravado dentro de um controle espera até o ponto cair
+   dentro desse controle na tela. Um arrasto que espera uma das pontas é
+   interrompido se aparecer nesse meio-tempo um controle com o nome da outra
+   ponta, ou se esse controle sair da tela enquanto o ponto gravado precisa
+   escolher entre os dois. Enquanto espera um controle que encontrou por test
+   ID, o replay nunca passa a usar um controle de mesmo nome sem esse ID. Um
+   arrasto cujo ponto de soltura é ambíguo é interrompido mesmo enquanto uma
+   origem que já está na tela ainda carrega (oculta, sem caixa ou fora da
+   área visível); com uma origem que ainda não está na tela, o arrasto
+   continua esperando.
 3. **Verificar o estado final** (a rota final e os controles que apareceram,
    sumiram ou mudaram de estado).
 4. **Terminar sem nenhuma chamada ao modelo**, ou passar para o agente ao vivo
@@ -191,7 +201,7 @@ Cada passo `act` traz os detalhes do cache na
 | --- | --- | --- |
 | `replayed` | `self-finalized` | Reproduzido por completo sem chamada ao modelo. |
 | `handed off` | `agent-concluded` | O replay começou e depois o agente assumiu. |
-| `missed` | `missed` | Rodou ao vivo desde o início. |
+| `missed` | `missed` | Rodou ao vivo desde o início, ou falhou com [`--strict-cache`](#fail-on-a-stale-recording). |
 
 Quando um passo dá cache miss ou é passado para o agente, o trace mostra o
 motivo e em qual ação o replay foi interrompido. Uma gravação `truncated`
@@ -209,7 +219,7 @@ passo, em toda execução, até o passo mudar:
 | `invalid-entry` | A gravação está ilegível, é grande demais ou é de um schema incompatível. | Rode `npx e2e cache clear`. |
 | `truncated` | A gravação atingiu um limite de tamanho ou de ações ([veja abaixo](#limits-and-gaps)). | Divida o passo em objetivos menores, ou passe os segredos como referências `Secret`. |
 | `wrong-context` | O app começou em uma rota diferente da gravada. | Abra a mesma tela antes do passo. |
-| `target-not-found` | Um controle gravado não apareceu em 15 segundos. | Se a UI mudou, a próxima execução que passar atualiza o cache. Dê rótulos aos controles sem nome ou coloque-os em contêineres com nome. |
+| `target-not-found` | Um controle gravado não apareceu em 15 segundos. Para um toque, hover ou arrasto em um ponto gravado, isso inclui um controle que continuou oculto ou fora do viewport. | Se a UI mudou, a próxima execução que passar atualiza o cache. Dê rótulos aos controles sem nome ou coloque-os em contêineres com nome. |
 | `target-ambiguous` | Vários controles corresponderam onde a gravação esperava um (ou o número de controles correspondentes mudou). | Dê nomes distintos aos controles repetidos ou use dados de teste únicos. |
 | `gap` | Uma ação não pode ser reproduzida com segurança ([veja abaixo](#limits-and-gaps)). | Deixe o agente cuidar dela ao vivo, ou passe valores estáveis por `params`. |
 | `action-failed` | O app rejeitou uma ação reproduzida. | Verifique o app. |
@@ -242,13 +252,22 @@ diretamente) ou interagiu com um controle sem uma descrição utilizável.
 Algumas ações não podem ser reproduzidas com segurança e são marcadas como
 `gap`, então o agente ao vivo cuida delas no lugar do replay:
 
-- chamar uma [ferramenta do projeto](/tools) que altera estado,
+- chamar uma [ferramenta do projeto](/tools) que altera estado ou uma
+  ferramenta que lê [`services`](/tools#use-a-service-from-a-tool),
 - digitar um valor que o agente leu da tela (como um código de uso único ou
   token recém-gerado), deduziu a partir da data atual ou leu de uma captura de
-  tela.
+  tela,
+- digitar um valor que uma [ferramenta](/tools) retornou, ou com o qual falhou,
+  naquele passo, a partir do `e2e` 0.27.0.
+  Depois que as ferramentas de um passo retornam mais de 1.024 valores
+  distintos, uma única string com mais de 16.384 caracteres ou um resultado
+  que não pode ser serializado como JSON, todo valor digitado que a instrução
+  e `params` não trazem literalmente é uma lacuna.
 
-Valores passados na instrução ou em `params` (assim como valores que o próprio
-agente compôs) são reproduzidos normalmente. Em um campo de código de uso
+Valores passados na instrução ou em `params` são reproduzidos normalmente.
+Valores que o próprio agente compôs também, a menos que os resultados das
+ferramentas do passo tenham sido grandes demais para guardar inteiros. Em um
+campo de código de uso
 único, ou no campo em foco em um passo que mostrou um campo assim, só é
 reproduzido um valor inteiro de dois ou mais caracteres que aparece
 literalmente na instrução ou em `params`; códigos digitados em caixas
@@ -325,10 +344,11 @@ formato da chave do cache.
 
 ## Falhe quando uma gravação estiver desatualizada
 
-Por padrão, se uma gravação commitada deixa de corresponder ao app, o agente
-ao vivo assume, e a CI paga por chamadas ao modelo em toda execução até que
-alguém atualize o cache. Passe `--strict-cache` (ou defina
-`cache: { strict: true }`) para falhar na hora em vez de chamar um modelo:
+Por padrão, se uma gravação commitada deixa de corresponder ao app, ou um
+passo não tem gravação, o agente ao vivo assume, e a CI paga por chamadas ao
+modelo em toda execução até que alguém atualize o cache. Passe
+`--strict-cache` (ou defina `cache: { strict: true }`) e `agent.act` nunca
+chama um modelo. Ele reproduz a gravação ou falha:
 
 <CodeGroup>
 ```bash npm
@@ -344,24 +364,37 @@ CI=1 bunx e2e run --strict-cache
 ```
 </CodeGroup>
 
-O modo estrito faz falhar com `REPLAY_STALE` (código de saída 2, sem nova
-tentativa) toda gravação cuja UI ou chave do cache mudou, e nunca escreve nem
-apaga arquivos do cache. A detecção de chave alternativa só vale para o
-armazenamento em arquivos embutido (não para um `cache.store` personalizado),
-e passos que ainda não foram gravados, que esbarram em uma falha de leitura do
-armazenamento ou que têm uma gravação `gap` ou `truncated` ainda rodam ao
-vivo.
+| A gravação do passo | Resultado |
+| --- | --- |
+| É reproduzida por inteiro | Passa, sem chamada ao modelo. |
+| Deixou de corresponder ao app, ou a chave do cache dela mudou | Falha com `REPLAY_STALE`. |
+| Não existe, ou o armazenamento não pode ser lido | Falha com `REPLAY_MISSING`. |
+| Tem um `gap` ou é `truncated` ([Limites e lacunas](#limits-and-gaps)) | Falha com `REPLAY_MISSING`. |
 
-Um passo gravado por uma versão anterior também roda ao vivo, com o motivo
-`no-entry`, quando o caminho até um dos valores `unique()` dele contém `|` ou
-`}}`, ou termina em `}`: o modo estrito não consegue saber que a chave do
-cache desse passo mudou. Atualize-o com as etapas abaixo.
+As duas falhas saem com código 2 sem nova tentativa, e o modo estrito nunca
+escreve nem apaga arquivos do cache. Só o armazenamento em arquivos embutido
+consegue distinguir uma chave do cache que mudou: com um `cache.store`
+personalizado, esse passo falha como ausente. `--strict-cache` com o cache
+desligado é um erro de configuração.
+`REPLAY_MISSING` está disponível a partir do `e2e` 0.27.0: versões anteriores
+rodam ao vivo um passo sem gravação que possa ser reproduzida.
 
-Para atualizar uma gravação desatualizada:
+Para gravar um passo ausente ou atualizar um desatualizado:
 
 1. Rode o teste localmente no modo `read-write` sem `--strict-cache` (desligue
    `cache.strict` se a sua configuração definir essa chave).
-2. Faça commit do arquivo do cache atualizado.
+2. Faça commit do arquivo do cache novo ou atualizado.
+
+Um passo com uma gravação `gap` ou `truncated` não consegue rodar no modo
+estrito, não importa quantas vezes você o grave. Passe o valor que ele digita
+por `params`, divida o passo em objetivos menores ou controle essa parte com
+chamadas a `screen`.
+
+<Note>
+`agent.assert`, `agent.waitFor` e `agent.extract` nunca são gravados, então
+chamam o modelo deles também no modo estrito. Uma execução que usa só
+`agent.act` e `expect` não precisa de chave de modelo na CI.
+</Note>
 
 ## Inspecione o cache
 

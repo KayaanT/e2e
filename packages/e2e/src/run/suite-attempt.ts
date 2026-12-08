@@ -251,6 +251,7 @@ export class SuiteAttempt implements SuiteHookSession {
       debug: host.debug,
       models,
       services: host.services,
+      contextOwner: { kind: 'none' },
     });
     return {
       builtIns: attemptBuiltIns(fixtures),

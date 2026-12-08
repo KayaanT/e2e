@@ -1,13 +1,15 @@
 /** Owns one attempt's live binding, its tabs, recovery, references, and recordings. */
 import type { Browser, BrowserContext, BrowserContextOptions, Page, Request } from 'playwright-core';
-import { EngineError, raceAbort, TestError, withinCleanupBudget, type EngineCleanupContext, type OperationContext, type VideoSegment, type ViewportSize } from '@e2e-dev/core/engine';
+import { EngineError, FIRST_SCREEN, raceAbort, TestError, withinCleanupBudget, type EngineCleanupContext, type OperationContext, type VideoSegment, type ViewportSize } from '@e2e-dev/core/engine';
 import { attachPersistent, recoveryFailed, targetIdentity, type CdpEndpointResolver, type SessionBinding, type TargetIdentity } from './cdp-recovery.ts';
 import { connectionAbort, withConnectionBudget, withOperationDeadline, type ConnectionBudget, type OperationBound } from './operation-budget.ts';
-import { RefRegistry } from './refs.ts';
+import { RefIds, RefRegistry } from './refs.ts';
 import type { LeaseRecording } from './provider.ts';
 import { ProviderVideo } from './provider-video.ts';
 import type { WebMedia } from './media.ts';
 import { invalidState, translatePwError } from './support.ts';
+import { closedScreen, TabSet, type TabOrigin } from './tab-set.ts';
+import { NO_PAGE_OPEN, TabTarget, type OpenPage } from './tab-target.ts';
 import type { WebScreencastOptions } from './surface.ts';
 import { VideoRecorder, type AttemptVideo } from './video.ts';
 
@@ -55,6 +57,12 @@ export interface AttemptTab {
   target: TargetIdentity | undefined;
   /** When the tab was last shown, in the attempt's order; 0 for never. */
   shownAt: number;
+  /** The nodes located and observed on this tab, which a call on another tab never resolves. */
+  readonly refs: RefRegistry;
+  /** Whether the tab was observed since the last CDP recovery. */
+  observed: boolean;
+  /** Settles when the latest observation of the tab in line has finished; never rejects. */
+  observing: Promise<void>;
 }
 
 type SessionState =
@@ -65,14 +73,12 @@ type SessionState =
   | { readonly kind: 'closed' };
 
 export class AttemptSession {
-  readonly refs = new RefRegistry();
+  /** The node ids of every tab, so no two tabs give one id. */
+  private readonly ids = new RefIds();
   private readonly lifetime = new AbortController();
   private readonly video: AttemptVideo;
   private state: SessionState = { kind: 'empty' };
   private generation = {};
-  private observed = true;
-  /** Settles when the latest observation in line has finished; never rejects. */
-  private observing: Promise<void> = Promise.resolve();
   /** Until the attempt's first page opens: a persistent browser's own first tab can serve as that page. */
   private firstPage = true;
   private requestedViewport: { readonly width: number; readonly height: number } | undefined;
@@ -83,8 +89,10 @@ export class AttemptSession {
   private readonly emulated = new WeakMap<Page, Promise<void>>();
   /** The active page being opened for the current binding, shared by concurrent callers. */
   private pendingPage: { readonly binding: SessionBinding; readonly work: Promise<Page> } | undefined;
-  /** The attempt's open tabs, in the order they opened; the binding's page is the one shown. */
-  private tabs: AttemptTab[] = [];
+  /** The attempt's tabs, their ids, and the first one; the binding's page is the one shown. */
+  private readonly tabs = new TabSet();
+  /** The setup of each background tab a call named, and the viewport request it was made for. */
+  private readonly prepared = new WeakMap<Page, { readonly viewport: object | undefined; readonly work: Promise<void> }>();
   /** How many times a tab was shown, for `AttemptTab.shownAt`. */
   private shown = 0;
   /**
@@ -118,48 +126,6 @@ export class AttemptSession {
     }
   }
 
-  /**
-   * A check for between the steps of one input: a delayed focus read or key
-   * must not continue input past the operation's end or into a retired connection.
-   */
-  checkpoint(signal: AbortSignal, label: string): () => void {
-    const token = this.token();
-    return () => {
-      if (signal.aborted) throw connectionAbort(signal, label);
-      this.check(token);
-    };
-  }
-
-  /** An observation commits its references and freshness together against the same generation. */
-  observedGeneration(token: object): void {
-    this.check(token);
-    this.observed = true;
-  }
-
-  /**
-   * Runs one observation after every earlier one has finished, so each
-   * publishes its references in turn instead of the later one superseding a
-   * capture still in flight. Time spent waiting comes out of the operation's.
-   */
-  async observeInTurn<T>(operation: OperationContext, capture: (operation: OperationContext) => Promise<T>): Promise<T> {
-    const queued = Date.now();
-    const before = this.observing;
-    let finished!: () => void;
-    const mine = new Promise<void>((resolve) => { finished = resolve; });
-    this.observing = before.then(() => mine);
-    try {
-      await raceAbort(before, operation.signal, 'observe');
-      return await capture({ ...operation, timeoutMs: Math.max(1, operation.timeoutMs - (Date.now() - queued)) });
-    } finally {
-      finished();
-    }
-  }
-
-  /** Observation-backed pointer and keyboard input needs evidence captured after recovery. */
-  requireObservation(): void {
-    if (!this.observed) throw new EngineError('NODE_STALE', 'observe the screen again after CDP recovery before acting', { retryable: true });
-  }
-
   /** Reads the only published binding. Pending work never replaces it halfway through setup. */
   current(): SessionBinding {
     if (this.state.kind === 'failed') throw this.state.error;
@@ -167,10 +133,10 @@ export class AttemptSession {
     return this.state.binding;
   }
 
-  /** Invalidates every asynchronous read and reference at a connection or page transition. */
+  /** Invalidates every asynchronous read and every tab's references at a connection transition, or when the attempt's page opens or restarts. */
   private invalidate(): void {
     this.generation = {};
-    this.refs.clear();
+    for (const tab of this.tabs.open) tab.refs.clear();
   }
 
   /** Opens a context for this attempt, publishing only after its handlers are installed. */
@@ -220,7 +186,7 @@ export class AttemptSession {
           return;
         }
         const previous = this.current();
-        this.observed = false;
+        for (const tab of this.tabs.open) tab.observed = false;
         await this.transition(previous, remaining(), async () => {
           // The open documents keep their fake clock, but Playwright's clock
           // script and state belonged to the old connection: replaying the
@@ -318,7 +284,7 @@ export class AttemptSession {
       await this.video.pageOpened(page);
       this.check(token);
       this.state = { kind: 'ready', binding: { ...binding, page, ...(identity === undefined ? {} : { identity }) } };
-      this.adopt(page, undefined, identity?.target).shownAt = ++this.shown;
+      this.adopt(page, undefined, identity?.target, 'attempt').shownAt = ++this.shown;
       return page;
     } catch (cause) {
       await page.close().catch(() => undefined);
@@ -362,19 +328,89 @@ export class AttemptSession {
 
   /** The attempt's open tabs, in the order they opened. */
   openTabs(): readonly AttemptTab[] {
-    return this.tabs;
+    return this.tabs.open;
   }
 
   /** The tab the attempt shows, if a page is open. */
   shownTab(): AttemptTab | undefined {
     const page = this.state.kind === 'ready' ? this.state.binding.page : null;
-    return page === null ? undefined : this.tabs.find((tab) => tab.page === page);
+    return page === null ? undefined : this.tabs.open.find((tab) => tab.page === page);
   }
 
-  /** Shows one open tab: every read and action from now on is on its page. */
+  /** Whether `tab` is one of the attempt's tabs and its page is open. */
+  isOpen(tab: AttemptTab): boolean {
+    return this.tabs.has(tab) && !tab.page.isClosed();
+  }
+
+  /** Whether `FIRST_SCREEN` names `tab`. */
+  isFirst(tab: AttemptTab): boolean {
+    return this.tabs.isFirst(tab);
+  }
+
+  /** Names the tab in `OperationContext.screen` while it is open; never given to another tab of the attempt. */
+  idOf(tab: AttemptTab): string {
+    return this.tabs.idOf(tab);
+  }
+
+  /**
+   * The tab a call reads or acts on: the tab shown when it names no screen,
+   * else the tab `screen` names, which is not shown for it. A named tab that
+   * has closed is `ACTION_FAILED`, never another tab in its place.
+   */
+  target(screen: string | undefined): TabTarget {
+    const shown = this.current().page;
+    if (screen === undefined) {
+      const tab = shown === null || shown.isClosed() ? undefined : this.shownTab();
+      if (tab === undefined) throw invalidState(NO_PAGE_OPEN);
+      return new TabTarget(this, tab, false);
+    }
+    const tab = this.tabs.named(screen);
+    // Its page closed, and the close is not read yet.
+    if (this.tabClosed(tab.page)) throw closedScreen(screen);
+    if (tab.page.isClosed()) throw invalidState(NO_PAGE_OPEN);
+    return new TabTarget(this, tab, true);
+  }
+
+  /**
+   * `target`, and for a named tab in the background the setup that makes it
+   * what a shown one is, which the caller waits for. `ready` is undefined
+   * for the tab shown, which needs none: a call on it runs in its caller's
+   * own turn, so calls made together reach the page in the order they were
+   * made.
+   */
+  resolved(screen: string | undefined): { readonly target: TabTarget; readonly ready: Promise<void> | undefined } {
+    const target = this.target(screen);
+    return { target, ready: screen === undefined || this.shownTab() === target.tab ? undefined : this.readied(target.tab) };
+  }
+
+  /**
+   * `resolved`, once the tab is set up. With `openPage`, for a navigation,
+   * the attempt's page is opened first when no tab is open and the call
+   * names the first screen or none: it is then both.
+   */
+  async readyTarget(screen: string | undefined, options: OpenPage = {}): Promise<TabTarget> {
+    if (options.openPage === true && (screen === undefined || (screen === FIRST_SCREEN && !this.tabs.anyOpen))) await this.ensurePage();
+    const { target, ready } = this.resolved(screen);
+    await ready;
+    return target;
+  }
+
+  /** Sets a background tab up once for each viewport a test asked for. */
+  private readied(tab: AttemptTab): Promise<void> {
+    const page = tab.page;
+    const known = this.prepared.get(page);
+    if (known !== undefined && known.viewport === this.requestedViewport) return known.work;
+    const work = this.prepare(tab, this.current());
+    this.prepared.set(page, { viewport: this.requestedViewport, work });
+    // A setup that failed is made again by the next call, not remembered.
+    work.catch(() => { if (this.prepared.get(page)?.work === work) this.prepared.delete(page); });
+    return work;
+  }
+
+  /** Shows one open tab: every read and action that names no screen is on its page from now on. */
   async showTab(tab: AttemptTab): Promise<void> {
     const open = (): void => {
-      if (!this.tabs.includes(tab) || tab.page.isClosed()) throw new TestError('ACTION_FAILED', 'the tab is closed');
+      if (!this.isOpen(tab)) throw new TestError('ACTION_FAILED', 'the tab is closed');
     };
     open();
     // Checked again in turn: a change queued before this one may be the tab closing.
@@ -392,7 +428,7 @@ export class AttemptSession {
   /** Closes the open tab at `index` in opening order, as the agent's `closeTab` counts them; the last open tab stays. */
   async closeTabAt(index: number): Promise<void> {
     const tab = this.tabAt(index);
-    const lastOpen = (): boolean => this.tabs.every((other) => other === tab || other.page.isClosed());
+    const lastOpen = (): boolean => this.tabs.open.every((other) => other === tab || other.page.isClosed());
     if (lastOpen()) throw new TestError('ACTION_FAILED', `tab ${String(index + 1)} is the only open tab`);
     // Checked again in turn: a change queued before this one may be another tab closing.
     await this.inTurn(async () => {
@@ -404,9 +440,9 @@ export class AttemptSession {
 
   /** The open tab at `index` in opening order, or an `ACTION_FAILED` the model reads. */
   private tabAt(index: number): AttemptTab {
-    const tab = this.tabs[index];
+    const tab = this.tabs.open[index];
     if (!Number.isSafeInteger(index) || tab === undefined) {
-      const open = this.tabs.length;
+      const open = this.tabs.open.length;
       throw new TestError('ACTION_FAILED', `there is no tab ${String(index + 1)}: ${String(open)} tab${open === 1 ? ' is' : 's are'} open`);
     }
     return tab;
@@ -415,12 +451,31 @@ export class AttemptSession {
   /** Opens a new tab in the attempt's context, as a test asks, and shows it. */
   async newTab(): Promise<AttemptTab> {
     const page = await this.createPage(this.current().context);
-    const tab = this.adopt(page, undefined, undefined);
+    const tab = this.adopt(page, undefined, undefined, 'attempt');
     try {
       await this.inTurn(() => this.show(tab), true);
     } catch (cause) {
       // Closed as a tab, so a screen already moved to it moves back.
       await page.close().catch(() => undefined);
+      await this.tabsSettled();
+      throw cause;
+    }
+    return tab;
+  }
+
+  /**
+   * Opens a blank tab in the background (`EngineScreens.open`): it is
+   * neither shown nor the first. With no tab open the attempt's own page
+   * opens before it, so the new tab is never the one `screen` stays on.
+   */
+  async openTab(): Promise<AttemptTab> {
+    const page = this.current().page;
+    if (page === null || page.isClosed()) await this.ensurePage();
+    const tab = this.adopt(await this.createPage(this.current().context), undefined, undefined, 'attempt');
+    try {
+      await this.readied(tab);
+    } catch (cause) {
+      await tab.page.close().catch(() => undefined);
       await this.tabsSettled();
       throw cause;
     }
@@ -483,9 +538,12 @@ export class AttemptSession {
   }
 
   /** Records a page as one of the attempt's tabs and watches it for the tabs it opens and for its own close. */
-  private adopt(page: Page, opener: AttemptTab | undefined, target: TargetIdentity | undefined): AttemptTab {
-    const tab: AttemptTab = { page, opener, target, shownAt: 0 };
-    this.tabs.push(tab);
+  private adopt(page: Page, opener: AttemptTab | undefined, target: TargetIdentity | undefined, origin: TabOrigin): AttemptTab {
+    const tab: AttemptTab = {
+      page, opener, target, shownAt: 0,
+      refs: new RefRegistry(this.ids), observed: true, observing: Promise.resolve(),
+    };
+    this.tabs.add(tab, origin);
     this.watchTab(tab);
     return tab;
   }
@@ -499,7 +557,7 @@ export class AttemptSession {
 
   /** A tab the app opened from one of the attempt's tabs joins the tabs. */
   private follow(popup: Page, opener: AttemptTab, from: Page): void {
-    if (opener.page !== from || !this.tabs.includes(opener)) return;
+    if (opener.page !== from || !this.tabs.has(opener)) return;
     this.claimed.add(popup);
     this.join(popup, opener);
   }
@@ -543,7 +601,7 @@ export class AttemptSession {
       this.state.work.then(() => { this.join(popup, opener, target); }, () => undefined);
       return;
     }
-    if (this.state.kind !== 'ready' || popup.isClosed() || this.tabs.some((tab) => tab.page === popup)) return;
+    if (this.state.kind !== 'ready' || popup.isClosed() || this.tabs.open.some((tab) => tab.page === popup)) return;
     if (popup.url() === '') {
       // No document committed yet: a link whose response was a download
       // leaves its tab so, where a person's browser closes it. It joins the
@@ -561,7 +619,7 @@ export class AttemptSession {
       targetIdentity(popup).then((read) => { this.join(popup, opener, read); }, () => undefined);
       return;
     }
-    const tab = this.adopt(popup, opener, target);
+    const tab = this.adopt(popup, opener, target, 'app');
     if (this.popupWaiters.size === 0) return;
     const shown = this.inTurn(() => this.show(tab));
     for (const waiter of this.popupWaiters) waiter(tab, shown);
@@ -576,8 +634,8 @@ export class AttemptSession {
   private closed(tab: AttemptTab, page: Page): void {
     setImmediate(() => {
       const binding = this.state.kind === 'ready' ? this.state.binding : undefined;
-      if (tab.page !== page || !this.tabs.includes(tab) || binding === undefined || !binding.browser.isConnected()) return;
-      this.tabs.splice(this.tabs.indexOf(tab), 1);
+      if (tab.page !== page || !this.tabs.has(tab) || binding === undefined || !binding.browser.isConnected()) return;
+      this.tabs.drop(tab);
       if (binding.page !== page) return;
       const next = this.returnTo(tab);
       if (next === undefined) {
@@ -600,33 +658,37 @@ export class AttemptSession {
   /** The tab shown when `closed` closes: its nearest open opener, else the open tab shown most recently. */
   private returnTo(closed: AttemptTab): AttemptTab | undefined {
     for (let opener = closed.opener; opener !== undefined; opener = opener.opener) {
-      if (this.tabs.includes(opener)) return opener;
+      if (this.tabs.has(opener)) return opener;
     }
-    return this.tabs.reduce<AttemptTab | undefined>((best, tab) => (best === undefined || tab.shownAt > best.shownAt ? tab : best), undefined);
+    return this.tabs.open.reduce<AttemptTab | undefined>((best, tab) => (best === undefined || tab.shownAt > best.shownAt ? tab : best), undefined);
   }
 
   /**
-   * Shows a tab once its page is set up as the attempt's own is: the
-   * viewport a test asked for, the media features, its target on a
-   * persistent browser. Then the recording moves to it.
+   * Sets a tab's page up as the attempt's own is: the viewport a test asked
+   * for, the media features, its target on a persistent browser.
    */
-  private async show(tab: AttemptTab): Promise<void> {
-    const binding = this.current();
-    if (binding.page === tab.page) return;
+  private async prepare(tab: AttemptTab, binding: SessionBinding): Promise<void> {
     const page = tab.page;
     const size = this.requestedViewport ?? (binding.identity === undefined ? null : this.options.viewport);
     if (size !== null) await page.setViewportSize(size);
     await (this.emulated.get(page) ?? this.applyMedia(page));
     if (binding.identity !== undefined) tab.target ??= await targetIdentity(page);
+  }
+
+  /** Shows a tab once its page is set up; then the recording moves to it. */
+  private async show(tab: AttemptTab): Promise<void> {
+    const binding = this.current();
+    if (binding.page === tab.page) return;
+    const page = tab.page;
+    await this.prepare(tab, binding);
     const now = this.state.kind === 'ready' ? this.state.binding : undefined;
-    if (now?.context !== binding.context || !this.tabs.includes(tab) || page.isClosed()) return;
+    if (now?.context !== binding.context || !this.tabs.has(tab) || page.isClosed()) return;
     this.publish(now, tab);
     await this.video.pageOpened(page);
   }
 
-  /** Makes `tab` the binding's page: every reference and read in flight belongs to the page shown before. */
+  /** Makes `tab` the binding's page. Each tab keeps its references; a read in flight that named no screen fails its own check. */
   private publish(binding: SessionBinding, tab: AttemptTab): void {
-    this.invalidate();
     tab.shownAt = ++this.shown;
     const identity = binding.identity === undefined
       ? undefined
@@ -652,13 +714,17 @@ export class AttemptSession {
   private async remapTabs(candidate: SessionBinding): Promise<void> {
     const byTarget = new Map<string, Page>();
     for (const page of candidate.context.pages()) byTarget.set((await targetIdentity(page)).targetId, page);
-    this.tabs = this.tabs.filter((tab) => {
+    // `drop` removes from the live list, so walk a copy.
+    const tabs = Array.from(this.tabs.open);
+    for (const tab of tabs) {
       const page = tab.target === undefined ? undefined : byTarget.get(tab.target.targetId);
-      if (page === undefined) return false;
+      if (page === undefined) {
+        this.tabs.drop(tab);
+        continue;
+      }
       tab.page = page;
       this.watchTab(tab);
-      return true;
-    });
+    }
   }
 
   /** Sizes the open page, if any, and every page this attempt opens after it. */
@@ -746,7 +812,7 @@ export class AttemptSession {
     this.invalidate();
     const token = this.token();
     await this.video.pageClosing();
-    this.tabs = [];
+    this.tabs.dropAll();
     for (const page of binding.context.pages()) await page.close();
     this.check(token);
     this.state = { kind: 'ready', binding: { ...binding, page: null } };
@@ -757,7 +823,7 @@ export class AttemptSession {
   async replace(storageState: StorageState | undefined, operation: OperationContext): Promise<void> {
     const previous = this.current();
     await this.video.pageClosing();
-    this.tabs = [];
+    this.tabs.dropAll();
     await this.transition(previous, operation, async () => {
       await previous.context.close();
       const context = await previous.browser.newContext({ ...this.options.contextOptions, ...(storageState === undefined ? {} : { storageState }) });
@@ -771,8 +837,8 @@ export class AttemptSession {
     const state = this.state;
     this.state = { kind: 'closed' };
     this.lifetime.abort();
-    this.invalidate();
-    this.tabs = [];
+    this.generation = {};
+    this.tabs.dropAll();
     if (state.kind === 'pending') await withinCleanupBudget(state.work, budget);
     const binding = 'binding' in state ? state.binding : undefined;
     if (binding === undefined) return;

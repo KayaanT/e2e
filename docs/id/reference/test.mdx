@@ -747,6 +747,7 @@ untuk dimatikan: event loop yang terblokir menggantungnya.
 | [`fail`](#fail) | `boolean \| string` | - |
 | [`only`](#only) | `boolean` | - |
 | [`platforms`](#platforms) | `readonly string[]` | - |
+| [`targets`](#targets) | `readonly string[]` | semua target |
 | [`session`](#session) | `string` | - |
 | [`agentContext`](#agentcontext) | `string` | - |
 | [`agent`](#agent) | `string \| readonly string[]` | agent milik eksekusi |
@@ -787,7 +788,8 @@ Berapa kali tes yang gagal dicoba ulang.
 test('checks out', { retries: 2 }, async ({ app }) => {}); // default: config.retries
 ```
 
-Bilangan bulat dari 0 sampai 10.
+Bilangan bulat dari 0 sampai 10. Lihat [`retries`](/reference/config#retries)
+untuk mengetahui kegagalan yang dicoba ulang.
 
 #### `tags`
 
@@ -839,6 +841,28 @@ Platform tempat tes berjalan. Target lain melewatinya. Yang terdalam menang.
 ```ts
 test('uses Face ID', { platforms: ['ios'] }, async ({ app }) => {});
 ```
+
+#### `targets`
+
+Nama [`targets`](/reference/config#targets) pada konfigurasi tempat tes berjalan.
+Target lain melewatinya. Yang terdalam menang. Gunakan opsi ini saat `platforms`
+tidak dapat membedakan dua target, misalnya dua browser atau dua build aplikasi
+yang sama.
+
+```ts
+test('two users', { targets: ['chromium'] }, async ({ screen }) => {});
+describe('developer tools', { targets: ['devtools'] }, () => {});
+```
+
+- Jika `platforms` juga ditentukan, tes berjalan pada target yang cocok dengan
+  keduanya.
+- `targets` tidak mengubah tipe fixture. Tambahkan `platforms` untuk itu.
+- `test.setup` yang menjadi dependensi tes terpilih harus berjalan pada target
+  tes tersebut.
+
+| Melempar | Kapan |
+| --- | --- |
+| `COLLECTION_ERROR` | Daftarnya kosong, memuat nama berulang, atau menyebut target yang tidak dideklarasikan konfigurasi. |
 
 #### `session`
 
@@ -940,7 +964,8 @@ describe('checkout', { serial: true }, () => {
 
 | Melempar | Kapan |
 | --- | --- |
-| `COLLECTION_ERROR` | Anggota mengatur `retries`, `trace`, `video`, `session`, `platforms`, `skip`, `only`, atau `serial` bersarang. |
+| `COLLECTION_ERROR` | Anggota mengatur `retries`, `trace`, `video`, `session`, `platforms`, `targets`, `skip`, `only`, atau `serial` bersarang. |
+| `COLLECTION_ERROR` | `describe` di dalam grup mengatur `targets`. |
 | `COLLECTION_ERROR` | Anggota mendaftar lewat `test.skip(title, fn)`, `test.todo(title)`, `test.skipIf`, `test.runIf`, atau `test.fixme(title, fn)`. |
 
 #### `parallel`
@@ -1209,20 +1234,45 @@ export const test = base.extend<{}, { database: Database }>({
 - Pada target mobile, `device`, `app`, dan `screen`-nya bertindak di tes atau
   hook yang sedang berjalan ketika dipanggil. Teardown-nya tetap dapat
   menggerakkan perangkat bila fixture menyebut salah satunya.
-- Worker mempertahankan satu instance fixture worker, juga ketika modul yang
-  mendeklarasikannya dievaluasi lagi: file tes setelah tes yang gagal, atau
-  modul yang mendeklarasikan tes atau hook. Hanya nilai fixture yang
-  dipertahankan, bukan variabel modul, jadi berikan kepada tes apa yang
-  dibutuhkannya lewat nilai itu. Di Bun, fixture worker yang dideklarasikan
-  file tes mendapat instance baru setiap kali file diimpor lagi, dan yang lama
-  tetap disiapkan sampai worker berakhir: deklarasikan di modul yang diimpor
-  file itu.
+- Letakkan fixture worker bersama di modul yang diimpor file tes Anda. Di
+  Node.js, daftarkan fixture secara sinkron agar runner dapat menggunakan
+  kembali nilainya ketika modul dimuat ulang setelah kegagalan atau untuk
+  mendaftarkan hook. `await` di tingkat atas pada modul fixture atau
+  dependensinya dapat memicu penyiapan baru saat modul dimuat ulang, sementara
+  instance sebelumnya masih aktif. Jalankan penyiapan asinkron dengan `await`
+  di dalam fungsi fixture. Yang dipertahankan hanya nilai fixture, bukan
+  variabel modul: modul yang mendaftarkan hook dievaluasi ulang untuk setiap
+  file tes yang mengimpornya, jadi teruskan state bersama ke tes melalui nilai
+  fixture.
 - Fixture worker yang menyebut fixture worker lain mendapat instance terpisah
   untuk setiap `test` yang menimpa fixture itu dengan `extend`, langsung atau
   lewat fixture di antaranya. `client` yang dibangun dari `account` disiapkan
   sekali untuk `test` dan sekali untuk `adminTest = test.extend({ account })`,
   dan setiap tes mendapat client dari account-nya sendiri. Tes yang rantainya
   berbagi setiap fixture yang disebutnya berbagi satu instance.
+- Di Node.js, impor modul ES yang sama dengan query atau fragmen URL berbeda
+  mendapat instance fixture masing-masing. Jika versi e2e yang lebih lama dalam
+  proses yang sama mendaftarkan loader modul lebih dulu, fixture worker
+  dikelompokkan berdasarkan jalur file sehingga impor tersebut dapat berbagi
+  satu instance. Hal yang sama berlaku pada fixture yang dideklarasikan dengan
+  `test.extend` dari versi e2e yang lebih lama, yaitu 0.25.0 atau lebih baru,
+  bergantung pada versi yang mendaftarkan loader. Jika versi e2e yang lebih
+  lama, yaitu 0.18.0 atau lebih baru, memuat konfigurasi saat
+  loader versi ini sudah terdaftar, dan hook `resolve` modul yang didaftarkan
+  setelahnya menjawab impor file konfigurasi itu sendiri (`shortCircuit: true`),
+  pemuatan konfigurasi berikutnya tetap memakai file yang diimpornya saat
+  pertama kali dimuat.
+- Di Node.js, hook `resolve` dari modul lain yang mengubah URL modul secara
+  berbeda pada setiap pemuatan dapat menyiapkan fixture lagi saat instance
+  sebelumnya masih aktif. Setiap fixture worker yang menyebutnya juga disiapkan
+  lagi. Runner menambahkan parameter query sendiri saat memuat ulang modul,
+  jadi hook yang didaftarkan setelah loader runner dan menambahkan `?name=1`
+  pada URL tanpa query serta `&name=1` pada URL dengan query dapat mengubah
+  fragmen `./db.ts#primary` antar pemuatan. Atur parameter melalui
+  `URL.searchParams` agar tetap berada sebelum fragmen.
+- Di Bun, deklarasikan fixture worker di helper yang diimpor. Fixture worker
+  yang dideklarasikan dalam file tes mendapat instance baru setiap kali Bun
+  memuat ulang file, dan instance lama tetap disiapkan sampai worker berakhir.
 - `extend({ ... })` tanpa argumen tipe hanya menyimpulkan fixture tes.
 
 #### Fixture engine lintas target
@@ -1405,6 +1455,7 @@ export interface TestOptions {
   fail?: boolean | string;
   only?: boolean;
   platforms?: readonly string[];
+  targets?: readonly string[];
   session?: string;
   agentContext?: string;
   agent?: string | readonly string[];

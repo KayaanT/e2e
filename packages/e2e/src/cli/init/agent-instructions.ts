@@ -57,7 +57,7 @@ interface InstructionsObstacle {
 }
 
 /** What init plans for the instructions files: the writes, and the entries it leaves alone. */
-interface InstructionsPlan {
+export interface InstructionsPlan {
   readonly writes: readonly InstructionsWrite[];
   readonly fallbacks: readonly InstructionsFallback[];
   readonly links: readonly InstructionsLink[];

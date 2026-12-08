@@ -456,6 +456,14 @@ describe('e2e run argument parsing', () => {
     expect(written(stderrSpy)).toContain("option '--device <name>' argument '   ' is invalid. must name a simulator, emulator, or phone");
   });
 
+  it('passes --ignore-snapshots on, and leaves it unset without the flag', async () => {
+    await invoke('run', '--ignore-snapshots');
+    expect(lastRunOptions().ignoreSnapshots).toBe(true);
+    runMock.mockClear();
+    await invoke('run');
+    expect(lastRunOptions().ignoreSnapshots).toBeUndefined();
+  });
+
   it('passes --fully-parallel on, and leaves it unset without the flag', async () => {
     await invoke('run', '--fully-parallel');
     expect(lastRunOptions().fullyParallel).toBe(true);
@@ -766,7 +774,7 @@ describe('e2e init argument parsing', () => {
   it.each([
     [['--engine', 'playwright'], 'error: --engine: unknown engine "playwright"; expected web, mobile, electron, desktop'],
     [['--engine', 'none'], 'error: --engine: unknown engine "none"; expected web, mobile, electron, desktop'],
-    [['--gateway', 'anthropic'], 'Allowed choices are vercel, openrouter, openai-compatible, chatgpt, copilot, opencode-console, grok, none.'],
+    [['--gateway', 'anthropic'], 'Allowed choices are vercel, openrouter, openai-compatible, claude-code, codex, chatgpt, copilot, opencode-console, grok, none.'],
     [['--example'], 'error: --example without a name asks which example, and --yes skips the prompts; name one of with-vite'],
     [['--example', 'my-app'], 'unknown example "my-app"; expected with-vite'],
     [['--example', 'my-app'], 'A directory goes before --example'],
@@ -942,6 +950,7 @@ describe('e2e --version and --help', () => {
       '--max-failures',
       '--max-duration',
       '--repeat-each',
+      '--ignore-snapshots',
       '--no-cache',
       '--strict-cache',
       '-u',

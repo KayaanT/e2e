@@ -87,7 +87,7 @@ meluncurkan ulang dengan data kosong.
 import { test } from '@e2e-dev/electron';
 import { credentials, expect } from 'e2e';
 
-test('signs in and opens settings', async ({ app, screen, electron }) => {
+test('signs in and opens settings', async ({ app, screen, context, electron }) => {
   const ada = credentials.user('ada');
   await app.open();
   await screen.getByRole('textbox', 'Username').fill(ada.username);
@@ -95,8 +95,8 @@ test('signs in and opens settings', async ({ app, screen, electron }) => {
   await screen.getByRole('button', 'Sign in').tap();
   await expect(screen.getByTestId('status')).toContainText('Signed in as ada');
 
-  await electron.waitForWindow(() => screen.getByRole('button', 'Open settings').tap());
-  await expect(screen.getByRole('heading', 'Settings')).toBeVisible();
+  const settings = await context.waitForScreen(() => screen.getByRole('button', 'Open settings').tap());
+  await expect(settings.getByRole('heading', 'Settings')).toBeVisible();
 
   const userData = await electron.evaluate(({ app: main }) => main.getPath('userData'));
   expect(userData).toContain('e2e-electron-');
@@ -286,7 +286,9 @@ terakhirnya yang membukanya.
 
 `setInputFiles` melampirkan file berdasarkan jalur, diselesaikan dari root
 proyek, atau dari memori. Panggil pada `<input>` file atau pada tombol yang
-membuka pemilih file, dan berikan `[]` untuk mengosongkan input:
+membuka pemilih file, dan berikan `[]` untuk mengosongkan input. Input dengan
+`webkitdirectory` menerima satu direktori, bukan file satu per satu, lalu
+mengambil file-file di dalamnya:
 
 ```ts
 await screen.getByTestId('attachment').setInputFiles('fixtures/report.csv');
@@ -297,6 +299,7 @@ await screen.getByTestId('attachment').setInputFiles({
   buffer: Buffer.from('written in the test'),
 });
 await screen.getByTestId('attachment').setInputFiles([]);
+await screen.getByTestId('folder').setInputFiles('fixtures/photos');
 ```
 
 ## Unduhan

@@ -143,6 +143,11 @@ Unknown or invalid options fail config load with `INVALID_CONFIG`.
   for evidence instead.
 - Revyl enters text at a point. Use `fill`. `pressSequentially` and typing
   into the focused field fail with `UNSUPPORTED_CAPABILITY`.
+- `press('Backspace')` and `device.keyboard.press('Backspace')` fail with
+  `UNSUPPORTED_CAPABILITY` on both platforms, since the delete key is typed
+  into the focused field. On Android, the error comes before anything is
+  sent. On iOS, `locator.press('Backspace')` first taps an unfocused field,
+  which only focuses it. Use `clear()` or `fill()`.
 - `setAppearance` and `setPermission` work on both platforms, but Revyl's
   iOS simulators refuse the `camera` and `notifications` permissions.
   `setOrientation` turns an Android device to all four sides, and an iOS

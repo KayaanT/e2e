@@ -136,6 +136,8 @@ describe('host.openSession', { timeout: 60_000 }, () => {
       expect(session.target).toBe('kiosk');
       expect(session.artifactsDir.startsWith(dir + path.sep)).toBe(true);
       expect(fake.inits[0]?.projectRoot).toBe(dir);
+      // A test in another runner is a test run, not a live session.
+      expect(fake.inits[0]?.liveSession).toBeUndefined();
       expect(fake.stats().inits).toBe(1);
     }
     expect(fake.stats()).toMatchObject({ attemptsEnded: 1, disposes: 0 });

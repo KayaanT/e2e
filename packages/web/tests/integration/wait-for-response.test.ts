@@ -30,6 +30,14 @@ function startBodyServer(): Promise<{ server: Server; url: string }> {
         response.writeHead(200, { 'content-type': 'text/html' });
         response.end('<!doctype html><title>Bodies</title><h1>Bodies</h1>');
         return;
+      case '/pwa':
+        response.writeHead(200, { 'content-type': 'text/html' });
+        response.end(PWA);
+        return;
+      case '/sw.js':
+        response.writeHead(200, { 'content-type': 'text/javascript' });
+        response.end(PASSTHROUGH_WORKER);
+        return;
       case '/api/full':
         response.writeHead(200, { 'content-type': 'application/json' });
         response.end(JSON.stringify({ ok: true }));
@@ -77,6 +85,33 @@ function startBodyServer(): Promise<{ server: Server; url: string }> {
     });
   });
 }
+
+/** A page that resolves `controlled` once the passthrough worker controls it. */
+const PWA = `<!doctype html><title>PWA</title><h1>PWA</h1><script>
+  window.controlled = navigator.serviceWorker.register('/sw.js')
+    .then(() => navigator.serviceWorker.ready)
+    .then(() => navigator.serviceWorker.controller ?? new Promise((resolve) => {
+      navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true });
+    }))
+    .then(() => true);
+</script>`;
+
+/**
+ * Answers every request of its page with the network's answer, under a
+ * header of its own: the response the page gets has `x-via`, and the one the
+ * worker fetched for it has not.
+ */
+const PASSTHROUGH_WORKER = `
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (event) => { event.waitUntil(self.clients.claim()); });
+self.addEventListener('fetch', (event) => {
+  event.respondWith(fetch(event.request).then((reply) => {
+    const headers = new Headers(reply.headers);
+    headers.set('x-via', 'worker');
+    return new Response(reply.body, { status: reply.status, headers });
+  }));
+});
+`;
 
 /** Requests to `/api/held`, whose response has not started. */
 const held: ServerResponse[] = [];
@@ -327,8 +362,8 @@ describe('browser.waitForResponse and waitForRequest', () => {
   it('stops listening once the step is aborted', async () => {
     page = await surface.ensurePage();
     await page.goto(`${origin}/`);
-    // Playwright's client `Page` is an event emitter at runtime; its types leave `listenerCount` out.
-    const emitter = page as unknown as { listenerCount(event: string): number };
+    // The waits listen on the context, for every tab. Playwright's client `BrowserContext` is an event emitter at runtime; its types leave `listenerCount` out.
+    const emitter = surface.requireContext() as unknown as { listenerCount(event: string): number };
     const listening = () => emitter.listenerCount('response') + emitter.listenerCount('request');
     const before = listening();
     const step = new AbortController();
@@ -393,6 +428,26 @@ describe('browser.waitForResponse and waitForRequest', () => {
     expect(byMethod).toMatchObject({ method: 'POST', postData: '{"sku":2}' });
     expect(byPredicate).toMatchObject({ url: `${origin}/api/orders`, method: 'POST' });
     expect(byPredicate.headers['content-type']).toBe('text/plain;charset=UTF-8');
+  });
+
+  it("sees the requests and responses of a page a service worker controls, and not the worker's own fetches", async () => {
+    page = await surface.ensurePage();
+    await page.goto(`${origin}/pwa`);
+    await page.evaluate('window.controlled');
+    const requests: string[] = [];
+    const responses: string[] = [];
+    const last = (candidate: { readonly url: string }): boolean => candidate.url === `${origin}/api/empty`;
+    const [byGlob] = await Promise.all([
+      browser.waitForResponse('**/api/full'),
+      browser.waitForRequest((request) => { requests.push(request.url); return last(request); }),
+      browser.waitForResponse((response) => { responses.push(response.url); return last(response); }),
+      fire(`await fetch('/api/full').then((r) => r.text()); await fetch('/api/empty');`),
+    ]);
+    // The page's response is the worker's; the one the worker got from the network came first and is not it.
+    expect(byGlob.headers['x-via']).toBe('worker');
+    await expect(byGlob.text()).resolves.toBe('{"ok":true}');
+    expect(requests).toEqual([`${origin}/api/full`, `${origin}/api/empty`]);
+    expect(responses).toEqual([`${origin}/api/full`, `${origin}/api/empty`]);
   });
 
   it('keeps the status of a redirect and rejects reading its body', async () => {

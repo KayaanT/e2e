@@ -2,8 +2,9 @@
  * `SharedProcesses` under `startDeclaredProcesses`, the one flow a run and
  * a live session both start app processes through: attempts on fresh loads
  * of one config share its app command, whatever else each opens, a process
- * that is stopping is started afresh only once it is gone, and a shared
- * start outlives the attempt that began it.
+ * that is stopping is started afresh only once it is gone, one that exits
+ * on its own is started afresh for the next attempt, and a shared start
+ * outlives the attempt that began it.
  */
 
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -12,6 +13,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AppProcesses } from '@e2e-dev/core/lib/run/managed-process';
 import type { ProcessPool } from '@e2e-dev/core/lib/run/process-pool';
+import type { ProcessHooks } from '@e2e-dev/core/lib/run/provision';
 import type { Target } from '@e2e-dev/core/lib/types';
 import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { freePort } from '../helpers/free-port.ts';
@@ -77,8 +79,8 @@ describe('SharedProcesses', { timeout: 30_000 }, () => {
 
   /** Tracks the pool's actual starts and shares each stop with teardown. */
   const trackStarts = (pool: InstanceType<typeof SharedProcesses>): ProcessPool => ({
-    acquire: (key, launch, signal) => pool.acquire(key, (scope) => {
-      const pending = launch(scope).then((processes) => {
+    acquire: (key, launch, signal) => pool.acquire(key, (scope, exited) => {
+      const pending = launch(scope, exited).then((processes) => {
         let stopping: Promise<void> | undefined;
         const tracked: AppProcesses = { stop: (onFailure) => stopping ??= processes.stop(onFailure) };
         started.push(tracked);
@@ -94,11 +96,12 @@ describe('SharedProcesses', { timeout: 30_000 }, () => {
     config: ReturnType<typeof load>,
     name = 't0',
     signal: AbortSignal = new AbortController().signal,
+    hooks: ProcessHooks = { ci: false },
   ) => {
     const opening = startDeclaredProcesses(
       config.targets.filter((target) => target.name === name),
       config.projectRoot,
-      { ci: false },
+      hooks,
       AbortSignal.any([signal, teardown.signal]),
       new DebugTrace(false),
       { pool: trackStarts(pool) },
@@ -146,6 +149,120 @@ require('./server.cjs');
     expect(await serving()).toBe(true);
     await second.stop(() => undefined);
     expect(await serving()).toBe(false);
+  });
+
+  it('starts a process afresh once it exits while sessions still hold it', async () => {
+    writeFileSync(path.join(dir, 'crashing.cjs'), `
+const fs = require('node:fs');
+setInterval(() => { if (fs.existsSync('crash')) process.exit(1); }, 10);
+require('./server.cjs');
+`);
+    const config = load({ app: { url, command: { ...command, args: ['crashing.cjs', String(port)] } } });
+    const pool = new SharedProcesses();
+    let reportExit!: (targets: readonly string[]) => void;
+    const exited = new Promise<readonly string[]>((resolve) => { reportExit = resolve; });
+    const first = await start(pool, config, 't0', undefined, { ci: false, commandExited: (targets) => reportExit(targets) });
+    const second = await start(pool, config);
+    writeFileSync(path.join(dir, 'crash'), '');
+    expect(await exited).toEqual(['t0']);
+    rmSync(path.join(dir, 'crash'));
+    // Both sessions still hold the dead process; the next one gets a live one.
+    const third = await start(pool, config);
+    expect(startupLog(dir)).toBe('app\napp\n');
+    expect(await serving()).toBe(true);
+    await first.stop(() => undefined);
+    await second.stop(() => undefined);
+    expect(await serving()).toBe(true);
+    await third.stop(() => undefined);
+    expect(await serving()).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('stops the rest of a shared command process group on exit 0 before starting afresh', async () => {
+    writeFileSync(path.join(dir, 'launcher.cjs'), `
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const child = spawn(process.execPath, ['server.cjs', process.argv[2]], { stdio: 'ignore' });
+child.unref();
+setInterval(() => { if (fs.existsSync('exit-leader')) process.exit(0); }, 10);
+`);
+    const config = load({ app: { url, command: { ...command, args: ['launcher.cjs', String(port)] } } });
+    const pool = new SharedProcesses();
+    let reportExit!: (targets: readonly string[]) => void;
+    const exited = new Promise<readonly string[]>((resolve) => { reportExit = resolve; });
+    const first = await start(pool, config, 't0', undefined, { ci: false, commandExited: (targets) => reportExit(targets) });
+    expect(await serving()).toBe(true);
+    writeFileSync(path.join(dir, 'exit-leader'), '');
+    expect(await exited).toEqual(['t0']);
+    // Wait for the pool to drain the exited leader's process group so the forked child stops.
+    await pool.drained();
+    expect(await serving()).toBe(false);
+    rmSync(path.join(dir, 'exit-leader'));
+    // Without stopping the orphaned child, a fresh start on the same port fails with APP_ALREADY_RUNNING.
+    const second = await start(pool, config);
+    expect(startupLog(dir)).toBe('app\napp\n');
+    expect(await serving()).toBe(true);
+    await first.stop(() => undefined);
+    expect(await serving()).toBe(true);
+    await second.stop(() => undefined);
+    expect(await serving()).toBe(false);
+  });
+
+  it('keeps waiting on an earlier drain when a newer drain settles first on the same key', async () => {
+    const pool = new SharedProcesses();
+    let triggerExit!: () => void;
+    let firstStopStarted!: () => void;
+    const startedFirstStop = new Promise<void>((resolve) => {
+      firstStopStarted = resolve;
+    });
+    let releaseFirstStop!: () => void;
+    const firstStopGate = new Promise<void>((resolve) => {
+      releaseFirstStop = resolve;
+    });
+    let stopCalls = 0;
+    const first = await pool.acquire(
+      'app:join-drain',
+      async (_scope, exited) => {
+        triggerExit = exited;
+        return {
+          async stop() {
+            stopCalls += 1;
+            if (stopCalls === 1) {
+              firstStopStarted();
+              await firstStopGate;
+            }
+          },
+        };
+      },
+      new AbortController().signal,
+    );
+
+    // Exited starts the slow drain (stop #1); releasing the hold starts a second, instant drain (stop #2) on the same key.
+    triggerExit();
+    await startedFirstStop;
+    await first.stop(() => undefined);
+
+    let secondStarts = 0;
+    const second = pool.acquire(
+      'app:join-drain',
+      async () => {
+        secondStarts += 1;
+        return { stop: async () => undefined };
+      },
+      new AbortController().signal,
+    );
+    let drainedDone = false;
+    const drained = pool.drained().then(() => { drainedDone = true; });
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(secondStarts).toBe(0);
+    expect(drainedDone).toBe(false);
+
+    releaseFirstStop();
+    const held = await second;
+    await drained;
+    expect(secondStarts).toBe(1);
+    expect(drainedDone).toBe(true);
+    await held.stop(() => undefined);
   });
 
   it('keeps starting a shared process when the attempt that began it is aborted while another waits', async () => {

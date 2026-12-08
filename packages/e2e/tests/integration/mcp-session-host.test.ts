@@ -11,7 +11,7 @@
  * every open reports one usage summary when it ends.
  */
 
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -121,6 +121,14 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('tells the engine it serves a live session, which no test run is', async () => {
+    const fake = createFakeEngine();
+    const session = host(() => fake);
+    await session.open({});
+    expect(fake.inits[0]?.liveSession).toBe(true);
+    await session.close('done');
+  });
+
   it('boots the engine headed when asked and headless otherwise', async () => {
     const fake = createFakeEngine();
     const headed = host(() => fake, { headed: true });
@@ -133,6 +141,15 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     expect(fake.inits[1]?.headed).toBe(false);
     await headless.close('done');
     expect(fake.stats()).toMatchObject({ attemptsStarted: 2, attemptsEnded: 2, disposes: 2 });
+  });
+
+  it('says how the engine opened the pinned app when it logged that, not that it launched it fresh', async () => {
+    const fake = createFakeEngine({ device: true, restartLog: 'attached to the copy of Greeter the user already runs (process 42)' });
+    const device = host(() => fake, { app: { bundleId: 'com.example.greeter' } });
+    const text = await device.open({});
+    expect(text).toContain('App: com.example.greeter; attached to the copy of Greeter the user already runs (process 42).\n');
+    expect(text).not.toContain('launched fresh');
+    await device.close('done');
   });
 
   it("launches a device target's pinned app before the first observation", async () => {
@@ -671,5 +688,39 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     broken = false;
     await counted.close('done', id);
     expect(summaries[0]).toMatchObject({ toolCalls: new Map([['tap', 1]]), failedCalls: 1 });
+  });
+
+  it('logs a warning with recent output when a shared app command exits and restarts it for the next session', async () => {
+    writeStartupScripts(dir);
+    writeFileSync(path.join(dir, 'crashing.cjs'), `
+const fs = require('node:fs');
+setInterval(() => {
+  if (fs.existsSync('crash')) {
+    console.error('fatal: boom from shared app');
+    process.exit(1);
+  }
+}, 10);
+require('./server.cjs');
+`);
+    const port = await freePort();
+    const url = `http://127.0.0.1:${port}`;
+    const shared = host(engines().next, {
+      maxSessions: 2,
+      app: { url, command: { executable: process.execPath, args: ['crashing.cjs', String(port)], log: 'app.log' } },
+    });
+    const first = sessionId(await shared.open({}));
+    try {
+      writeFileSync(path.join(dir, 'crash'), '');
+      await expect.poll(
+        () => logs.find((entry) => entry.startsWith('warning: app:') && entry.includes('exited with code 1 after becoming ready')),
+        { timeout: 5_000 },
+      ).toContain('fatal: boom from shared app');
+      rmSync(path.join(dir, 'crash'));
+      const second = sessionId(await shared.open({}));
+      expect(startupLog(dir)).toBe('app\napp\n');
+      await shared.close('done', second);
+    } finally {
+      await shared.close('done', first).catch(() => undefined);
+    }
   });
 });

@@ -1,0 +1,119 @@
+import { test as base } from '@e2e-dev/desktop';
+import { expect, type WindowScreen } from 'e2e';
+import { frontmost, TESTBED_APP } from './frontmost.ts';
+
+/**
+ * `test` with the Controls window open and active in every test, and
+ * `controls`, that window as a screen: `screen` stays on the Sign In window.
+ */
+const test = base.extend<{ controls: WindowScreen }>({
+  controls: [
+    async ({ app, screen, context, desktop }, use) => {
+      await app.open();
+      // Through `desktop`, which makes the window active: `desktop.keyboard` and the window handles below act on the active one.
+      await desktop.waitForWindow(() => screen.getByRole('button', 'Controls…').tap());
+      const [controls] = await context.screens({ title: 'Controls' });
+      await use(controls!);
+    },
+    { auto: true },
+  ],
+});
+
+/**
+ * The Windows Forms controls window: the capabilities the sign-in form does
+ * not reach, as `tests/controls.e2e.ts` checks them on macOS, all without
+ * physical input, with the app in the background.
+ */
+test.describe('controls window on Windows', () => {
+  test('reads the window the trigger opened as the active one, and switches back by title', async ({ screen, desktop }) => {
+    const signIn = await desktop.window({ title: /^Sign/ });
+    const controls = await desktop.window({ title: 'Controls' });
+    expect(await desktop.windows()).toHaveLength(2);
+    expect([await controls.isActive(), await signIn.isActive(), await controls.isClosed()]).toEqual([true, false, false]);
+    await signIn.activate();
+    expect([await controls.isActive(), await signIn.isActive()]).toEqual([false, true]);
+    await expect(screen.getByRole('button', 'Sign in')).toBeVisible();
+  });
+
+  test('closes the active window, and reads the focused one again', async ({ screen, desktop }) => {
+    const controls = await desktop.window({ title: 'Controls' });
+    await controls.close();
+    expect(await controls.isClosed()).toBe(true);
+    await expect(screen.getByRole('button', 'Sign in')).toBeVisible();
+    expect(await desktop.windows()).toHaveLength(1);
+  });
+
+  test('types into the focused field through the desktop keyboard', async ({ controls, desktop }) => {
+    const note = controls.getByRole('textbox', 'Note');
+    await note.focus();
+    await desktop.keyboard.type('ada');
+    await expect(note).toHaveValue('ada');
+  });
+
+  test('scrolls a list until an item shows, and selects it', async ({ controls }) => {
+    const last = controls.getByText('Item 40');
+    await expect(last).toBeHidden();
+    await controls.scrollUntilVisible(last, { direction: 'down' });
+    await expect(last).toBeVisible();
+    await controls.getByRole('listbox', 'Items').selectOption('Item 40');
+    await expect(controls.getByTestId('controls-status')).toHaveText('Selected Item 40');
+  });
+
+  test('scrolls a list half a view per swipe, so two swipes move it one view', async ({ controls }) => {
+    const list = controls.getByRole('listbox', 'Items');
+    const item = (index: number) => controls.getByText(`Item ${index}`, { exact: true });
+    // The list shows Item 1 to Item `shown` at the top.
+    let shown = 0;
+    while (await item(shown + 1).isVisible()) shown += 1;
+    expect(shown).toBeGreaterThan(2);
+    await list.swipe({ direction: 'down' });
+    await list.swipe({ direction: 'down' });
+    // One view down, the item after the last one shown is at the top.
+    await expect(item(shown)).toBeHidden();
+    await expect(item(shown + 1)).toBeVisible();
+    await expect(item(2 * shown)).toBeVisible();
+  });
+
+  test('presses keys into a field of an app in the background, and types into it', async ({ controls }) => {
+    // The keys go into the app's own message queue: it must not be the app in front, before or after.
+    expect(frontmost()).not.toBe(TESTBED_APP);
+    const note = controls.getByRole('textbox', 'Note');
+    await note.fill('hello');
+    await note.press('Enter');
+    await expect(controls.getByTestId('controls-status')).toHaveText('Submitted: hello');
+    await note.clear();
+    await note.pressSequentially('typed');
+    await note.press('Enter');
+    await expect(controls.getByTestId('controls-status')).toHaveText('Submitted: typed');
+    expect(frontmost()).not.toBe(TESTBED_APP);
+  });
+
+  test('types text whose characters take two UTF-16 units each, whole', async ({ controls }) => {
+    const note = controls.getByRole('textbox', 'Note');
+    const text = '123456789012345😀 café 👍🏽';
+    await note.pressSequentially(text);
+    await expect(note).toHaveValue(text);
+  });
+
+  test('opens a context menu and chooses one of its items', async ({ controls }) => {
+    await controls.getByRole('button', 'Options').secondaryTap();
+    await expect(controls.getByTestId('controls-status')).toHaveText('Context menu opened');
+    await controls.getByRole('menuitem', 'Copy').tap();
+    await expect(controls.getByTestId('controls-status')).toHaveText('Chose Copy');
+  });
+
+  test('sets a slider and reads a disabled button', async ({ controls }) => {
+    await controls.getByRole('slider', 'Volume').fill('40');
+    await expect(controls.getByRole('slider', 'Volume')).toHaveValue('40');
+    await expect(controls.getByTestId('controls-status')).toHaveText('Volume 40');
+    await expect(controls.getByRole('button', 'Disabled')).toBeDisabled();
+    const refused = await controls
+      .getByRole('button', 'Disabled')
+      .tap({ timeout: 1_000 })
+      .then(
+        () => undefined,
+        (cause: unknown) => cause,
+      );
+    expect(String(refused)).toMatch(/disabled/);
+  });
+});

@@ -28,7 +28,16 @@ test('checkout looks right', async ({ app, screen }) => {
 ```
 
 `expect(screen)` compara a tela inteira. `expect(locator)` rola até a única
-correspondência dele ficar visível e compara essa região.
+correspondência dele ficar visível e compara essa região. `clip` compara um
+retângulo da tela, e na web e no Electron `{ fullPage: true }` compara a
+página rolável inteira. Os dois estão disponíveis a partir do `e2e` 0.27.0, e
+`fullPage` também precisa do `@e2e-dev/web` 0.18.0 ou do
+`@e2e-dev/electron` 0.2.0:
+
+```ts
+await expect(screen).toHaveScreenshot('landing.png', { fullPage: true });
+await expect(screen).toHaveScreenshot('header.png', { clip: { x: 0, y: 0, width: 1280, height: 80 } });
+```
 
 ## Capturas de tela armazenadas
 
@@ -46,6 +55,18 @@ tests/checkout.e2e.ts-snapshots/pay-button-web-linux.png
 Cada alvo e cada sistema operacional mantém seu próprio arquivo, já que as
 fontes e a renderização diferem. Sem um nome, o arquivo recebe o nome do
 teste: `checkout-looks-right-1-web-linux.png`.
+
+Para mantê-las em outro lugar, ou para compartilhar um arquivo entre sistemas
+operacionais, defina
+[`snapshotPathTemplate`](/reference/config#snapshotpathtemplate), disponível a
+partir do `e2e` 0.27.0:
+
+```ts title="e2e.config.ts"
+snapshotPathTemplate: '__screenshots__/{testFilePath}/{arg}-{target}{ext}',
+```
+
+Um workflow que envia as capturas de tela, como o de [Na CI](#in-ci), passa a
+enviar essa pasta.
 
 Quando o app muda de propósito, reescreva as capturas de tela que diferem e
 escreva as que faltam. Assim, a execução passa:
@@ -93,6 +114,18 @@ jobs:
 Baixe o artefato para dentro do projeto, confira as imagens e faça commit
 delas.
 
+Uma máquina sem capturas de tela próprias, como um Mac quando a CI armazena
+as de Linux, pode pular as comparações. Todo `toHaveScreenshot` passa então.
+Passe `--ignore-snapshots` para uma execução, ou defina isso na configuração.
+Os dois estão disponíveis a partir do `e2e` 0.27.0:
+
+```ts title="e2e.config.ts"
+ignoreSnapshots: process.platform !== 'linux',
+```
+
+Essa máquina também não escreve capturas de tela, nem com
+`--update-snapshots`.
+
 ## Quando falha
 
 O matcher tira capturas de tela até que uma corresponda, ou até que o tempo
@@ -128,6 +161,20 @@ await expect(screen).toHaveScreenshot('dashboard.png', {
 | `mask` | nenhum | Localizadores pintados por cima antes da comparação, para conteúdo que muda entre execuções |
 | `maskColor` | `#ff00ff` | Cor das caixas da máscara |
 | `timeout` | `assertionTimeout` | Orçamento da asserção em milissegundos |
+
+Para definir uma tolerância para todas as chamadas, coloque-a na configuração
+(disponível a partir do `e2e` 0.27.0). Uma opção que uma chamada define
+prevalece sobre ela:
+
+```ts title="e2e.config.ts"
+import type { E2EConfig } from 'e2e';
+import { web } from '@e2e-dev/web';
+
+export default {
+  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  expect: { toHaveScreenshot: { maxDiffPixelRatio: 0.01 } },
+} satisfies E2EConfig;
+```
 
 Na web, o e2e interrompe as animações e esconde o cursor de texto. No iOS e no
 Android, ele mantém a barra de status fixa, para que o relógio e a bateria

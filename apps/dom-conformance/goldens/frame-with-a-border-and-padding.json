@@ -1,0 +1,24 @@
+{
+  "documents": [
+    [
+      {"role":"document","name":"","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":-1},
+      {"role":"heading","name":"Outside","labels":null,"text":"Outside","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":1,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":"iframe","name":"Offers","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":"box","parent":0,"frameSelector":"body:nth-child(2) > iframe:nth-child(2)","frameInset":"box"}
+    ],
+    [
+      {"role":"document","name":"","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":-1},
+      {"role":"heading","name":"Inside","labels":null,"text":"Inside","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":2,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":"button","name":"Accept","labels":null,"text":"Accept","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":"box","parent":0},
+      {"role":"link","name":"Terms","labels":null,"text":"Terms","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{"href":"http://fixtures/terms"},"testId":null,"rect":"box","origin":null,"parent":0}
+    ]
+  ],
+  "tree": [
+    {"depth":0,"role":"document","name":"","text":"","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":1,"role":"heading","name":"Outside","text":"Outside","inputPurpose":"none","states":{},"level":1,"attributes":{},"rect":"box"},
+    {"depth":1,"role":"iframe","name":"Offers","text":"","inputPurpose":"none","states":{},"attributes":{},"rect":"box","origin":"box"},
+    {"depth":2,"role":"document","name":"","text":"","inputPurpose":"none","states":{},"attributes":{},"framePath":["body:nth-child(2) > iframe:nth-child(2)"],"rect":"box"},
+    {"depth":3,"role":"heading","name":"Inside","text":"Inside","inputPurpose":"none","states":{},"level":2,"attributes":{},"framePath":["body:nth-child(2) > iframe:nth-child(2)"],"rect":"box"},
+    {"depth":3,"role":"button","name":"Accept","text":"Accept","inputPurpose":"none","states":{},"attributes":{},"framePath":["body:nth-child(2) > iframe:nth-child(2)"],"rect":"box","origin":"box"},
+    {"depth":3,"role":"link","name":"Terms","text":"Terms","inputPurpose":"none","states":{},"attributes":{"href":"http://fixtures/terms"},"framePath":["body:nth-child(2) > iframe:nth-child(2)"],"rect":"box"}
+  ]
+}

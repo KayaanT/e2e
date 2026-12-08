@@ -80,9 +80,12 @@ permissões do seu sistema operacional, sem sandbox. Rode o código de pull
 requests não confiáveis em um sandbox externo, sem segredos nem tokens de
 escrita.
 
-Um app macOS que o [`@e2e-dev/desktop`](/desktop) inicia recebe só algumas
-variáveis do ambiente da execução, como `HOME` e `PATH`, então os seus
-segredos e as suas chaves de modelo nunca chegam a esse app.
+Um app que o [`@e2e-dev/desktop`](/desktop) inicia recebe só algumas
+variáveis do ambiente da execução, como `HOME` e `PATH` no macOS ou
+`SystemRoot` e `PATH` no Windows, então os seus segredos e as suas chaves de
+modelo nunca chegam a esse app. Com [`attach`](/reference/desktop#attach), uma
+sessão do `e2e mcp` controla a cópia que você já tem aberta, então o modelo lê
+os seus documentos e as suas contas nela.
 
 ## O que sai do seu computador
 

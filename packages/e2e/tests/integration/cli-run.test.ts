@@ -135,6 +135,21 @@ test('x', async () => { if (!existsSync('x-ready')) throw new Error('x failed');
     expect(folded.run.results.map((row) => [row.titlePath.at(-1), row.status, row.attempts.length])).toEqual([['x', 'flaky', 3]]);
   });
 
+  it('names the CI run on a report the config failed to load, without a provider key it quotes', () => {
+    const key = 'gw-ci-name-key-5f3a9c';
+    const ran = cli({ 'e2e.config.ts': 'export default { targets: [] };\n' }, ['run', '--reporter', 'json'], {
+      CI: 'true', GITHUB_ACTIONS: '', GITLAB_CI: 'true', CI_PIPELINE_ID: '991', CI_JOB_NAME: `e2e ${key}`,
+      CI_PIPELINE_URL: `https://ci.example/p/991?token=${key}`, CI_MERGE_REQUEST_IID: '', AI_GATEWAY_API_KEY: key,
+    });
+    expect(ran.exitCode, ran.output).toBe(2);
+    const report = JSON.parse(ran.stdout) as Report1Document;
+    assertValidReport(report);
+    expect(report.run.errors[0]).toMatchObject({ phase: 'config' });
+    expect(report.run.ci).toMatchObject({ provider: 'gitlab', runId: '991' });
+    expect(report.run.ci?.job).toMatch(/^e2e /);
+    expect(ran.output).not.toContain(key);
+  });
+
   it('exits 3 when a worker dies under a test', () => {
     const { project, exitCode } = cli(
       { 'e2e.config.ts': fakeConfig(), 'tests/crash.e2e.ts': test('crashes the worker', 'process.exit(7);') },
@@ -483,7 +498,7 @@ export const test = base.extend<{ workspace: string }>({
       /^tests\/a\.e2e\.ts:4: afterEach hook takes the rest property "\.\.\.rest"/,
     );
     expect(collectionError({ 'tests/a.e2e.ts': `${header}test('one', () => {});\n\ntest('typo', async ({ workspce }) => void workspce);\n` })).toMatch(
-      /^tests\/a\.e2e\.ts:5: test "typo" names "workspce": target "fake" has no "workspce" fixture; available: agent, app, gadget, platform, request, screen, services, session, workspace \(engine fake contributes gadget\); did you mean "workspace"\?$/,
+      /^tests\/a\.e2e\.ts:5: test "typo" names "workspce": target "fake" has no "workspce" fixture; available: agent, app, context, gadget, platform, request, screen, services, session, workspace \(engine fake contributes gadget\); did you mean "workspace"\?$/,
     );
     expect(collectionError({ 'tests/a.e2e.ts': `${header}test.beforeAll(({ platform }) => void platform);\n\ntest.beforeAll(({ gadget }) => void gadget);\ntest('one', () => {});\n` })).toMatch(
       /^tests\/a\.e2e\.ts:5: beforeAll hook names "gadget", a test fixture on target "fake"/,

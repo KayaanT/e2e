@@ -109,6 +109,8 @@ function protocolDelegate(
     },
     doGenerate: async (options) => {
       try {
+        // A call aborted before it starts starts no lookup.
+        options.abortSignal?.throwIfAborted();
         return await (await untilAborted(settle(), options.abortSignal)).doGenerate(options);
       } catch (cause) {
         throw refused(cause);
@@ -116,6 +118,7 @@ function protocolDelegate(
     },
     doStream: async (options) => {
       try {
+        options.abortSignal?.throwIfAborted();
         return await (await untilAborted(settle(), options.abortSignal)).doStream(options);
       } catch (cause) {
         throw refused(cause);

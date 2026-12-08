@@ -422,3 +422,13 @@ translation moves or goes with it in the same change.
 | tool pack | pacote de ferramentas |
 | end (an app, `closeApp`; no quit handlers run) | finalizar (`encerrar` stays for quit) |
 | variable group (Codemagic) | grupo de variáveis |
+| clip (a screenshot region) | recorte (recortar) |
+| fold (repeated `observe` lines) | agrupar (agrupamento) |
+| drop (drag and drop) | soltura (ponto de soltura) |
+| virtual desktop (Windows) | área de trabalho virtual |
+| context (a test's `context`), second user | contexto, segundo usuário |
+| screen (a tab or window of a `context`), active screen | tela, tela ativa |
+| attach (to a desktop app you already have open) | se conectar a (a cópia conectada) |
+| sibling (an engine's `sibling()`), members | sibling (keep in English), membros |
+| digital twin (an API emulator) | gêmeo digital |
+| deprecated from X, removed no earlier than | obsoleto a partir do X, será removido não antes de |

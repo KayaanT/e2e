@@ -3,27 +3,29 @@ import type { PackageManager } from '../../internal/package-manager.ts';
 import { getEnginePreset, type EngineId, type EnginePreset } from './engines.ts';
 import type { FrameworkApp } from './frameworks.ts';
 import { dependencyRange, siblingDependency } from './versions.ts';
-import { AI_DEPENDENCIES, getGatewayPreset, type GatewayId } from './gateways.ts';
+import { AI_DEPENDENCIES, renderExpression, type GatewayPreset } from './gateways.ts';
 
-/** The model choice `init` writes: which gateway, and for an OpenAI-compatible one, where. */
+/** The model choice `init` writes: which provider, the model id when one was picked, and the base URL when the provider takes one. */
 export interface ScaffoldModel {
-  readonly gateway: GatewayId;
+  readonly gateway: GatewayPreset;
   readonly endpoint?: string;
+  readonly model?: string;
 }
 
 /**
  * The agents block. The model is a constructed AI SDK instance from the chosen
  * gateway's own package, written out in full, so a reader sees where every
  * model call goes and which variable holds the key without knowing any e2e
- * default; there is none.
+ * default; there is none. A coding agent is an executor in its place.
  */
 function agentConfig(model: ScaffoldModel): string {
-  const preset = getGatewayPreset(model.gateway);
+  const preset = model.gateway;
+  // `system` is the built-in agent's prompt, and the config refuses it beside an executor, which brings its own.
+  const system = preset.field === 'model' ? "\n      system: 'You are a thorough QA agent. Verify every outcome.'," : '';
   return `  // ${preset.comment}
   agents: {
     default: {
-      model: ${preset.model(model.endpoint)},
-      system: 'You are a thorough QA agent. Verify every outcome.',
+      ${preset.field}: ${renderExpression(preset, model).replaceAll('\n', '\n      ')},${system}
     },
   },`;
 }
@@ -134,7 +136,7 @@ export function runnerDependency(): Readonly<Record<string, string>> {
 export function createScaffold(engineIds: NonEmpty<EngineId>, model: ScaffoldModel | undefined, app?: ScaffoldApp) {
   const [first, ...rest] = engineIds;
   const engines: NonEmpty<EnginePreset> = [getEnginePreset(first), ...rest.map(getEnginePreset)];
-  const gateway = model === undefined ? undefined : getGatewayPreset(model.gateway);
+  const gateway = model?.gateway;
   const imports = [
     "import type { E2EConfig } from 'e2e';",
     ...engines.flatMap((engine) => engine.imports),
@@ -154,7 +156,8 @@ export function createScaffold(engineIds: NonEmpty<EngineId>, model: ScaffoldMod
       ...Object.fromEntries(engines.flatMap((engine) => Object.entries(engine.dependencies))),
       // Every engine peers on `@e2e-dev/core`; npm and pnpm install peers, Yarn does not, and Plug'n'Play then cannot load the engine.
       ...siblingDependency('@e2e-dev/core'),
-      ...(gateway === undefined ? {} : { ...AI_DEPENDENCIES, ...gateway.dependencies }),
+      // An executor brings its own agent; only a model is called through `ai`.
+      ...(gateway === undefined ? {} : { ...(gateway.field === 'model' ? AI_DEPENDENCIES : {}), ...gateway.dependencies }),
     },
     config: `${imports.join('\n')}
 

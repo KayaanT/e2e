@@ -201,6 +201,19 @@ export const test = base.extend<{ device: Device }>();
 
 フィクスチャコンテキストは、URL ポリシーの確認、タイムアウト、予算、アーティファクト、ロケーターとアサーションのファクトリーも提供します。たとえば `expect(fixture)` 用の `expectable(target, factory)` があります。[エンジンリファレンス](/reference/engine#contributed-fixtures)を参照してください。
 
+## タブ、ウィンドウ、2 人目のユーザー
+
+`e2e` 0.27.0 から利用できます。
+
+タブやウィンドウを持つエンジンは、`list`、`activate`、`close`、および任意の `open` を備えた `screens` を宣言します。これにより、テストは [`context.screens()`](/reference/context) を通じて各画面へアクセスでき、`screen` は最初の画面のままになります。各呼び出しは `OperationContext.screen` に、`list` が返した ID または `FIRST_SCREEN` を指定します。画面に `FIRST_SCREEN` の値である `first` という ID を付けてはいけません。その画面をアクティブにせずに読み取りや操作を行ってください。`screen` が指定されていない場合、エージェントの呼び出しと同様にアクティブな画面へ送られます。
+
+さらに 2 つの任意メンバーがこれを拡張します。
+
+- `members: { context?, screen? }` は、新しいフィクスチャを作る代わりに、ブラウザタブの `url()` のようなメソッドを `context` や各画面に追加します。
+- `sibling()` は同じオプションで新しいハンドルを返し、`context.create()` が隔離された 2 人目のユーザーを開けるようにします。
+
+3 つとも追加的であり、`spiVersion` は `1` のままです。[`e2e/engine` の画面](/reference/engine#screens)を参照してください。
+
 ## ツールセットを公開する
 
 操作セットにないプラットフォーム固有の操作は、`defineTool` で作った[プロジェクトツール](/tools)として公開します。`@e2e-dev/mobile/tools` と同様に `platforms` を設定し、対応するターゲットだけに表示されるようにしてください。

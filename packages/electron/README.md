@@ -1,8 +1,8 @@
 # @e2e-dev/electron
 
 The Electron engine for [`e2e`](https://www.npmjs.com/package/e2e): an
-Electron app's windows, read through Chromium's accessibility tree over the
-DevTools protocol and driven with trusted input, through the same
+Electron app's windows, read by the reader the web engines share and driven
+with trusted input over the DevTools protocol, through the same
 `@e2e-dev/core/engine` contract the browser, mobile, and desktop engines
 implement. A test written against `screen`, `expect`, `app`, and `agent` runs
 on an Electron target unchanged.
@@ -14,9 +14,11 @@ on an Electron target unchanged.
 > `package.json`, with no `^`, and read the
 > [release notes](https://github.com/e2e-inc/e2e/releases) before you upgrade.
 
-It is also the reference for an engine built outside this repository: it
-imports only `@e2e-dev/core/engine` and speaks the DevTools protocol itself,
-with no automation library and never another engine.
+It is also the reference for an engine built outside this repository, which
+needs only `@e2e-dev/core/engine`. This one speaks the DevTools protocol
+itself, with no automation library and never another engine.
+Its page reader, `@e2e-dev/dom`, is internal to the first-party engines:
+an outside engine should not depend on it.
 
 ## Install
 
@@ -58,8 +60,8 @@ test('signs in', async ({ app, screen }) => {
 
 - **Launch.** `app.open()` starts the app on an empty user-data directory and
   waits for a window to load. Every test ends with the app quit.
-- **Read.** Chromium's accessibility tree joined with one DOM snapshot.
-  Nothing runs in the app's page to read it.
+- **Read.** One in-page read of the window's document by `@e2e-dev/dom`,
+  the reader `web()` uses, so a window has the roles and names a web page has.
 - **Act.** Trusted mouse and keyboard input, once the node is enabled, on
   screen, and topmost at its point.
 - **Windows.** The agent sees them as tabs. The `electron` fixture has
@@ -68,7 +70,10 @@ test('signs in', async ({ app, screen }) => {
   `waitForDownload`, `onDialog`, `locator` (CSS), `keyboard`, `mouse`, and
   `waitForURL`. A window has `evaluate` (its page) and `reload`.
   `expect(electron)` asserts the active window's URL and title, and an
-  element's class.
+  element's class. Each window is also a screen of the test's `context`:
+  `screen` stays on the first window, `context.screens()` lists every
+  window, `context.waitForScreen()` returns one the app opens, and each has `url`, `locator`
+  (CSS), and `evaluate` (its page) for that window, active or not.
 - **Video.** The shown window's screencast, encoded to one `.webm` by ffmpeg,
   which the engine downloads on the first recording when the machine has none.
 - **Secrets.** Password fields report no value, and screenshots paint them

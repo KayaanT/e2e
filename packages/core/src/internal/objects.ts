@@ -7,6 +7,11 @@ export type WithoutUndefined<T> = {
   [K in keyof T as undefined extends T[K] ? K : never]?: Exclude<T[K], undefined>;
 };
 
+/** True for an object that is not an array: the shape options, commands, and parsed JSON documents take. Not exported to engines. */
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 /** Rejects arrays at the type level: the copy is a plain object, so an array-typed result would lie. */
 type PlainObject<T> = T extends readonly unknown[] ? never : T;
 

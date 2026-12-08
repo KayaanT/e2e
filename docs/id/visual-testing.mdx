@@ -3,6 +3,7 @@ title: Perbandingan visual
 description: Bandingkan layar atau satu elemen dengan screenshot tersimpan di web, iOS, dan Android menggunakan tes yang sama.
 "og:image": "https://e2e.com/docs/images/og/visual-testing.png?v=4929216b19"
 "twitter:image": "https://e2e.com/docs/images/og/visual-testing.png?v=4929216b19"
+keywords: [screenshot, visual regression, snapshot]
 ---
 
 import { Video } from '../snippets/video.jsx';
@@ -30,6 +31,13 @@ test('checkout looks right', async ({ app, screen }) => {
 
 `expect(screen)` membandingkan seluruh layar. `expect(locator)` menggulir satu
 hasil yang cocok ke dalam tampilan lalu membandingkan kotaknya.
+`clip` membandingkan satu persegi panjang pada layar. Di web dan Electron,
+`{ fullPage: true }` membandingkan seluruh halaman yang dapat digulir:
+
+```ts
+await expect(screen).toHaveScreenshot('landing.png', { fullPage: true });
+await expect(screen).toHaveScreenshot('header.png', { clip: { x: 0, y: 0, width: 1280, height: 80 } });
+```
 
 ## Screenshot tersimpan
 
@@ -47,6 +55,16 @@ tests/checkout.e2e.ts-snapshots/pay-button-web-linux.png
 Setiap target dan sistem operasi memiliki file sendiri karena font dan hasil
 render berbeda. Jika nama tidak ditentukan, file memakai nama tes:
 `checkout-looks-right-1-web-linux.png`.
+
+Untuk menyimpan screenshot di lokasi lain atau memakai satu file di beberapa
+sistem operasi, atur [`snapshotPathTemplate`](/reference/config#snapshotpathtemplate):
+
+```ts title="e2e.config.ts"
+snapshotPathTemplate: '__screenshots__/{testFilePath}/{arg}-{target}{ext}',
+```
+
+Workflow yang mengunggah screenshot, seperti yang ada di bagian
+[Di CI](#in-ci), juga mengunggah folder tersebut.
 
 Saat aplikasi sengaja diubah, perbarui screenshot yang berbeda dan simpan
 screenshot yang belum ada. Setelah itu eksekusi akan berhasil:
@@ -93,6 +111,18 @@ jobs:
 
 Unduh artefak ke proyek, periksa gambarnya, lalu commit.
 
+Mesin yang tidak memiliki screenshot sendiri, misalnya Mac saat CI menyimpan
+screenshot Linux, dapat melewati perbandingan. Semua `toHaveScreenshot` akan
+lulus. Teruskan `--ignore-snapshots` untuk satu eksekusi, atau atur di
+konfigurasi:
+
+```ts title="e2e.config.ts"
+ignoreSnapshots: process.platform !== 'linux',
+```
+
+Mesin itu juga tidak menyimpan screenshot, termasuk saat menggunakan
+`--update-snapshots`.
+
 ## Jika gagal
 
 Matcher mengambil screenshot sampai ada yang cocok atau sampai batas waktu
@@ -128,6 +158,19 @@ await expect(screen).toHaveScreenshot('dashboard.png', {
 | `mask` | tidak ada | Locator yang ditutupi sebelum perbandingan untuk konten yang berubah antar-eksekusi |
 | `maskColor` | `#ff00ff` | Warna kotak mask |
 | `timeout` | `assertionTimeout` | Anggaran waktu assertion dalam milidetik |
+
+Untuk menetapkan toleransi pada semua pemanggilan, masukkan ke konfigurasi.
+Opsi yang ditetapkan pada sebuah pemanggilan akan diutamakan:
+
+```ts title="e2e.config.ts"
+import type { E2EConfig } from 'e2e';
+import { web } from '@e2e-dev/web';
+
+export default {
+  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  expect: { toHaveScreenshot: { maxDiffPixelRatio: 0.01 } },
+} satisfies E2EConfig;
+```
 
 Di web, e2e menghentikan animasi dan menyembunyikan kursor teks. Di iOS dan
 Android, e2e menjaga status bar tetap sama agar jam dan baterai cocok pada

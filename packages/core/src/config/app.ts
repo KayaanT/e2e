@@ -6,13 +6,13 @@
 
 import type { EngineAppDeclaration, EngineAppInfo, EngineHandle } from '../engine/index.ts';
 import { ConfigurationError } from '../internal/errors.ts';
-import { obj } from '../internal/objects.ts';
+import { isRecord, obj } from '../internal/objects.ts';
 import { checkLaunchArguments, engineLaunchArguments } from '../internal/launch-arguments.ts';
 import { isPlainObject, rejectUnknownKeys } from '../internal/options.ts';
 import { didYouMean } from '../internal/suggest.ts';
 import { isFileBase, isImplicitTestHost, namesFile, isRefusedLinkScheme, normalizeBaseUrl, portOf, requestsFreePort, siteOf, withPort, type NormalizedBaseUrl } from '../internal/urls.ts';
 import type { AppPermissionState, CommandConfig, ResolvedLaunchArguments, TargetApp } from '../types.ts';
-import { checkLog, digestCommand, envVariables, isRecord, normalizeCommand } from './command.ts';
+import { checkLog, digestCommand, envVariables, normalizeCommand } from './command.ts';
 import { describeValue, httpUrl } from './validate.ts';
 
 /** A target's `app` as checked: every field's shape, nothing resolved yet. */

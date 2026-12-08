@@ -34,9 +34,16 @@ export DO_NOT_TRACK=1                    # the cross-tool convention
 ```
 </CodeGroup>
 
-As variáveis de ambiente prevalecem sobre a escolha salva.
+Para desligar a telemetria em um projeto, em todas as máquinas e na CI, defina
+[`telemetry: false`](/reference/config#telemetry) no `e2e.config.ts`
+(disponível a partir do `e2e` 0.27.0). Todo comando que carrega a
+configuração lê essa chave. Para os comandos que não carregam, como `upgrade`
+e `guide`, defina `E2E_TELEMETRY_DISABLED=1`.
+
+As variáveis de ambiente e a configuração prevalecem sobre a escolha salva.
 `e2e telemetry enable` desfaz um `disable` salvo. `e2e telemetry` imprime o
-status e, quando a telemetria está desligada, o motivo. O arquivo de
+status e, quando a telemetria está desligada, o motivo, incluindo a chave
+`telemetry` da configuração do projeto. O arquivo de
 preferências fica em `$XDG_CONFIG_HOME/e2e/` quando essa variável está
 definida, e em `%APPDATA%\e2e\` no Windows.
 
@@ -124,7 +131,7 @@ nome como `other`.
 | `result` | `scaffolded`, `already-initialized`, `cancelled`, `install-failed`, `not-interactive`, `invalid-project` ou `example-failed` |
 | `yes`, `existing_config` | Se `--yes` foi passada, e se já existia uma configuração, caso em que nada foi perguntado sobre engine ou gateway |
 | `example` | O nome passado em `--example` (`with-vite`, `with-expo`, ...), `null` sem a flag |
-| `engine`, `gateway` | Os ids das engines e do gateway de modelo escolhidos para uma nova configuração (`web`, `mobile`, `electron`, `desktop`, uma lista separada por vírgulas como `web,mobile`, `none`; `vercel`, `openrouter`, `openai-compatible`, `chatgpt`, `copilot`, `opencode-console`, `grok`, `none`), `null` quando não houve pergunta. Nunca o endpoint digitado para um gateway compatível com OpenAI |
+| `engine`, `gateway` | Os ids das engines e do gateway de modelo escolhidos para uma nova configuração (`web`, `mobile`, `electron`, `desktop`, uma lista separada por vírgulas como `web,mobile`; um id de [`--gateway`](/reference/cli#e2e-init) como `vercel` ou `claude-code`, o id de um provedor adicionado depois da sua release, ou `none`), `null` quando não houve pergunta. Nunca o endpoint digitado para um gateway compatível com OpenAI |
 | `skill`, `mcp`, `install` | Se a skill do agente, o registro do MCP e a instalação das dependências foram escolhidos |
 | `ci` | O pipeline de CI escolhido (`github-actions`, `gitlab` ou `none`), `null` quando não houve pergunta |
 
@@ -231,8 +238,10 @@ arquivo de preferências e sem aviso. Um agente de código que define `CI` no
 próprio shell, sem um fornecedor de CI em volta, conta como a máquina em que
 roda.
 
-Na CI, só as variáveis de ambiente desligam a telemetria. Defina
-`E2E_TELEMETRY_DISABLED: '1'` no `env` do job.
+Na CI, as variáveis de ambiente e a configuração desligam a telemetria. Defina
+`E2E_TELEMETRY_DISABLED: '1'` no `env` do job, ou
+[`telemetry: false`](/reference/config#telemetry) na configuração, a partir
+do `e2e` 0.27.0.
 
 ## Em uma frota
 
@@ -269,6 +278,9 @@ cobre a ocultação, `--dry-run` e bugs sem `--repro`.
 
 O primeiro comando, ou a primeira chamada de `run()` ou `explore()` de
 `e2e/runner`, imprime no stderr um aviso que diz como desativar a
-telemetria. Ele mantém intacta a saída de `--reporter json`. `e2e init` e
-`e2e telemetry` não o imprimem, então ele espera pelo próximo comando. O
+telemetria. Um comando que carrega a configuração imprime o aviso assim que
+a configuração deixa a telemetria ligada. Os demais comandos o imprimem logo
+antes de enviar. Um comando que não envia nada não imprime aviso nenhum. O
+aviso mantém intacta a saída de `--reporter json`. `e2e init` e `e2e telemetry` não o
+imprimem, então ele espera pelo próximo comando. O
 aviso aparece de novo depois de uma grande mudança nos dados coletados.

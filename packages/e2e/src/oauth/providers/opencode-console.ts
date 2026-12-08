@@ -15,6 +15,7 @@ import type { FetchFunction, OAuthCredentials, OAuthProvider, SubscriptionModel 
 
 /** Console accepts any client id. */
 const CLIENT_ID = 'e2e';
+const OPENCODE_HOST = 'opencode.ai';
 const CONSOLE_URL = 'https://opencode.ai/console';
 const INFERENCE_URL = 'https://opencode.ai/inference';
 const GO_PREFIX = 'go/';
@@ -80,8 +81,19 @@ export function createOpencodeConsoleProvider(options: OpencodeConsoleProviderOp
   };
 }
 
-/** Names the workspace as each API expects, and drops the Google SDK's placeholder key header. */
+/**
+ * True for an `https:` URL on opencode.ai or a host under it. The token is a
+ * bearer for the whole workspace, and where inference goes is read from the
+ * workspace config, so it is sent nowhere else.
+ */
+function onOpencode(url: string): boolean {
+  const parsed = URL.parse(url);
+  return parsed?.protocol === 'https:' && (parsed.hostname === OPENCODE_HOST || parsed.hostname.endsWith(`.${OPENCODE_HOST}`));
+}
+
+/** Names the workspace as each API expects, and drops the Google SDK's placeholder key header. A request off opencode.ai is refused before it carries the token anywhere. */
 async function sendOpencodeConsoleRequest(request: Request, credentials: OpencodeConsoleCredentials, upstream: FetchFunction, consoleUrl: string): Promise<Response> {
+  if (!request.url.startsWith(`${consoleUrl}/`) && !onOpencode(request.url)) throw offOpencode(request.url);
   const headers = new Headers(request.headers);
   headers.delete('x-goog-api-key');
   if (credentials.orgId !== undefined) headers.set(request.url.startsWith(`${consoleUrl}/`) ? 'x-org-id' : 'x-opencode-org-id', credentials.orgId);
@@ -119,8 +131,12 @@ const ConfigSchema = z
 
 type ConfigProviders = z.infer<typeof ConfigSchema>;
 
-async function readConfig(fetch: FetchFunction, consoleUrl: string, signal?: AbortSignal): Promise<ConfigProviders> {
-  const response = await fetch(new Request(`${consoleUrl}/api/config`, signal === undefined ? {} : { signal }));
+async function readConfig(fetch: FetchFunction, consoleUrl: string): Promise<ConfigProviders> {
+  return parseConfig(await fetch(new Request(`${consoleUrl}/api/config`)));
+}
+
+/** The workspace config in a `/api/config` response; FLOW_FAILED when the response is not one. */
+async function parseConfig(response: Response): Promise<ConfigProviders> {
   if (!response.ok) throw new OAuthError('FLOW_FAILED', `OpenCode Console did not return the workspace config: ${await describeResponse(response)}`);
   return readJsonBody(response, ConfigSchema, 'the OpenCode Console workspace config');
 }
@@ -170,11 +186,18 @@ export function opencodeConsoleChatRoute(modelId: string): OpencodeConsoleRoute 
  * could not be read, so the caller asks again rather than remembering a guess.
  */
 export async function opencodeConsoleRouteFor(modelId: string, fetch: FetchFunction, signal: AbortSignal): Promise<OpencodeConsoleRoute | undefined> {
+  let response: Response;
+  try {
+    response = await fetch(new Request(`${CONSOLE_URL}/api/config`, { signal }));
+  } catch (error) {
+    // The login's own failures (signed out, a rejected refresh, a renewal that could not be saved) belong to the call.
+    if (error instanceof OAuthError) throw error;
+    return undefined;
+  }
   let providers: ConfigProviders;
   try {
-    providers = await readConfig(fetch, CONSOLE_URL, signal);
-  } catch (error) {
-    if (error instanceof OAuthError && error.code !== 'FLOW_FAILED') throw error;
+    providers = await parseConfig(response);
+  } catch {
     return undefined;
   }
   const { go, id } = splitModelId(modelId);
@@ -194,7 +217,15 @@ export async function opencodeConsoleRouteFor(modelId: string, fetch: FetchFunct
   const npm = model.provider?.npm ?? provider.npm;
   const baseURL = model.provider?.api ?? provider.api;
   if (npm === undefined || baseURL === undefined) return undefined;
+  if (!onOpencode(baseURL)) throw offOpencode(baseURL);
   return { go, npm, baseURL, modelId: model.id === undefined || model.id === '' ? id : model.id };
+}
+
+function offOpencode(url: string): OAuthError {
+  const parsed = URL.parse(url);
+  // A scheme with no host has the origin `null`.
+  const where = parsed === null ? 'an unreadable URL' : parsed.origin === 'null' ? parsed.protocol : parsed.origin;
+  return new OAuthError('MISCONFIGURED', `the OpenCode Console workspace config routes a model to ${where}; an OpenCode login is only sent over https to ${OPENCODE_HOST}`);
 }
 
 /** A refresh keeps the workspace and the refresh token when the grant omits them. */

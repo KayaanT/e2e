@@ -61,7 +61,9 @@ export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform>
   readonly platform: Platform;
   /**
    * Device to use: a simulator or emulator by name, simulator UDID, or
-   * emulator serial (`emulator-5554`), or a connected phone by name. A list
+   * emulator serial (`emulator-5554`), or a connected phone by name, by its
+   * UDID on iOS or its adb serial on Android, the id
+   * `agent-device devices --platform <platform>` lists it under. A list
    * is a pool: the engine declares one worker per entry and worker slot `n`
    * drives the `n`th, so `workers` at or above the pool size runs the target's
    * files across every device at once. Omitted, the pool is every booted device
@@ -124,11 +126,13 @@ export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform>
    */
   readonly transition?: number | undefined;
   /**
-   * Whether a video recording draws agent-device's touch indicator where a
-   * test tapped. Default `true`. `false` records the plain screen, and skips
-   * the pass that draws the indicator once the recording stops: on a hosted
-   * daemon such as Expo Simulators' that pass can outlast the attempt's
-   * `cleanupTimeout`.
+   * Whether a video the engine records through agent-device draws its touch
+   * indicator where a test tapped. Default `false`, which records the plain
+   * screen. `true` adds a pass that draws the indicator while the recording
+   * stops, for every attempt recorded this way, including one whose video
+   * `retain-on-failure` then discards. That pass counts against the attempt's
+   * `cleanupTimeout` and can outlast it on a slow host. A device provider's
+   * own recording ignores this option.
    */
   readonly videoTouches?: boolean | undefined;
 }

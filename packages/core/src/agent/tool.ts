@@ -11,7 +11,8 @@ const DEFINED_TOOL_MARKER = Symbol.for('e2e.defined-tool.v1');
 export interface ToolAnnotations {
   /**
    * Whether executing the tool can change application state. A mutating tool
-   * consumes an action-budget slot and ends trace replay for the step.
+   * consumes an action-budget slot and ends trace replay for the step. A
+   * read-only tool from a `({ services })` factory ends trace replay too.
    */
   readonly mutates: boolean;
   /**

@@ -202,11 +202,33 @@ Uma fixture de worker sobrevive a todos os testes, então ela vê apenas
 fixtures de worker: as do mesmo tipo que ela e as
 [fixtures embutidas](/reference/test#fixtures) cujo escopo é worker no alvo.
 
-Declare-a em um módulo que seus arquivos de teste importam, não em um arquivo
-de teste. Um arquivo de teste é carregado de novo depois de um teste que
-falhou e para cada grupo serial e teste de preparação, e uma fixture de worker
-declarada nele ganha uma nova instância a cada vez. A instância antiga
-continua preparada até o worker terminar.
+Declare as fixtures de worker compartilhadas em um módulo que seus arquivos
+de teste importam. O runner recarrega um arquivo de teste depois de um teste
+que falhou e para cada grupo serial e teste de preparação, e no Node.js
+recarrega um módulo para registrar os hooks dele. Cada runtime lida com essas
+recargas de um jeito diferente:
+
+- No Node.js, mantenha o registro da fixture síncrono. Um `await` no nível
+  superior do módulo da fixture ou de uma das dependências dele pode causar
+  outra preparação na recarga enquanto a instância anterior ainda está ativa.
+  Aguarde a preparação assíncrona dentro da função da fixture. Uma recarga
+  mantém o valor da fixture, não as variáveis do módulo, então passe o estado
+  compartilhado para os testes pelo valor da fixture.
+- No Node.js, imports de módulos ES com query ou fragmento de URL diferentes
+  ganham cada um a sua própria instância da fixture. Se uma versão mais antiga
+  do e2e no mesmo processo registrou o carregador de módulos primeiro, as
+  fixtures de worker são identificadas pelo caminho do arquivo, e esses
+  imports podem compartilhar uma instância.
+  [Fixtures de worker](/reference/test#worker-fixtures) lista os casos de
+  versões misturadas.
+- No Node.js, outro hook `resolve` de módulos que muda a URL de um módulo de
+  forma diferente de um carregamento para o outro pode preparar a fixture de
+  novo enquanto a instância anterior ainda está ativa.
+  [Fixtures de worker](/reference/test#worker-fixtures) mostra o caso a
+  evitar.
+- No Bun, uma fixture de worker declarada em um arquivo de teste ganha uma
+  nova instância a cada vez que o Bun recarrega o arquivo. A instância antiga
+  continua preparada até o worker terminar.
 
 ## Leia fixtures em hooks
 

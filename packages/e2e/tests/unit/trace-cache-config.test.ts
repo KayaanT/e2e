@@ -156,6 +156,13 @@ describe('cache config resolution', () => {
     expect(() => resolve({ cache: { strict: 'yes' as unknown as boolean } })).toThrow(/cache\.strict must be a boolean/);
   });
 
+  it('rejects strict with the cache off, except --no-cache over a config that sets strict', () => {
+    expect(() => resolve({ cache: { mode: 'off', strict: true } })).toThrow("cache.strict replays recordings, so it needs the replay cache: cache mode is 'off'");
+    expect(() => resolve({ cache: 'off' }, BASE_ENV, { cacheStrict: true })).toThrow("--strict-cache replays recordings, so it needs the replay cache: cache mode is 'off'");
+    expect(() => resolve({}, BASE_ENV, { cacheStrict: true, cache: 'off' })).toThrow('--strict-cache replays recordings, so it needs the replay cache: drop --no-cache');
+    expect(resolve({ cache: { strict: true } }, BASE_ENV, { cache: 'off' }).cache.mode).toBe('off');
+  });
+
   it('rejects unknown modes, unknown keys, and non-store store values', () => {
     expect(() => resolve({ ...APP, cache: 'aggressive' as never })).toThrow(/cache mode/);
     expect(() => resolve({ ...APP, cache: { mode: 'off', ttl: 5 } as never })).toThrow(
@@ -193,6 +200,12 @@ describe('REPLAY_STALE advice', () => {
       're-record it with a read-write run with cache.strict set to false and commit the changed entry under recordings/replays',
     );
     expect(adviceFor({ cache: { strict: true } }, { cacheStrict: true })).toContain('without --strict-cache and with cache.strict set to false');
+  });
+
+  it('says to record, not re-record, a step that has no recording', () => {
+    const config = resolve({}, BASE_ENV, { cacheStrict: true });
+    const context = createAgentCacheContext({ cache: config.cache, projectRoot: config.projectRoot, projectId: 'p', testId: 't', target: TARGET, attemptIndex: 0 });
+    expect(context?.strict).toMatchObject({ recordAdvice: 'record it with a read-write run without --strict-cache and commit the new entry under .e2e/cache' });
   });
 
   it('names a cache directory outside the project without asking for a commit', () => {
@@ -508,9 +521,49 @@ describe('reading recorded provenance', () => {
     ['identityDigest', 'not-a-digest'],
     ['identityDigest', ['a'.repeat(64)]],
     ['identityDigest', 42],
+    ['callIndex', -1],
+    ['callIndex', 1.5],
+    ['actor', 42],
   ])('refuses an entry whose %s is %j', (field, digest) => {
     const entry = JSON.parse(JSON.stringify(buildTraceEntry({ ...trace('recorded flow'), recordedFor: STEP })));
     entry.payload.recordedFor[field] = digest;
     expect(readTraceEntry(entry)).toBeUndefined();
+  });
+});
+
+describe('reading optional trace fields', () => {
+  const stored = (payload: Record<string, unknown>, action: Record<string, unknown> = {}) => {
+    const entry = JSON.parse(JSON.stringify(buildTraceEntry(trace('recorded flow'))));
+    Object.assign(entry.payload, payload);
+    Object.assign(entry.payload.actions[0], action);
+    return entry;
+  };
+  const scroll = { name: 'scroll', summary: 'scroll down', direction: 'down' };
+  const tool = { name: 'tool', summary: 'call a tool' };
+
+  it('reads each field back when its value is one the runner writes', () => {
+    expect(readTraceEntry(stored({ truncated: true, endWaitMs: 250 }))?.payload).toMatchObject({ truncated: true, endWaitMs: 250 });
+    expect(readTraceEntry(stored({}, { ...scroll, times: 2 }))?.payload.actions[0]).toMatchObject({ times: 2 });
+    expect(readTraceEntry(stored({}, { ...tool, derived: 'date' }))?.payload.actions[0]).toMatchObject({ derived: 'date' });
+  });
+
+  it.each([
+    ['truncated', 'yes'],
+    ['truncated', 1],
+    ['endWaitMs', -1],
+    ['endWaitMs', 1.5],
+    ['endWaitMs', Number.MAX_SAFE_INTEGER],
+  ])('refuses an entry whose %s is %j', (field, value) => {
+    expect(readTraceEntry(stored({ [field]: value }))).toBeUndefined();
+  });
+
+  it.each([
+    ['scroll times', { ...scroll, times: 1 }],
+    ['scroll times', { ...scroll, times: 2.5 }],
+    ['scroll times', { ...scroll, times: '2' }],
+    ['tool derived', { ...tool, derived: 'unknown' }],
+    ['tool derived', { ...tool, derived: 7 }],
+  ])('refuses an entry whose %s is out of range: %j', (_field, action) => {
+    expect(readTraceEntry(stored({}, action))).toBeUndefined();
   });
 });

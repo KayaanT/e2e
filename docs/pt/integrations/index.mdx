@@ -1,14 +1,14 @@
 ---
-title: Navegadores e dispositivos hospedados
+title: Integrações
 sidebarTitle: Visão geral
-description: "Rode testes do e2e em navegadores e dispositivos hospedados com integrações oficiais para Kernel, Cloudflare, Notte, Expo, Limrun, BrowserStack, TestMu AI, E2B, Revyl e outros."
-"og:image": "https://e2e.com/docs/images/og/integrations/index.png?v=324a20a30f"
-"twitter:image": "https://e2e.com/docs/images/og/integrations/index.png?v=324a20a30f"
+description: "Rode testes do e2e em navegadores e dispositivos hospedados, leia os e-mails do app com AgentMail e Resend, e rode gêmeos digitais locais de APIs de terceiros com o emulate."
 ---
 
-Uma integração oficial é um pacote que dá a um alvo o `browser` ou o `device`
-dele a partir de um serviço hospedado, pela interface de provedor da engine.
-Só o `browser` ou o `device` do alvo na configuração muda.
+Você pode usar o e2e com navegadores e dispositivos hospedados, serviços de
+e-mail e gêmeos digitais. Conecte um provedor aos seus alvos, leia os e-mails
+que o seu app envia ou rode gêmeos digitais locais de APIs de terceiros.
+
+## Navegadores e dispositivos
 
 <CardGroup cols={2}>
   <Card title="Cloudflare Browser Run" icon="/images/integrations/cloudflare.svg" href="/integrations/browser-run">
@@ -49,11 +49,35 @@ Só o `browser` ou o `device` do alvo na configuração muda.
   </Card>
 </CardGroup>
 
+## E-mail
+
+<CardGroup cols={2}>
+  <Card title="AgentMail" icon="/images/integrations/agentmail.svg" href="/integrations/agentmail">
+    `agentmail`: uma caixa de entrada temporária do AgentMail por teste, para ler os e-mails que o seu app envia.
+  </Card>
+  <Card title="Resend" icon="/images/integrations/resend.svg" href="/integrations/resend">
+    `resend`: os e-mails que o seu app envia pelo Resend, lidos nos seus testes.
+  </Card>
+</CardGroup>
+
+## Gêmeos digitais
+
+<CardGroup cols={2}>
+  <Card title="emulate" icon="/images/integrations/emulate.svg" href="/integrations/emulate">
+    `emulate`: gêmeos digitais locais de APIs como GitHub, Stripe e Resend, iniciados como um serviço do e2e, sem chaves de API nem rede.
+  </Card>
+</CardGroup>
+
 ## Use um serviço sem integração
 
-Para qualquer outro serviço, escreva um pequeno provedor no seu projeto: um
+Para um serviço de navegadores ou dispositivos sem integração, escreva um
+pequeno provedor no seu projeto: um
 [`BrowserProvider`](/reference/web#hosted-browsers) para a engine web ou um
-[`DeviceProvider`](/mobile#hosted-devices) para a engine mobile.
+[`DeviceProvider`](/mobile#hosted-devices) para a engine mobile. Para qualquer
+outra dependência de que o seu app precisa, escreva você mesmo um
+[serviço](/services).
+
+## Rode na CI
 
 Para rodar o e2e em um serviço de CI como GitHub Actions, Expo Workflows ou
 Norrix, veja [Integração contínua](/ci).

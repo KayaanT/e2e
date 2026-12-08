@@ -249,6 +249,10 @@ Uma tentativa que grava [vídeo](/reference/config#video) recebe:
   logs do dispositivo pelo agent-device, e redirecionamento reverso de portas
   não estão disponíveis. Leia os logs no dashboard do TestMu AI e use o TestMu
   AI Tunnel para acessar um servidor na sua rede.
+- **Backspace em dispositivos Android.** `press('Backspace')` e
+  `device.keyboard.press('Backspace')` falham com `UNSUPPORTED_CAPABILITY`:
+  esses dispositivos recebem texto pelo WebDriver, e o agent-device não envia
+  tecla de apagar ali. Use `clear()` ou `fill()`.
 - **Conexão do navegador em até 60 segundos.** A engine web espera no máximo
   60 segundos para uma sessão de navegador aceitar a conexão CDP. Um
   `launchTimeout` menor encerra a espera antes, mas um maior não estende esse

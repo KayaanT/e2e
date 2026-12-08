@@ -153,4 +153,12 @@ describe('rfc8628Flow', () => {
       message: 'Acme device login failed: 400',
     });
   });
+
+  it('strips terminal controls from the failure a poll answer names', async () => {
+    const start: Handler = (_request, response) => json(response, 200, deviceCode);
+    await expect(login(start, (_request, response) => json(response, 400, { error: 'invalid_client', error_description: '\u001b[2Kbad client\u0007' }))).rejects.toMatchObject({
+      code: 'FLOW_FAILED',
+      message: 'Acme device login failed: bad client\uFFFD',
+    });
+  });
 });

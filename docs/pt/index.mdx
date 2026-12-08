@@ -65,10 +65,9 @@ determinísticos em todo commit. Você pode rodar o e2e na CI sem chamar um mode
   Eles não precisam de modelo nem de chave de API.
 - **Gravações commitadas.** [Faça commit do seu cache de replay](/cache#commit-the-replay-cache)
   para que a CI reproduza passos `agent.act` gravados sem nenhuma chamada ao
-  modelo. Passe [`--strict-cache`](/cache#fail-on-a-stale-recording) para
-  falhar em gravações desatualizadas em vez de chamar um modelo. Um passo que
-  nunca foi gravado, ou cuja gravação tem uma lacuna, ainda
-  [roda ao vivo](/cache#fail-on-a-stale-recording).
+  modelo. Passe [`--strict-cache`](/cache#fail-on-a-stale-recording) e
+  `agent.act` nunca chama um modelo: um passo cuja gravação está ausente,
+  incompleta ou desatualizada falha.
 - **Verificações determinísticas.** `expect(locator)` roda localmente sem
   modelo. Com o agente embutido, `agent.assert`, `agent.waitFor` e
   `agent.extract` sempre chamam o modelo.

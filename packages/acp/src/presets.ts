@@ -1,15 +1,15 @@
 /**
  * How to start each agent with e2e's step tools as its only tools. ACP lets
  * a client add tools but not take the agent's own away, so each preset turns
- * them off the way its agent allows. The adapter runs from the install found
- * from the working directory up, never fetched by name at run time.
+ * them off the way its agent allows. npm adapters run from the install found
+ * from the working directory up.
  */
 
 import { execFile } from 'node:child_process';
 import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { createRequire } from 'node:module';
-import { dirname, join, parse } from 'node:path';
+import nodeModule, { createRequire } from 'node:module';
+import { dirname, join, parse, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { registerProviderKey } from 'e2e/agent';
 import { ConfigurationError } from 'e2e/engine';
@@ -272,7 +272,7 @@ async function codexServers(adapter: string, env: Readonly<Record<string, string
   const disable = CODEX_FEATURES_OFF.flatMap((feature) => ['--disable', feature]);
   try {
     const { stdout } = await execFileAsync(command, [...args, 'mcp', 'list', '--json', ...disable], {
-      env: agentEnvironment({ ...process.env, ...env }),
+      env: agentEnvironment(process.env, env),
       timeout: 30_000,
     });
     return CodexServerList.parse(JSON.parse(stdout)).map((server) => server.name);
@@ -281,10 +281,26 @@ async function codexServers(adapter: string, env: Readonly<Record<string, string
   }
 }
 
+/** What Yarn adds to `node:module` under Plug'n'Play, as far as the lookup below reads it. */
+interface PnpModule {
+  findPnpApi?(from: string): { resolveToUnqualified(request: string, issuer: string): string | null } | null;
+}
+
+/** Where Yarn Plug'n'Play keeps a dependency of the project in `directory`; undefined without it, or when the project does not list the package. */
+function pnpPackage(name: string, directory: string): string | undefined {
+  const issuer = directory + sep;
+  try {
+    return (nodeModule as PnpModule).findPnpApi?.(issuer)?.resolveToUnqualified(name, issuer) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The directory of an adapter package installed in the project, found the
  * way Node finds a dependency, with links resolved: pnpm links a package
  * into the project, and its own dependencies resolve only from where it is.
+ * Yarn Plug'n'Play has no `node_modules`, so its own lookup answers there.
  */
 function adapterPackage(name: string): string {
   for (let directory = process.cwd(); ; directory = dirname(directory)) {
@@ -292,6 +308,8 @@ function adapterPackage(name: string): string {
     if (existsSync(join(candidate, 'package.json'))) return realpathSync(candidate);
     if (directory === parse(directory).root) break;
   }
+  const pnp = pnpPackage(name, process.cwd());
+  if (pnp !== undefined) return pnp;
   throw new ConfigurationError(
     'INVALID_CONFIG',
     `${name} is not installed in ${process.cwd()} or a directory above it: npm install -D ${name}, and run e2e from that project`,

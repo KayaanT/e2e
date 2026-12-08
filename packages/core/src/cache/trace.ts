@@ -105,8 +105,11 @@ export interface TraceProvenance {
   readonly callIndex?: number;
   /** Name of the configured agent the step ran with. */
   readonly agent?: string;
+  /** The name of the context the step ran on, when it is one `context.create()` made. */
+  readonly actor?: string;
   /**
-   * SHA-256 of the whole redacted test id, target id, and agent name, only
+   * SHA-256 of the whole redacted test id, target id, and agent name, and
+   * the context's name when the step has one, only
    * when one of them is longer than an entry keeps or ends like a cut (a
    * `createAgent` cache key can): two steps whose stored text is the same
    * share the digest only when their names differ in a secret value alone.
@@ -330,6 +333,9 @@ export interface TraceViewport {
 /** The verbs that act on a bare viewport point. */
 export type PointActionName = 'tapAt' | 'hoverAt';
 
+/** The verbs that run from one bare viewport point to another: a drag that carries what it starts on, a swipe that only moves the finger. */
+export type PointPathActionName = 'dragAt' | 'swipeAt';
+
 /**
  * A tap or hover at a bare viewport point, the way a coordinate-driven tool
  * replays: the same point on the same-sized viewport. When a listed node
@@ -354,9 +360,13 @@ export interface TracePointEnd {
   };
 }
 
-/** A drag from one bare viewport point to another, each end replayed the way a point action's one point is. */
+/**
+ * A drag or swipe from one bare viewport point to another. Each end of a drag
+ * replays the way a point action's one point does. A swipe places its start
+ * that way and keeps its path from there, so its end carries no node.
+ */
 export interface PointDragAction extends ActionBase {
-  readonly name: 'dragAt';
+  readonly name: PointPathActionName;
   readonly from: TracePointEnd;
   readonly to: TracePointEnd;
   readonly viewport: TraceViewport;
@@ -385,16 +395,17 @@ export interface DismissKeyboardAction extends ActionBase {
 /**
  * Why a typed value was this run's data rather than the flow's, by the rule
  * that flagged it (`agent/derived.ts`): read off a screenshot, the whole name
- * or text of a node, a token with a digit shown as a word of its own, or a
- * date or time reckoned from today.
+ * or text of a node, a token with a digit shown as a word of its own, a
+ * value a tool of the step returned, or a date or time reckoned from today.
  */
-export type DerivedReason = 'pixels' | 'whole-node' | 'minted-token' | 'date';
+export type DerivedReason = 'pixels' | 'whole-node' | 'minted-token' | 'tool-output' | 'date';
 
 /**
  * A gap that ends any replay rather than silently skipping what the grammar
- * cannot reproduce: a project-tool mutation, or a fill whose value was this
- * run's data, which carries the rule that said so. The wire name stays
- * `tool` for both, as the entries already recorded spell it.
+ * cannot reproduce: a project-tool call that mutates or reads `services`, or
+ * a fill whose value was this run's data, which carries the rule that said
+ * so. The wire name stays `tool` for both, as the entries already recorded
+ * spell it.
  */
 export interface ToolGapAction extends ActionBase {
   readonly name: 'tool';
@@ -621,7 +632,8 @@ function mapActionText(action: RecordedAction, map: TraceTextMap): RecordedActio
       const mapped = mapPointEnd(action, map);
       return mapped === undefined ? undefined : withSummary(mapped);
     }
-    case 'dragAt': {
+    case 'dragAt':
+    case 'swipeAt': {
       const from = mapPointEnd(action.from, map);
       const to = mapPointEnd(action.to, map);
       return from === undefined || to === undefined ? undefined : withSummary({ ...action, from, to });

@@ -1,6 +1,7 @@
 ---
 title: Desktop
-description: "Teste um app desktop nativo do macOS com @e2e-dev/desktop, que lê e controla o app pela árvore de acessibilidade com as mesmas APIs dos testes web."
+description: "Teste um app desktop nativo do macOS ou do Windows com @e2e-dev/desktop, que lê e controla o app pela árvore de acessibilidade com as mesmas APIs dos testes web."
+keywords: [macOS, Mac, Windows, native app]
 ---
 
 `@e2e-dev/desktop` roda testes em apps desktop nativos. Ele lê e controla o
@@ -16,11 +17,13 @@ e `expect` dos testes de navegador.
   [notas de release](https://github.com/e2e-inc/e2e/releases) antes de atualizar.
 </Warning>
 
-A engine roda somente no macOS 13 ou posterior. Uma configuração com um alvo
-desktop carrega mesmo assim no Windows e no Linux, e os outros alvos dela
-rodam ali quando você os escolhe com `--target`. Uma execução que inclui o
-alvo desktop é interrompida com `UNSUPPORTED_CAPABILITY` antes de qualquer
-teste começar.
+A engine roda no macOS 13 ou posterior, e no Windows 10 ou posterior em x64.
+A plataforma dela é o sistema operacional em que a configuração carrega,
+`macos` ou `windows`, então os `platforms` de um teste escolhem o sistema
+operacional em que ele roda. Uma configuração com um alvo desktop carrega
+mesmo assim no Linux, e os outros alvos dela rodam ali quando você os escolhe
+com `--target`. Uma execução que inclui o alvo desktop é interrompida antes de
+qualquer teste começar.
 
 ## Configuração
 
@@ -40,16 +43,28 @@ bun add --dev e2e @e2e-dev/desktop
 ```
 </CodeGroup>
 
-No macOS, o app que inicia o e2e precisa de duas permissões em **Ajustes do
-Sistema > Privacidade e Segurança**. Esse app é o seu terminal, a sua IDE ou
-o seu agente de CI.
+<Tabs>
+  <Tab title="macOS">
+  O app que inicia o e2e precisa de duas permissões em **Ajustes do Sistema >
+  Privacidade e Segurança**. Esse app é o seu terminal, a sua IDE ou o seu
+  agente de CI.
 
-- **Acessibilidade**, para ler e controlar o app.
-- **Gravação de Tela**, para capturas de tela.
+  - **Acessibilidade**, para ler e controlar o app.
+  - **Gravação de Tela**, para capturas de tela.
 
-O npm instala o driver para o seu Mac junto com a engine, como
-`@e2e-dev/desktop-darwin-arm64` ou `@e2e-dev/desktop-darwin-x64`. Você não
-precisa de Rust nem de Xcode.
+  O npm instala o driver para o seu Mac junto com a engine, como
+  `@e2e-dev/desktop-darwin-arm64` ou `@e2e-dev/desktop-darwin-x64`. Você
+  não precisa de Rust nem de Xcode.
+  </Tab>
+  <Tab title="Windows">
+  O Windows não pede nenhuma permissão. Rode o e2e em uma sessão de desktop
+  com o login feito, e não como um serviço: a engine lê e controla as janelas
+  pela UI Automation.
+
+  O npm instala o driver junto com a engine, como `@e2e-dev/desktop-win32-x64`.
+  Você não precisa de Rust nem de Visual Studio.
+  </Tab>
+</Tabs>
 
 Verifique sua configuração:
 
@@ -67,10 +82,11 @@ bunx e2e doctor
 ```
 </CodeGroup>
 
-O comando verifica o driver, as duas permissões e o build de `appPath`.
+O comando verifica o driver, as permissões do macOS e o build de `appPath`.
 
-Em um projeto ainda sem configuração do e2e, `npx e2e init --yes --engine desktop`
-escreve a configuração e um teste de exemplo para você.
+Em um Mac, em um projeto ainda sem configuração do e2e,
+`npx e2e init --yes --engine desktop` escreve a configuração e um teste de
+exemplo para você. No Windows, escreva à mão a configuração abaixo.
 Para começar a partir de um app que já funciona, `npx e2e init my-app --example with-swiftui`
 copia o
 [exemplo SwiftUI](https://github.com/e2e-inc/e2e/tree/main/examples/with-swiftui),
@@ -78,12 +94,14 @@ que roda no macOS e no iOS.
 
 ## Aponte para o seu app
 
-Defina o `app.appPath` do alvo como um bundle `.app` já compilado. Ou defina
-`app.bundleId` como o bundle id ou o nome de um app instalado, como
-`com.apple.calculator`. Com os dois, o build de `appPath` é iniciado, e o
-bundle id desse build precisa ser `bundleId`. `app.launchArguments` vão para
-cada inicialização. Uma entrada de objeto vira `-name value`, como no iOS,
-então `{ AppleLanguages: ['fr'] }` abre o app em francês.
+Defina o `app.appPath` do alvo como um bundle `.app` já compilado no macOS,
+ou como um `.exe` no Windows. Ou defina `app.bundleId` como um app instalado:
+um bundle id ou um nome no macOS, como `com.apple.calculator`, ou o nome de um
+executável no Windows, como `mspaint`, encontrado pelo App Paths do registro
+e depois pelo `PATH`. Com os dois, o build de `appPath` é iniciado, e
+`bundleId` precisa nomear esse build. `app.launchArguments` vão para cada
+inicialização. Uma entrada de objeto vira `-name value`, como no iOS, então no
+macOS `{ AppleLanguages: ['fr'] }` abre o app em francês.
 
 O app iniciado recebe só um ambiente mínimo, então seus segredos, chaves de
 modelo e tokens de CI nunca vazam para ele. A referência lista
@@ -108,6 +126,9 @@ export default {
 } satisfies E2EConfig;
 ```
 
+No Windows, aponte `appPath` para o `.exe`, como `build/MyApp.exe`. O nome do
+alvo é livre, como `windows`.
+
 ## Escreva um teste
 
 Importe `test` de `@e2e-dev/desktop`. Por padrão, `app.open()` deixa o app em
@@ -118,8 +139,12 @@ tinha iniciado o app, ela encerra essa cópia primeiro. Uma cópia que você
 mesmo abriu fica como está, e a engine nunca a lê nem a controla. Um app que
 roda uma cópia por vez entrega a inicialização a uma cópia que já está
 rodando, então `app.open()` falha e nomeia essa cópia: encerre-a primeiro.
-Todo teste termina com o app encerrado, e nenhuma janela que o app salvou no
-último encerramento volta.
+Todo teste termina com o app encerrado. No macOS, nenhuma janela que o app
+salvou no último encerramento volta.
+
+No macOS, uma sessão de `e2e mcp` pode trabalhar, em vez disso, na cópia que você já
+tem aberta, com [`desktop({ attach: true })`](/reference/desktop#attach). Fechar a
+sessão deixa essa cópia aberta. Execuções de testes recusam a opção.
 
 ```ts title="tests/sign-in.e2e.ts"
 import { test } from '@e2e-dev/desktop';
@@ -137,58 +162,64 @@ test('signs in', async ({ app, screen }) => {
 ```
 
 Os papéis usam os nomes que a web usa: `textbox`, `checkbox`, `combobox`,
-`button`. Encontre texto estático com `getByText`. O macOS usa o placeholder de
-um campo sem rótulo como o nome desse campo, então encontre o campo com
+`button`. Encontre texto estático com `getByText`. A engine usa o placeholder
+de um campo sem rótulo como o nome desse campo, então encontre o campo com
 `getByRole('textbox', 'Username')` ou `getByLabel('Username')`;
 `getByPlaceholder` não é suportado. `getByTestId` encontra o `AXIdentifier` do
-controle (`accessibilityIdentifier` no AppKit e no SwiftUI). Veja [Papéis e
-nomes](/reference/desktop#roles-and-names) para saber como os elementos do macOS
-são mapeados para papéis.
+controle no macOS (`accessibilityIdentifier` no AppKit e no SwiftUI), e o
+`AutomationId` da UI Automation desse controle no Windows (o `Name` de um
+controle no Windows Forms, `AutomationProperties.AutomationId` no WPF e no
+WinUI). Veja [Papéis e nomes](/reference/desktop#roles-and-names) para saber
+como os elementos são mapeados para papéis.
 
 ## A fixture desktop
 
-`desktop` é o que um teste pede ao próprio desktop: listar janelas e alternar
-entre elas com `windows()`, `waitForWindow()` e `window()`, enviar teclas com
-`keyboard.press()` e `keyboard.type()` e finalizar o app com `closeApp()`. A
-[referência da engine desktop](/reference/desktop#the-desktop-fixture) lista
+`desktop` é o que um teste pede ao próprio desktop: enviar teclas com
+`keyboard.press()` e `keyboard.type()` e finalizar o app com `closeApp()`.
+Os métodos de janela dessa fixture estão obsoletos: as janelas são telas do
+[`context`](/reference/context).
+A [referência da engine desktop](/reference/desktop#the-desktop-fixture) lista
 cada membro com seus parâmetros, padrões e erros.
 
 ## Trabalhe com várias janelas
 
-`screen` lê a janela ativa. Até que um teste escolha uma, essa é a janela em
-foco do app, então um diálogo que recebe o foco é lido sem um passo próprio.
-`desktop.waitForWindow()` roda o passo que abre uma janela e torna essa janela
-ativa. Depois ela continua ativa, seja qual for a janela em foco, até fechar.
-Depois disso, `screen` volta a ler a janela em foco.
+Disponível a partir do `e2e` 0.27.0 com o `@e2e-dev/desktop` 0.2.0: releases
+anteriores leem a janela ativa por meio de `screen`.
+
+Cada janela é uma tela do [`context`](/reference/context) do teste.
+`screen` é a primeira janela do app durante o teste inteiro, com as sheets e
+os menus abertos dela. `context.waitForScreen()` roda o passo que abre outra
+janela e a retorna como uma tela própria:
 
 ```ts
-const settings = await desktop.waitForWindow(() =>
+const settings = await context.waitForScreen(() =>
   screen.getByRole('button', 'Settings…').tap(),
 );
-await expect(screen.getByRole('checkbox', 'Launch at login')).toBeVisible();
-
-const main = await desktop.window({ title: 'My App' });
-await main.activate();
+await expect(settings.getByRole('checkbox', 'Launch at login')).toBeVisible();
 await settings.close();
 ```
 
-Uma janela tem `title()`, `isActive()`, `isClosed()`, `activate()` e
-`close()`. Cada um consulta o macOS, então use `await` em todos. `title`
-aceita uma string exata ou um `RegExp`. Use `desktop.window()` para uma janela
-que o app abre sozinho. Veja
-[Janelas e a janela ativa](/reference/desktop#windows-and-the-active-window)
-para saber qual janela `screen` lê quando um teste não escolheu nenhuma.
+Uma tela tem tudo o que `screen` tem, e também `title()`, `isClosed()`,
+`activate()` e `close()`. Leituras e toques chegam a ela onde quer que esteja.
+`settings.keyboard` traz a janela para a frente antes, já que o sistema
+operacional envia as teclas para a janela da frente. Para uma janela que já
+está aberta, como um diálogo que o app mostrou sozinho, escolha a janela em
+`context.screens({ title })`.
+
+Já a fixture `desktop` e o agente agem sobre uma única janela ativa: a que um
+teste tornou ativa com `activate()`, ou então a janela em foco do app. Veja
+[Janelas e a janela ativa](/reference/desktop#windows-and-the-active-window).
 
 ## O que muda em relação à web
 
 | Área | Em um alvo desktop |
 | --- | --- |
-| Entrada | O app roda em segundo plano. As ações usam a API de acessibilidade do macOS, então seu mouse e seu teclado ficam livres. Apps que não abrem uma janela em segundo plano, como apps baseados em documentos, precisam de `--headed` ou `physicalInput: true`. Veja [Entrada](/reference/desktop#input) |
+| Entrada | O app roda em segundo plano. As ações usam a API de acessibilidade do macOS ou a UI Automation do Windows, então seu mouse e seu teclado ficam livres. No Windows, algumas ações ainda podem trazer o app para a frente, como em apps WPF e WinUI e em um app que roda como administrador. Apps que não abrem uma janela em segundo plano, como apps baseados em documentos, precisam de `--headed` ou `physicalInput: true`. Veja [Entrada](/reference/desktop#input) |
 | Entrada física | `doubleTap`, `hover` e toques por coordenadas exigem `desktop({ physicalInput: true })`, que traz o app para a frente e usa o ponteiro e o teclado reais. Veja [Entrada física](/reference/desktop#physical-input) |
-| Teclas | `press` e a digitação chegam só ao controle em foco na key window do app, e atalhos do sistema como `ControlOrMeta+q` são bloqueados: `desktop.closeApp()` finaliza o app sem rodar os handlers de encerramento dele. Sem `physicalInput`, um atalho `ControlOrMeta` chega só à barra de menus do app. Para um app sem nenhum controle que receba o foco do teclado, como a Calculadora, use `desktop.keyboard.press()`. Veja [Teclas](/reference/desktop#keys) |
+| Teclas | `press` e a digitação chegam só ao controle em foco na key window do app. Atalhos que encerram, bloqueiam ou fazem logout, como `ControlOrMeta+q` no macOS e `Alt+F4` no Windows, são bloqueados: em vez disso, `desktop.closeApp()` finaliza o app. `ControlOrMeta` é Command no macOS e Control no Windows, e alguns atalhos precisam de `physicalInput`. Veja [Teclas](/reference/desktop#keys) |
 | Seleção | `selectOption` encontra a opção pelo rótulo, não pelo índice. Para combo boxes editáveis, use `fill()` em vez disso. Veja [Seleção](/reference/desktop#select) |
-| Janelas | `screen` lê a [janela ativa](#work-with-several-windows), com as sheets e os menus abertos dessa janela. Janelas minimizadas e linhas roladas para fora da lista são lidas como ocultas, então `getByRole` as ignora. Veja [Visibilidade](/reference/desktop#visibility) |
-| Leitura | Se a tela estiver bloqueada ou se a janela for profunda ou grande demais para ser lida inteira, os localizadores continuam tentando até o tempo limite em vez de retornar falsos negativos. Veja [Ler uma janela](/reference/desktop#reading-a-window) |
+| Janelas | `screen` lê a [primeira janela](#work-with-several-windows) do app, com as sheets e os menus abertos dessa janela. Janelas minimizadas e linhas roladas para fora da lista são lidas como ocultas, então `getByRole` as ignora. Veja [Visibilidade](/reference/desktop#visibility) |
+| Leitura | Uma leitura que encontra a tela bloqueada falha na hora. Se a janela for profunda ou grande demais para ser lida inteira, os localizadores continuam tentando até o tempo limite em vez de retornar falsos negativos. Veja [Ler uma janela](/reference/desktop#reading-a-window) |
 | Barra de menus | A barra de menus do app ainda não é legível; acione os itens de menu com um atalho de teclado (`press`). |
 | Conteúdo web | Janelas de navegador, apps Electron e web views não são suportados. Use `@e2e-dev/web` para apps web e [`@e2e-dev/electron`](/electron) para apps Electron. |
 | Workers | Limitado a um worker por alvo desktop. Se você rodar dois alvos desktop com `physicalInput: true`, defina `workers: 1` para que eles não disputem o cursor e o teclado. |

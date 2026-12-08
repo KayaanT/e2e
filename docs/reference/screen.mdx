@@ -9,6 +9,14 @@ The `screen` fixture builds locators. A `Locator` stores a query and resolves
 it when an action, read, or assertion runs. Every query also runs on a
 locator, scoped to its subtree.
 
+`screen` is the first screen of the test's [`context`](/reference/context):
+the first tab on the web, the first window on Electron and the desktop, the
+app on a device. It stays that one for the whole test. A popup or a second
+window is a screen of its own, from
+[`context.waitForScreen()`](/reference/context#waitforscreen) or
+[`context.screens()`](/reference/context#screens), with everything on this
+page.
+
 ```ts title="tests/invoices.e2e.ts"
 import { expect, test } from 'e2e';
 
@@ -66,7 +74,16 @@ screen.getByRole('heading', /welcome/i, { level: 1 });
 The accessible name goes second, a string or a `RegExp`, with the other
 options after it. The object form, `{ name: 'Save' }`, is the same query.
 The options are [`RoleOptions`](#types): `pressed` is the pressed state of
-a toggle button, and `level` is a heading level, 1 through 6.
+a toggle button, and `level` is a heading level, 1 through 6, or the
+`aria-level` of a list item, row, or tree item.
+`expanded: false` matches a collapsed node, such as a closed menu button;
+a node with no reported expanded state, because it cannot expand or its
+platform does not say (an Android spinner on the mobile engine), matches
+neither `expanded: true` nor `expanded: false`, though
+[`.not.toBeExpanded()`](/reference/expect#tobechecked-tobeselected-and-tobeexpanded)
+passes on it. A missing `checked`, `disabled`, `selected`, or `pressed`
+state counts as `false` (on the web engine, Playwright rejects `checked`,
+`selected`, or `pressed` on roles that do not support them).
 For visible content inside an unlabelled list item or status, filter by
 text, for example `screen.getByRole('listitem').filter({ hasText: 'Invoice 42' })`.
 
@@ -184,6 +201,12 @@ getByPlaceholder(text: TextMatch, options?: TextMatchOptions): Locator;
 ```ts
 await screen.getByPlaceholder('Search memory...').fill('launch');
 ```
+
+<Note>
+On the web engine, a `RegExp` tests the raw `placeholder` attribute rather than
+its whitespace-normalized text, and `{ exact: false }` folds case with Unicode
+`RegExp` (`iu`) rules rather than `toLowerCase()`.
+</Note>
 
 #### `getByText`
 
@@ -514,7 +537,9 @@ scrollUntilVisible(
 
 ```ts
 await screen.scrollUntilVisible(screen.getByRole('button', 'Accept'));
-await screen.getByTestId('feed').scrollUntilVisible(row);
+
+const feed = screen.getByTestId('feed');
+await feed.scrollUntilVisible(feed.getByText('Design review'));
 ```
 
 | Option | Type | Default |
@@ -727,6 +752,68 @@ Next: e2e run --step next to resume the test, or e2e run --step stop to end the 
 | `ASSERTION_FAILED` | It is called inside an [`expect.poll`](/reference/expect#polling-a-value) read. The read is retried until the poll times out. Call it outside the read. |
 | `STEP_NOT_AWAITED` | The test body returns while a `screen.pause()` it did not await is still waiting. The test fails at the pause's line. Put `await` in front of the call. |
 | `RUNNER_BUSY` | The run doesn't have a terminal, and another run in the directory is already controlled with `e2e run --step`. End that run with `e2e run --step stop`, or run this test in a terminal. Once the other run has ended, a test is paused at the next `screen.pause()` in this run. |
+
+### Keyboard
+
+| Method | Returns |
+| --- | --- |
+| [`screen.keyboard.type`](#screen-keyboard-type) | `Promise<void>` |
+| [`screen.keyboard.press`](#screen-keyboard-press) | `Promise<void>` |
+| [`screen.keyboard.dismiss`](#screen-keyboard-dismiss) | `Promise<void>` |
+
+Available from `e2e` 0.27.0.
+
+`screen.keyboard` sends keys to this screen, to whatever holds focus on it.
+`type` and `press` work on every engine with a keyboard, and each call is a recorded step. Prefer
+[`locator.fill`](#fill) and [`locator.press`](#press) when there is an element
+to name. A locator has no `keyboard`.
+
+On a background tab or Electron window, the keys arrive without making it
+the active screen. On the desktop the window comes to the front first, since
+the OS sends keys to the front window.
+
+#### `screen.keyboard.type`
+
+Types plain text as keystrokes.
+
+```ts
+await screen.getByRole('textbox', 'Note').focus();
+await screen.keyboard.type('order 7', { timeout: 10_000 }); // default: actionTimeout
+```
+
+| Throws | When |
+| --- | --- |
+| `INVALID_ARGUMENT` | `text` is not a string, or is a `Secret`: fill a secret with [`locator.fill`](#fill), which never types it as keystrokes. An option other than `timeout`. |
+| `UNSUPPORTED_CAPABILITY` | The engine declares no keyboard. |
+
+#### `screen.keyboard.press`
+
+Sends one key or chord: `Enter`, `Escape`, `Shift+Tab`, or a character.
+
+```ts
+await screen.keyboard.press('Escape');
+```
+
+| Throws | When |
+| --- | --- |
+| `INVALID_ARGUMENT` | `key` is not a string or names no key, or an option other than `timeout`. |
+| `UNSUPPORTED_CAPABILITY` | The engine declares no keyboard. |
+
+#### `screen.keyboard.dismiss`
+
+Mobile only. Hides the on-screen keyboard, as
+[`device.dismissKeyboard`](/reference/mobile#dismisskeyboard) does, and fails
+in the same cases.
+
+```ts
+await screen.keyboard.dismiss({ timeout: 10_000 }); // default: actionTimeout
+```
+
+`screen` has it when `test` comes from `@e2e-dev/mobile`.
+
+| Throws | When |
+| --- | --- |
+| `INVALID_ARGUMENT` | An option other than `timeout`. |
 
 ### Locator actions
 
@@ -1557,3 +1644,4 @@ export type Momentum = 'none' | 'slow' | 'fast';
 
 [`expect`](/reference/expect) waits for a locator's state. The
 [`browser`](/reference/web) fixture adds CSS locators and frames.
+[`context`](/reference/context) has a test's other screens.

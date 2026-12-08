@@ -49,6 +49,7 @@ export type SkipInfo =
       readonly cause:
         | SelfSkipCause
         | 'platform-unavailable'
+        | 'target-unavailable'
         | 'setup-failed'
         | 'serial-predecessor-failed'
         | 'hook-failed'
@@ -82,6 +83,11 @@ export interface SessionScreenshot {
   readonly path: string;
   readonly relativePath: string;
   readonly stepId?: string | undefined;
+}
+
+/** A recording `app.startRecording` made in a session, as its owner hands it on while the file is on disk. */
+export interface SessionRecording extends SessionScreenshot {
+  readonly startedAt?: string | undefined;
 }
 
 export interface ArtifactRecord {
@@ -254,6 +260,15 @@ export function isFailedStatus(status: AttemptStatus | ResultStatus): status is 
  */
 export function memberRan(member: { readonly status: string; readonly skip?: { readonly cause: string } | undefined }): boolean {
   return member.status !== 'skipped' || skippedItself(member.skip?.cause);
+}
+
+/**
+ * Whether a skip cause is the test's own `platforms` or `targets` list
+ * keeping it off the target: no run of that target would ever carry the
+ * test out.
+ */
+export function isOffTarget(cause: string | undefined): boolean {
+  return cause === 'platform-unavailable' || cause === 'target-unavailable';
 }
 
 /** Whether a skip cause is a `SelfSkipCause`, one a test gives itself rather than one the runner gives it. */

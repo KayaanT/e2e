@@ -18,7 +18,7 @@ import path from 'node:path';
 import { InfrastructureError } from '../../internal/errors.ts';
 import { obj } from '../../internal/objects.ts';
 import { packageVersion } from '../../internal/package-version.ts';
-import { relativeToProjectRoot } from '../../internal/paths.ts';
+import { joinInside } from '../../internal/paths.ts';
 import { abortError, cancelledError, NEVER_ABORTS, withAbort, withinCleanupBudget } from '../../internal/time.ts';
 import { secretHandle } from '../../secrets.ts';
 import { EngineError } from '../contract.ts';
@@ -41,6 +41,7 @@ import type {
   LocatorExpression,
   LocatorAction,
   OperationContext,
+  VideoSegment,
 } from '../index.ts';
 import type { JsonValue, Secret } from '../../types.ts';
 import { Connection, RpcError, RPC_ERRORS } from './connection.ts';
@@ -85,6 +86,10 @@ export interface ConnectEngineOptions {
    * their own.
    */
   readonly fixtures?: Engine['fixtures'];
+  /** What this process adds to `context` and each `screen`; see `Engine.members`. They run on the client, as fixtures do. */
+  readonly members?: Engine['members'];
+  /** A fresh handle of this engine for a second, isolated host; see `Engine.sibling`. Called on the client; a connection that names none cannot host a second context. */
+  readonly sibling?: Engine['sibling'];
   /** Checks the target's app at config load, on the client; see `Engine.validateApp`. */
   readonly validateApp?: Engine['validateApp'];
   /**
@@ -180,6 +185,8 @@ export function protocolEngine(engine: EngineHandle): EngineClientHandle {
         transport: loopbackTransport(engine),
         secrets: engine.secrets,
         fixtures: engine.fixtures,
+        members: engine.members,
+        sibling: engine.sibling,
         validateApp: engine.validateApp,
       }),
     );
@@ -250,6 +257,8 @@ class EngineClient {
         isolation: manifest.isolation,
         secrets: this.#options.secrets,
         fixtures: this.#options.fixtures,
+        members: this.#options.members,
+        sibling: this.#options.sibling,
         validateApp: this.#options.validateApp,
         prepare: runs ? (info: EnginePrepareInfo) => this.#prepare(info) : undefined,
         finish: runs ? (info: EngineFinishInfo) => this.#finish(info) : undefined,
@@ -281,6 +290,7 @@ class EngineClient {
     const result = await this.#call(link, method, params);
     if (spec.result === 'snapshot') return decodeSnapshot(result as WireSnapshot);
     if (spec.result === 'screenshot') return this.#screenshot(attempt, result as ScreenshotResult, params['label'] as string | undefined);
+    if (spec.result === 'video') return decodeVideos(attempt, result);
     return result ?? undefined;
   }
 
@@ -419,13 +429,16 @@ class EngineClient {
    * returned, written there by the client until that attempt starts ending.
    */
   async #screenshot(attempt: EngineAttemptContext | undefined, result: ScreenshotResult, label: string | undefined): Promise<string> {
+    if (typeof result !== 'object' || result === null || ('path' in result ? typeof result.path !== 'string' : typeof result.data !== 'string' || result.mediaType !== 'image/png')) {
+      throw new EngineError('ENGINE_FAILURE', 'engine server answered artifacts/screenshot with neither a path nor PNG data', { retryable: false });
+    }
+    if (attempt === undefined) throw new EngineError('INVALID_STATE', 'screenshot outside an attempt', { retryable: false });
     if ('path' in result) {
-      if (attempt !== undefined && (path.isAbsolute(result.path) || relativeToProjectRoot(attempt.artifactsDir, path.resolve(attempt.artifactsDir, result.path)) === undefined)) {
-        throw new EngineError('ENGINE_FAILURE', `engine server wrote a screenshot outside the attempt's artifact directory: ${result.path}`, { retryable: false });
+      if (joinInside(attempt.artifactsDir, result.path) === undefined) {
+        throw new EngineError('ENGINE_FAILURE', `engine server wrote a screenshot outside the attempt's artifact directory: ${JSON.stringify(result.path)}`, { retryable: false });
       }
       return result.path;
     }
-    if (attempt === undefined) throw new EngineError('INVALID_STATE', 'screenshot outside an attempt', { retryable: false });
     if (attempt !== this.#attempt || this.#ending.has(attempt)) throw new EngineError('INVALID_STATE', 'screenshot answered after its attempt ended', { retryable: false });
     this.#screenshots += 1;
     const name = (label ?? 'screenshot').replaceAll(/[^A-Za-z0-9._-]/g, '_').slice(0, 64) || 'screenshot';
@@ -594,6 +607,37 @@ function setMember(engine: Record<string, unknown>, member: string, value: unkno
   nested[hook] = value;
 }
 
+/**
+ * The segments `artifacts/stopVideo` answered, held to `VideoSegment`: a
+ * file whose path stays under the artifact directory of the attempt that
+ * asked, since the harness deletes, moves, and reads it, or a link, whose
+ * URL is checked where it is registered. Anything else fails the stop.
+ * Each `startedAt` is rewritten as a UTC ISO timestamp.
+ */
+function decodeVideos(attempt: EngineAttemptContext | undefined, result: unknown): readonly VideoSegment[] {
+  if (!Array.isArray(result)) throw malformedVideos();
+  return result.map((segment: unknown): VideoSegment => {
+    if (typeof segment !== 'object' || segment === null) throw malformedVideos();
+    const { path: file, url, mediaType, startedAt: started } = segment as Record<string, unknown>;
+    if (typeof started !== 'string' || Number.isNaN(Date.parse(started))) throw malformedVideos();
+    // The report takes one spelling of a time; a server in another language may send an offset.
+    const startedAt = new Date(started).toISOString();
+    if (typeof file === 'string') {
+      if (attempt === undefined) throw new EngineError('INVALID_STATE', 'video stopped outside an attempt', { retryable: false });
+      if (joinInside(attempt.artifactsDir, file) === undefined) {
+        throw new EngineError('ENGINE_FAILURE', `engine server wrote a video outside the attempt's artifact directory: ${JSON.stringify(file)}`, { retryable: false });
+      }
+      return { path: file, startedAt };
+    }
+    if (typeof url === 'string' && typeof mediaType === 'string' && mediaType.trim() !== '') return { url, mediaType, startedAt };
+    throw malformedVideos();
+  });
+}
+
+function malformedVideos(): EngineError {
+  return new EngineError('ENGINE_FAILURE', 'engine server answered artifacts/stopVideo with something other than a list of video files and links', { retryable: false });
+}
+
 function encodeOperation(link: Link, operation: OperationContext): WireOperation {
   return {
     signal: link.signals.encode(operation.signal),
@@ -601,6 +645,7 @@ function encodeOperation(link: Link, operation: OperationContext): WireOperation
     runId: operation.runId,
     attemptId: operation.attemptId,
     origin: operation.origin,
+    ...(operation.screen === undefined ? {} : { screen: operation.screen }),
   };
 }
 

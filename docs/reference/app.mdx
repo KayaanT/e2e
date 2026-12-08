@@ -9,6 +9,10 @@ The `app` fixture opens, restarts, and resets the app under test, and takes
 screenshots and recordings. It is on every target. A method the engine can't perform fails
 with `UNSUPPORTED_CAPABILITY`.
 
+On an engine with tabs or windows, `open`, `back`, and `screenshot` act on
+the [first screen](/reference/context#which-screen-a-call-goes-to), the one
+`screen` reads, whichever tab or window is active.
+
 ```ts title="tests/billing.e2e.ts"
 import { expect, test } from 'e2e';
 
@@ -143,6 +147,8 @@ const header = await app.screenshot({ clip: { x: 0, y: 0, width: 1280, height: 8
 | `fullPage` | `boolean` | `false` |
 | `clip` | `{ x, y, width, height }` | - |
 
+- `fullPage` and `clip` are available from `e2e` 0.27.0. `fullPage` also needs
+  `@e2e-dev/web` 0.18.0 or `@e2e-dev/electron` 0.2.0.
 - `fullPage` captures the whole scrollable page. It needs an engine that
   declares [`fullPageScreenshots`](/reference/engine#capabilities): the web
   and Electron engines do, the mobile and desktop engines don't.

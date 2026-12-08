@@ -122,6 +122,7 @@ describe('model refusal', () => {
       agentContext: undefined,
       saveSession: undefined,
       models: new WorkerModels(() => {}),
+      contextOwner: { kind: 'none' },
     });
 
     await expect(fixtures.agent.act('probe internal details')).rejects.toMatchObject({ code: 'MODEL_REFUSED' });

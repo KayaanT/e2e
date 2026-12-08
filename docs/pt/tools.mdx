@@ -50,13 +50,55 @@ await agent.act('seed the cart with SKU {sku}, then check out', {
 await expect(screen.getByText('Order confirmed')).toBeVisible();
 ```
 
+O agente lê no máximo 400 linhas ou 16 KiB do resultado de uma ferramenta e é
+avisado do que foi cortado. Um resultado em objeto maior chega a ele como
+texto JSON cortado em 16 KiB, a menos que o `toModelOutput` da ferramenta o
+renderize.
+
 <Note>
 Evite dar a uma ferramenta personalizada o nome de uma ação embutida (`tap`,
 `screenshot`, `complete_step`, `locate`, `run_code`, `test_lines`,
 `start_recording`, `stop_recording` ou `report_finding`), porque nomes
 reservados falham na validação da configuração. Sempre envolva as ferramentas
-com `defineTool` e não combine `tools` com um `executor` personalizado.
+com `defineTool` e não combine as `tools` de um agente com um `executor`
+personalizado.
 </Note>
+
+Mantenha valores de segredos fora da definição de uma ferramenta. O agente lê
+`<secret:name>` no lugar de um valor na descrição da ferramenta e nos textos
+`description`, `title` e `$comment` do schema de entrada dela. O resto da
+definição, como o nome, os nomes dos campos, os valores permitidos e os
+exemplos, é enviado como está escrito. Veja
+[Onde a ocultação termina](/reference/security#where-redaction-stops).
+
+## Passe uma ferramenta para uma chamada
+
+Para oferecer uma ferramenta a um único passo, passe-a nas `tools` daquela
+chamada `agent.act`. Isso está disponível a partir do `e2e` 0.27.0:
+
+```ts
+await agent.act('seed the cart with SKU {sku}, then check out', {
+  params: { sku: 'SHIRT-BLUE-M' },
+  tools: { seedCart },
+});
+```
+
+O agente recebe essas ferramentas ao lado das configuradas, só naquela
+chamada. Uma ferramenta aqui substitui uma ferramenta configurada com o mesmo
+nome, incluindo uma [factory de serviço](#use-a-service-from-a-tool). Passe
+valores de `defineTool` aqui, não factories: um teste lê os serviços da
+fixture `services` dele. Um executor personalizado precisa
+[declarar `tools: true`](/executors#what-the-executor-handles) para recebê-las.
+
+Um valor que o agente digita depois que uma ferramenta o retornou, ou falhou
+com ele, não é [reproduzido](/cache#limits-and-gaps): essa parte do passo
+roda ao vivo em toda execução. Versões anteriores ao `e2e` 0.27.0 reproduzem
+o valor gravado, e uma gravação feita por elas ainda o reproduz. Para gravar
+o passo de novo, apague o arquivo dele no
+[diretório do cache](/reference/config#cache), ou a entrada dele em um
+`cache.store` personalizado. `npx e2e cache clear` apaga todos os arquivos do
+diretório. Em vez disso, passe em `params` um valor que se mantém igual entre
+as execuções.
 
 ## Declare o que uma ferramenta faz
 
@@ -68,6 +110,83 @@ com `defineTool` e não combine `tools` com um `executor` personalizado.
 | `mutates: false` | Somente leitura. Roda sem ocupar um slot de ação e pode observar a tela ou ler propriedades de nós. |
 | `platforms: ['ios', 'android']` | Oferece a ferramenta só nessas plataformas. Omita essa anotação para oferecer a ferramenta em todos os alvos. |
 
+## Use um serviço a partir de uma ferramenta
+
+Para chamar um [serviço](/services) a partir de uma ferramenta, transforme a
+entrada de `tools` em uma função. Isso está disponível a partir do `e2e`
+0.27.0. A função recebe os `services` da sua configuração e retorna a
+ferramenta:
+
+```ts title="e2e.config.ts"
+import { defineConfig } from 'e2e';
+import { defineTool } from 'e2e/agent';
+import { web } from '@e2e-dev/web';
+import { gateway, tool } from 'ai';
+import { z } from 'zod';
+import { email } from './services/email.ts';
+
+export default defineConfig({
+  services: { email },
+  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  agents: {
+    default: {
+      model: gateway('openai/gpt-6-luna-fast'),
+      tools: {
+        readInbox: ({ services }) =>
+          defineTool(
+            tool({
+              description: 'Read the subjects of emails sent to an address',
+              inputSchema: z.object({ address: z.string() }),
+              execute: async ({ address }) =>
+                (await services.email.received(address)).map((message) => message.subject),
+            }),
+            { mutates: false },
+          ),
+      },
+    },
+  },
+});
+```
+
+Retorne o valor de `defineTool` de forma síncrona e chame o serviço dentro de
+`execute`. O e2e pode chamar a função mais de uma vez, então não inicie nada
+nem guarde estado nela.
+
+Um passo que chama uma ferramenta que lê `services` é reproduzido do
+[cache](/cache#limits-and-gaps) só até essa chamada, então o agente roda a
+ferramenta ao vivo e lê dados atualizados, mesmo com `mutates: false`. Com
+`cache.strict`, essa chamada faz o passo falhar com `REPLAY_MISSING`, como
+qualquer lacuna.
+
+Retorne só o que o passo precisa, como os assuntos em vez dos e-mails
+inteiros. Os segredos configurados são ocultados dos resultados das
+ferramentas onde houver correspondência, mas outros dados do serviço chegam
+ao modelo como texto puro.
+
+<Accordion title="Defina a ferramenta em um arquivo próprio">
+  Defina o tipo do parâmetro com `ServiceValues` do `e2e` para que `defineConfig`
+  verifique se a sua configuração inicia os serviços que a ferramenta lê:
+
+  ```ts title="tools/inbox.ts"
+  import type { ServiceValues } from 'e2e';
+  import { defineTool } from 'e2e/agent';
+  import { tool } from 'ai';
+  import { z } from 'zod';
+  import type { email } from '../services/email.ts';
+
+  export const readInbox = ({ services }: { services: ServiceValues<{ email: typeof email }> }) =>
+    defineTool(
+      tool({
+        description: 'Read the subjects of emails sent to an address',
+        inputSchema: z.object({ address: z.string() }),
+        execute: async ({ address }) =>
+          (await services.email.received(address)).map((message) => message.subject),
+      }),
+      { mutates: false },
+    );
+  ```
+</Accordion>
+
 ## Observe a partir de uma ferramenta
 
 Uma ferramenta somente leitura pode observar a tela com dados sensíveis
@@ -75,7 +194,6 @@ ocultados por meio de `getToolContext`. Este exemplo salva uma captura de tela
 mascarada como evidência no relatório quando há pixels disponíveis:
 
 ```ts
-import { randomUUID } from 'node:crypto';
 import { defineTool, getToolContext } from 'e2e/agent';
 import { tool } from 'ai';
 import { z } from 'zod';
@@ -91,7 +209,7 @@ const captureEvidence = defineTool(
       if (pixels === undefined) {
         return { withheld: observation.pixelsWithheld ?? 'UNSUPPORTED_CAPABILITY' };
       }
-      const id = await context.attachScreenshot(pixels, `evidence-${randomUUID()}`);
+      const id = await context.attachScreenshot(pixels, 'evidence');
       return { evidence: id };
     },
   }),
@@ -105,8 +223,8 @@ const captureEvidence = defineTool(
 - Em uma ferramenta `mutates: true`, `observe()` falha com `POLICY_DENIED`.
   Observe em uma ferramenta somente leitura separada.
 - `attachScreenshot(pixels, label)` adiciona a imagem aos artefatos do passo
-  e retorna o id de artefato da imagem. Um rótulo reutilizado sobrescreve a
-  imagem anterior.
+  e retorna o id de artefato da imagem. Um rótulo reutilizado gera um arquivo
+  numerado (`evidence-2.png`).
 
 ## Leia o estilo computado de um nó
 
@@ -147,8 +265,8 @@ Use `platforms` em um teste para pular alvos que não leem estilos.
 ## Kits de ferramentas para dispositivos
 
 O `@e2e-dev/mobile` tem um pacote de ferramentas pronto, `mobileTools`, com
-`open_app`, `swipe` e `alert`. Inclua o pacote por spread para adicionar suas
-próprias ferramentas ao lado dele:
+`open_app` e `alert`. Inclua o pacote por spread para adicionar suas próprias
+ferramentas ao lado dele:
 
 ```ts
 tools: { ...mobileTools(iphone, pixel), seedCart },

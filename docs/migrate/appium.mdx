@@ -170,7 +170,8 @@ declares `platforms: ['ios', 'android']` on those tests.
 | `mobile: longClickGesture`, `mobile: touchAndHold` on an element | `.longPress({ duration })` |
 | `.setValue(t)`, `.clearValue()` | `.fill(t)`, which replaces the content, and `.clear()` |
 | `.addValue(t)` | `.pressSequentially(t)`, which types key by key at the cursor |
-| `driver.keys('Enter')`, `pressKeyCode(66)` | `.press('Enter')` on the field |
+| `driver.keys('Enter')`, `pressKeyCode(66)`, `driver.keys('Backspace')`, `pressKeyCode(67)` | `.press('Enter')`, `.press('Backspace')` on the field. On an Android device from BrowserStack, TestMu AI, or Revyl, and on Revyl iOS, Backspace is [`UNSUPPORTED_CAPABILITY`](/reference/mobile#keyboard): `.fill()` the shorter text there |
+| `driver.keys(text)`, `mobile: type`, `driver.getActiveElement().sendKeys()` | `device.keyboard.type(text)`, and `device.keyboard.press(key)` for one key, into the focused field. Not on Revyl, which enters text only at a point: use `.fill()` on the field |
 | `.getText()`, `.getValue()`, `.getAttribute('value')` | `.textContent()`, `.inputValue()` |
 | `.isDisplayed()`, `.isEnabled()`, `.getAttribute('checked')` | `.isVisible()`, `.isEnabled()`, `.isChecked()` |
 | `.getAttribute('label')` | `.getAttribute('label')`. [`getAttribute`](/reference/screen#getattribute) lists what each attribute reads |
@@ -319,7 +320,7 @@ is not a step, so it skips the report and secret redaction.
 | Appium | Use today |
 | --- | --- |
 | `.isSelected()` | `toBeSelected` for the selected state |
-| `pressKeyCode(code)`, `driver.keys('Backspace')` | `.press()` takes `Enter`, `Space`, or one character. Use `.clear()` and `.fill()` |
+| `pressKeyCode(code)` for a code other than 66 and 67, `longPressKeyCode()`, `mobile: pressKey` for any other key, such as Tab, DPAD, or SEARCH | `.press()` takes `Enter`, `Space`, `Backspace`, or one character. On a TV, `device.pressRemote()` sends the D-pad |
 | `driver.getWindowRect()`, `mobile: deviceInfo` | `device.viewport()` returns size only. Window position and full device information have no equivalent |
 | `mobile: selectPickerWheelValue`, date and time pickers, slider values | Swipe the wheel and read `.inputValue()`, or use an `agent.act` goal |
 | `mobile: pinchOpenGesture`, `mobile: pinch`, `mobile: dragGesture` to coordinates, `mobile: dragFromToForDuration` | `client.interactions.pinch` or `.drag` through [`unstable_raw`](/reference/mobile#unstable_raw) |

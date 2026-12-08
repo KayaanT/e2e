@@ -49,6 +49,7 @@ import {
 import { observationDetail, pixelsForModel, prepareObservation, type AgentObservation } from './observation.ts';
 import { observationByteBudget } from './observation-budget.ts';
 import type { ProtocolValidation } from './protocol.ts';
+import { maskSchemaDescriptions } from './tool-definitions.ts';
 import { POLICY_VERSION, buildPrompt, buildSystem, type PromptInput } from './prompts.ts';
 
 /**
@@ -266,13 +267,13 @@ export class Invocation {
     if (observation.kind === 'semantic' && observation.truncated) {
       this.observationTruncated = true;
     }
-    if (this.pixelTier || observation.kind === 'pixels') this.recordPixels(observation);
+    if (this.pixelTier || observation.kind === 'pixels') await this.recordPixels(observation);
     return observation;
   }
 
   /** Records whether requested pixels actually became model input. */
-  private recordPixels(observation: AgentObservation): void {
-    const outcome = pixelsForModel(observation);
+  private async recordPixels(observation: AgentObservation): Promise<void> {
+    const outcome = await pixelsForModel(observation);
     if ('withheld' in outcome) {
       this.loseVision(outcome.withheld);
       return;
@@ -333,6 +334,12 @@ export class Invocation {
     this.metrics.contextBytes = tokenUpperBound(this.agent.agentContext ?? '');
     for (;;) {
       this.checkDeadline();
+      // The caller's schema (`agent.extract`) is read by the model like the
+      // prompt, so its descriptions go through the same ledger, read each
+      // round. A schema too deep to mask fails before the call is counted.
+      const schema = request.schema === undefined
+        ? undefined
+        : maskSchemaDescriptions(request.schema, this.runtime.redact, 'the response schema');
       this.consumeModelCall();
       // The observation is redacted already; the instruction is the test's
       // own text, which may spell out a registered value. The repair's raw
@@ -361,7 +368,7 @@ export class Invocation {
               prompt,
               ...(images === undefined ? {} : { images }),
               schemaName: request.schemaName,
-              schema: request.schema,
+              schema,
               validate: request.validate,
               maxOutputTokens: MAX_OUTPUT_TOKENS,
               maxInputTokens: this.agent.config.maxInputTokens,

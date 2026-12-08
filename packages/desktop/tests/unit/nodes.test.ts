@@ -545,4 +545,28 @@ describe('projectSnapshot', () => {
     expect(screen.windowId).toBeDefined();
     expect(byTestId(screen.root, 'status')).toMatchObject({ role: 'text', name: 'Not signed in', text: 'Not signed in', rect: { x: 19, y: 230 } });
   });
+
+  it('sets expanded on expandable treeitem rows and omits it on leaf rows', () => {
+    const screen = projectSnapshot(
+      {
+        snapshot_id: 's',
+        tree: {
+          role: 'window',
+          name: 'W',
+          children: [
+            { role: 'treeitem', name: 'Collapsed', available_actions: ['Expand', 'Collapse'], ref_id: '@s:e1' },
+            { role: 'treeitem', name: 'Expanded', states: ['expanded'], available_actions: ['Expand', 'Collapse'], ref_id: '@s:e2' },
+            { role: 'treeitem', name: 'Leaf', ref_id: '@s:e3' },
+          ],
+        },
+      },
+      minter(),
+    );
+    const items = all(screen.root).filter((node) => node.role === 'treeitem');
+    expect(items.map((node) => [node.name, node.states?.expanded])).toEqual([
+      ['Collapsed', false],
+      ['Expanded', true],
+      ['Leaf', undefined],
+    ]);
+  });
 });

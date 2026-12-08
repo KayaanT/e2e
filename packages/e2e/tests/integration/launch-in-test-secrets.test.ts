@@ -144,3 +144,40 @@ describe('secrets of a launch() host opened inside a test', { timeout: 120_000 }
     expect(result.status, JSON.stringify(result.attempts[0]?.error)).toBe('passed');
   });
 });
+
+const MADE = `import { test, expect, secrets } from 'e2e';
+
+test('the test session shows a value only a context it closed resolved', async ({ app, screen, context }) => {
+  await app.open();
+  const guest = await context.create({ name: 'guest' });
+  await guest.app.open();
+  await guest.screen.getByLabel('Code').fill(secrets.get('CODE'));
+  await guest.close();
+  globalThis.madeContextSecretTree = await screen.tree();
+  await expect(screen.getByText('never on the screen')).toBeVisible();
+});
+`;
+
+describe('secrets of a context a test made and closed', { timeout: 60_000 }, () => {
+  it('stay redacted on the test\'s own screen until the test ends', async () => {
+    const fake = createFakeEngine({
+      sibling: true,
+      scene: () => [
+        { id: 'sms', role: 'paragraph', name: '', text: `your code is ${CODE_VALUE}` },
+        { id: 'code', role: 'textbox', name: 'Code', value: '' },
+      ],
+    });
+    const { outcome, project } = await runProject(
+      { 'tests/made.e2e.ts': MADE },
+      { config: engineConfig(fake.engine, { secrets: { CODE: () => CODE_VALUE }, trace: 'on', actionTimeout: 300, assertionTimeout: 200 }) },
+    );
+    try {
+      expect(resultByTitle(outcome, 'the test session shows a value only a context it closed resolved').attempts[0]?.error?.code).toBe('ASSERTION_FAILED');
+      expect((globalThis as { madeContextSecretTree?: string }).madeContextSecretTree).toContain('your code is <secret:CODE>');
+      expect(JSON.stringify(outcome)).not.toContain(CODE_VALUE);
+      for (const [file, content] of contentsUnder(path.join(project.dir, '.e2e'))) expect(content, file).not.toContain(CODE_VALUE);
+    } finally {
+      project.cleanup();
+    }
+  });
+});
