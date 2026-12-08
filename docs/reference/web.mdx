@@ -1582,7 +1582,7 @@ export interface BrowserLease {
 | Field | Description |
 | --- | --- |
 | `BrowserProvider.name` | The label in progress lines and error messages. |
-| `BrowserProvider.fixedViewport` | `true` when the leased browser keeps its session's size and refuses a resize. The page then keeps that size when `viewport` is unset. A `viewport` other than `null`, or a `deviceScaleFactor`, fails config load. |
+| `BrowserProvider.fixedViewport` | `true` when the leased browser keeps its session's size and refuses a resize. The page then keeps that size when `viewport` is unset. A `viewport` other than `null`, or a `deviceScaleFactor`, fails config load. Available from `@e2e-dev/web` 0.18.0. |
 | `BrowserProvider.sweep` | Resolves to the ids of the leases it released. |
 | `BrowserProviderDownloads.dir` | An absolute directory on the browser's machine. |
 | `BrowserLease.cdpEndpoint` | A `ws://`, `wss://`, or `http://` DevTools endpoint. |

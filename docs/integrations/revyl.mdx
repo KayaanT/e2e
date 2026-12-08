@@ -189,10 +189,9 @@ Create a Web app in Revyl, for example with
 `url` is the page each session opens on; Revyl registers it as a build of
 the app and checks that it loads before the test starts. Give the session's
 size to `revylBrowsers()`, since a Revyl browser keeps the size its session
-opened with, and set the engine's `viewport` to `null`. With an
-`@e2e-dev/web` that has `BrowserProvider.fixedViewport`, leaving
-`viewport` out does the same; with an earlier one, a missing `viewport`
-gets the default size, which Revyl refuses:
+opened with, and set the engine's `viewport` to `null`. From
+`@e2e-dev/web` 0.18.0, leaving `viewport` out does the same; in earlier
+releases, a missing `viewport` gets the default size, which Revyl refuses:
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
@@ -233,9 +232,8 @@ Unknown or invalid options fail config load with `INVALID_CONFIG`.
   and the [limits of a per-attempt lease](/reference/web#pick-a-lease-scope) apply.
 - Revyl refuses to resize the browser. A set engine `viewport` or a
   `deviceScaleFactor` fails config load with `INVALID_CONFIG`, and
-  `browser.setViewport` fails at once. Before `@e2e-dev/web` had
-  `BrowserProvider.fixedViewport`, a set `viewport` left the attempt
-  waiting until the test timed out.
+  `browser.setViewport` fails at once. Before `@e2e-dev/web` 0.18.0, a set
+  `viewport` left the attempt waiting until the test timed out.
 - The CDP URL works once. A dropped connection is not reattached, and the
   attempt fails; a retry starts a new session.
 - An attempt that records video, such as with `--video`, gets Revyl's own
