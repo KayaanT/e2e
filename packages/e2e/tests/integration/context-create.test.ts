@@ -5,7 +5,7 @@
  * name, and it closes with the test or through its own `close()`.
  */
 
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { encodeSync } from '@swc/anyfiles-image';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -90,13 +90,15 @@ test('refuses what create() cannot make', { sessions: ['reviewer'] }, async ({ a
     path: await refusal(context.create({ name: '../up' })),
     own: await refusal(context.create({ name: 'default' })),
     ownCase: await refusal(context.create({ name: 'Default' })),
-    launch: await refusal(context.create({ name: 'launch-1' })),
     twice: await refusal(context.create({ name: 'open' })),
     otherCase: await refusal(context.create({ name: 'OPEN' })),
-    launchCase: await refusal(context.create({ name: 'Launch-2' })),
     video: await refusal(context.create({ name: 'Video' })),
     part: await refusal(context.create({ name: 'guest-part2' })),
     extra: await refusal(context.create({ name: 'other', sesion: 'reviewer' })),
+    both: await refusal(context.create({ name: 'other', session: 'reviewer', storage: new Blob() })),
+    badStorage: await refusal(context.create({ name: 'other', storage: 'wrong' })),
+    badSignal: await refusal(context.create({ name: 'other', signal: {} })),
+    cancelled: await refusal(context.create({ name: 'other', signal: AbortSignal.abort() })),
     unlisted: await refusal(context.create({ name: 'other', session: 'stranger' })),
     closeOwn: await refusal(context.close()),
     fromMade: await refusal(open.create({ name: 'open' })),
@@ -193,20 +195,23 @@ describe('context.create() inside a test', { timeout: 120_000 }, () => {
   let replayed: RunOutcome;
   let project: FixtureProject;
   let fake: FakeEngineHandle;
-  let siblingsOfFirstRun: readonly FakeEngineHandle[];
+  let statsOfFirstRun: ReturnType<FakeEngineHandle['stats']>;
+  /** The handles the first run restored a saved session on. */
+  let restoredOnFirstRun: readonly number[];
   const calls = { count: 0 };
   let callsOfFirstRun = 0;
   let videosOnDisk: readonly string[] = [];
 
   beforeAll(async () => {
-    fake = createFakeEngine({ video: true, state: true, sibling: true, scene });
+    fake = createFakeEngine({ video: true, storage: true, scene });
     project = createProject({ 'tests/auth.setup.e2e.ts': SETUP, 'tests/contexts.e2e.ts': SUITE });
     const config = engineConfig(fake.engine, {
       video: 'on', actionTimeout: 300, assertionTimeout: 300, cleanupTimeout: 2_000,
       agents: { default: { executor: incrementExecutor(calls) } }, cache: 'read-write',
     });
     outcome = await runExisting(project, { config });
-    siblingsOfFirstRun = [...fake.siblings];
+    statsOfFirstRun = fake.stats();
+    restoredOnFirstRun = fake.operations.filter((operation) => operation.method === 'storage.set').map((operation) => operation.handle);
     callsOfFirstRun = calls.count;
     // Read before the second run replaces the results directory.
     videosOnDisk = attemptOf('two users drive the app').artifacts.flatMap((artifact) => (artifact.kind === 'video' && artifact.path !== undefined && existsSync(path.join(results(), artifact.path)) ? [artifact.path] : []));
@@ -247,11 +252,17 @@ describe('context.create() inside a test', { timeout: 120_000 }, () => {
   });
 
   it('starts the made context from its saved session, on a handle of its own', () => {
-    // The first sibling hosts the first test's reviewer: the setup tests and the test's own context ran on the config's handle.
-    const [reviewer] = siblingsOfFirstRun;
-    expect(reviewer!.restoredStates).toHaveLength(1);
-    expect(reviewer!.stats()).toMatchObject({ inits: 1, attemptsStarted: 1, attemptsEnded: 1, disposes: 1 });
-    expect(fake.restoredStates).toHaveLength(1);
+    // The test's own context restores the author, the made one the reviewer: two handles, one restore each.
+    expect(restoredOnFirstRun).toHaveLength(2);
+    expect(new Set(restoredOnFirstRun).size).toBe(2);
+    expect(fake.restoredStates).toHaveLength(2);
+  });
+
+  it('opens each handle under an attempt id: the test\'s own its attempt\'s, a made context\'s one of its own', () => {
+    const ids = fake.opens.map((open) => open.attemptId);
+    expect(ids).toEqual(ids.map(() => expect.any(String)));
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toContain(attemptOf('two users drive the app').id);
   });
 
   it('keeps the made context\'s video among the test\'s artifacts, under its name', () => {
@@ -262,11 +273,8 @@ describe('context.create() inside a test', { timeout: 120_000 }, () => {
   });
 
   it('closes every context a test made, whether the test closed it or not', () => {
-    for (const sibling of siblingsOfFirstRun) {
-      const stats = sibling.stats();
-      expect(stats.attemptsEnded).toBe(stats.attemptsStarted);
-      expect(stats.disposes).toBe(stats.inits);
-    }
+    expect(statsOfFirstRun.closes).toBe(statsOfFirstRun.opens);
+    expect(statsOfFirstRun.disposes).toBe(statsOfFirstRun.starts);
   });
 
   it('closes a context early, once, and frees its name', () => {
@@ -292,16 +300,16 @@ describe('context.create() inside a test', { timeout: 120_000 }, () => {
     for (const key of ['unnamed', 'blank', 'path']) expect(refused[key], key).toMatch(/^INVALID_ARGUMENT: context\.create\(\) needs a name/);
     expect(refused['own']).toMatch(/^INVALID_ARGUMENT: .*"default": that is the test's own/);
     expect(refused['ownCase']).toMatch(/^INVALID_ARGUMENT: .*"Default": that is the test's own/);
-    expect(refused['launch']).toMatch(/^INVALID_ARGUMENT: .*"launch-1"/);
     expect(refused['twice']).toMatch(/^INVALID_ARGUMENT: .*already made a context named "open"/);
     // Two names that differ only in case would share a video file and a screenshot name.
     expect(refused['otherCase']).toMatch(/^INVALID_ARGUMENT: .*already made a context named "OPEN".*case does not tell two names apart/);
-    expect(refused['launchCase']).toMatch(/^INVALID_ARGUMENT: .*"Launch-2": a session opened with launch\(\) is called that/);
     expect(refused['video']).toMatch(/^INVALID_ARGUMENT: .*"Video": the test's own video is called that/);
     // A later part of a video is `<key>~part<n>`, which no name can be.
     expect(refused['part']).toBe('made');
     expect(refused['fromMade']).toMatch(/^INVALID_ARGUMENT: .*already made a context named "open"/);
     expect(refused['extra']).toMatch(/^INVALID_ARGUMENT: .*sesion/);
+    for (const key of ['both', 'badStorage', 'badSignal']) expect(refused[key], key).toMatch(/^INVALID_ARGUMENT:/);
+    expect(refused['cancelled']).toMatch(/^CANCELLED:/);
     expect(refused['unlisted']).toMatch(/^INVALID_CONFIG: .*session: "stranger".*does not list.*add sessions: \["stranger"\] to the test's options/s);
     expect(refused['closeOwn']).toMatch(/^INVALID_ARGUMENT: context\.close\(\) closes a context that context\.create\(\) made/);
   });
@@ -381,7 +389,7 @@ describe('a made context\'s own checks, and a name taken again', { timeout: 60_0
   let project: FixtureProject;
 
   beforeAll(async () => {
-    const fake = createFakeEngine({ video: true, sibling: true, scene });
+    const fake = createFakeEngine({ video: true, scene });
     project = createProject({ 'tests/own.e2e.ts': OWN_CHECKS });
     outcome = await runExisting(project, {
       config: engineConfig(fake.engine, { video: 'on', actionTimeout: 300, assertionTimeout: 300, agents: { default: { executor: incrementExecutor({ count: 0 }) } }, cache: 'read-write' }),
@@ -411,6 +419,34 @@ describe('a made context\'s own checks, and a name taken again', { timeout: 60_0
   });
 });
 
+it('restores a storage Blob on a test context and observes its cancellation signal', async () => {
+  const fake = createFakeEngine({ storage: true, scene });
+  const suite = `import { test } from 'e2e';
+
+test('restores a blob', async ({ context }) => {
+  const controller = new AbortController();
+  const other = await context.create({ name: 'guest', storage: new Blob(['signed-in']), signal: controller.signal });
+  await other.app.open();
+  controller.abort();
+  try {
+    await other.app.open('/after-abort');
+  } catch (cause) {
+    if (cause.code === 'CANCELLED') return;
+    throw cause;
+  }
+  throw new Error('navigation still ran');
+});
+`;
+  const { outcome, project } = await runProject({ 'tests/one.e2e.ts': suite }, { config: engineConfig(fake.engine) });
+  try {
+    const attempt = resultByTitle(outcome, 'restores a blob').attempts[0]!;
+    expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
+    expect(await fake.restoredStates[0]?.data.text()).toBe('signed-in');
+  } finally {
+    project.cleanup();
+  }
+}, 60_000);
+
 const CANCELLED = `import { test } from 'e2e';
 
 test('never awaits the context it makes', async ({ app, context }) => {
@@ -427,17 +463,12 @@ test('runs next', async ({ app }) => {
 
 describe('a create() the test left in flight', { timeout: 60_000 }, () => {
   it('has closed what it opened before the next test starts', async () => {
-    const order: string[] = [];
     const fake = createFakeEngine({
-      sibling: true,
       scene,
-      // The made context's engine is still starting when the body ends, and ignores the cancellation, as a browser launch does.
-      onInit: async () => {
-        order.push('init');
-        if (order.length > 1) await new Promise((resolve) => setTimeout(resolve, 400));
+      // The made context's handle is still opening when the body ends, and ignores the cancellation, as a browser launch does.
+      onOpen: async (_options, index) => {
+        if (index === 1) await new Promise((resolve) => setTimeout(resolve, 400));
       },
-      onStartAttempt: (_context, index) => { order.push(`start:${index}`); },
-      onDispose: () => { order.push('dispose'); },
     });
     const { outcome, project } = await runProject({ 'tests/one.e2e.ts': CANCELLED }, { config: engineConfig(fake.engine, { cleanupTimeout: 5_000 }) });
     try {
@@ -445,55 +476,53 @@ describe('a create() the test left in flight', { timeout: 60_000 }, () => {
       expect(failed.error).toMatchObject({ code: 'STEP_NOT_AWAITED' });
       expect(failed.cleanup).toBe('complete');
       expect(resultByTitle(outcome, 'runs next').status).toBe('passed');
-      // The test's engine, its first attempt, the context's engine starting then ending, and only then the next test.
-      expect(order).toEqual(['init', 'start:0', 'init', 'dispose', 'start:1', 'dispose']);
+      // The test's handle and the context's both open and close, and only then the next test opens its own.
+      expect(fake.events.slice(0, 5).toSorted()).toEqual(['close:0', 'close:1', 'open:0', 'open:1', 'start']);
+      expect(fake.events.indexOf('open:1')).toBeLessThan(fake.events.indexOf('close:1'));
+      expect(fake.events.slice(5)).toEqual(['open:2', 'close:2', 'dispose']);
     } finally {
       project.cleanup();
     }
   });
 });
 
-describe('context.create() on an engine with no sibling', { timeout: 60_000 }, () => {
-  it('fails with UNSUPPORTED_CAPABILITY and the reason', async () => {
+const DOWNLOADS = `import { test } from 'e2e';
+
+test('keeps what the made context downloaded', async ({ context }) => {
+  const other = await context.create({ name: 'other' });
+  await other.app.open();
+  globalThis.emitContextDownload();
+  await other.close();
+});
+`;
+
+describe('a download in a made context', { timeout: 60_000 }, () => {
+  it('is kept among the test\'s artifacts after the context closed, under its name', async () => {
     const fake = createFakeEngine({ scene });
-    const { outcome, project } = await runProject({ 'tests/one.e2e.ts': UNSUPPORTED }, { config: engineConfig(fake.engine) });
+    (globalThis as { emitContextDownload?: () => void }).emitContextDownload = () => {
+      fake.emit(1, { type: 'download', data: new Blob(['report body']), suggestedFilename: 'report.txt' });
+    };
+    const { outcome, project } = await runProject({ 'tests/one.e2e.ts': DOWNLOADS }, { config: engineConfig(fake.engine) });
     try {
-      expect(resultByTitle(outcome, 'asks an engine that hosts one context').status).toBe('failed');
-      expect(globals.contextCreateUnsupported).toBe('UNSUPPORTED_CAPABILITY: context.create() is not supported on target "fake": its engine runs one context per test. Open a second host with launch() from @e2e-dev/core.');
+      const attempt = resultByTitle(outcome, 'keeps what the made context downloaded').attempts[0]!;
+      expect(attempt.error).toBeUndefined();
+      const downloads = attempt.artifacts.filter((artifact) => artifact.kind === 'download');
+      expect(downloads.map((download) => [download.actor, download.path?.split('/').slice(-2).join('/')])).toEqual([['other', 'downloads/other-001.txt']]);
+      expect(readFileSync(path.join(project.dir, '.e2e', 'results', downloads[0]!.path!), 'utf8')).toBe('report body');
     } finally {
+      delete (globalThis as { emitContextDownload?: () => void }).emitContextDownload;
       project.cleanup();
     }
   });
 });
 
-describe('context.create() on an engine whose sibling refuses', { timeout: 60_000 }, () => {
+describe('context.create() on an engine with no room for another handle', { timeout: 60_000 }, () => {
   it('fails with the engine\'s own error, as the engine worded it', async () => {
-    const fake = createFakeEngine({
-      scene,
-      sibling: true,
-      onSibling: () => {
-        throw Object.assign(new Error('this target attaches to a browser it did not start, which has one profile'), { code: 'UNSUPPORTED_CAPABILITY' });
-      },
-    });
+    const fake = createFakeEngine({ scene, maxHandles: 1 });
     const { outcome, project } = await runProject({ 'tests/one.e2e.ts': UNSUPPORTED }, { config: engineConfig(fake.engine) });
     try {
       expect(resultByTitle(outcome, 'asks an engine that hosts one context').status).toBe('failed');
-      expect(globals.contextCreateUnsupported).toBe('UNSUPPORTED_CAPABILITY: this target attaches to a browser it did not start, which has one profile');
-    } finally {
-      project.cleanup();
-    }
-  });
-});
-
-describe('context.create() on an engine whose prepare hands its workers a lease', { timeout: 60_000 }, () => {
-  it('gives the made context the lease its own handle prepared, not the test\'s', async () => {
-    let leased = 0;
-    const fake = createFakeEngine({ scene, sibling: true, preparedEnv: () => ({ FAKE_LEASE: `lease-${++leased}` }) });
-    const { outcome, project } = await runProject({ 'tests/one.e2e.ts': UNSUPPORTED }, { config: engineConfig(fake.engine) });
-    try {
-      expect(resultByTitle(outcome, 'asks an engine that hosts one context').status).toBe('passed');
-      expect(fake.inits.map((info) => info.env['FAKE_LEASE'])).toEqual(['lease-1']);
-      expect(fake.siblings[0]!.inits.map((info) => info.env['FAKE_LEASE'])).toEqual(['lease-2']);
+      expect(globals.contextCreateUnsupported).toBe('UNSUPPORTED_CAPABILITY: the fake engine holds at most 1 handles at once');
     } finally {
       project.cleanup();
     }
@@ -514,7 +543,7 @@ test('records a span in a made context', { video: 'off' }, async ({ app, context
 
 describe('app.startRecording in a made context', { timeout: 60_000 }, () => {
   it('keeps the recording among the test\'s artifacts after the context closed, with the test\'s video off', async () => {
-    const fake = createFakeEngine({ video: true, sibling: true, scene });
+    const fake = createFakeEngine({ video: true, scene });
     const { outcome, project } = await runProject({ 'tests/one.e2e.ts': RECORDED }, { config: engineConfig(fake.engine) });
     try {
       const attempt = resultByTitle(outcome, 'records a span in a made context').attempts[0]!;
@@ -524,6 +553,30 @@ describe('app.startRecording in a made context', { timeout: 60_000 }, () => {
       expect(existsSync(path.join(project.dir, '.e2e', 'results', videos[0]!.path!))).toBe(true);
       const stopped = attempt.steps.find((step) => step.api === 'app.stopRecording');
       expect(stopped?.artifacts).toEqual([videos[0]!.id]);
+    } finally {
+      project.cleanup();
+    }
+  });
+
+  it('keeps a hosted segment of the recording as a link beside its file, with the test\'s video off', async () => {
+    const fake = createFakeEngine({ video: true, videoLinks: ['https://videos.example.com/guest/1.mp4'], scene });
+    const { outcome, project } = await runProject({ 'tests/one.e2e.ts': RECORDED }, { config: engineConfig(fake.engine) });
+    try {
+      const attempt = resultByTitle(outcome, 'records a span in a made context').attempts[0]!;
+      expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
+      const videos = attempt.artifacts.filter((artifact) => artifact.kind === 'video');
+      expect(videos.map((video) => [video.actor, video.url ?? video.path?.split('/').slice(-2).join('/')])).toEqual([
+        ['guest', 'https://videos.example.com/guest/1.mp4'],
+        ['guest', 'recordings/guest-001-checkout-part2.webm'],
+      ]);
+      const [link] = videos;
+      expect(link).toMatchObject({ mediaType: 'video/mp4', redaction: 'incomplete' });
+      expect(link!.startedAt).toBe(videos[1]!.startedAt);
+      const stopped = attempt.steps.find((step) => step.api === 'app.stopRecording');
+      expect(stopped?.actor).toBe('guest');
+      expect(stopped?.artifacts).toEqual(videos.map((video) => video.id));
+      expect(link!.producer).toEqual({ kind: 'step', stepId: stopped!.id });
+      assertValidReport(outcome.report);
     } finally {
       project.cleanup();
     }
@@ -548,13 +601,11 @@ test('makes a context again after its first opening failed', async ({ context })
 
 describe('a create() made again after it failed to open', { timeout: 60_000 }, () => {
   it('keys the context that opened as the first of its name: its recordings and its video', async () => {
-    let inits = 0;
     const fake = createFakeEngine({
-      video: true, sibling: true, scene,
-      // The test's own engine starts, the first context's does not, the second's does.
-      onInit: () => {
-        inits += 1;
-        if (inits === 2) throw new Error('the browser did not start');
+      video: true, scene,
+      // The test's own handle opens, the first context's does not, the second's does.
+      onOpen: (_options, index) => {
+        if (index === 1) throw new Error('the browser did not start');
       },
     });
     const { outcome, project } = await runProject({ 'tests/one.e2e.ts': RETRIED }, {
@@ -573,8 +624,6 @@ describe('a create() made again after it failed to open', { timeout: 60_000 }, (
 });
 
 const NEVER_AWAITED = `import { test } from 'e2e';
-import { launch } from '@e2e-dev/core';
-import { createFakeEngine, FAKE_APP } from '../../../helpers/fake-engine.ts';
 
 // Long enough for the opening to have failed while the body still runs.
 const later = () => new Promise((resolve) => setTimeout(resolve, 300));
@@ -584,30 +633,15 @@ test('never awaits a context that fails to open', async ({ app, context }) => {
   context.create({ name: 'late' });
   await later();
 });
-
-test('never awaits a host that fails to launch', async ({ app }) => {
-  await app.open();
-  launch(createFakeEngine({ onInit: () => { throw new Error('the second browser did not start'); } }).engine, { app: FAKE_APP, handleSignals: false });
-  await later();
-});
-
-test('never awaits a session that fails to open', async ({ app }) => {
-  await app.open();
-  const host = await launch(createFakeEngine({ onStartAttempt: () => { throw new Error('the second session did not start'); } }).engine, { app: FAKE_APP, handleSignals: false });
-  host.newSession();
-  await later();
-});
 `;
 
 describe('an opening the test never awaited, which rejects while the test runs', { timeout: 60_000 }, () => {
   it('fails the test with what the opening rejected with', async () => {
-    let inits = 0;
     const fake = createFakeEngine({
-      sibling: true,
       scene,
-      onInit: () => {
-        inits += 1;
-        if (inits === 2) throw new Error('the context did not start');
+      // The first test's own handle opens, the context it made does not.
+      onOpen: (_options, index) => {
+        if (index === 1) throw new Error('the context did not start');
       },
     });
     const { outcome, project } = await runProject({ 'tests/one.e2e.ts': NEVER_AWAITED }, { config: engineConfig(fake.engine, { cleanupTimeout: 5_000 }) });
@@ -617,8 +651,6 @@ describe('an opening the test never awaited, which rejects while the test runs',
         return [attempt.status, attempt.error?.message];
       };
       expect(failed('never awaits a context that fails to open')).toEqual(['failed', expect.stringContaining('the context did not start')]);
-      expect(failed('never awaits a host that fails to launch')).toEqual(['failed', expect.stringContaining('the second browser did not start')]);
-      expect(failed('never awaits a session that fails to open')).toEqual(['failed', expect.stringContaining('the second session did not start')]);
     } finally {
       project.cleanup();
     }
@@ -638,13 +670,15 @@ test('needs the reviewer for a second context', { sessions: ['reviewer'] }, asyn
 
 describe('a test that lists a session whose setup failed', { timeout: 60_000 }, () => {
   it('is skipped as one that starts from that session is', async () => {
-    const fake = createFakeEngine({ state: true, sibling: true, scene });
+    const fake = createFakeEngine({ storage: true, scene });
     const { outcome, project } = await runProject({ 'tests/one.e2e.ts': FAILED_SETUP }, { config: engineConfig(fake.engine) });
     try {
       const result = resultByTitle(outcome, 'needs the reviewer for a second context');
       expect(result.status).toBe('skipped');
       expect(result.skip).toMatchObject({ cause: 'setup-failed', reason: 'setup for session "reviewer" failed' });
-      expect(fake.siblings).toHaveLength(0);
+      // Nothing restored a session or made a context: no handle beyond the setup test's own.
+      expect(fake.restoredStates).toHaveLength(0);
+      expect(fake.stats().opens).toBeLessThanOrEqual(1);
     } finally {
       project.cleanup();
     }
@@ -672,7 +706,7 @@ describe('toHaveScreenshot on a made context', { timeout: 60_000 }, () => {
   it('keeps its screenshots beside the test file, the unnamed ones under the context\'s name', async () => {
     const [width, height] = [1280, 720];
     const data = new Uint8Array(encodeSync({ width, height, data: new Uint8Array(width * height * 4).fill(255) }, { format: 'png' }));
-    const fake = createFakeEngine({ platform: 'web', sibling: true, scene, pixels: () => ({ pixels: { data, mediaType: 'image/png', width, height, scale: 1 } }) });
+    const fake = createFakeEngine({ platform: 'web', scene, pixels: () => ({ pixels: { data, mediaType: 'image/png', scale: 1 } }) });
     const { outcome, project } = await runProject(
       { 'tests/shots.e2e.ts': SCREENSHOTS },
       { appUrl: FAKE_APP_URL, config: { targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }] }, runOptions: { updateSnapshots: true } },

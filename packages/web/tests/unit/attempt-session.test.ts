@@ -79,13 +79,13 @@ function session(options: {
   reconnect?: (signal: AbortSignal) => string | Promise<string>;
   used?: Set<string>;
   configure?: () => Promise<void>;
-  artifactsDir?: string;
+  videoDir?: string;
   viewport?: { width: number; height: number } | null;
   media?: WebMedia;
   clockUsed?: () => boolean;
 } = {}) {
   return new AttemptSession({
-    artifactsDir: options.artifactsDir ?? tmpdir(), viewport: options.viewport === undefined ? { width: 320, height: 200 } : options.viewport, contextOptions: {}, screencast: {},
+    videoDir: options.videoDir ?? tmpdir(), viewport: options.viewport === undefined ? { width: 320, height: 200 } : options.viewport, contextOptions: {}, screencast: {},
     media: options.media ?? {},
     acquire: async () => { throw new Error('persistent attempts never acquire the shared browser'); },
     configure: options.configure ?? (async () => undefined),
@@ -94,8 +94,8 @@ function session(options: {
   });
 }
 
-const cleanup = () => ({ timeoutMs: 1_000, signal: new AbortController().signal });
-const operation = (timeoutMs = 1_000, signal = new AbortController().signal) => ({ timeoutMs, signal, runId: 'run', attemptId: 'a1', origin: 'test' as const });
+const cleanup = () => new AbortController().signal;
+const operation = (timeoutMs = 1_000, signal = new AbortController().signal) => ({ timeoutMs, signal, origin: 'test' as const });
 
 describe('AttemptSession', () => {
   beforeEach(() => vi.mocked(connectCdp).mockReset());
@@ -193,7 +193,7 @@ describe('AttemptSession', () => {
     const newPage = vi.fn(async () => opened);
     const context = { pages: () => [existing], newPage, on: () => undefined, close: async () => undefined };
     const owner = new AttemptSession({
-      artifactsDir: tmpdir(), viewport: { width: 320, height: 200 }, contextOptions: {}, screencast: {}, media: {},
+      videoDir: tmpdir(), viewport: { width: 320, height: 200 }, contextOptions: {}, screencast: {}, media: {},
       acquire: async () => ({ newContext: async () => context }) as unknown as Browser,
       configure: async () => undefined,
       clockUsed: () => false,
@@ -210,7 +210,7 @@ describe('AttemptSession', () => {
     const newPage = vi.fn(() => pending.promise);
     const context = { pages: () => [], newPage, on: () => undefined, close: async () => undefined };
     const owner = new AttemptSession({
-      artifactsDir: tmpdir(), viewport: { width: 320, height: 200 }, contextOptions: {}, screencast: {},
+      videoDir: tmpdir(), viewport: { width: 320, height: 200 }, contextOptions: {}, screencast: {},
       media: {},
       acquire: async () => ({ newContext: async () => context }) as unknown as Browser,
       configure: async () => undefined,
@@ -550,8 +550,8 @@ describe('AttemptSession', () => {
     old.pages.push(firstPage);
     current.pages.push(nextPage);
     vi.mocked(connectCdp).mockResolvedValueOnce(old.browser).mockResolvedValue(current.browser);
-    const first = session({ artifactsDir: path.join(directory, 'old') });
-    const next = session({ artifactsDir: path.join(directory, 'next') });
+    const first = session({ videoDir: path.join(directory, 'old') });
+    const next = session({ videoDir: path.join(directory, 'next') });
     try {
       await first.start(new AbortController().signal);
       const oldRecording = first.startVideo(new AbortController().signal);
@@ -563,7 +563,8 @@ describe('AttemptSession', () => {
       await oldRecording;
       await first.collectVideo(operation());
       expect(nextStop).not.toHaveBeenCalled();
-      expect((await next.collectVideo(operation())).map((segment) => ('path' in segment ? segment.path : segment.url))).toEqual(['video/video.webm']);
+      const segments = await next.collectVideo(operation());
+      expect(await Promise.all(segments.map((segment) => ('data' in segment ? segment.data.text() : segment.url)))).toEqual(['next']);
       expect(nextStop).toHaveBeenCalledTimes(1);
     } finally {
       resume.resolve();

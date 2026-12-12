@@ -1,25 +1,27 @@
 /**
- * `expect(electron)` and `electron.waitForURL`: conditions of the active
- * window polled against the assertion timeout, as `expect(browser)` polls a
- * tab's on the web. Each failure reports the last read.
+ * `expect(context)` and `context.waitForURL`: conditions of the active
+ * window polled against the assertion timeout, as `expect(context)` polls
+ * a tab's on the web. Each failure reports the last read.
  */
 
 import {
-  Deadline,
   describePattern,
   EngineError,
   matchesText,
   pollCondition,
   rejectUnknownOptions,
-  stepTimeout,
   TestError,
   toTextPattern,
   urlMatches,
   withTimeout,
-  type EngineFixtureContext,
-  type FixtureOperations,
+  raceAbort,
+  waitDeadline,
+  type Deadline,
+  type EngineCall,
+  type EngineStepFactory,
   type Locator,
 } from '@e2e-dev/core/engine';
+import { timeoutOption } from './fixture-arguments.ts';
 import type { ElectronExpectation } from './fixtures.ts';
 import type { ElectronSurface } from './surface.ts';
 import type { AppWindow } from './windows.ts';
@@ -38,23 +40,17 @@ interface PollCall {
 }
 
 export class WindowConditions {
-  constructor(
-    private readonly surface: ElectronSurface,
-    private readonly context: EngineFixtureContext,
-  ) {}
+  constructor(private readonly surface: ElectronSurface) {}
 
-  /** Polls `read` until it matches, or fails with the last read once the assertion timeout (or `timeout`) is over. */
-  private async poll(call: PollCall, label: string, read: (deadline: Deadline) => Promise<Sample>, timeout: number | undefined): Promise<void> {
-    const { context } = this;
-    const deadline = new Deadline(context.operation(stepTimeout(timeout, call.api) ?? context.timeouts.assertion).timeoutMs);
+  /** Polls `read` until it matches, or fails with the last read once the step's budget (the assertion timeout, or `timeout`) is over. */
+  private async poll(call: PollCall, label: string, read: (deadline: Deadline) => Promise<Sample>, engineCall: EngineCall): Promise<void> {
+    const deadline = waitDeadline(engineCall.timeoutMs);
     let last: Sample | undefined;
-    await pollCondition({
+    await raceAbort(() => pollCondition({
       deadline,
-      signal: context.signal,
+      signal: engineCall.signal,
       negated: call.negated,
       evaluate: async () => {
-        // A dialog nothing answered fails this step, as it fails any other: one that opens under the wait, too.
-        this.surface.failOnDialog();
         try {
           last = await read(deadline);
         } catch (cause) {
@@ -62,13 +58,11 @@ export class WindowConditions {
           // What the read before it saw stays what the failure reports: this one saw nothing.
           last = { matches: undefined, observed: last?.observed ?? 'nothing: the window was loading or closing' };
         }
-        // One that opened while the read ran is this step's too. Outside the catch: it is no read to wait through.
-        this.surface.failOnDialog();
         return last.matches;
       },
       onTimeout: (cause) =>
         new TestError('ASSERTION_FAILED', `${call.name} failed\nexpected: ${call.negated ? 'not ' : ''}${label}\nobserved: ${last?.observed ?? 'nothing'}`, cause === undefined ? undefined : { cause }),
-    });
+    }), engineCall.signal, call.name);
   }
 
   /**
@@ -81,7 +75,7 @@ export class WindowConditions {
     return cause.retryable || (cause.code === 'INVALID_STATE' && this.surface.appRunning && !this.surface.shownCrashed);
   }
 
-  private url(call: PollCall, expected: string | RegExp, options: { readonly ignoreCase?: boolean; readonly timeout?: number } | undefined): Promise<void> {
+  private url(call: PollCall, expected: string | RegExp, options: { readonly ignoreCase?: boolean; readonly timeout?: number } | undefined, engineCall: EngineCall): Promise<void> {
     const ignoreCase = options?.ignoreCase;
     if (ignoreCase !== undefined && typeof ignoreCase !== 'boolean') throw new TestError('INVALID_ARGUMENT', `${call.name} option ignoreCase must be a boolean`);
     const pattern = toTextPattern(expected);
@@ -94,32 +88,37 @@ export class WindowConditions {
     return this.poll(call, `URL ${String(wanted)}${ignoreCase === true ? ' (ignoring case)' : ''}`, () => {
       const url = this.surface.shownWindow().page.url();
       return Promise.resolve({ matches: urlMatches(url, wanted, String(wanted), ignoreCase), observed: `URL ${url}` });
-    }, options?.timeout);
+    }, engineCall);
   }
 
-  /** `electron.waitForURL()`: the poll `expect(electron).toHaveURL` runs. */
-  waitForURL(expected: string | RegExp, options: { readonly timeout?: number } | undefined): Promise<void> {
-    rejectUnknownOptions('electron.waitForURL', options, ['timeout']);
-    return this.url({ api: 'electron.waitForURL', name: 'electron.waitForURL', negated: false }, expected, options);
+  /** `context.waitForURL()`: the poll `expect(context).toHaveURL` runs. */
+  waitForURL(expected: string | RegExp, options: { readonly timeout?: number } | undefined, engineCall: EngineCall): Promise<void> {
+    rejectUnknownOptions('context.waitForURL', options, ['timeout']);
+    return this.url({ api: 'context.waitForURL', name: 'context.waitForURL', negated: false }, expected, options, engineCall);
   }
 
-  /** The `expect(electron)` matchers, or their negations. */
-  expectation(negated = false): ElectronExpectation {
-    const call = (api: string): PollCall => ({ api, name: `expect.${negated ? 'not.' : ''}${api}`, negated });
-    const timeoutOf = (api: string, options: { readonly timeout?: number } | undefined): number | undefined => {
-      rejectUnknownOptions(`expect.${negated ? 'not.' : ''}${api}`, options, ['timeout']);
-      return options?.timeout;
-    };
-    const negate = (): ElectronExpectation => this.expectation(!negated);
+  /**
+   * The `expect(context)` matchers, or their negations, each an assertion
+   * step whose budget is the assertion timeout, or its own `timeout`.
+   */
+  expectation(step: EngineStepFactory, negated = false): ElectronExpectation {
+    const prefix = `expect.${negated ? 'not.' : ''}`;
+    const call = (api: string): PollCall => ({ api, name: `${prefix}${api}`, negated });
+    const assertion = <Args extends unknown[]>(api: string, label: (...args: Args) => string, run: (engineCall: EngineCall, ...args: Args) => Promise<void>): ((...args: Args) => Promise<void>) =>
+      step<Args, void>({ name: `${prefix}${api}`, kind: 'assertion', label, timeout: (...args) => timeoutOption(args.at(-1)) ?? 'assertion' }, run);
+    const timeoutOnly = (api: string, options: object | undefined): void => rejectUnknownOptions(`${prefix}${api}`, options, ['timeout']);
+    let negation: ElectronExpectation | undefined;
+    const negate = (): ElectronExpectation => (negation ??= this.expectation(step, !negated));
     return {
       get not() {
         return negate();
       },
-      toHaveURL: (expected, options) => {
-        rejectUnknownOptions(`expect.${negated ? 'not.' : ''}toHaveURL`, options, ['ignoreCase', 'timeout']);
-        return this.url(call('toHaveURL'), expected, options);
-      },
-      toHaveTitle: (expected, options) => {
+      toHaveURL: assertion('toHaveURL', (expected: string | RegExp) => String(expected), (engineCall, expected: string | RegExp, options?: { readonly ignoreCase?: boolean; readonly timeout?: number }) => {
+        rejectUnknownOptions(`${prefix}toHaveURL`, options, ['ignoreCase', 'timeout']);
+        return this.url(call('toHaveURL'), expected, options, engineCall);
+      }),
+      toHaveTitle: assertion('toHaveTitle', (expected: string | RegExp) => String(expected), (engineCall, expected: string | RegExp, options?: { readonly timeout?: number }) => {
+        timeoutOnly('toHaveTitle', options);
         const pattern = toTextPattern(expected, { exact: true });
         return this.poll(call('toHaveTitle'), `title ${describePattern(pattern)}`, async (deadline) => {
           const window = this.surface.shownWindow();
@@ -127,16 +126,17 @@ export class WindowConditions {
           let title: string | undefined;
           try {
             // A slow read of a window that is no longer the active one is not waited for: the next poll reads the one that is.
-            title = await Promise.race([this.surface.currentTitle(window, this.context.operation(deadline.remaining())), switched.changed]);
+            title = await Promise.race([this.surface.currentTitle(window, { ...engineCall, timeoutMs: deadline.remaining() }), switched.changed]);
           } finally {
             switched.stop();
           }
           // Another window became the active one while this one answered: its title is not the one asked about.
           if (title === undefined || !this.surface.isActiveWindow(window)) return { matches: undefined, observed: 'nothing: the active window changed' };
           return { matches: matchesText(title, pattern), observed: `title ${JSON.stringify(title)}` };
-        }, timeoutOf('toHaveTitle', options));
-      },
-      toHaveClass: (target, expected, options) => {
+        }, engineCall);
+      }),
+      toHaveClass: assertion('toHaveClass', (_target: Locator, expected: string | RegExp) => String(expected), (engineCall, target: Locator, expected: string | RegExp, options?: { readonly timeout?: number }) => {
+        timeoutOnly('toHaveClass', options);
         const pattern = toTextPattern(expected, { exact: true });
         return this.poll(call('toHaveClass'), `class ${describePattern(pattern)}`, async (deadline) => {
           let value: string | null | undefined;
@@ -151,8 +151,8 @@ export class WindowConditions {
           // An absent attribute is no class list at all, which '' does not match, as on the web.
           if (value === null) return { matches: false, observed: 'no class attribute' };
           return { matches: matchesText(value.trim().split(/\s+/).join(' '), pattern), observed: `class ${JSON.stringify(value)}` };
-        }, timeoutOf('toHaveClass', options));
-      },
+        }, engineCall);
+      }),
     };
   }
 }
@@ -184,13 +184,3 @@ async function readClass(target: Locator): Promise<string | null | undefined> {
   if ((await target.count()) === 0) return undefined;
   return target.getAttribute('class');
 }
-
-/** How the harness records each matcher: an assertion that owns its deadline. */
-export const EXPECTATION_OPERATIONS: FixtureOperations<ElectronExpectation> = {
-  toHaveURL: { kind: 'assertion', timeout: false, label: (expected) => String(expected) },
-  toHaveTitle: { kind: 'assertion', timeout: false, label: (expected) => String(expected) },
-  toHaveClass: { kind: 'assertion', timeout: false, label: (_target, expected) => String(expected) },
-  get not() {
-    return EXPECTATION_OPERATIONS;
-  },
-};

@@ -9,8 +9,8 @@ test written against `screen`, `expect`, `app`, and `agent` runs on a desktop
 target unchanged.
 
 > [!NOTE]
-> **Desktop support is experimental.** The `desktop()` options, the `desktop`
-> fixture, and how the engine behaves can change in any release, including a
+> **Desktop support is experimental.** The `desktop()` options, the members
+> it adds to `context`, and how the engine behaves can change in any release, including a
 > patch, until it's stable. Pin `@e2e-dev/desktop` to an exact version in
 > `package.json`, with no `^`, and read the
 > [release notes](https://github.com/e2e-inc/e2e/releases) before you upgrade.
@@ -100,7 +100,9 @@ test('signs in', async ({ app, screen }) => {
   hands it to the app under test through the accessibility API; no helper
   process sees it. A secure field reports no value, and screenshots paint over its
   bounds; when a secure field has no bounds, the screenshot is withheld.
-- Not supported yet: the menu bar, and web content (a browser window, an
+- On macOS, an app's status items in the menu bar are read with its window,
+  and an app with no Dock icon opens on them alone.
+- Not supported yet: the app's own menus (File, Edit), and web content (a browser window, an
   Electron app, a web view).
 - One worker per target: its workers would share one screen. Two desktop
   targets run at the same time. With `physicalInput: true` they would share the

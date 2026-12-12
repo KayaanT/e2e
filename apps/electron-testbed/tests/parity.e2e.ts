@@ -3,9 +3,9 @@ import { test } from '@e2e-dev/electron';
 import { expect } from 'e2e';
 
 test.describe('what an Electron target shares with the web', () => {
-  test.beforeEach(async ({ app, electron, screen }) => {
+  test.beforeEach(async ({ app, context, screen }) => {
     await app.open();
-    await electron.evaluate(() => (globalThis as unknown as { testbedOpen: (page: string) => Promise<void> }).testbedOpen('controls.html'));
+    await context.evaluate(() => (globalThis as unknown as { testbedOpen: (page: string) => Promise<void> }).testbedOpen('controls.html'));
     await expect(screen.getByRole('heading', 'Controls')).toBeVisible();
   });
 
@@ -52,31 +52,32 @@ test.describe('what an Electron target shares with the web', () => {
     expect(statSync(video.path).size).toBeGreaterThan(1000);
   });
 
-  test('waits for a download and keeps the file with the attempt, and says when none starts', async ({ screen, electron }) => {
-    const file = await electron.waitForDownload(() => screen.getByRole('link', 'Download note').tap());
+  test('waits for a download and keeps the file with the attempt, and says when none starts', async ({ screen, context }) => {
+    const file = await context.waitForDownload(() => screen.getByRole('link', 'Download note').tap());
     expect(file.suggestedFilename).toBe('note.txt');
-    expect(file.path).toMatch(/^downloads\/\d+-note\.txt$/);
+    expect(file.path).toBe(file.absolutePath);
+    expect(file.absolutePath).toMatch(/[\\/]note\.txt$/);
     expect(readFileSync(file.absolutePath, 'utf8')).toBe('downloaded note');
     // A second leaves a loaded machine's main process time to answer the read before the trigger.
-    const none = await electron.waitForDownload(() => Promise.resolve(), { timeout: 1000 }).then(() => undefined, (error: unknown) => error);
+    const none = await context.waitForDownload(() => Promise.resolve(), { timeout: 1000 }).then(() => undefined, (error: unknown) => error);
     expect(none).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/^no download finished within 1000ms; the trigger resolved after \d+ms$/) });
     // The wait includes the trigger's own time: one still running when it is out fails the wait then, not when it returns.
     const started = Date.now();
-    const slow = await electron.waitForDownload(() => new Promise<void>((resolve) => setTimeout(resolve, 3000)), { timeout: 500 }).then(() => undefined, (error: unknown) => error);
+    const slow = await context.waitForDownload(() => new Promise<void>((resolve) => setTimeout(resolve, 3000)), { timeout: 500 }).then(() => undefined, (error: unknown) => error);
     // The read before the trigger shares that half second, so a loaded machine can end the wait there too.
-    expect(slow).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/^(electron\.waitForDownload exceeded its timeout of 500ms while its trigger ran|no download finished within 500ms: the app's main process did not answer)$/) });
+    expect(slow).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/^(context\.waitForDownload exceeded its timeout of 500ms while its trigger ran|no download finished within 500ms: the app's main process did not answer)$/) });
     expect(Date.now() - started).toBeLessThan(2500);
   });
 
-  test('says the app did not answer when its main process is too busy to list its downloads', async ({ electron }) => {
+  test('says the app did not answer when its main process is too busy to list its downloads', async ({ context }) => {
     // The main process loops for two seconds once this call has returned.
-    await electron.evaluate(() => {
+    await context.evaluate(() => {
       setTimeout(() => {
         const until = Date.now() + 2000;
         while (Date.now() < until);
       }, 0);
     });
-    const blocked = await electron.waitForDownload(() => Promise.resolve(), { timeout: 500 }).then(() => undefined, (error: unknown) => error);
+    const blocked = await context.waitForDownload(() => Promise.resolve(), { timeout: 500 }).then(() => undefined, (error: unknown) => error);
     expect(blocked).toMatchObject({ code: 'ACTION_FAILED', message: 'no download finished within 500ms: the app\'s main process did not answer' });
   });
 
@@ -128,8 +129,8 @@ test.describe('what an Electron target shares with the web', () => {
     expect(await place.inputValue()).toBe('New\u00a0York');
   });
 
-  test('captures a window the app keeps hidden', async ({ app, electron }) => {
-    await electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.hide());
+  test('captures a window the app keeps hidden', async ({ app, context }) => {
+    await context.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.hide());
     expect(statSync(await app.screenshot('hidden')).size).toBeGreaterThan(1000);
   });
 });

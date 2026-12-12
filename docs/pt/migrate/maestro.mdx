@@ -183,7 +183,7 @@ deixado de fora de propósito.
 | --- | --- |
 | O padrão de conceder tudo, nomes como `bluetooth` e `storage` | `app.permissions: 'all'`, que no Android concede cada permissão de tempo de execução que o app declara, ou aceite o prompt com `device.alert('accept')` |
 | `pressKey: tab` | Toque no próximo campo |
-| `addMedia` | Em um simulador iOS, `xcrun simctl addmedia` antes de `app.open()`; o Android não foi verificado. Veja “Fotos para um teste com o seletor de fotos” em [A fixture device](/mobile#the-device-fixture) |
+| `addMedia` | Em um simulador iOS, `xcrun simctl addmedia` antes de `app.open()`; o Android não foi verificado. Veja “Fotos para um teste com o seletor de fotos” em [A fixture device](/mobile#control-the-device) |
 | `scrollUntilVisible: { centerElement, visibilityPercentage }` | Sem equivalente exato. Depois que a chamada resolver, leia `boundingBox()` e então `screen.swipe({ direction, momentum: 'slow' })` se o nó estiver fora do centro |
 | Logs do dispositivo e relatórios de crash junto de uma falha | `adb logcat` ou `xcrun simctl spawn <udid> log stream`, coletados em uma fixture |
 | `maestro hierarchy` como comando de terminal | Um teste de uma linha que chama `screen.debug()` |

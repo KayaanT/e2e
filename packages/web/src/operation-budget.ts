@@ -1,16 +1,9 @@
 /** One deadline for connection recovery and the operation it precedes. */
-import { EngineError, raceAbort } from '@e2e-dev/core/engine';
+import { callAborted, EngineError, raceAbort } from '@e2e-dev/core/engine';
 
 export interface ConnectionBudget {
   readonly timeoutMs: number;
   readonly signal: AbortSignal;
-}
-
-/** Preserves the reason for an engine-owned deadline without relabeling caller cancellation. */
-export function connectionAbort(signal: AbortSignal, label: string): EngineError {
-  return signal.reason instanceof EngineError && signal.reason.code === 'OPERATION_TIMEOUT'
-    ? signal.reason
-    : new EngineError('CANCELLED', `${label} cancelled`, { retryable: false });
 }
 
 /**
@@ -48,7 +41,7 @@ export function withOperationDeadline<T>(
     const endsAt = Date.now() + budget.timeoutMs;
     return raceAbort(
       () => work(() => {
-        if (budget.signal.aborted) throw connectionAbort(budget.signal, label);
+        if (budget.signal.aborted) throw callAborted(budget.signal, label);
         return { signal: budget.signal, timeoutMs: Math.max(1, endsAt - Date.now()) };
       }),
       budget.signal,
@@ -76,19 +69,19 @@ export async function withConnectionBudget<T>(
   const timeout = () => new EngineError('OPERATION_TIMEOUT', `${label} timed out`, { retryable: false });
   const timer = setTimeout(() => controller.abort(timeout()), Math.max(0, budget.timeoutMs));
   const remaining = (): ConnectionBudget => {
-    if (signal.aborted) throw connectionAbort(signal, label);
+    if (signal.aborted) throw callAborted(signal, label);
     const timeoutMs = endsAt - Date.now();
     if (timeoutMs <= 0) {
       controller.abort(timeout());
-      throw connectionAbort(signal, label);
+      throw callAborted(signal, label);
     }
     return { signal, timeoutMs };
   };
   try {
     return await raceAbort(() => work(remaining), signal, label);
   } catch (cause) {
-    if (budget.signal.aborted) throw connectionAbort(budget.signal, label);
-    if (signal.aborted) throw connectionAbort(signal, label);
+    if (budget.signal.aborted) throw callAborted(budget.signal, label);
+    if (signal.aborted) throw callAborted(signal, label);
     throw cause;
   } finally {
     clearTimeout(timer);

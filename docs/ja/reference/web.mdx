@@ -275,7 +275,7 @@ WebKit は、スキームのデフォルトポート（`https://staging.example.
 </Note>
 
 <Warning>
-シークレットの保護対象はテキストだけです。ページがパスワードを画面に表示した場合、スクリーンショットやモデルに送る画像ではマスキングされません（[セキュリティルール](/reference/security#secrets-in-engine-options)）。
+シークレットの保護対象はテキストだけです。ページがパスワードを画面に表示した場合、スクリーンショットやモデルに送る画像ではマスキングされません（[セキュリティルール](/reference/security#secrets-in-app-basicauth)）。
 </Warning>
 
 #### `credentialOrigins`
@@ -394,8 +394,8 @@ export type WebInitScript = string | { readonly path: string } | (() => unknown)
 
 | メンバー | 戻り値 |
 | --- | --- |
-| [`name`](#name-version) | `BrowserName` |
-| [`version`](#name-version) | `string` |
+| [`name`](#metadata) | `BrowserName` |
+| [`version`](#metadata) | `string` |
 | [`goto`](#goto) | `Promise<void>` |
 | [`reload`](#reload-back-forward) | `Promise<void>` |
 | [`back`](#reload-back-forward) | `Promise<void>` |

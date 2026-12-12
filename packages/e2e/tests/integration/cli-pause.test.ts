@@ -766,7 +766,7 @@ import type { E2EConfig } from 'e2e';
 import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
 
 const engine = createFakeEngine({
-  state: true,
+  storage: true,
   observe: () => appendFileSync(new URL('./observed.txt', import.meta.url), 'observe\\n'),
 }).engine;
 

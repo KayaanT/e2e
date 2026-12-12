@@ -239,7 +239,7 @@ An attempt that records [video](/reference/config#video) gets:
   agent-device, and port reverse are not available. Read logs on the TestMu
   AI dashboard, and use TestMu AI Tunnel to reach a server on your network.
 - **Backspace on Android devices.** `press('Backspace')` and
-  `device.keyboard.press('Backspace')` fail with `UNSUPPORTED_CAPABILITY`:
+  `context.keyboard.press('Backspace')` fail with `UNSUPPORTED_CAPABILITY`:
   these devices take text through WebDriver, and agent-device sends no delete
   key there. Use `clear()` or `fill()`.
 - **60-second browser connect.** The web engine waits at most 60 seconds for
@@ -250,7 +250,7 @@ An attempt that records [video](/reference/config#video) gets:
 - **Dropped browser connections.** A browser session cannot be resumed, so
   a dropped connection fails the attempt.
 - **Browser downloads.** TestMu AI's browsers save downloads on their own
-  machines, so `browser.waitForDownload` fails with `ENGINE_FAILURE`. Assert
+  machines, so `context.waitForDownload` fails with `ENGINE_FAILURE`. Assert
   on the download link or the request instead.
 
 ## Next

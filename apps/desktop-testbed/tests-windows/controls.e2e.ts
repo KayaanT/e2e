@@ -10,7 +10,7 @@ const test = base.extend<{ controls: WindowScreen }>({
   controls: [
     async ({ app, screen, context, desktop }, use) => {
       await app.open();
-      // Through `desktop`, which makes the window active: `desktop.keyboard` and the window handles below act on the active one.
+      // Through the deprecated `desktop.waitForWindow`, which makes the window active: `context.keyboard` and the window handles below act on the active one.
       await desktop.waitForWindow(() => screen.getByRole('button', 'Controls…').tap());
       const [controls] = await context.screens({ title: 'Controls' });
       await use(controls!);
@@ -43,10 +43,10 @@ test.describe('controls window on Windows', () => {
     expect(await desktop.windows()).toHaveLength(1);
   });
 
-  test('types into the focused field through the desktop keyboard', async ({ controls, desktop }) => {
+  test('types into the focused field through the desktop keyboard', async ({ controls, context }) => {
     const note = controls.getByRole('textbox', 'Note');
     await note.focus();
-    await desktop.keyboard.type('ada');
+    await context.keyboard.type('ada');
     await expect(note).toHaveValue('ada');
   });
 

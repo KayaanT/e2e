@@ -175,7 +175,7 @@ await agent.act('Connect Stripe with the given key', {
 
 `secrets` のエントリーは編集可能な任意の入力欄に入力でき、未設定のシークレットを要求するとステップが失敗します。通常の入力欄はパスワードフィールドのようにマスキングされないため、入力欄に値が表示されている間はスクリーンショット（モデルに渡すスクリーンショットを含む）に値が写ります。`credentials.admin` と `secrets.admin` は別の名前空間です。
 
-[`basicAuth`](/web#protected-previews) など対応するエンジンオプションにも `secrets.get()` を渡せます。[エンジンオプションのシークレット](/reference/security#secrets-in-engine-options)を参照してください。
+[`basicAuth`](/web#protected-previews) など対応するエンジンオプションにも `secrets.get()` を渡せます。[エンジンオプションのシークレット](/reference/security#secrets-in-app-basicauth)を参照してください。
 
 ## 実行ごとに値を上書きする
 
@@ -276,7 +276,7 @@ test('a reviewer sees the comment', { session: 'author', sessions: ['reviewer'] 
 
 - `session` を省略すると、新しいコンテキストはサインアウト状態で開始します。
 - レポートにはそのステップと動画が `name` 配下に記録され、テストの終了とともに閉じられます。
-- Web、BiDi、Electron ターゲットで動作します。Electron はセッションを保存しないため、2 つ目のアプリプロセスは空のデータで開始します。デスクトップやモバイルターゲットでは、代わりに[テスト内で 2 つ目のホストを開いてください](/core#open-a-host-inside-a-test)。
+- Web、BiDi、Electron ターゲットで動作します。Electron はセッションを保存しないため、2 つ目のアプリプロセスは空のデータで開始します。デスクトップやモバイルターゲットでは、代わりに[テスト内で 2 つ目のホストを開いてください](/core)。
 
 名前の規則とエラーについては [`context.create`](/reference/context#create) を参照してください。
 

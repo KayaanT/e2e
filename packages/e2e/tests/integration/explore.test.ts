@@ -544,7 +544,7 @@ describe('e2e explore', () => {
     const fake = createFakeEngine({ device: true, scene: () => [{ id: 'greet', role: 'button', name: 'Greet' }], platform: 'ios' });
     const outcome = await explore({
       cwd: project.dir,
-      rawConfig: { targets: [{ name: 'device', engine: fake.engine, app: {} }] as never, agents: { default: { model } } },
+      rawConfig: { targets: [{ name: 'device', engine: fake.engine, app: { bundleId: 'com.example.greet' } }] as never, agents: { default: { model } } },
       goal: 'Look around',
       maxSteps: 1,
       timeoutMs: 180_000,
@@ -552,8 +552,8 @@ describe('e2e explore', () => {
     });
     expect(outcome.report.run.results[0]!.attempts[0]!.steps.map((step) => step.api)).toEqual(['app.open', 'agent.extract']);
     const methods = fake.operations.map((operation) => operation.method);
-    expect(methods.indexOf('session.restart')).toBeGreaterThan(-1);
-    expect(methods.indexOf('session.restart')).toBeLessThan(methods.indexOf('observe'));
+    expect(methods.indexOf('restart')).toBeGreaterThan(-1);
+    expect(methods.indexOf('restart')).toBeLessThan(methods.indexOf('observe'));
   }, 120_000);
 
   it('runs as the agent --agent names, built from it, keeps the other agents, and rejects an unknown name before anything starts', async () => {
@@ -1108,7 +1108,7 @@ try {
 const token = '${TOKEN}';
 console.log(\`config console.log: \${token}\`);
 export default {
-  targets: [{ name: 'headless', engine: defineEngine({ name: 'noop', version: '1', spiVersion: 1, platform: 'test' }) }],
+  targets: [{ name: 'headless', engine: defineEngine({ name: 'noop', version: '1', platform: 'test', start: async () => ({ open: async () => ({ dispose: async () => {} }), dispose: async () => {} }) }) }],
   secrets: { apiToken: token },
   reporters: ['${reporter}'],
 };

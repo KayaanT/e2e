@@ -10,9 +10,9 @@ child process over the browser's DevTools endpoint. It uses no chromedriver,
 geckodriver, or Playwright.
 
 > [!NOTE]
-> **The BiDi engine is experimental.** It covers a subset of
-> `@e2e-dev/web`'s `browser` fixture, and its options and behavior can change in
-> any release, including a patch. Pin `@e2e-dev/bidi` to an exact version.
+> **The BiDi engine is experimental.** The browser members it adds to
+> `context` cover a subset of `@e2e-dev/web`'s, and its options and behavior
+> can change in any release, including a patch. Pin `@e2e-dev/bidi` to an exact version.
 
 ## Install
 
@@ -36,8 +36,8 @@ export default {
 } satisfies E2EConfig;
 ```
 
-Import `test` from `@e2e-dev/bidi`. The docs page lists the options, what the
-`browser` fixture covers, and what isn't supported yet:
+Import `test` from `@e2e-dev/bidi`. The docs page lists the options, which
+browser members `context` has, and what isn't supported yet:
 [e2e.com/docs/bidi](https://e2e.com/docs/bidi).
 
 ## License

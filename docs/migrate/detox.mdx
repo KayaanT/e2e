@@ -142,18 +142,18 @@ test('shows the home screen', async ({ agent, app, screen }) => {
 | Detox | e2e |
 | --- | --- |
 | `device.launchApp({ newInstance: true })` | `app.restart()` |
-| `device.launchApp()` in `beforeAll` | `app.open()` in `beforeAll`, which gets `device`, `app`, and `screen` |
-| `device.launchApp({ newInstance: false })` | `device.openApp(id)` without `relaunch` |
-| `device.launchApp({ launchArgs, permissions })` | `device.openApp(id, { relaunch: true, launchArguments, permissions })` |
+| `device.launchApp()` in `beforeAll` | `app.open()` in `beforeEach`: `beforeAll` gets worker fixtures only |
+| `device.launchApp({ newInstance: false })` | `context.openApp(id)` without `relaunch` |
+| `device.launchApp({ launchArgs, permissions })` | `context.openApp(id, { relaunch: true, launchArguments, permissions })` |
 | `device.resetAppState()` | `app.clearState()` |
-| `device.launchApp({ delete: true })` | `device.installApp(path, { reinstall: true })`, then `app.open()` |
-| `device.uninstallApp()` | `device.uninstallApp(id)`; without an id, the pinned app |
-| `device.launchApp({ url })`, `device.openURL({ url })` | `device.openLink(url)` |
-| `device.terminateApp()`, `sendToHome()`, `pressBack()` | `device.closeApp()`, `home()`, `back()` |
-| `device.setLocation(lat, lon)`, `setOrientation('landscape')` | `device.setLocation({ latitude, longitude })`, `setOrientation('landscape-left')` |
-| `device.shake()` | `device.shake()`, on a local simulator or emulator |
-| `device.setBiometricEnrollment(true)` | `device.enrollBiometrics('faceid', true)` |
-| `device.matchFace()`, `unmatchFace()`, `matchFinger()`, `unmatchFinger()` | `device.setBiometrics('faceid' \| 'touchid', 'match' \| 'nonmatch')` |
+| `device.launchApp({ delete: true })` | `context.installApp(path, { reinstall: true })`, then `app.open()` |
+| `device.uninstallApp()` | `context.uninstallApp(id)`; without an id, the pinned app |
+| `device.launchApp({ url })`, `device.openURL({ url })` | `context.openLink(url)` |
+| `device.terminateApp()`, `sendToHome()`, `pressBack()` | `context.closeApp()`, `home()`, `back()` |
+| `device.setLocation(lat, lon)`, `setOrientation('landscape')` | `context.setLocation({ latitude, longitude })`, `setOrientation('landscape-left')` |
+| `device.shake()` | `context.shake()`, on a local simulator or emulator |
+| `device.setBiometricEnrollment(true)` | `context.enrollBiometrics('faceid', true)` |
+| `device.matchFace()`, `unmatchFace()`, `matchFinger()`, `unmatchFinger()` | `context.setBiometrics('faceid' \| 'touchid', 'match' \| 'nonmatch')` |
 | `device.takeScreenshot()`, `element.takeScreenshot(name)` | `app.screenshot('label')`, `locator.screenshot('label')`, or [`toHaveScreenshot`](/visual-testing) to compare |
 | `device.getPlatform()` | The `platform` fixture |
 | `:ios:` / `:android:` in a test name | `{ platforms: ['ios'] }` on the test |
@@ -168,13 +168,13 @@ on purpose.
 | Detox | Use today |
 | --- | --- |
 | `artifacts.plugins.log`, `--record-logs` | `adb logcat` or `xcrun simctl spawn booted log stream` in a CI step |
-| `by.id('x').and(by.text('y'))` | `.filter({ hasText })`, or `device.locator('id=x label="y"')` |
-| `system.element(by.system.label('Allow'))` | `device.alert('accept' \| 'dismiss')`, or `app.permissions` so no prompt shows |
+| `by.id('x').and(by.text('y'))` | `.filter({ hasText })`, or `context.locator('id=x label="y"')` |
+| `system.element(by.system.label('Allow'))` | `context.alert('accept' \| 'dismiss')`, or `app.permissions` so no prompt shows |
 | `.longPressAndDrag()`, `.swipe()` offset | `.dragTo(target)`, `screen.swipe({ from, to })` |
 | `.setDatePickerDate()`, `.setColumnToValue()`, `.adjustSliderToPosition()` | An `agent.act` goal, or `screen.swipe({ from, to })` on a slider |
-| `permissions` for `health`, `homekit`, `speech`, `faceid`, `userTracking`; values `always`, `inuse`, `limited` | Tap the prompt's button, or `device.alert('accept')` |
+| `permissions` for `health`, `homekit`, `speech`, `faceid`, `userTracking`; values `always`, `inuse`, `limited` | Tap the prompt's button, or `context.alert('accept')` |
 | `device.sendUserNotification()`, `.pinch()` | `client.apps.push()`, `client.interactions.pinch()` on [`unstable_raw`](/reference/mobile#unstable_raw) |
-| `launchApp({ languageAndLocale })` | On iOS, `app.launchArguments: { AppleLanguages: ['fr'], AppleLocale: 'fr_FR' }`, see [Run the app in another language](/mobile#run-the-app-in-another-language) |
+| `launchApp({ languageAndLocale })` | `context.setLocale('fr-FR')` before `app.open()` (from `@e2e-dev/mobile` 0.14.0), see [Run the app in another language](/mobile#run-the-app-in-another-language) |
 | `device.reverseTcpPort()` | Run `adb reverse` in a CI step |
 | `.getAttributes()` | `.textContent()`, `.inputValue()`, `.getAttribute()`, `.isEnabled()`, `.isVisible()`, `.isChecked()`, `.boundingBox()` |
 | `device.setStatusBar()` | `xcrun simctl status_bar`. `toHaveScreenshot` holds the status bar fixed |
@@ -185,7 +185,7 @@ on purpose.
 | --- | --- |
 | `.toBeVisible(50)`, and the 75% default | `.toBeVisible()` checks the platform's flag, not the area. Compare `.boundingBox()` |
 | `web.element(by.web.cssSelector('x'))` | The WebView's accessibility text and labels, or an `agent.act` goal |
-| `device.resetContentAndSettings()` | `app.clearState()`, plus `device.clearKeychain()` on iOS |
+| `device.resetContentAndSettings()` | `app.clearState()`, plus `context.clearKeychain()` on iOS |
 | `.toHaveValue(v)` on a non-editable Android node whose value repeats its label | `.toHaveText(v)` |
 | `device: { type, os }`, `headless`, `bootArgs` | Create and boot the device in a CI step |
 
@@ -196,10 +196,10 @@ on purpose.
 | `device.reloadReactNative()` | `app.restart()`. A reload needs the Detox framework in the app |
 | `device.disableSynchronization()`, `enableSynchronization()` | Delete the calls. There is no synchronization to switch off |
 | `device.setURLBlacklist()` | Delete the call. Network activity never blocks an action |
-| Install at init, `behavior.init.reinstallApp`, `--reuse` | `device.installApp()` in a worker fixture with `auto: true` |
+| Install at init, `behavior.init.reinstallApp`, `--reuse` | `context.installApp()` in a fixture with `auto: true`, once per device |
 | `apps.<name>.build`, `detox build` | Your normal build, before `e2e run` |
 | `.scroll()` by an exact offset | `screen.swipe({ from, to })` |
-| `by.type('RCTImageView')` | `device.locator('role=image')`, or a `testID` |
+| `by.type('RCTImageView')` | `context.locator('role=image')`, or a `testID` |
 | Jest reporters, Allure | The `junit` reporter, or a custom reporter |
 
 ## What differs on purpose
@@ -207,7 +207,7 @@ on purpose.
 - e2e doesn't wait for the app to be idle. Actions wait and assertions retry.
   For a control that is still arriving, raise [`transition`](/reference/mobile#transition);
   for agent actions, [`settle`](/reference/mobile#settle).
-- The engine installs nothing on its own. Call `device.installApp()`.
+- The engine installs nothing on its own. Call `context.installApp()`.
 - [Locators](/reference/screen) are strict. An action on several matches fails
   with `LOCATOR_AMBIGUOUS`. Narrow with `.filter()`, `.first()`, or `.nth()`.
 - A device has no `test.setup` or `{ session }`. See
@@ -220,6 +220,6 @@ on purpose.
     Configure your app and devices.
   </Card>
   <Card title="Mobile engine reference" icon="book" href="/reference/mobile">
-    Every option, the `device` fixture, and the tool pack.
+    Every option, the device methods on `context`, and the tool pack.
   </Card>
 </CardGroup>

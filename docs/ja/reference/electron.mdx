@@ -685,7 +685,7 @@ await window.reload();
 
 `@e2e-dev/electron/engine` は [`@e2e-dev/core`](/reference/core) で Electron アプリを操作するプログラム向けに、`test` を除いた `electron` と型定義をエクスポートします。`e2e` がインストールされていなくても `electron()` は読み込め、メインエントリーの `test` は使用時に `RUNNER_NOT_INSTALLED` を投げます。
 
-`ElectronOptions` の各メンバーは [オプション](#options) に、`Electron` の各メンバーは [フィクスチャ](#the-electron-fixture) にそれぞれ宣言があります。
+`ElectronOptions` の各メンバーは [オプション](#options) に、`Electron` の各メンバーは [フィクスチャ](#context-members) にそれぞれ宣言があります。
 
 ```ts
 export interface ElectronWindow {

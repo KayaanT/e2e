@@ -97,7 +97,7 @@ test('signs in', async ({ app, screen, browser }) => {
 | `switchTo().frame()`, `switchTo().alert().accept()` | `browser.frameLocator('#frame')`, `browser.onDialog('accept')` antes da ação |
 | `switchTo().window(handle)`, `getWindowHandles()`, `switchTo().newWindow()` | Não há troca de aba: cada aba é uma tela que você controla diretamente. `context.screens()`, `context.newScreen()` e `context.waitForScreen(() => trigger)` para uma aba que o app abre, veja [Abas](/reference/web#tabs) |
 | Dois drivers em um teste, `multiremote` do WebdriverIO | `await context.create({ name: 'reviewer', session: 'reviewer' })` com `sessions: ['reviewer']` no teste, veja [Dois usuários em um teste](/authentication#two-users-in-one-test) |
-| `getCapabilities().getBrowserName()`, `getBrowserVersion()`, `browser.capabilities` do WebdriverIO | [`browser.name`](/reference/web#name-version), que é `chromium`, `firefox` ou `webkit` e nunca uma marca, e `browser.version` |
+| `getCapabilities().getBrowserName()`, `getBrowserVersion()`, `browser.capabilities` do WebdriverIO | [`browser.name`](/reference/web#metadata), que é `chromium`, `firefox` ou `webkit` e nunca uma marca, e `browser.version` |
 | `getCapabilities().getPlatformName()` | `process.platform` para um navegador na máquina do runner; para um navegador hospedado, `browser.evaluate(() => navigator.platform)` |
 | `executeScript(script, args)` | `browser.evaluate(fn, arg)`, só JSON na entrada e na saída |
 | Page objects | Uma fixture de `test.extend`, ou um objetivo para `agent.act`, veja [Page objects](/page-object-model) |

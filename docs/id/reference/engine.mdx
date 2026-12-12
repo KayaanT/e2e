@@ -9,7 +9,7 @@ description: "Referensi API e2e/engine, kontrak untuk membangun engine, dengan d
 antarmuka pengguna, seperti browser atau simulator.
 [`defineEngine`](#defineengine) mengubah sebuah implementasi menjadi handle
 untuk `targets` di konfigurasi. Runner mengendalikannya melalui
-[protokol engine](/reference/engine-protocol), di prosesnya sendiri; lihat
+[protokol engine](/reference/engine), di prosesnya sendiri; lihat
 [Engine](/engines). Gunakan fixture `test.extend` untuk sumber daya di luar UI,
 seperti API atau database. `@e2e-dev/core/engine` adalah modul yang sama:
 engine yang dipublikasikan mengimpornya dari sana dan memakai `@e2e-dev/core`
@@ -92,7 +92,7 @@ Setiap fungsi pada handle terikat pada spesifikasi asalnya, sehingga instance
 kelas sama validnya dengan object literal sebagai isi.
 
 `Fixtures` menentukan tipe apa yang disumbangkan
-[`fixtures`](#contributed-fixtures) engine, seperti `{ browser: Browser }`.
+[`fixtures`](#extensions) engine, seperti `{ browser: Browser }`.
 Compiler mewajibkan pabrik di `fixtures` untuk setiap fixture yang disebut,
 yang mengembalikan fixture itu; `screen`, `app`, dan `platform` tidak
 memerlukannya, karena setiap sesi memilikinya. Tidak ada yang memeriksanya saat
@@ -130,9 +130,9 @@ satu aturan ini:
 | `spiVersion` | Selain `1`. |
 | `platform` | Hilang atau kosong. |
 | `workers` | Bukan bilangan bulat aman yang positif. |
-| `observe`, `readStyle`, `viewportIntersection`, `locate`, `perform`, `performAt`, `prepare`, `finish`, `doctor`, `init`, `startAttempt`, `settleAttempt`, `endAttempt`, `dispose`, `validateApp` | Bukan fungsi. |
+| `observe`, `viewportIntersection`, `locate`, `perform`, `performAt`, `prepare`, `finish`, `doctor`, `init`, `startAttempt`, `settleAttempt`, `endAttempt`, `dispose`, `validateApp` | Bukan fungsi. |
 | kunci tingkat atas lainnya | Pada object literal, termasuk `app`: deklarasikan aplikasi pada target dan periksa di `validateApp`. Field milik instance kelas tidak diperiksa. |
-| `readStyle`, `perform`, `locate`, `performAt`, `keyboard` | Dideklarasikan tanpa `observe`. |
+| `perform`, `locate`, `performAt`, `keyboard` | Dideklarasikan tanpa `observe`. |
 | `viewportIntersection` | Dideklarasikan tanpa `locate`. |
 | `perform`, `actions` | Salah satu tanpa yang lain. Daftar `actions` yang kosong, mengulang satu jenis, atau menyebut jenis di luar `KNOWN_LOCATOR_ACTION_KINDS`. |
 | `performAt`, `pointerActions` | Salah satu tanpa yang lain. Daftar `pointerActions` yang kosong, mengulang satu jenis, atau menyebut jenis di luar `POINTER_ACTION_KINDS`. |
@@ -167,7 +167,6 @@ Isi dari satu target. Setiap anggota selain `name`, `version`, `spiVersion`, dan
 | `platform` | `string` |
 | `workers` | `number` |
 | [`observe`](#observation) | metode |
-| [`readStyle`](#rendered-node-properties) | metode |
 | [`viewportIntersection`](#viewport-intersection) | metode |
 | [`perform`, `actions`](#actions) | metode, jenis |
 | [`locate`](#capabilities) | metode |
@@ -175,20 +174,20 @@ Isi dari satu target. Setiap anggota selain `name`, `version`, `spiVersion`, dan
 | [`tapModifiers`](#capabilities) | `boolean` |
 | [`selectsDevice`](#capabilities) | `boolean` |
 | [`grantsAllPermissions`](#capabilities) | `boolean` |
-| [`launchArgumentValues`](#engineappinfo) | `boolean` |
+| [`launchArgumentValues`](#engineapp) | `boolean` |
 | [`fileApps`](#capabilities) | `boolean` |
 | [`fullPageScreenshots`](#capabilities) | `boolean` |
 | [`keyboard`](#keyboard) | `EngineKeyboard` |
 | [`screens`](#screens) | `EngineScreens` |
-| [`fixtures`](#contributed-fixtures) | pabrik |
+| [`fixtures`](#extensions) | pabrik |
 | [`members`](#context-and-screen-members) | pabrik |
-| [`sibling`](#sibling) | metode |
-| [`isolation`](#fixture-isolation) | `'attempt' \| 'worker'` |
-| [`state`](#state) | `EngineStateCapability` |
+| [`sibling`](#open) | metode |
+| [`isolation`](#lifecycle) | `'attempt' \| 'worker'` |
+| [`state`](#storage) | `EngineStateCapability` |
 | [`artifacts`](#artifacts) | `EngineArtifacts` |
 | [`validateApp`](#app) | metode |
-| [`secrets`](#startattempt) | `Secret[]` |
-| [`session`](#session) | `EngineSession` |
+| [`secrets`](#open) | `Secret[]` |
+| [`session`](#navigation) | `EngineSession` |
 | [`prepare`, `finish`, `doctor`, `init`, `startAttempt`, `settleAttempt`, `endAttempt`, `dispose`](#lifecycle) | hook |
 
 ```ts
@@ -199,7 +198,6 @@ export interface Engine {
   readonly platform: string;
   readonly workers?: number;
   observe?(context: OperationContext, options?: EngineObserveOptions): Promise<EngineSnapshot>;
-  readStyle?(ref: NodeRef, properties: readonly ComputedStyleProperty[], context: OperationContext): Promise<ComputedStyleValues>;
   viewportIntersection?(ref: NodeRef, context: OperationContext): Promise<ViewportIntersection>;
   perform?(ref: NodeRef, action: LocatorAction, context: OperationContext): Promise<void>;
   readonly actions?: readonly LocatorActionKind[];
@@ -289,7 +287,6 @@ yang memerlukan anggota yang mana. Dua celah berakhir berbeda:
 | Anggota | Capability | Memerlukan | Membuka |
 | --- | --- | --- | --- |
 | `observe` | `observation` | - | Tingkat penilaian, snapshot prompt, pemutaran ulang trace, root untuk swipe viewport. |
-| `readStyle` | `computed-style` | `observe` | Properti render yang masuk daftar izin untuk tool proyek hanya-baca. |
 | `perform` + `actions` | `actions` | `observe` | Aksi node dari jenis yang dideklarasikan, dengan pemeriksaan kelayakan aksi platform. |
 | `locate` | `location` | `observe` | `screen`, `Locator`, `expect(locator)`. |
 | `viewportIntersection` | `viewport-intersection` | `locate` | `expect(locator).toBeInViewport()`. |
@@ -307,29 +304,6 @@ yang memerlukan anggota yang mana. Dua celah berakhir berbeda:
 | `artifacts` | `artifacts` | - | Screenshot dan video. |
 | `validateApp` | - | - | Pemeriksaan `app` milik target saat konfigurasi dimuat. |
 | `session` | - | - | Metode pengarah `app` serta verb agent `navigate`, `back`, `resize_viewport`, `switch_tab`, dan `close_tab`. |
-
-#### Properti node yang dirender
-
-`readStyle(ref, properties, context)` mengembalikan string CSS terhitung untuk
-properti yang diminta tanpa mengubah state aplikasi. `ref` berasal dari
-observasi terbaru. Kembalikan string untuk setiap properti yang diminta. Lempar
-`NODE_STALE` yang dapat dicoba ulang jika node sudah tidak terikat. Harness
-menyamarkan nilai sebelum mengembalikannya ke tool.
-
-```ts
-export type ComputedStyleProperty =
-  | 'color' | 'background-color' | 'font-size' | 'font-weight' | 'font-style'
-  | 'text-align' | 'text-decoration-line' | 'display' | 'visibility' | 'opacity';
-
-export type ComputedStyleValues = Readonly<Partial<Record<ComputedStyleProperty, string>>>;
-```
-
-`COMPUTED_STYLE_PROPERTIES` mengekspor daftar izin sebagai array beku.
-`validateComputedStyleProperties(properties)` mengembalikan salinan tanpa
-duplikat dan melempar `INVALID_ARGUMENT` untuk daftar kosong atau properti di
-luar daftar izin. Panggil sebelum mengakses halaman.
-Lihat [Tool proyek](/tools#read-a-nodes-computed-style) untuk
-`ToolContext.read`.
 
 #### Irisan viewport
 
@@ -446,7 +420,6 @@ engine.capabilities.has('location'); // true: the engine implements locate
 ```ts
 export type EngineCapability =
   | 'observation'
-  | 'computed-style'
   | 'viewport-intersection'
   | 'actions'
   | 'location'
@@ -495,12 +468,12 @@ bersifat opsional. Entri tiap hook di bawah menyatakan kontraknya.
 | Hook | Berjalan |
 | --- | --- |
 | [`prepare(info)`](#prepare) | Sekali per target, sebelum worker mana pun |
-| [`finish(info)`](#finish) | Setelah worker terakhir target selesai |
+| [`finish(info)`](#dispose) | Setelah worker terakhir target selesai |
 | [`doctor(info)`](#doctor) | Sekali per target di `e2e doctor`, tidak pernah dalam eksekusi |
-| [`init(info)`](#init) | Sekali per worker, sebelum langkah pertamanya |
-| [`startAttempt(context)`](#startattempt) | Sebelum setiap percobaan |
-| [`settleAttempt(context)`](#settleattempt) | Setelah isi tes dan setelah teardown |
-| [`endAttempt(context)`](#endattempt) | Setelah setiap percobaan |
+| [`init(info)`](#start) | Sekali per worker, sebelum langkah pertamanya |
+| [`startAttempt(context)`](#open) | Sebelum setiap percobaan |
+| [`settleAttempt(context)`](#flush) | Setelah isi tes dan setelah teardown |
+| [`endAttempt(context)`](#dispose) | Setelah setiap percobaan |
 | [`dispose(context)`](#dispose) | Saat worker berhenti |
 
 #### `prepare`
@@ -560,7 +533,7 @@ export interface EnginePrepareInfo extends EngineHostIdentity {
 | `result.workers` | Menurunkan batas worker target untuk eksekusi ini, dari `1` sampai `info.slots`. |
 | `result.env` | Variabel yang dipakai untuk memulai setiap worker target ini, di atas environment eksekusi: cara `prepare` menyerahkan apa yang disediakannya ke `init` setiap worker. Variabel milik eksekusi menang jika bentrok. |
 | `info.hostId` | Diatur ketika host `launch()` memegang target: token yang tidak dimiliki host lain. Host menamai target mereka dengan cara yang sama, sehingga engine yang menamai apa yang dipegangnya mengikuti target, seperti sesi perangkat, menambahkan ini untuk memisahkan host. `init` dan `finish` juga menerimanya. |
-| `info.projectRoot` | Direktori tempat jalur relatif di konfigurasi diselesaikan, seperti di [`init`](#init). |
+| `info.projectRoot` | Direktori tempat jalur relatif di konfigurasi diselesaikan, seperti di [`init`](#start). |
 | `info.app` | Aplikasi yang dideklarasikan target, seperti yang diterima `init`: apa yang dipasang atau dipanaskan perangkat di sini. |
 | `info.slots` | Slot worker yang akan dimulai eksekusi untuk target ini, `0` sampai `slots - 1`: yang terkecil di antara batas worker eksekusi, `workers` yang dideklarasikan engine, dan unit kerja yang dipilih untuk target. `0` ketika tidak ada yang berjalan di target sementara target lain punya pekerjaan. Sediakan tepat untuk slot ini; `init` kemudian menemukannya siap. |
 | `info.env` | Environment eksekusi: apa yang dipakai untuk memulai setiap worker. Host boleh memberi eksekusi environment selain milik proses runner sendiri, jadi selesaikan dan jalankan terhadap ini, bukan `process.env`. |
@@ -645,7 +618,7 @@ export interface EngineDoctorCheck {
 
 | Field | Deskripsi |
 | --- | --- |
-| `info.projectRoot` | Direktori tempat jalur relatif di konfigurasi diselesaikan, seperti di [`init`](#init). |
+| `info.projectRoot` | Direktori tempat jalur relatif di konfigurasi diselesaikan, seperti di [`init`](#start). |
 | `info.app` | Aplikasi yang dideklarasikan target, seperti yang diterima `prepare`. |
 | `info.env` | Environment yang dipakai eksekusi untuk memulai. |
 | `info.headed` | Apakah eksekusi akan menampilkan permukaan (`--headed`). |
@@ -689,7 +662,7 @@ export interface EngineInitInfo extends EngineHostIdentity {
 | Field | Deskripsi |
 | --- | --- |
 | `projectRoot` | Direktori tempat jalur relatif di konfigurasi diselesaikan: direktori file konfigurasi, atau `cwd` eksekusi untuk konfigurasi programatik. Selesaikan opsi engine yang menyebut file, seperti build yang akan dipasang, di sini dan jangan pernah terhadap `process.cwd()`, yang tidak diubah oleh eksekusi dalam proses. |
-| `app` | Aplikasi yang dideklarasikan target; lihat [`EngineAppInfo`](#engineappinfo). |
+| `app` | Aplikasi yang dideklarasikan target; lihat [`EngineAppInfo`](#engineapp). |
 | `env` | Environment worker ini: milik eksekusi, ditambah apa yang dikembalikan `prepare` target ini di `env` hasilnya. Baca apa yang disediakan `prepare` dari sini, jangan pernah dari `process.env`: worker dalam proses berbagi prosesnya dengan runner dan setiap target lain. |
 | `headed` | Apakah eksekusi meminta permukaan yang terlihat (`--headed`). |
 | `liveSession` | `true` ketika worker melayani sesi langsung yang dikendalikan coding agent (`e2e mcp`), tidak pernah untuk eksekusi tes (`e2e run`, `openHost`, host `launch()`, atau `open_session {test}`, yang menjalankan tes lebih dulu). Engine dapat menawarkan kepada sesi apa yang tidak boleh dilakukan tes, seperti mengendalikan aplikasi yang sudah dibuka pengguna. Harness lama tidak menyertakannya: anggap tidak ada sebagai eksekusi tes. Tersedia mulai `e2e` 0.27.0. |
@@ -700,7 +673,7 @@ export interface EngineInitInfo extends EngineHostIdentity {
 #### `startAttempt`
 
 Berjalan sebelum setiap percobaan, untuk menyiapkan isolasi per tes yang
-dibongkar oleh [`endAttempt`](#endattempt).
+dibongkar oleh [`endAttempt`](#dispose).
 
 ```ts
 async startAttempt(context) {
@@ -1211,7 +1184,7 @@ export function parseKey(key: string): ParsedKey | undefined;
 Aplikasi yang diuji dideklarasikan pada target (`targets: [{ engine, app }]`,
 lihat [aplikasi yang diuji](/reference/config#the-app-under-test)); engine
 hanya mengendalikannya. Harness memeriksa bentuk setiap field. Lalu harness
-menyerahkan deklarasinya ke [`validateApp`](#validateapp) saat konfigurasi
+menyerahkan deklarasinya ke [`validateApp`](#validate) saat konfigurasi
 dimuat.
 
 | Field target | Sampai ke engine sebagai |
@@ -1311,7 +1284,7 @@ tidak pernah keduanya. Objek pada engine tanpa `launchArgumentValues: true`
 gagal saat konfigurasi dimuat dengan `INVALID_CONFIG`. Engine yang menerima
 kedua bentuk membaca mana pun yang ada dan menuliskan objek untuk perintah
 peluncuran platformnya. Engine iOS atau macOS menuliskannya dengan
-[`appleUserDefaults`](#appleuserdefaults):
+`appleUserDefaults`:
 
 ```ts
 const launchArguments = info.app.launchArgumentValues ?? info.app.launchArguments;
@@ -1452,7 +1425,7 @@ members: {
 
 - Setiap pabrik mendeklarasikan anggotanya lewat
   `context.fixture('context', ...)` atau `context.fixture('screen', ...)`,
-  seperti [fixture](#contributed-fixtures).
+  seperti [fixture](#extensions).
 - `screen` berjalan sekali per screen, dan `context.operation()` di sana
   menyebut screen itu. Memerlukan `screens`.
 - Anggota yang bernama sama dengan anggota inti gagal dengan `INVALID_CONFIG`.
@@ -1479,7 +1452,7 @@ export function hyperdrive(options: HyperdriveOptions = {}) {
 ```
 
 Hook ini berjalan di proses yang memegang handle, tidak pernah melalui
-[protokol engine](/reference/engine-protocol): berikan ke `connectEngine`.
+[protokol engine](/reference/engine): berikan ke `connectEngine`.
 Sibling dengan nama, versi, atau platform engine yang berbeda adalah
 `INVALID_CONFIG`.
 
@@ -1611,21 +1584,20 @@ daripada membawa salinan sendiri.
 | --- | --- |
 | [`matchesText`, `toTextPattern`, `describePattern`](#text-patterns) | `boolean`, `TextPattern`, `string` |
 | [`resolveExpression`, `expressionSelectors`](#resolveexpression) | `SemanticNode[]`, `readonly string[]` |
-| [`shownText`](#showntext) | `string \| undefined` |
+| `shownText` | `string \| undefined` |
 | [`urlMatches`](#urlmatches) | `boolean` |
 | [`siteOf`, `sameSite`](#site-helpers) | `string`, `boolean` |
-| [`isRefusedLinkScheme`](#isrefusedlinkscheme) | `boolean` |
+| `isRefusedLinkScheme` | `boolean` |
 | [`pollCondition`, `Deadline`](#pollcondition) | `Promise<void>`, `Deadline` |
 | [`validateJsonValue`](#validatejsonvalue) | `void` |
 | [`rejectUnknownKeys`](#rejectunknownkeys) | `void` |
-| [`checkLaunchArguments`](#checklauncharguments) | `ResolvedLaunchArguments \| undefined` |
-| [`appleUserDefaults`](#appleuserdefaults) | `readonly string[]` |
+| `checkLaunchArguments` | `ResolvedLaunchArguments \| undefined` |
+| `appleUserDefaults` | `readonly string[]` |
 | [`rejectUnknownOptions`](#rejectunknownoptions) | `void` |
-| [`obj`](#obj) | `WithoutUndefined<T>` |
+| `obj` | `WithoutUndefined<T>` |
 | [`raceAbort`, `withTimeout`, `sleep`, `withinCleanupBudget`](#timing-helpers) | `Promise<T>`, `Promise<T>`, `Promise<void>`, `Promise<void>` |
-| [`readPngSize`](#readpngsize) | `{ width, height } \| undefined` |
 | [`isSecret`](#issecret) | `boolean` |
-| [`isProviderRecording`, `stopProviderRecording`](#provider-recordings) | `boolean`, `Promise<VideoSegment>` |
+| `isProviderRecording`, `stopProviderRecording` | `boolean`, `Promise<VideoSegment>` |
 
 #### Pola teks
 
@@ -1670,7 +1642,7 @@ async locate(expression) {
 ```
 
 - `text` mencocokkan `text` milik node, atau `name`-nya ketika `text`
-  dihilangkan atau kosong ([`shownText`](#showntext)); `label` mencocokkan
+  dihilangkan atau kosong (`shownText`); `label` mencocokkan
   `name`.
 - `hasText` milik `filter` membaca `name`, `text`, dan `value`, sehingga
   mempertahankan node yang dilewati query `text`.
@@ -1960,16 +1932,6 @@ const operation = context.operation(stepTimeout(options?.timeout, 'kiosk.print')
   selesai, termasuk yang gagal, ketika `signal` dibatalkan, atau ketika
   `timeoutMs` berlalu.
 
-#### `readPngSize`
-
-```ts
-export function readPngSize(data: Uint8Array): { readonly width: number; readonly height: number } | undefined;
-```
-
-Membaca ukuran piksel PNG dari header-nya, untuk `ObservationPixels.width` dan
-`height`: ukuran harus sesuai byte-nya, karena koordinat model relatif
-terhadapnya. Mengembalikan `undefined` untuk byte yang bukan PNG.
-
 #### `isSecret`
 
 Membedakan handle `secrets.get()` dari string, untuk opsi yang menerima
@@ -2250,7 +2212,7 @@ Pabrik berjalan sekali per percobaan dengan `EngineFixtureContext`:
 | Anggota | Kegunaan |
 | --- | --- |
 | `targetName` | Target yang dilayani fixture. |
-| [`fixture(name, surface, operations)`](#declaring-operations) | Mendeklarasikan metode mana yang menjadi langkah terekam. |
+| [`fixture(name, surface, operations)`](#steps) | Mendeklarasikan metode mana yang menjadi langkah terekam. |
 | `app` | Aplikasi yang sudah diselesaikan, ditambah `resolveUrl(url)`, yang menyelesaikan target navigasi terhadap URL dasar. |
 | `timeouts` | Anggaran `test`, `action`, dan `assertion`. |
 | `signal` | Sinyal fase yang sedang berjalan: milik percobaan sampai `beforeEach` dan isi tes, lalu yang baru untuk setiap hook `afterEach`, sehingga teardown masih dapat mengendalikan aplikasi setelah batas waktu isi tes. Bacalah per panggilan; pabrik yang menangkapnya sekali menyimpan sinyal yang sudah mati saat teardown. |
@@ -2400,7 +2362,7 @@ return context.fixture('printer', printer, { print: { kind: 'resource' } });
 `OBSERVED_TEXT_LIMIT` diekspor dari `e2e/engine`. Begitu pula
 `connectEngine`, `serveEngine`, `describeEngine`, `spawnTransport`,
 `socketTransport`, `loopbackTransport`, `ENGINE_METHODS`,
-`ENGINE_PROTOCOL_VERSION` milik [protokol engine](/reference/engine-protocol),
+`ENGINE_PROTOCOL_VERSION` milik [protokol engine](/reference/engine),
 beserta tipenya.
 
 ### `SemanticNode`
@@ -2489,7 +2451,7 @@ seperti platform merangkai satu selector setelah yang lain. `scope` tersedia
 mulai `e2e` 0.27.0. Engine web memakai `scope.locator(selector)` milik
 Playwright, dan `resolveExpression` mencari keturunan scope.
 `browser.locator(selector, { within })` membangunnya lewat
-[`expressionOf`](#contributed-fixtures). Engine yang menyelesaikan ekspresi
+[`expressionOf`](#extensions). Engine yang menyelesaikan ekspresi
 sendiri harus menghormati `scope`: yang mengabaikannya mencocokkan seluruh
 screen.
 
@@ -2507,7 +2469,7 @@ ekspresi, termasuk di bawah scope, filter, atau indeks.
 
 [Engine](/engines) membandingkan cara-cara membangunnya.
 [Menulis engine](/writing-an-engine) menuntun `defineEngine`, dan
-[server engine](/reference/engine-protocol#engine-servers) menjalankan engine
+[server engine](/reference/engine) menjalankan engine
 di proses, mesin, atau bahasa lain.
 `@e2e-dev/web` ([referensi](/reference/web)) dan `@e2e-dev/mobile`
 ([referensi](/reference/mobile)) mengimplementasikan kontrak ini dengan

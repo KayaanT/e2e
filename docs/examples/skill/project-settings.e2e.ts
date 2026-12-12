@@ -4,8 +4,8 @@ import { expect } from 'e2e';
 import { z } from 'zod';
 
 const projectTest = test.extend<{ project: { id: string } }>({
-  project: async ({ app, browser, request }, use) => {
-    const cookies = await browser.cookies(`${app.baseUrl}/api/projects`);
+  project: async ({ app, context, request }, use) => {
+    const cookies = await context.cookies(`${app.baseUrl}/api/projects`);
     if (cookies.length === 0) throw new Error('not signed in: the app has no cookies');
     const headers = { cookie: cookies.map((c) => `${c.name}=${c.value}`).join('; ') };
     let projectId: string | undefined;

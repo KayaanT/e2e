@@ -483,6 +483,27 @@ function redactSensitive(text: string, action: LocatorAction): string {
 const BLOCKER_PATTERN = /^element is (?:not (?:visible|enabled|stable|editable)|outside of the viewport)$| intercepts pointer events$/i;
 
 /**
+ * A fractional timeout in the headline Playwright writes for an API call,
+ * `<call>: Timeout <ms>ms exceeded`. `scrollIntoViewIfNeeded` on a locator
+ * resolves the element first and hands the element call the time left on a
+ * float clock, which its timeout error prints as is:
+ * `Timeout 1622.4099999999999ms`. Only the headline matches: the call log
+ * below it quotes page text and locators.
+ */
+const FRACTIONAL_TIMEOUT_PATTERN = /^([\w.]+: Timeout )(\d+\.\d+)(ms exceeded)/;
+
+/**
+ * A Playwright timeout's text with the fractional timeout in its headline
+ * rounded up to whole milliseconds.
+ */
+function roundTimeoutHeadline(text: string): string {
+  return text.replace(
+    FRACTIONAL_TIMEOUT_PATTERN,
+    (_match, head: string, ms: string, tail: string) => `${head}${Math.ceil(Number(ms))}${tail}`,
+  );
+}
+
+/**
  * Playwright's timeout cut to its headline and the last blocker its call log
  * names: `<div data-popover>… intercepts pointer events` says what to close,
  * where the whole log repeats it once per retry, thousands of characters a
@@ -540,9 +561,12 @@ export function classifyActionError(rawCause: unknown, action: LocatorAction): E
         { retryable: false, cause },
       );
     }
+    // Rounded after redaction, and only on Playwright's own timeout: page
+    // text that merely reads like one keeps its digits.
+    const shown = isPwTimeout(rawCause) ? roundTimeoutHeadline(text) : text;
     return new EngineError(
       'NOT_ACTIONABLE',
-      `${action.kind} did not become actionable in time: ${actionabilitySummary(text)}`,
+      `${action.kind} did not become actionable in time: ${actionabilitySummary(shown)}`,
       { retryable: false, cause },
     );
   }

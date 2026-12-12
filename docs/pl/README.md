@@ -123,7 +123,7 @@ translation moves or goes with it in the same change.
 | deep link | deep link |
 | worker | worker |
 | retry | ponowna próba |
-| rerun | ponowne uruchomienie |
+| rerun | ponowne uruchomienie (the action; its result is a „przebieg”) |
 | flaky test | niestabilny test (flaky); *flaky* as a report status |
 | attempt | próba |
 | run (noun, a test run) | przebieg („przebieg testów”); „uruchomienie” only for launching an app, device, server, or command |
@@ -187,3 +187,24 @@ translation moves or goes with it in the same change.
 | dev server | serwer deweloperski |
 | reference (docs) | Referencja (tab, cards); dokumentacja / opis API (prose) |
 | Next (closing heading) | Co dalej |
+| tool (agent tool) | narzędzie, własne narzędzie |
+| service (`services`) | usługa |
+| hook (`beforeEach`, …) | hook („hooka”, „w hooku”, „hooki”) |
+| yield (a fixture or service value) | przekazywać przez yield (not „zwracać”, which suggests `return`) |
+| cached run | przebieg z cache'u |
+| agent loop | pętla agenta |
+| system prompt | prompt systemowy |
+| text model | model tekstowy |
+| gate (decision model threshold) | próg („progi”) |
+| vision | vision („tryb vision”) |
+| fallback | fallback; „model zapasowy” for a fallback model |
+| node (UI tree) | węzeł |
+| computed style | obliczony styl (computed style) |
+| zero data retention | polityka zero data retention (nieprzechowywanie danych) |
+| type argument (TypeScript) | argument typu |
+| setup, teardown (fixture) | przygotowanie (setup), sprzątanie (teardown) |
+| name (a fixture a test uses) | używać, odwoływać się do, pobierać (not „wymieniać”) |
+| string (JS value) | string („stringa”, „stringi”) |
+| gateway (AI gateway) | gateway („gatewaya”, „w gatewayu”) |
+| workspace (provider account) | obszar roboczy (workspace) |
+| accuracy | dokładność |

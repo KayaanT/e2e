@@ -215,6 +215,7 @@ const NODE_FIELDS: { readonly [Field in NodeField]-?: FieldRedaction<Field> } = 
   origin: keep,
   selector: (selector, _node, redaction) => redactText(selector, redaction),
   framePath: (framePath, _node, redaction) => framePath.map((selector) => redactText(selector, redaction)),
+  childrenOutOfView: keep,
 };
 
 /**
@@ -451,6 +452,7 @@ export function projectTree(node: RedactedNode, appOrigin?: string): ExecutorNod
     ...(node.testId === undefined ? {} : { testId: node.testId }),
     ...(node.rect === undefined ? {} : { rect: node.rect }),
     ...(node.framePath === undefined ? {} : { framePath: node.framePath }),
+    ...(node.childrenOutOfView === undefined ? {} : { childrenOutOfView: node.childrenOutOfView }),
     ...(node.children === undefined ? {} : { children: node.children.map((child) => projectTree(child, appOrigin)) }),
   };
 }
@@ -462,7 +464,7 @@ const MAX_INDENT_DEPTH = 10;
 const MAX_HREF_LENGTH = 256;
 
 /**
- * Renders one node as `#id role "name" text="..." value="..." selection="..." [states]`. Role-less text
+ * Renders one node as `#id role "name" text="..." value="..." selection="..." (N more out of view) [states]`. Role-less text
  * holders omit the role token entirely: on a large screen they are half the
  * lines, and the model needs their text, not a filler word. A link target on
  * `appOrigin`, the app base URL's, renders as its path.
@@ -506,6 +508,10 @@ export function describeNode(node: RedactedNode, appOrigin?: string, ignoreState
   }
   if (node.inputPurpose !== undefined && node.inputPurpose !== 'none') {
     parts.push(`purpose=${node.inputPurpose}`);
+  }
+  // Without it, the children listed read as the whole list: a reader would rank one screen of rows as all of them.
+  if (node.childrenOutOfView !== undefined && node.childrenOutOfView > 0) {
+    parts.push(`(${node.childrenOutOfView} more out of view)`);
   }
   const states = Object.entries(node.states ?? {})
     .filter(([key, value]) => value === true && !ignoreStates.has(key))

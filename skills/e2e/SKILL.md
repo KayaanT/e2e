@@ -18,7 +18,7 @@ metadata:
 
 e2e runs UI and API tests that mix agent instructions (`agent.act`,
 `agent.assert`, `agent.waitFor`, `agent.extract`) with exact actions and
-checks (`screen`, `app`, `browser`, `device`, `request`, `expect`). Engines:
+checks (`screen`, `app`, `context`, `request`, `expect`). Engines:
 `@e2e-dev/web` (browsers), `@e2e-dev/mobile` (iOS/Android),
 `@e2e-dev/desktop` (macOS and Windows, experimental), and `@e2e-dev/electron` (Electron
 apps, experimental).
@@ -107,12 +107,16 @@ examples live at https://github.com/e2e-inc/e2e/tree/main/examples.
 - **No unsolicited setup:** ask before adding e2e if not requested, naming any
   existing framework.
 - **CLI and config:** run `npx e2e ...` (or `pnpm exec e2e ...`). Config and
-  test files are ESM (`export default { ... } satisfies E2EConfig`); `targets`
-  is required.
-- **Imports:** import `test`, `describe`, hooks, `expect`, `credentials`, and
-  `secrets` from `e2e`; import `test`, `describe`, and hooks from
-  `@e2e-dev/web`, `@e2e-dev/mobile`, or `@e2e-dev/desktop` when using their
-  engine fixture.
+  test files are ESM (`export default defineConfig({ ... })` or
+  `export default { ... } satisfies E2EConfig`); `targets` is required.
+- **Imports:** import `expect`, `credentials`, and `secrets` from `e2e`. When
+  the project has a typed `tests/e2e-fixtures.ts` (`createTest(config)`), import
+  `test`, `describe`, and hooks from it; otherwise import them from `e2e`, or
+  from `@e2e-dev/web`, `@e2e-dev/mobile`, `@e2e-dev/electron`, or
+  `@e2e-dev/desktop` when using what their engine adds to `context`, flat
+  (`context.cookies()`, `context.setLocale()`, `context.closeApp()`). The
+  `browser`, `device`, `desktop`, and `electron` fixtures are deprecated:
+  write `context`.
 - **Secrets:** never put secrets in test code. Declare them under
   `credentials` or `secrets` and pass `credentials.user(name).password` or
   `secrets.get(name)` only to `fill()` or `agent.act` `params`.

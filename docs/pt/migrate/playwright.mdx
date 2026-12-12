@@ -206,7 +206,7 @@ só rodam em um navegador, então um teste que faz essas chamadas declara
 | `page.addInitScript()`, `page.emulateMedia({ colorScheme, reducedMotion })` | `browser.addInitScript()` ou `web({ initScripts })`; `browser.emulateMedia()` |
 | `page.clock.install()`, `pauseAt()`, `runFor()`, `fastForward()`, `resume()`, `setFixedTime()`, `setSystemTime()` | `browser.clock`, com os mesmos métodos e argumentos; ele cobre todas as abas, como `context.clock` |
 | `context.addCookies()`, `cookies(urls)`, `clearCookies()` | `browser.setCookies()`, `browser.cookies(urls)`, `browser.clearCookies()` |
-| A fixture `browserName`, `browser.browserType().name()`, `browser.version()` | [`browser.name`](/reference/web#name-version), `browser.version`; `test.skip(browser.name === 'firefox', reason)` no corpo |
+| A fixture `browserName`, `browser.browserType().name()`, `browser.version()` | [`browser.name`](/reference/web#metadata), `browser.version`; `test.skip(browser.name === 'firefox', reason)` no corpo |
 | `context.setOffline(true)` | [`browser.setNetwork('offline')`](/reference/web#setnetwork), `'online'` para voltar |
 | A fixture `request`: `get()`, `post()`, `put()`, `patch()`, `delete()`, `head()`, `fetch()` | igual em [`request`](/reference/request): `{ json }` para `data` (essa opção recusa um valor `undefined` ou uma `Date`), os parâmetros de consulta na URL para `params`, `{ redirect: 'manual' }` para `maxRedirects: 0`, `status` e `headers` como propriedades. A fixture não guarda cookies entre chamadas: passe um token ou um cookie de sessão em `headers` |
 | `page.request`, que compartilha os cookies da página | `request` com um cabeçalho `cookie` vindo de `browser.cookies(url)`, veja [Requisições autenticadas](/api-testing#signed-in-requests) |

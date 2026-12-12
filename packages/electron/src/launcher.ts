@@ -97,6 +97,11 @@ export class ElectronProcess {
   private readonly child: ChildProcess;
   private readonly waitingHandlers: (() => void)[] = [];
 
+  /** The id of the process the binary started, the app's main process; undefined for a binary that could not be started. */
+  get pid(): number | undefined {
+    return this.child.pid;
+  }
+
   constructor(command: LaunchCommand) {
     killAtExit();
     this.child = spawn(command.executable, processArguments(command.args), {

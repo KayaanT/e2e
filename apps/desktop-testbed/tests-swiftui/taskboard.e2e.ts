@@ -184,10 +184,10 @@ test.describe('TaskBoard (SwiftUI)', () => {
     const [keypadScreen] = await context.screens({ title: 'Keypad' });
     const display = keypadScreen!.getByTestId('keypad-display');
     await expect(display).toHaveText('Empty');
-    await desktop.keyboard.press('4');
-    await desktop.keyboard.press('2');
+    await context.keyboard.press('4');
+    await context.keyboard.press('2');
     await expect(display).toHaveText('42');
-    await desktop.keyboard.press('Backspace');
+    await context.keyboard.press('Backspace');
     await expect(display).toHaveText('4');
   });
 

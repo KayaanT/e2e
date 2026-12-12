@@ -29,7 +29,7 @@ import { isFailedResult } from '@e2e-dev/core/lib/agent/loop-guards';
 import { typedThroughKeyboard } from '@e2e-dev/core/lib/agent/primitives';
 import { SAMPLE_PREFIX } from '@e2e-dev/core/lib/agent/sample-files';
 import type { ScreenOutput } from '@e2e-dev/core/lib/agent/screen-update';
-import type { LocatorExpression, NodeRef, SemanticNode, ViewportPoint } from '@e2e-dev/core/lib/engine/surface';
+import type { LocatorExpression, SemanticNode, ViewportPoint } from '@e2e-dev/core/lib/engine/surface';
 import { codedMessage, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { collapseText } from '@e2e-dev/core/lib/internal/text';
 import { filterExpression, indexExpression } from '@e2e-dev/core/lib/locator/expression';
@@ -85,10 +85,8 @@ interface Located {
 export interface TestLineOptions {
   /** Builds a query's expression and `screen.*` code, as `locate` does (`locateQuery`). */
   readonly query: (query: LineQuery) => Located;
-  /** Every node an expression matches on the live screen now, without waiting (`LocatorEngine.resolveNow`). */
-  readonly resolve: (expression: LocatorExpression) => Promise<readonly NodeRef[]>;
-  /** One node a resolve returned. */
-  readonly read: (ref: NodeRef) => Promise<SemanticNode>;
+  /** Every node an expression matches on the live screen now, without waiting (`LocatorEngine.readAllNow`). */
+  readonly resolve: (expression: LocatorExpression) => Promise<readonly SemanticNode[]>;
   /** The attempt's secret ledger, for what a read node says before it goes into a line. */
   readonly redact: (text: string) => string;
   /**
@@ -101,8 +99,8 @@ export interface TestLineOptions {
   readonly appBase?: { readonly href: string; readonly origin: string } | undefined;
   /** The configured credentials and secrets a fill is written with. */
   readonly fills?: TestLineFills | undefined;
-  /** The engine's fixture names, which a line of `run_code`'s may use anywhere in it. */
-  readonly engineFixtures?: readonly string[] | undefined;
+  /** The names `run_code` binds for the engine (`context`), which a line of its may use anywhere in it. */
+  readonly engineNames?: readonly string[] | undefined;
   /** The test the session ran before it went live, as `file:line`: the lines carry on from where it stopped. */
   readonly testRan?: string | undefined;
   /** Whether the session is attached to a held running test (`screen.pause()` or `--step`). */
@@ -282,7 +280,7 @@ export class SessionTestLines {
             ]
           : [
               `Draft test body from this session's actions, ${count}:`,
-              `Split these lines into tests, one behavior each: its arrange lines, the act under test, then its checks together at the end. Each test body is async ({ ${fixturesIn(body, this.options.engineFixtures ?? []).join(', ')} }) => { ... }. Every test needs a check of its outcome; add one where none is here. A check of a screen the flow later leaves belongs to its own test. Name a locator a test uses twice.${agentGuidance} See topic writing-tests, Structure.`,
+              `Split these lines into tests, one behavior each: its arrange lines, the act under test, then its checks together at the end. Each test body is async ({ ${fixturesIn(body, this.options.engineNames ?? []).join(', ')} }) => { ... }. Every test needs a check of its outcome; add one where none is here. A check of a screen the flow later leaves belongs to its own test. Name a locator a test uses twice.${agentGuidance} See topic writing-tests, Structure.`,
             ];
     return [
       lead,
@@ -661,10 +659,9 @@ export class SessionTestLines {
    * certain.
    */
   private async probe(expression: LocatorExpression, listed: Listed, within: ExecutorNode): Promise<Probe> {
-    const refs = await this.options.resolve(expression);
-    const matches: SemanticNode[] = [];
-    for (const ref of refs.slice(0, MAX_READ_MATCHES)) matches.push(await this.options.read(ref));
-    const count = refs.length;
+    const nodes = await this.options.resolve(expression);
+    const matches = nodes.slice(0, MAX_READ_MATCHES);
+    const count = nodes.length;
     const target = listed.node;
     if (matches.length === count) {
       const self = identityOf(target);
@@ -889,7 +886,7 @@ function fixturesIn(body: readonly string[], engine: readonly string[]): readonl
   const declared = new Set(body.flatMap((line) => /^const ([A-Za-z_$][\w$]*) = /.exec(line)?.[1] ?? []));
   const named = body.flatMap((line) => /^(?:const [A-Za-z_$][\w$]* = )?await (?:expect\()?([A-Za-z_$][\w$]*)[.([]/.exec(line)?.[1] ?? []);
   // `expect` and the secret handles are imports, not fixtures.
-  // An engine's fixture or `services` may be an argument, as in `expect(browser)`, where no line starts from it.
+  // What `run_code` binds for the engine, or `services`, may be an argument, as in `expect(context)`, where no line starts from it.
   const passed = [...engine, 'services'].filter((name) => body.some((line) => new RegExp(`(?<![.\\w$'"\`])${name.replaceAll('$', '\\$')}(?=[.(),\\s])`).test(line)));
   return [...new Set(['app', 'screen', ...[...named, ...passed].filter((name) => !declared.has(name) && !IMPORTED.has(name))])];
 }

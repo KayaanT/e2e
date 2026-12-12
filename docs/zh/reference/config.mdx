@@ -768,10 +768,6 @@ output: 'test-results/e2e', // default: '.e2e'
 
 比较路径时会解析符号链接。通过符号链接写出的绝对路径（macOS 上以 `/tmp` 表示 `/private/tmp`）与其目标指向同一个目录。即使符号链接的目标尚不存在，也会沿链接解析，因此通过符号链接指向项目根目录外的输出路径会被拒绝。
 
-<Note>
-已移除的 `--artifacts <dir>` 标志会报错，并给出它对应的 `--output`。报告过去写入该目录的父目录，因此 `--artifacts out/artifacts` 对应 `--output out`。如果父目录不能用作输出目录（项目根目录或其外部），则映射到 `--output .e2e`。
-</Note>
-
 ### artifacts
 
 `artifacts` 决定产物保存到哪里，而非生成哪些产物。`{ store }` 会在每个产物生成时将其交给宿主存储；未设置时，文件仅保留在本地。

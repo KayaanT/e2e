@@ -12,7 +12,7 @@ atau platform lain. `@e2e-dev/web` dan `@e2e-dev/mobile` memakai API publik
 
 Halaman ini membangun satu engine dalam TypeScript, yang dijalankan di proses
 runner. Untuk menjalankannya di proses atau bahasa lain, lihat
-[Server engine](/reference/engine-protocol#engine-servers).
+[Server engine](/reference/engine).
 [Engine](/engines) membandingkan kedua jalur tersebut.
 
 Engine hanya mengendalikan antarmuka pengguna. Untuk kotak masuk, database,
@@ -121,7 +121,7 @@ Pemanggilan ke capability yang tidak ada gagal dengan
 | `observe(context, options?)` | Observasi agent dan cache replay |
 | `perform(ref, action, context)` + `actions` | Aksi node dari jenis yang dideklarasikan, termasuk pengguliran viewport lewat `swipe` |
 | `locate(expression, context)` | `screen`, `Locator`, dan `expect(locator)` |
-| `validateApp(app, info)` | Pemeriksaan `app` milik target saat konfigurasi dimuat. Lempar `INVALID_CONFIG` dengan menyebut `info.targetName` untuk field yang dibutuhkan platform atau tidak dapat dikendalikannya. Lihat [`validateApp`](/reference/engine#validateapp) |
+| `validateApp(app, info)` | Pemeriksaan `app` milik target saat konfigurasi dimuat. Lempar `INVALID_CONFIG` dengan menyebut `info.targetName` untuk field yang dibutuhkan platform atau tidak dapat dikendalikannya. Lihat [`validateApp`](/reference/engine#validate) |
 | `session.{open?,back?,resize?,switchTab?,closeTab?,restart?,reset?}` | `app.open()`, `app.back()`, `app.restart()`, `app.clearState()`, serta verb agent `navigate`, `back`, `resize_viewport`, `switch_tab`, dan `close_tab` |
 
 Aksi pointer, keyboard, state tersimpan, artefak, dan fixture kontribusi juga
@@ -262,9 +262,7 @@ Engine dapat menyumbangkan fixture seperti `browser` atau `device`. Bagi tes,
 fixture ini adalah [fixture bawaan](/reference/test#fixtures). Bungkus
 metodenya dengan `context.fixture` untuk merekam setiap panggilan sebagai
 langkah `<fixture>.<method>`, lengkap dengan artefak dan kegagalannya sendiri.
-Fixture berjalan di proses runner, di samping tes. Server engine
-mendapatkannya dari `connectEngine`; lihat
-[Biarkan pekerjaan host di klien](/reference/engine-protocol#keep-host-work-on-the-client).
+Fixture berjalan di proses runner, di samping tes.
 
 ```ts
 fixtures: {
@@ -288,7 +286,7 @@ export const test = base.extend<{ device: Device }>();
 Konteks fixture juga menyediakan pemeriksaan kebijakan URL, batas waktu,
 anggaran, artefak, serta pabrik locator dan assertion, seperti
 `expectable(target, factory)` untuk `expect(fixture)`. Lihat
-[Fixture kontribusi di `e2e/engine`](/reference/engine#contributed-fixtures).
+[Fixture kontribusi di `e2e/engine`](/reference/engine#extensions).
 
 ## Tab, jendela, dan pengguna kedua
 
@@ -357,8 +355,5 @@ memuat contoh pemeriksaan ini.
   </Card>
   <Card title="Referensi engine mobile" icon="mobile-screen" href="/reference/mobile">
     Engine perangkat lengkap untuk dibaca berdampingan.
-  </Card>
-  <Card title="Server engine" icon="network-wired" href="/reference/engine-protocol#engine-servers">
-    Jalankan engine di proses, mesin, atau bahasa lain.
   </Card>
 </CardGroup>

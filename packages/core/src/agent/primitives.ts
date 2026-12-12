@@ -19,7 +19,7 @@ import { codedMessage, hasCause, TestError } from '../internal/errors.ts';
 import { VIEWPORT_LIMITS } from '../internal/geometry.ts';
 import { isPlainObject } from '../internal/options.ts';
 import type { AgentErrorCode } from '../types.ts';
-import { READ_ONLY_GRAMMAR } from './action-names.ts';
+import { READ_ONLY_GRAMMAR, RECORDED_BY_HARNESS } from './action-names.ts';
 import { isRuntimeHardStop, BLOCKABLE_CODES, type PointDragResult, type StepExecutorContext, type StepVerdict } from './executor.ts';
 import { cacheTokenFields, readCost } from './model/sdk.ts';
 import { markWaitingTool } from './loop-guards.ts';
@@ -471,8 +471,10 @@ export function grammarTools(
       .max(MAX_PRESS_TIMES)
       .optional()
       .describe(`Press the key this many times in this one call, 1 to ${String(MAX_PRESS_TIMES)}; default 1. Use more to extend a selection or move a caret several steps at once.`);
-    const pressed = (key: string, count: number, where: string) =>
-      count === 1 ? `Pressed ${key} ${where}.` : `Pressed ${key} ${String(count)} times ${where}.`;
+    const pressed = (key: string, count: number, id: string | undefined) => {
+      const where = id === undefined ? '' : ` on #${id}`;
+      return count === 1 ? `Pressed ${key}${where}.` : `Pressed ${key} ${String(count)} times${where}.`;
+    };
     // Each repeat is one recorded action against the budget, as a scroll repeat
     // is. The first press addresses the node; the rest go to whatever has focus,
     // since a targeted press refocuses the node first and a repeated Tab would
@@ -498,8 +500,9 @@ export function grammarTools(
       execute: ({ target: id, key, times: count }) =>
         acting(
           {
-            done: pressed(key, count ?? 1, id === undefined ? 'on the focused field' : `on #${id}`),
-            attempt: `press ${key} ${id === undefined ? 'on the focused field' : `on #${id}`}`,
+            // A key with no target goes to whatever has focus, which may be a window with no field, or no window at all.
+            done: pressed(key, count ?? 1, id),
+            attempt: id === undefined ? `press ${key}` : `press ${key} on #${id}`,
           },
           () => pressing(key, id, count ?? 1),
           { expectChange: !movesFocusOnly(key) },
@@ -685,6 +688,7 @@ export function grammarTools(
         ),
     });
   }
+  for (const tool of Object.values(tools)) Object.assign(tool, { [RECORDED_BY_HARNESS]: tool.execute });
   if (context.step.kind !== 'assert') return tools;
   // An assertion only looks: the read-only tools, and no screenshot when it asked for the tree alone.
   return Object.fromEntries(

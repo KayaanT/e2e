@@ -129,7 +129,7 @@ describe('e2e mcp redacts what user code prints', { timeout: 120_000 }, () => {
     });
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: [CLI, 'mcp', '--headless'],
+      args: [CLI, 'mcp'],
       cwd: project.dir,
       env: Object.fromEntries(Object.entries({ ...(process.env as Record<string, string>), CI: '' }).filter(([name]) => name !== 'GROQ_API_KEY' && name !== 'MISTRAL_API_KEY')),
       stderr: 'pipe',

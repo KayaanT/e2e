@@ -11,7 +11,7 @@ import { invalidState } from './errors.ts';
 import type { Tab } from './tab.ts';
 
 /** What a call with no open tab fails with, in the words of `@e2e-dev/web`. */
-export const NO_TAB_OPEN = 'no app page is open; call app.open() or browser.goto() first';
+export const NO_TAB_OPEN = 'no app page is open; call app.open() or context.goto() first';
 
 /** Who opened a tab: the attempt (its own page, `newTab`), the attempt behind the others (`blank`, for `newScreen`), or the app (`window.open`, a link with a target). */
 export type TabOrigin = 'attempt' | 'blank' | 'app';

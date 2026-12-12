@@ -41,7 +41,7 @@ test('checkout summary', async ({ screen }) => {
 
 - Uma fixture embutida com que uma engine contribui pode oferecer matchers,
   como `expect(browser).toHaveURL()`. A engine da fixture anexa esses matchers
-  por meio de [`expectable`](/reference/engine#contributed-fixtures).
+  por meio de [`expectable`](/reference/engine#extensions).
 - Qualquer outro argumento recebe os matchers de valor, inclusive uma promise.
   Aguarde a promise antes de passar o resultado dela para `expect`, ou
   verifique o resultado dela, valor ou rejeição, por meio de

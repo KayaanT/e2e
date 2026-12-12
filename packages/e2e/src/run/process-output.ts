@@ -37,7 +37,8 @@ export function writtenChunk(chunk: string | Uint8Array, encoding: unknown): str
 interface OutputRouting {
   readonly scope: AsyncLocalStorage<RunnerOutput | null>;
   readonly terminal: Record<OutputStream, TerminalWrite>;
-  direct?: Record<OutputStream, TerminalWrite>;
+  /** The writes beneath the dispatchers, which the viewer's alternate screen uses while `terminal` holds what it is handed. */
+  readonly direct: Record<OutputStream, TerminalWrite>;
   readonly dispatchers: Partial<Record<OutputStream, typeof process.stdout.write>>;
   process: RunnerOutput | undefined;
   held?: BufferedWrite[] | undefined;
@@ -46,39 +47,26 @@ interface OutputRouting {
 const routingSlot = realmSlot<OutputRouting>('e2e.process-output.routing.v1');
 
 /** One process dispatcher preserves redaction for asynchronous work that outlives a suite. */
-function routing() {
+function routing(): OutputRouting {
   const streams = { stdout: process.stdout, stderr: process.stderr } as const;
-  let state = routingSlot.get(process);
-  if (state === undefined) {
-    state = {
-      scope: new AsyncLocalStorage(),
-      terminal: {
-        stdout: streams.stdout.write.bind(streams.stdout),
-        stderr: streams.stderr.write.bind(streams.stderr),
-      },
-      dispatchers: {},
-      process: undefined,
-    };
-    routingSlot.set(process, state);
-  }
-
-  const upgrading = state.direct === undefined;
-  const direct = state.direct ??= { ...state.terminal };
+  const existing = routingSlot.get(process);
+  const state: OutputRouting = existing ?? {
+    scope: new AsyncLocalStorage(),
+    terminal: {} as Record<OutputStream, TerminalWrite>,
+    direct: {} as Record<OutputStream, TerminalWrite>,
+    dispatchers: {},
+    process: undefined,
+  };
+  const { direct } = state;
 
   for (const name of ['stdout', 'stderr'] as const) {
-    const installed = streams[name].write === state.dispatchers[name];
-    if (installed && !upgrading) continue;
+    if (streams[name].write === state.dispatchers[name]) continue;
 
     const forward = streams[name].write.bind(streams[name]) as (chunk: string | Uint8Array, encoding?: BufferEncoding | (() => void), callback?: () => void) => boolean;
-
-    // An older dispatcher ignores the viewer. Replace it in the shared slot,
-    // but keep its terminal writer so the viewer can reach the underlying stream.
-    if (!installed) {
-      direct[name] = (text, callback) => {
-        const done = callback === undefined ? undefined : AsyncResource.bind(callback);
-        return state.scope.run(null, () => forward(text, done));
-      };
-    }
+    direct[name] = (text, callback) => {
+      const done = callback === undefined ? undefined : AsyncResource.bind(callback);
+      return state.scope.run(null, () => forward(text, done));
+    };
 
     state.terminal[name] = (text, callback) => {
       if (state.held === undefined || streams[name].isTTY !== true) {
@@ -112,12 +100,14 @@ function routing() {
     streams[name].write = dispatch;
   }
 
-  return { state, direct };
+  if (existing === undefined) routingSlot.set(process, state);
+  return state;
 }
 
 /** Opens the viewer's alternate screen. Buffered terminal writes are replayed in order after the screen is restored. */
 export function openAlternateScreen(stream: OutputStream): AlternateScreen {
-  const { state, direct } = routing();
+  const state = routing();
+  const { direct } = state;
   const write = direct[stream];
   const held: BufferedWrite[] = [];
   const leave = '\u001b[?1049l\u001b[?25h';
@@ -143,14 +133,14 @@ export function openAlternateScreen(stream: OutputStream): AlternateScreen {
 
 /** The CLI owns every process write, including timers that print after a run ends. */
 export function claimProcessOutput(ledger: SecretLedger): RunnerOutput {
-  const { state } = routing();
+  const state = routing();
   state.process ??= new RunnerOutput(state.terminal, ledger);
   return state.process;
 }
 
 /** Embedded runs own their async output; caller output resumes once cleanup ends. */
 export async function withProcessOutput<T>(ledger: SecretLedger, run: (output: RunnerOutput) => Promise<T>): Promise<T> {
-  const { state } = routing();
+  const state = routing();
   const output = new RunnerOutput(state.terminal, ledger);
   try {
     return await state.scope.run(output, () => run(output));

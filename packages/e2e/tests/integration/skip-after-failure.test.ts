@@ -14,11 +14,14 @@ afterEach(() => {
   for (const project of projects.splice(0)) project.cleanup();
 });
 
-function runSkipped(source: string, policy = '', retries = 0, engineMembers = '') {
+function runSkipped(source: string, policy = '', retries = 0, handleDispose = 'async () => undefined') {
   const project = createProject({
     'e2e.config.ts': `import { defineEngine } from 'e2e/engine';
       export default {
-        targets: [{ name: 'headless', engine: defineEngine({ name: 'noop', version: '1', spiVersion: 1, platform: 'test', ${engineMembers} }) }],
+        targets: [{ name: 'headless', engine: defineEngine({
+          name: 'noop', version: '1', platform: 'test',
+          start: async () => ({ open: async () => ({ dispose: ${handleDispose} }), dispose: async () => undefined }),
+        }) }],
         workers: 1, retries: ${retries}, ${policy}
       };`,
     'tests/skip.e2e.ts': `import { test, expect } from 'e2e';
@@ -150,7 +153,7 @@ describe('a runtime skip after a failure', () => {
       `test('clean skip', () => { test.skip('not applicable'); });`,
       'failOnSkippedFailure: true,',
       0,
-      `async endAttempt() { throw new Error('cleanup failed'); },`,
+      `async () => { throw new Error('cleanup failed'); }`,
     );
     expect(report.run.results[0]?.attempts[0]?.secondaryErrors).toMatchObject([{ phase: 'cleanup' }]);
     expect(report.run.results[0]?.status).toBe('skipped');

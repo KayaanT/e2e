@@ -164,7 +164,7 @@ export default {
   workers: 1,
   timeout: 5000,
   cleanupTimeout: 2000,
-  targets: [{ name: 'managed-app', engine: createFakeEngine({ state: true }).engine,
+  targets: [{ name: 'managed-app', engine: createFakeEngine({ storage: true }).engine,
     app: { url: 'http://127.0.0.1:${port}', command: {
       executable: ${JSON.stringify(process.execPath)},
       args: ['server.cjs', '${port}', '${mode}'],

@@ -2,45 +2,45 @@ import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
 test.describe('dashboard', { tags: ['auth'] }, () => {
-  test('authenticated session reaches the dashboard directly', { session: 'admin' }, async ({ app, screen, browser }) => {
+  test('authenticated session reaches the dashboard directly', { session: 'admin' }, async ({ app, screen, context }) => {
     await app.open('/dashboard');
-    await expect(browser).toHaveURL('/dashboard');
+    await expect(context).toHaveURL('/dashboard');
     await expect(screen.getByRole('status', 'Greeting')).toHaveText(
       'Welcome back, admin!',
     );
   });
 
-  test('a session saved from a cookie reaches the dashboard directly', { session: 'admin-cookie' }, async ({ app, screen, browser }) => {
+  test('a session saved from a cookie reaches the dashboard directly', { session: 'admin-cookie' }, async ({ app, screen, context }) => {
     await app.open('/dashboard');
-    await expect(browser).toHaveURL('/dashboard');
+    await expect(context).toHaveURL('/dashboard');
     await expect(screen.getByRole('status', 'Greeting')).toHaveText(
       'Welcome back, admin!',
     );
   });
 
-  test('cookies read from the browser can be set again', { session: 'admin' }, async ({ app, screen, browser }) => {
+  test('cookies read from the browser can be set again', { session: 'admin' }, async ({ app, screen, context }) => {
     await app.open('/dashboard');
-    const cookies = await browser.cookies();
+    const cookies = await context.cookies();
     expect(cookies.map((cookie) => cookie.name)).toContain('session');
 
-    await browser.clearCookies();
-    await browser.setCookies(cookies);
+    await context.clearCookies();
+    await context.setCookies(cookies);
 
-    await browser.reload();
+    await context.reload();
     await expect(screen.getByRole('status', 'Greeting')).toHaveText('Welcome back, admin!');
   });
 
-  test('signing out invalidates the session', { session: 'admin' }, async ({ app, screen, browser }) => {
+  test('signing out invalidates the session', { session: 'admin' }, async ({ app, screen, context }) => {
     await app.open('/dashboard');
     await screen.getByRole('link', 'Sign out').tap();
-    await expect(browser).toHaveURL('/login');
+    await expect(context).toHaveURL('/login');
     await app.open('/dashboard');
-    await expect(browser).toHaveURL('/login');
+    await expect(context).toHaveURL('/login');
   });
 
-  test('anonymous visitors are redirected to login', async ({ app, browser, screen }) => {
+  test('anonymous visitors are redirected to login', async ({ app, context, screen }) => {
     await app.open('/dashboard');
-    await expect(browser).toHaveURL('/login');
+    await expect(context).toHaveURL('/login');
     await expect(screen.getByRole('heading', 'Sign in')).toBeVisible();
   });
 

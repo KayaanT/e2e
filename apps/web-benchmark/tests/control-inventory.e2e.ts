@@ -52,12 +52,12 @@ test.describe('control inventory', () => {
     await expect(screen.getByLabel('Attachments state')).toHaveText('attachment.txt, second.txt');
   });
 
-  test('the details view is left through the browser history', async ({ app, screen, browser }) => {
+  test('the details view is left through the browser history', async ({ app, screen, context }) => {
     await screen.getByRole('button', 'Open details').tap();
-    await expect(browser).toHaveURL('/e/control-inventory?view=details');
+    await expect(context).toHaveURL('/e/control-inventory?view=details');
     await expect(screen.getByLabel('Navigation state')).toHaveText('on details');
     await app.back();
-    await expect(browser).toHaveURL('/e/control-inventory');
+    await expect(context).toHaveURL('/e/control-inventory');
     await expect(screen.getByLabel('Navigation state')).toHaveText('back on the inventory');
   });
 

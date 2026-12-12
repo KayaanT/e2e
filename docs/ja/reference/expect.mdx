@@ -33,7 +33,7 @@ test('checkout summary', async ({ screen }) => {
 
 `expect` は、渡された引数の種類に応じて使うマッチャーを決めます。
 
-- エンジンが提供する組み込みフィクスチャは、`expect(browser).toHaveURL()` のようなマッチャーを提供できます。エンジンは [`expectable`](/reference/engine#contributed-fixtures) を通じてこれらを付与します。
+- エンジンが提供する組み込みフィクスチャは、`expect(browser).toHaveURL()` のようなマッチャーを提供できます。エンジンは [`expectable`](/reference/engine#extensions) を通じてこれらを付与します。
 - それ以外の引数には、Promise も含めて値のマッチャーを使います。Promise の結果を検証するには、先に await してから `expect` に渡すか、[`resolves` と `rejects`](#resolves-and-rejects) で確定結果を検証してください。
 
 宣言は[型](#types)にあります。

@@ -12,6 +12,9 @@ import { callForPlainData } from './evaluate.ts';
 /** How long past its operation's end a gesture may still hold the page's input, to release what it pressed. */
 const RELEASE_MS = 1_000;
 
+/** Node's longest timer delay; a longer one fires at once. An operation's budget reaches it for `timeout: 0`. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
 /** The isolated world the engine's own page-side reads run in, apart from the app's globals. */
 export const WORLD_NAME = '__e2e_electron__';
 
@@ -188,7 +191,7 @@ export class PageTarget implements InputTarget {
     this.gestures = before.then(
       () =>
         new Promise<void>((resolve) => {
-          const lapsed = setTimeout(resolve, Math.max(0, deadline.remaining()) + RELEASE_MS);
+          const lapsed = setTimeout(resolve, Math.min(Math.max(0, deadline.remaining()) + RELEASE_MS, MAX_TIMER_MS));
           lapsed.unref();
           void settled.then(() => {
             clearTimeout(lapsed);

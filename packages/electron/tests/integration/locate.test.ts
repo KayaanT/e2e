@@ -4,9 +4,9 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { LocatorExpression, SemanticNode } from '@e2e-dev/core/engine';
+import type { LocatorExpression, SemanticNode, TextPattern } from '@e2e-dev/core/engine';
 import { DevTools } from '../../src/devtools.ts';
-import { locateIn } from '../../src/locate.ts';
+import { locateIn, selectorExpression } from '../../src/locate.ts';
 import { ROOT_ID, Windows, type AppWindow } from '../../src/windows.ts';
 import { openTestWindow, type TestWindow } from './test-window.ts';
 
@@ -26,10 +26,10 @@ afterAll(async () => {
 
 const text = (value: string): { readonly kind: 'string'; readonly value: string; readonly exact: true } => ({ kind: 'string', value, exact: true });
 const role = (value: string, name?: string): LocatorExpression => ({ kind: 'query', query: { kind: 'role', value: text(value), ...(name === undefined ? {} : { name: text(name) }) } });
-const css = (selector: string): LocatorExpression => ({ kind: 'selector', selector });
+const css = (selector: string): LocatorExpression => selectorExpression(selector);
 
 async function locate(expression: LocatorExpression): Promise<readonly SemanticNode[]> {
-  return (await locateIn(devtools, window, expression, { testIdAttribute: 'data-testid', open: [window] })).nodes;
+  return (await locateIn(devtools, window, expression, { testIdAttribute: 'data-testid' })).nodes;
 }
 
 describe('a role query', () => {
@@ -88,6 +88,45 @@ describe('a role query', () => {
   });
 });
 
+describe('a label query', () => {
+  const label = (value: TextPattern): LocatorExpression => ({ kind: 'query', query: { kind: 'label', value } });
+
+  it('matches a labelled element and skips a button named by its own text', async () => {
+    await opened.setContent(`<button>Contacts</button><div role="tab" aria-label="Contacts">C</div>`);
+    expect((await locate(label(text('Contacts')))).map((node) => node.role)).toEqual(['tab']);
+  });
+
+  it('matches a control by exact, substring, and regex label queries', async () => {
+    await opened.setContent(`<label for="email">Work   email</label><input id="email"><button>Work email</button>`);
+    const field = [['textbox', 'Work email']];
+    expect((await locate(label(text('Work email')))).map((node) => [node.role, node.name])).toEqual(field);
+    expect((await locate(label({ kind: 'string', value: 'work', exact: false }))).map((node) => [node.role, node.name])).toEqual(field);
+    expect((await locate(label({ kind: 'regexp', source: '^Work\\s+email$', flags: '' }))).map((node) => [node.role, node.name])).toEqual(field);
+    expect(await locate(label(text('Work')))).toHaveLength(0);
+  });
+
+  it('matches a control labelled by aria-labelledby or by a label around it', async () => {
+    await opened.setContent(`
+      <span id="billing">Billing address</span><input aria-labelledby="billing"><button>Billing address</button>
+      <label>Phone <input></label><button>Phone</button>`);
+    for (const name of ['Billing address', 'Phone']) {
+      expect((await locate(label(text(name)))).map((node) => [node.role, node.name])).toEqual([['textbox', name]]);
+    }
+  });
+
+  it('skips elements named only by a placeholder, title, alt text, or fieldset legend', async () => {
+    await opened.setContent(`
+      <input placeholder="Search">
+      <input title="Coupon code">
+      <img alt="Company logo" width="10" height="10">
+      <fieldset><legend>Shipping</legend><input></fieldset>`);
+    for (const [kind, name] of [['textbox', 'Search'], ['textbox', 'Coupon code'], ['image', 'Company logo'], ['group', 'Shipping']] as const) {
+      expect(await locate(role(kind, name))).toHaveLength(1);
+      expect(await locate(label(text(name)))).toHaveLength(0);
+    }
+  });
+});
+
 describe('a selector', () => {
   it('finds an element the reader does not read: the head\'s, a column, a canvas\'s fallback content', async () => {
     await opened.setContent(`<html><head><title>Invoices</title><meta name="theme-color" content="#123456"></head><body>
@@ -102,12 +141,11 @@ describe('a selector', () => {
   });
 
   it('answers the document\'s element as a node its operations take', async () => {
-    await opened.setContent(`<html style="color: rgb(1, 2, 3)"><body><p>Text</p></body></html>`);
+    await opened.setContent(`<html><body><p>Text</p></body></html>`);
     const [html] = await locate(css('html'));
     expect(html?.ref.id).not.toBe(ROOT_ID);
     const { node } = windows.bind(html!.ref);
     const backend = await devtools.backendNodeOf(window.page, node);
-    expect(await devtools.callOn(window.page, backend, 'readStyle', ['color'])).toEqual({ color: 'rgb(1, 2, 3)' });
     expect((await devtools.callOn(window.page, backend, 'viewportIntersection')).ratio).toBeGreaterThan(0);
   });
 });
@@ -116,7 +154,7 @@ describe('the screen a locator hands the trace', () => {
   it('is the observation: links by origin and path, and nothing hidden', async () => {
     await opened.setContent(`<a href="https://example.com/confirm?code=SECRET#part">Confirm</a><p style="display:none">Unseen</p>`);
     const expression = css('a');
-    const { nodes, screen } = await locateIn(devtools, window, expression, { testIdAttribute: 'data-testid', open: [window] }, true);
+    const { nodes, screen } = await locateIn(devtools, window, expression, { testIdAttribute: 'data-testid' }, true);
     // The locator itself reads the attribute whole, as `toHaveAttribute` needs it.
     expect(nodes[0]?.attributes?.['href']).toBe('https://example.com/confirm?code=SECRET#part');
     expect(screen?.root.ref.id).toBe(ROOT_ID);
@@ -127,6 +165,6 @@ describe('the screen a locator hands the trace', () => {
     // The same element under the same id, so a trace's screens line up with what a step acted on.
     const link = screen?.root.children?.find((child) => child.role === 'link');
     expect(link?.ref.id).toBe(nodes[0]?.ref.id);
-    expect((await locateIn(devtools, window, expression, { testIdAttribute: 'data-testid', open: [window] })).screen).toBeUndefined();
+    expect((await locateIn(devtools, window, expression, { testIdAttribute: 'data-testid' })).screen).toBeUndefined();
   });
 });

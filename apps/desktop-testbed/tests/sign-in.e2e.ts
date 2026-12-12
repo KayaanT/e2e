@@ -1,4 +1,5 @@
 import { test } from '@e2e-dev/desktop';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { decodeSync } from '@swc/anyfiles-image';
 import { credentials, expect } from 'e2e';
@@ -68,26 +69,59 @@ test.describe('sign-in form', () => {
     await expect(screen.getByTestId('status')).toHaveText('Signed in as Ada on Pro (password: 7 characters)');
   });
 
-  test('refuses a shortcut whose menu item is disabled in the background, and sends one that is enabled', async ({ screen, desktop }) => {
+  test('refuses a shortcut whose menu item is disabled in the background, and sends one that is enabled', async ({ screen, context }) => {
     // A headed or physical-input run brings the app forward, where Format › Mark is enabled.
     test.skip(frontmost() === TESTBED_APP, 'the app is in front');
     // Format › Mark needs a key window, which an app in the background has none of: AppKit would drop its key.
-    const refused = await desktop.keyboard.press('Meta+b').then(
+    const refused = await context.keyboard.press('Meta+b').then(
       () => undefined,
       (cause: unknown) => cause,
     );
     expect(refused).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('"Format › Mark" is disabled') });
     await expect(screen.getByTestId('status')).toHaveText('Not signed in');
-    await desktop.keyboard.press('Meta+j');
+    await context.keyboard.press('Meta+j');
     await expect(screen.getByTestId('status')).toHaveText('Stamped');
   });
 
-  test('puts the keyboard in the password field when it is tapped', async ({ screen, desktop }) => {
+  test('selects, cuts, copies, and pastes text in the background, off the system clipboard', async ({ screen }) => {
+    // A headed or physical-input run brings the app forward, where these keys go through the app's own menus.
+    test.skip(frontmost() === TESTBED_APP, 'the app is in front');
+    const front = frontmost();
+    const clipboard = execFileSync('pbpaste', { encoding: 'utf8' });
+    const username = screen.getByRole('textbox', 'Username');
+    const password = screen.getByRole('textbox', 'Password');
+    // Nothing was copied in this test yet: a Paste reads no clipboard, and sends nothing.
+    await username.fill('Ada');
+    await expect(username.press('ControlOrMeta+v')).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('nothing was copied') });
+    await username.press('ControlOrMeta+a');
+    await username.press('ControlOrMeta+x');
+    await expect(username).toHaveValue('');
+    await username.press('ControlOrMeta+v');
+    await username.press('ControlOrMeta+v');
+    await expect(username).toHaveValue('AdaAda');
+    // A paste as long as the selection it replaces leaves the length alone: the caret confirms it.
+    await username.press('ControlOrMeta+a');
+    await username.press('ControlOrMeta+c');
+    await username.press('ControlOrMeta+v');
+    await expect(username).toHaveValue('AdaAda');
+    // A password field takes no paste through accessibility, and never gives its text to be copied.
+    await expect(password.press('ControlOrMeta+v')).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('password field') });
+    await password.fill('testing');
+    await password.press('ControlOrMeta+a');
+    await expect(password.press('ControlOrMeta+c')).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('password field') });
+    await screen.getByRole('button', 'Sign in').tap();
+    await expect(screen.getByTestId('status')).toHaveText('Signed in as AdaAda on Pro (password: 7 characters)');
+    expect(frontmost()).toBe(front);
+    // Compared as a boolean, so a failure never prints the clipboard, which can hold a password.
+    expect(execFileSync('pbpaste', { encoding: 'utf8' }) === clipboard).toBe(true);
+  });
+
+  test('puts the keyboard in the password field when it is tapped', async ({ screen, context }) => {
     // AppKit's password field offers a confirm action too: a tap must focus it, so the keys after it go there.
     await screen.getByRole('textbox', 'Username').tap();
     await screen.getByRole('textbox', 'Password').tap();
     await expect(screen.getByRole('textbox', 'Password')).toBeFocused();
-    await desktop.keyboard.press('x');
+    await context.keyboard.press('x');
     await expect(screen.getByRole('textbox', 'Username')).toHaveValue('');
     // The key reached the password field: signing in counts one character there.
     await screen.getByRole('button', 'Sign in').tap();
@@ -103,8 +137,8 @@ test.describe('sign-in form', () => {
     await expect(screen.getByTestId('status')).toHaveText('Password is required');
   });
 
-  test('starts every test from a fresh launch', async ({ screen, desktop }) => {
-    expect(desktop.platform).toBe('macos');
+  test('starts every test from a fresh launch', async ({ screen, context, desktop }) => {
+    expect(context.platform).toBe('macos');
     await expect(screen.getByTestId('username')).toHaveValue('');
     await expect(screen.getByRole('checkbox', 'Remember me')).not.toBeChecked();
     await expect(screen.getByRole('combobox', 'Plan')).toHaveValue('Pro');

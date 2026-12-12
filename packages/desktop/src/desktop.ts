@@ -1,10 +1,10 @@
 /**
- * The `desktop` fixture: what a test asks of the desktop itself rather than
- * of a control on screen. The harness records each call as a
- * `desktop.<method>` step bounded by the action timeout.
+ * The desktop members on `context`: what a test asks of the desktop itself rather than of
+ * a control on screen. Each call is recorded as a `context.<method>` step
+ * bounded by the action timeout.
  */
 
-import { ConfigurationError, Deadline, EngineError, pollCondition, stepTimeout, TestError, type EngineFixtureContext, type FixtureOperation, type OperationContext } from '@e2e-dev/core/engine';
+import { ConfigurationError, Deadline, EngineError, pollCondition, TestError, type EngineCall, type EngineStepFactory, type RevocableHandle } from '@e2e-dev/core/engine';
 import type { DesktopPlatform } from './options.ts';
 import type { DesktopSurface, OpenWindow } from './surface.ts';
 
@@ -19,7 +19,7 @@ const WAIT_MARGIN_MS = 250;
 export interface DesktopWindow {
   /** The window's current title. Rejects with `ACTION_FAILED` when it has closed. */
   title(): Promise<string>;
-  /** Whether this is the active window, the one the `desktop` fixture and the agent act on. A test's `screen` stays on the app's first window. */
+  /** Whether this is the active window, the one `context` and the agent act on. A test's `screen` stays on the app's first window. */
   isActive(): Promise<boolean>;
   /** Whether the window has closed. */
   isClosed(): Promise<boolean>;
@@ -58,7 +58,7 @@ export interface Desktop {
    * Runs a trigger and waits for the window it opens, then resolves with that
    * window once it is the active one. Rejects with `ACTION_FAILED` when no
    * window opens within `timeout` milliseconds, or else the action timeout.
-   * @deprecated Use `context.waitForScreen()`, and `activate()` on the screen it gives when the agent or `desktop.keyboard` must act on it. Removed no earlier than June 7, 2027.
+   * @deprecated Use `context.waitForScreen()`, and `activate()` on the screen it gives when the agent or `context.keyboard` must act on it. Removed no earlier than June 7, 2027.
    */
   waitForWindow(trigger: () => Promise<void>, options?: { readonly timeout?: number }): Promise<DesktopWindow>;
   /**
@@ -88,44 +88,78 @@ export interface Desktop {
   closeApp(): Promise<void>;
 }
 
-export function createDesktopFixture(surface: DesktopSurface, context: EngineFixtureContext): Desktop {
-  /** One handle per window id, which the window server gives to no other window while this one is open. */
+/**
+ * What a desktop target adds to `context`, flat: every `Desktop` member but
+ * `platform`, which is `context.platform`, and the window calls
+ * `context.screens()` and `context.waitForScreen()` replace.
+ */
+export type DesktopMembers = Omit<Desktop, 'platform' | 'windows' | 'window' | 'waitForWindow'>;
+
+/** What `context.metadata` reads on a desktop target. */
+export interface DesktopMetadata {
+  /** The version of the package the native driver came from. */
+  readonly driverVersion: string;
+}
+
+/**
+ * What a desktop handle adds over a context: its flat members, its
+ * metadata, and the deprecated `desktop` fixture, each call recorded as a
+ * step through `step`. Each call reads the handle's surface through `held`,
+ * so one made after the context closed fails with `INVALID_STATE`.
+ */
+export function createDesktop(held: Pick<RevocableHandle<DesktopSurface>, 'value'>, step: EngineStepFactory): { readonly members: DesktopMembers; readonly metadata: DesktopMetadata; readonly desktop: Desktop } {
+  const all = createMembers(held, step);
+  const metadata: DesktopMetadata = {
+    get driverVersion() {
+      return held.value.driverVersion;
+    },
+  };
+  const { windows: _windows, window: _window, waitForWindow: _waitForWindow, ...members } = all;
+  return { members, metadata, desktop: { platform: held.value.platform, ...all } };
+}
+
+function createMembers(held: Pick<RevocableHandle<DesktopSurface>, 'value'>, step: EngineStepFactory): Omit<Desktop, 'platform'> {
+  /**
+   * One window handle per window id, which the window server gives to no
+   * other window while this one is open, so a window is one object in this
+   * `context`. Kept here, not per engine handle: each records its
+   * calls as steps of this `extend`.
+   */
   const handles = new Map<string, DesktopWindow>();
-  const windowAction: FixtureOperation = { kind: 'resource' };
-  const read = async (id: string): Promise<OpenWindow | undefined> => (await surface.windows(context.operation())).find((window) => window.id === id);
-  const handle = ({ id }: OpenWindow): DesktopWindow => {
+  const read = async (id: string, call: EngineCall): Promise<OpenWindow | undefined> => (await held.value.windows(call)).find((window) => window.id === id);
+  const windowOf = ({ id }: OpenWindow): DesktopWindow => {
     const known = handles.get(id);
     if (known !== undefined) return known;
-    const made = context.fixture<DesktopWindow>('window', {
-      async title() {
-        const window = await read(id);
+    const made: DesktopWindow = {
+      title: step({ name: 'window.title' }, async (call) => {
+        const window = await read(id, call);
         if (window === undefined) throw new TestError('ACTION_FAILED', 'the window has closed; desktop.windows() lists the open ones');
         return window.title;
-      },
-      isActive: async () => (await read(id))?.active === true,
-      isClosed: async () => (await read(id)) === undefined,
-      activate: () => surface.activateWindow(id, context.operation()),
-      close: () => surface.closeWindow(id, context.operation()),
-    }, { title: windowAction, isActive: windowAction, isClosed: windowAction, activate: windowAction, close: windowAction });
+      }),
+      isActive: step({ name: 'window.isActive' }, async (call) => (await read(id, call))?.active === true),
+      isClosed: step({ name: 'window.isClosed' }, async (call) => (await read(id, call)) === undefined),
+      activate: step({ name: 'window.activate' }, (call) => held.value.activateWindow(id, call)),
+      close: step({ name: 'window.close' }, (call) => held.value.closeWindow(id, call)),
+    };
     handles.set(id, made);
     return made;
   };
   /**
    * Reads the open windows until `pick` finds one, or `waitMs` ends. Each
-   * read keeps the operation's own budget, so a wait with little time left
-   * still looks once.
+   * read keeps the call's own budget, so a wait with little time left still
+   * looks once.
    */
-  const waitFor = async (pick: (windows: readonly OpenWindow[]) => OpenWindow | undefined, operation: OperationContext, waitMs: number, timedOut: (windows: readonly OpenWindow[]) => string): Promise<OpenWindow> => {
+  const waitFor = async (pick: (windows: readonly OpenWindow[]) => OpenWindow | undefined, call: EngineCall, waitMs: number, timedOut: (windows: readonly OpenWindow[]) => string): Promise<OpenWindow> => {
     let windows: readonly OpenWindow[] = [];
     let found: OpenWindow | undefined;
     await pollCondition({
       // A little before the step's own end, so the wait reports what it waited for rather than a bare timeout.
       deadline: new Deadline(Math.max(1, waitMs - Math.min(WAIT_MARGIN_MS, waitMs / 10))),
-      signal: operation.signal,
+      signal: call.signal,
       negated: false,
       evaluate: async () => {
         try {
-          windows = await surface.windows(operation);
+          windows = await held.value.windows(call);
         } catch (cause) {
           // An app busy opening its window does not answer its list in time: the next read may.
           if (cause instanceof EngineError && cause.retryable) return false;
@@ -139,65 +173,64 @@ export function createDesktopFixture(surface: DesktopSurface, context: EngineFix
     if (found === undefined) throw new TestError('ACTION_FAILED', timedOut(windows));
     return found;
   };
-  const desktop: Desktop = {
-    platform: surface.platform,
-    windows: async () => (await surface.windows(context.operation())).map(handle),
-    async waitForWindow(trigger, options) {
-      if (typeof trigger !== 'function') throw new ConfigurationError('INVALID_ARGUMENT', 'desktop.waitForWindow() takes the function that opens the window');
-      const operation = context.operation(stepTimeout(options?.timeout, 'desktop.waitForWindow'));
-      const waitMs = operation.timeoutMs;
-      const before = new Set((await surface.windows(operation)).map((window) => window.id));
-      const started = Date.now();
-      // The trigger is test code: its error is reported as it is.
-      await trigger();
-      const triggerMs = Date.now() - started;
-      const opened = await waitFor(
-        // Not a dialog macOS put over the app, which `screen` never reads on its own either.
-        (windows) => windows.find((window) => window.readable && !before.has(window.id)),
-        operation,
-        waitMs - triggerMs,
-        () => `no window opened within ${waitMs}ms; the trigger resolved after ${triggerMs}ms`,
-      );
-      await surface.activateWindow(opened.id, operation);
-      return handle(opened);
-    },
-    async window(which, options) {
-      if (typeof which !== 'object' || which === null || (typeof which.title !== 'string' && !(which.title instanceof RegExp))) {
-        throw new ConfigurationError('INVALID_ARGUMENT', 'desktop.window() takes { title }, a string or a RegExp; desktop.windows() lists every window');
-      }
-      const { title } = which;
-      // Without the flags that make a RegExp remember where its last match ended.
-      const pattern = typeof title === 'string' ? undefined : new RegExp(title.source, title.flags.replace(/[gy]/g, ''));
-      const matches = (window: OpenWindow): boolean => (pattern === undefined ? window.title === title : pattern.test(window.title));
-      const operation = context.operation(stepTimeout(options?.timeout, 'desktop.window'));
-      return handle(
-        await waitFor(
-          (windows) => windows.find(matches),
-          operation,
-          operation.timeoutMs,
-          (windows) => `no window has the title ${String(title instanceof RegExp ? title : JSON.stringify(title))}; open: ${windows.map((window) => JSON.stringify(window.title)).join(', ') || 'none'}`,
-        ),
-      );
-    },
+  return {
+    windows: step({ name: 'desktop.windows' }, async (call) => (await held.value.windows(call)).map(windowOf)),
+    waitForWindow: step(
+      { name: 'desktop.waitForWindow', timeout: (_trigger: () => Promise<void>, options?: { readonly timeout?: number }) => options?.timeout },
+      async (call, trigger: () => Promise<void>, _options?: { readonly timeout?: number }) => {
+        if (typeof trigger !== 'function') throw new ConfigurationError('INVALID_ARGUMENT', 'desktop.waitForWindow() takes the function that opens the window');
+        const waitMs = call.timeoutMs;
+        const before = new Set((await held.value.windows(call)).map((window) => window.id));
+        const started = Date.now();
+        // The trigger is test code: its error is reported as it is.
+        await trigger();
+        const triggerMs = Date.now() - started;
+        const opened = await waitFor(
+          // Not a dialog macOS put over the app, which `screen` never reads on its own either.
+          (windows) => windows.find((window) => window.readable && !before.has(window.id)),
+          call,
+          waitMs - triggerMs,
+          () => `no window opened within ${waitMs}ms; the trigger resolved after ${triggerMs}ms`,
+        );
+        await held.value.activateWindow(opened.id, call);
+        return windowOf(opened);
+      },
+    ),
+    window: step(
+      {
+        name: 'desktop.window',
+        timeout: (_which: WindowMatcher, options?: { readonly timeout?: number }) => options?.timeout,
+        label: (which: WindowMatcher) => String((which as WindowMatcher | undefined)?.title),
+      },
+      async (call, which: WindowMatcher, _options?: { readonly timeout?: number }) => {
+        if (typeof which !== 'object' || which === null || (typeof which.title !== 'string' && !(which.title instanceof RegExp))) {
+          throw new ConfigurationError('INVALID_ARGUMENT', 'desktop.window() takes { title }, a string or a RegExp; desktop.windows() lists every window');
+        }
+        const { title } = which;
+        // Without the flags that make a RegExp remember where its last match ended.
+        const pattern = typeof title === 'string' ? undefined : new RegExp(title.source, title.flags.replace(/[gy]/g, ''));
+        const matches = (window: OpenWindow): boolean => (pattern === undefined ? window.title === title : pattern.test(window.title));
+        return windowOf(
+          await waitFor(
+            (windows) => windows.find(matches),
+            call,
+            call.timeoutMs,
+            (windows) => `no window has the title ${String(title instanceof RegExp ? title : JSON.stringify(title))}; open: ${windows.map((window) => JSON.stringify(window.title)).join(', ') || 'none'}`,
+          ),
+        );
+      },
+    ),
     keyboard: {
-      async press(key) {
-        await surface.pressKey(key, context.operation());
-      },
-      async type(text) {
-        if (typeof text !== 'string') throw new ConfigurationError('INVALID_ARGUMENT', 'desktop.keyboard.type() takes the text to type');
-        await surface.typeText(text, { replace: false }, context.operation());
-      },
+      press: step({ name: 'context.keyboard.press', label: (key: string) => key }, async (call, key: string) => {
+        await held.value.pressKey(key, call);
+      }),
+      type: step({ name: 'context.keyboard.type', label: (text: string) => (typeof text === 'string' ? `${text.length} chars` : '') }, async (call, text: string) => {
+        if (typeof text !== 'string') throw new ConfigurationError('INVALID_ARGUMENT', 'context.keyboard.type() takes the text to type');
+        await held.value.typeText(text, { replace: false }, call);
+      }),
     },
-    async closeApp() {
-      const operation = context.operation();
-      await surface.closeApp(operation.signal, operation.timeoutMs);
-    },
+    closeApp: step({ name: 'context.closeApp' }, async (call) => {
+      await held.value.closeApp(call.signal, call.timeoutMs);
+    }),
   };
-  return context.fixture('desktop', desktop, {
-    windows: { kind: 'resource' },
-    waitForWindow: { kind: 'resource', timeout: false },
-    window: { kind: 'resource', timeout: (_which, options) => options?.timeout, label: (which) => String(which?.title) },
-    keyboard: { press: { kind: 'resource', label: (key) => key }, type: { kind: 'resource', label: (text) => (typeof text === 'string' ? `${text.length} chars` : '') } },
-    closeApp: { kind: 'resource' },
-  });
 }

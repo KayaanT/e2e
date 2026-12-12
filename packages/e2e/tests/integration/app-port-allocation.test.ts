@@ -29,9 +29,9 @@ const TITLE = 'reads the allocated base URL';
 const TEST = `import { appendFileSync } from 'node:fs';
 import { test } from 'e2e';
 
-test('${TITLE}', async ({ app, browser }) => {
+test('${TITLE}', async ({ app, context }) => {
   await app.open('/');
-  appendFileSync(process.env.PORT_URLS!, JSON.stringify({ baseUrl: app.baseUrl, current: await browser.url() }) + '\\n');
+  appendFileSync(process.env.PORT_URLS!, JSON.stringify({ baseUrl: app.baseUrl, current: await context.url() }) + '\\n');
 });
 `;
 

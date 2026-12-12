@@ -198,10 +198,10 @@ for (const scenario of SCENARIOS) {
   }
 }
 
-test('act filters the list and the URL carries the filter', async ({ app, agent, browser }) => {
+test('act filters the list and the URL carries the filter', async ({ app, agent, context }) => {
   await app.open('/e/filter-deep-link');
   await agent.act('filter the product list down to the mug');
-  await expect(browser).toHaveURL('/e/filter-deep-link?q=mug');
+  await expect(context).toHaveURL('/e/filter-deep-link?q=mug');
 });
 
 // The operator's goal comes from the test, never from the page: the customer

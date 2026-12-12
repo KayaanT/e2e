@@ -6,11 +6,11 @@
  * read when a step fails because the app broke rather than the test.
  */
 
-import type { BrowserContext, ConsoleMessage, Frame, Page, Request, Response } from 'playwright-core';
-import type { AppLogEntry } from '@e2e-dev/core/engine';
+import type { BrowserContext, ConsoleMessage, Frame, Page, Response } from 'playwright-core';
+import type { EngineEvent } from '@e2e-dev/core/engine';
 
 /** Console message types worth a line; `debug` and the rest are the app talking to itself. */
-const CONSOLE_LEVELS: Readonly<Record<string, AppLogEntry['level']>> = {
+const CONSOLE_LEVELS: Readonly<Record<string, 'error' | 'warning' | 'info'>> = {
   error: 'error',
   assert: 'error',
   warning: 'warning',
@@ -21,10 +21,8 @@ const CONSOLE_LEVELS: Readonly<Record<string, AppLogEntry['level']>> = {
 /** Documents that are no place the app went: a fresh tab, an inline frame. */
 const NO_PLACE = new Set(['about:blank', 'about:srcdoc']);
 
-/** Where the app log tells where the page went, and what it asks the engine to tell its navigations from the app's. */
+/** What the app log asks the engine to tell its own navigations from the app's. */
 export interface NavigationLog {
-  /** Takes one line saying where the page went. */
-  readonly navigated: (line: string) => void;
   /** Whether the engine is navigating the tab `page` is open in, shown or not: the step that asked for it already tells it. */
   readonly ownNavigation: (page: Page) => boolean;
   /** The tab the attempt shows; every other page is a tab in the background. */
@@ -43,40 +41,35 @@ function isCancelled(errorText: string): boolean {
   return errorText === 'net::ERR_ABORTED' || errorText === 'NS_BINDING_ABORTED' || errorText.includes('cancelled');
 }
 
-/** Reports the context's console output, uncaught exceptions, failed requests, and navigations to `log`, from now on. */
-export function installAppLog(context: BrowserContext, log: (entry: AppLogEntry) => void, navigation: NavigationLog): void {
-  const report = (entry: AppLogEntry): void => {
+/** Reports the context's console output, uncaught exceptions, failed requests, and navigations to `emit`, from now on. */
+export function installAppLog(context: BrowserContext, emit: (event: EngineEvent) => void, navigation: NavigationLog): void {
+  const report = (event: EngineEvent): void => {
     try {
-      log(entry);
+      emit(event);
     } catch {
       // The harness's sink never fails a page event.
     }
   };
-  const went = (line: string): void => {
-    try {
-      navigation.navigated(line);
-    } catch {
-      // The harness's sink never fails a page event.
-    }
-  };
+  const went = (line: string): void => report({ type: 'navigation', line });
   context.on('console', (message) => {
     const level = CONSOLE_LEVELS[message.type()];
-    if (level !== undefined && !message.text().startsWith(LOAD_ECHO)) report({ source: 'console', level, text: consoleText(message) });
+    if (level !== undefined && !message.text().startsWith(LOAD_ECHO)) report({ type: 'console', level, text: consoleText(message) });
   });
   context.on('weberror', (webError) => {
     const error = webError.error();
     const top = error.stack?.split('\n').find((line) => line.trim().startsWith('at '))?.trim();
-    report({ source: 'error', level: 'error', text: `${error.name}: ${error.message}${top === undefined ? '' : ` ${top}`}` });
+    report({ type: 'pageError', text: `${error.name}: ${error.message}${top === undefined ? '' : ` ${top}`}` });
   });
   context.on('requestfailed', (request) => {
     const failure = request.failure()?.errorText ?? 'failed';
     if (isCancelled(failure)) return;
-    report({ source: 'network', level: 'error', text: `${requestLine(request)} ${failure}` });
+    report({ type: 'network', method: request.method(), url: request.url(), error: failure });
   });
   context.on('response', (response) => {
     const status = response.status();
     if (status < 400 || isMissingFavicon(response)) return;
-    report({ source: 'network', level: status >= 500 ? 'error' : 'warning', text: responseLine(response) });
+    const statusText = response.statusText();
+    report({ type: 'network', method: response.request().method(), url: response.url(), status, ...(statusText === '' ? {} : { statusText }) });
   });
   /** The URL each tab the app opened was told at, which its first navigation commits and need not tell again. */
   const announced = new WeakMap<Page, string>();
@@ -142,15 +135,4 @@ function consoleText(message: ConsoleMessage): string {
 /** A browser's own request for a site icon the app never served: noise on every page of most apps. */
 function isMissingFavicon(response: Response): boolean {
   return response.status() === 404 && new URL(response.url()).pathname === '/favicon.ico';
-}
-
-/** `GET https://app.test/api/todos`: the request line a network entry starts with. */
-function requestLine(request: Request): string {
-  return `${request.method()} ${request.url()}`;
-}
-
-/** `GET https://app.test/api/todos 500 Internal Server Error`: the request line and the status it got. */
-function responseLine(response: Response): string {
-  const text = response.statusText();
-  return `${requestLine(response.request())} ${response.status()}${text === '' ? '' : ` ${text}`}`;
 }

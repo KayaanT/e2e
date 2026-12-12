@@ -421,7 +421,7 @@ describe('a checkbox or radio an observation lists over no box', () => {
     try {
       const { tree } = await captureDocument(
         {
-          testIdAttribute: 'data-testid',
+          testIdAttribute: 'data-testid', base64Transfer: true,
           site: undefined,
           reserveIds: (count) => { const first = nextId; nextId += count; return first; },
           commit: published.commit,
@@ -451,6 +451,19 @@ describe('a checkbox or radio an observation lists over no box', () => {
     } finally {
       published.dispose();
     }
+  });
+});
+
+describe('a scroll into view of a locator that never stops moving', () => {
+  it('names its timeout in whole milliseconds', async () => {
+    await page.setContent(
+      '<style>@keyframes s{from{margin-left:0}to{margin-left:200px}}</style>'
+        + '<div style="height:3000px"></div><button style="animation: s 0.1s infinite alternate">Move</button>',
+    );
+    const error = await perform({ kind: 'locator', locator: page.locator('button') }, { kind: 'scrollIntoView' }, 1500);
+    expect(error?.message).toMatch(
+      /^scrollIntoView did not become actionable in time: locator\.scrollIntoViewIfNeeded: Timeout \d+ms exceeded\. element is not stable/,
+    );
   });
 });
 

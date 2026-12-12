@@ -8,8 +8,8 @@ implement. A test written against `screen`, `expect`, `app`, and `agent` runs
 on an Electron target unchanged.
 
 > [!NOTE]
-> **Electron support is experimental.** The `electron()` options, the `electron`
-> fixture, and how the engine behaves can change in any release, including a
+> **Electron support is experimental.** The `electron()` options, the members
+> it adds to `context`, and how the engine behaves can change in any release, including a
 > patch, until it's stable. Pin `@e2e-dev/electron` to an exact version in
 > `package.json`, with no `^`, and read the
 > [release notes](https://github.com/e2e-inc/e2e/releases) before you upgrade.
@@ -64,12 +64,12 @@ test('signs in', async ({ app, screen }) => {
   the reader `web()` uses, so a window has the roles and names a web page has.
 - **Act.** Trusted mouse and keyboard input, once the node is enabled, on
   screen, and topmost at its point.
-- **Windows.** The agent sees them as tabs. The `electron` fixture has
+- **Windows.** The agent sees them as tabs. `context` has
   `launch` (per-test arguments and environment), `userDataDir`, `evaluate`
   (main process), `windows`, `activeWindow`, `waitForWindow`, `window`,
-  `waitForDownload`, `onDialog`, `locator` (CSS), `keyboard`, `mouse`, and
-  `waitForURL`. A window has `evaluate` (its page) and `reload`.
-  `expect(electron)` asserts the active window's URL and title, and an
+  `waitForDownload`, `onDialog`, `locator` (CSS), `keyboard`, `mouse`,
+  `menu` (the menu bar, on macOS), and `waitForURL`. A window has `evaluate` (its page) and `reload`.
+  `expect(context)` asserts the active window's URL and title, and an
   element's class. Each window is also a screen of the test's `context`:
   `screen` stays on the first window, `context.screens()` lists every
   window, `context.waitForScreen()` returns one the app opens, and each has `url`, `locator`
@@ -87,14 +87,14 @@ Not on Electron, because the platform has no such thing:
 | --- | --- |
 | `prompt()` | Electron does not implement it. Build the prompt in the page |
 | Headless mode | On Linux CI, run under a virtual display such as `xvfb-run` |
-| Menu accelerators from key presses | Call the menu item from `electron.evaluate` |
+| Menu accelerators from key presses sent to the page | On macOS, `context.keyboard.press(key, { native: true })` or `context.menu.click`; elsewhere, call the menu item from `context.evaluate` |
 
 Not supported yet:
 
 | What | Until then |
 | --- | --- |
-| Content inside an `iframe` or `webview` | A `webview` guest is listed as a window: `electron.window()` |
-| Routes and cookies | `session.defaultSession` in `electron.evaluate` |
+| Content inside an `iframe` or `webview` | A `webview` guest is listed as a window: `context.waitForScreen()` |
+| Routes and cookies | `session.defaultSession` in `context.evaluate` |
 | Session save and restore | |
 
 [The Electron guide](https://e2e.com/docs/electron) lists every difference

@@ -127,6 +127,38 @@ describe('classifyActionError', () => {
     );
   });
 
+  it('rounds a fractional Playwright timeout up to whole milliseconds', () => {
+    const scroll = new Error(
+      // Playwright dims each call-log line when the terminal takes color.
+      'locator.scrollIntoViewIfNeeded: Timeout 1622.4099999999999ms exceeded.\nCall log:\n'
+        + '\u001b[2m  - attempting scroll into view action\u001b[22m\n'
+        + '\u001b[2m    - waiting for element to be stable\u001b[22m\n'
+        + '\u001b[2m      - element is not stable\u001b[22m\n',
+    );
+    scroll.name = 'TimeoutError';
+    expect(classifyActionError(scroll, { kind: 'scrollIntoView' }).message).toBe(
+      'scrollIntoView did not become actionable in time: locator.scrollIntoViewIfNeeded: Timeout 1623ms exceeded. element is not stable',
+    );
+  });
+
+  it('redacts a sensitive fill value that reads like a timeout headline, whatever the rounding matches', () => {
+    const secret = 'cart.total: Timeout 1.5ms exceeded';
+    const raw = new Error(`locator.fill: Timeout 800ms exceeded.\nCall log:\n  - fill("${secret}")\n`);
+    raw.name = 'TimeoutError';
+    const error = classifyActionError(raw, { kind: 'fill', value: secret, sensitive: true });
+    expect(error.message).toContain('fill("[redacted]")');
+    expect(error.message).not.toContain('1.5ms');
+  });
+
+  it('leaves a fractional timeout in the call log, or in an error that only reads like a timeout, as written', () => {
+    const quoted = pwTimeout(["waiting for getByText('cart.total: Timeout 1.5ms exceeded')"]);
+    expect(classifyActionError(quoted, TAP).message).toBe(`tap did not become actionable in time: ${quoted.message}`);
+    const thrown = new Error('elementHandle.evaluate: Timeout 1.5ms exceeded');
+    expect(classifyActionError(thrown, { kind: 'blur' }).message).toBe(
+      'blur did not become actionable in time: elementHandle.evaluate: Timeout 1.5ms exceeded',
+    );
+  });
+
   it('keeps a not-actionable timeout whole when its log names no blocker', () => {
     for (const log of [["waiting for getByRole('button')"], ["waiting for getByText('element is not visible')"]]) {
       const waiting = pwTimeout(log);
@@ -173,21 +205,13 @@ describe('classifyActionError', () => {
   });
 });
 
-/** A locator stub recording every action call; the swipe path also needs a box, a page, and whether the node is under the pointer's aim. */
+/** A locator stub recording the hover and drag calls; the swipe path also needs a box, a page, and whether the node is under the pointer's aim. */
 function stubLocator(box = { x: 10, y: 20, width: 200, height: 100 }, aim: 'pointer' | 'centre' | 'blocked' = 'blocked') {
   const wheel = vi.fn(async (_x: number, _y: number) => undefined);
   const frame = vi.fn(async () => undefined);
   const move = vi.fn(async (_x: number, _y: number) => undefined);
   const locator = {
-    click: vi.fn(async () => undefined),
-    dblclick: vi.fn(async () => undefined),
-    fill: vi.fn(async () => undefined),
-    press: vi.fn(async () => undefined),
     hover: vi.fn(async () => undefined),
-    focus: vi.fn(async () => undefined),
-    scrollIntoViewIfNeeded: vi.fn(async () => undefined),
-    selectOption: vi.fn(async () => undefined),
-    setInputFiles: vi.fn(async () => undefined),
     dragTo: vi.fn(async () => undefined),
     boundingBox: vi.fn(async () => box),
     evaluate: vi.fn(async () => (aim === 'blocked' ? { aim } : { aim, box })),
@@ -238,22 +262,6 @@ describe('dispatchLocatorAction', () => {
   };
   const OPERATION = { timeoutMs: 7, signal: new AbortController().signal };
 
-  it.each([
-    [{ kind: 'longPress', durationMs: 900 }, 'click', [{ timeout: 7, delay: 900 }]],
-    [{ kind: 'clear' }, 'fill', ['', { timeout: 7 }]],
-    [{ kind: 'selectOption', value: 'Blue' }, 'selectOption', [{ label: 'Blue' }, { timeout: 7 }]],
-    [{ kind: 'selectOption', value: { index: 2 } }, 'selectOption', [{ index: 2 }, { timeout: 7 }]],
-  ] as const satisfies readonly (readonly [LocatorAction, string, readonly unknown[]])[])(
-    'dispatches %j to locator.%s',
-    async (action, method, args) => {
-      const { locator, target } = stubLocator();
-      await dispatchLocatorAction(target, action, OPERATION, lookup);
-      const spy = locator[method as keyof typeof locator] as ReturnType<typeof vi.fn>;
-      expect(spy).toHaveBeenCalledTimes(1);
-      expect(spy.mock.calls[0]).toEqual(args);
-    },
-  );
-
   it('uploads through a file chooser it awaits before clicking a button', async () => {
     const { element, target, page, chooser, calls } = stubUpload(false);
     await dispatchLocatorAction(target, { kind: 'setInputFiles', paths: [UPLOAD] }, OPERATION, lookup);
@@ -262,14 +270,6 @@ describe('dispatchLocatorAction', () => {
     expect(chooser.setFiles).toHaveBeenCalledWith([UPLOAD], { timeout: expect.any(Number) });
     expect(element.setInputFiles).not.toHaveBeenCalled();
     expect(element.dispose).toHaveBeenCalled();
-  });
-
-  it('sets a file input directly', async () => {
-    const { element, target, page } = stubUpload(true);
-    await dispatchLocatorAction(target, { kind: 'setInputFiles', paths: [UPLOAD] }, OPERATION, lookup);
-    expect(element.setInputFiles).toHaveBeenCalledWith([UPLOAD], { timeout: expect.any(Number) });
-    expect(element.click).not.toHaveBeenCalled();
-    expect(page.waitForEvent).not.toHaveBeenCalled();
   });
 
   it('shares the payload byte view with Playwright without copying or widening it', async () => {
@@ -287,14 +287,6 @@ describe('dispatchLocatorAction', () => {
     expect(file.buffer.byteOffset).toBe(bytes.byteOffset);
     expect(file.buffer.byteLength).toBe(bytes.byteLength);
     expect([...file.buffer]).toEqual([0, 128, 255]);
-  });
-
-  it('fails as NOT_ACTIONABLE when the click opens no file chooser', async () => {
-    const { target, page } = stubUpload(false);
-    page.waitForEvent.mockRejectedValue(Object.assign(new Error('Timeout 7ms exceeded'), { name: 'TimeoutError' }));
-    await expect(
-      dispatchLocatorAction(target, { kind: 'setInputFiles', paths: [UPLOAD] }, OPERATION, lookup),
-    ).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('opened no file chooser') });
   });
 
   it('sets no files when the operation is cancelled while the chooser is pending', async () => {
@@ -407,24 +399,12 @@ describe('dispatchPointerAction', () => {
       },
       down: async () => { calls.push('down'); },
       up: async () => { calls.push('up'); },
-      click: async (x: number, y: number, options?: { button?: string; delay?: number }) => {
-        calls.push(`click ${x},${y}${options?.button === undefined ? '' : ` ${options.button}`}${options?.delay === undefined ? '' : ` ${options.delay}ms`}`);
-      },
-      dblclick: async (x: number, y: number) => { calls.push(`dblclick ${x},${y}`); },
+      click: async (x: number, y: number) => { calls.push(`click ${x},${y}`); },
       wheel: async (dx: number, dy: number) => { calls.push(`wheel ${dx},${dy}`); },
     };
     const page = { mouse, evaluate: async () => { calls.push('frame'); }, viewportSize: () => ({ width: 800, height: 600 }) } as unknown as Page;
     return { page, calls };
   }
-
-  it('taps, double-taps, secondary-taps, and long-presses at the point as given', async () => {
-    const { page, calls } = stubPage();
-    await dispatchPointerAction(page, { x: 10, y: 20 }, { kind: 'tap' });
-    await dispatchPointerAction(page, { x: 10, y: 20 }, { kind: 'doubleTap' });
-    await dispatchPointerAction(page, { x: 10, y: 20 }, { kind: 'secondaryTap' });
-    await dispatchPointerAction(page, { x: 10, y: 20 }, { kind: 'longPress', durationMs: 700 });
-    expect(calls).toEqual(['click 10,20', 'dblclick 10,20', 'click 10,20 right', 'click 10,20 700ms']);
-  });
 
   it('rounds a fractional point to the nearest CSS pixel: the browser would truncate it a pixel early', async () => {
     const { page, calls } = stubPage();

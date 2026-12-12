@@ -1,5 +1,5 @@
 /**
- * `browser.webmcp`: the tools a page registers through WebMCP, listed and
+ * `context.webmcp`: the tools a page registers through WebMCP, listed and
  * called from test code, and the launch settings that turn WebMCP on.
  *
  * The engine talks to the page's own `modelContext` from one in-page
@@ -15,7 +15,7 @@
 
 import type { Page } from 'playwright-core';
 import type { JsonValue } from '@e2e-dev/core';
-import { EngineError, TestError, validateJsonValue, type EngineFixtureContext } from '@e2e-dev/core/engine';
+import { EngineError, isTimeoutReason, TestError, validateJsonValue, type EngineStepFactory } from '@e2e-dev/core/engine';
 import type { BrowserLaunchOptions, BrowserName } from './browser-connection.ts';
 import { isClassified, isNavigationRace, translatePwError } from './support.ts';
 import type { PlaywrightSurface } from './surface.ts';
@@ -37,7 +37,7 @@ export interface WebMcpTool {
   };
 }
 
-/** `browser.webmcp`. */
+/** `context.webmcp`. */
 export interface WebMcp {
   /** Returns the tools the page has registered now. */
   tools(): Promise<readonly WebMcpTool[]>;
@@ -55,7 +55,7 @@ export interface WebMcp {
   callTool(name: string, input?: { readonly [key: string]: JsonValue } | null): Promise<JsonValue>;
 }
 
-/** The Chromium argument that turns WebMCP on; also named in the error `browser.webmcp` gives without it. */
+/** The Chromium argument that turns WebMCP on; also named in the error `context.webmcp` gives without it. */
 const WEBMCP_LAUNCH_ARG = '--enable-features=WebMCP';
 
 /**
@@ -224,7 +224,7 @@ function missingTool(label: string, name: string, tools: readonly WebMcpTool[]):
  */
 function translateUnanswered(cause: unknown, label: string, tool: string): Error {
   const unanswered = (text: string): EngineError => new EngineError('ACTION_MAY_HAVE_COMMITTED', `${label}: ${text}`, { retryable: false, cause });
-  if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') return unanswered(`the tool ${JSON.stringify(tool)} did not answer in time; it may have run`);
+  if (isTimeoutReason(cause)) return unanswered(`the tool ${JSON.stringify(tool)} did not answer in time; it may have run`);
   if (!isClassified(cause) && isNavigationRace(cause)) return unanswered(`the page navigated before the tool ${JSON.stringify(tool)} answered; the tool may have run`);
   return translatePwError(cause, label);
 }
@@ -241,16 +241,16 @@ function resultOf(text: string): JsonValue {
   }
 }
 
-/** Creates `browser.webmcp` for the active tab of `surface`. */
-export function createWebMcp(surface: PlaywrightSurface, context: EngineFixtureContext): WebMcp {
+/** Creates `context.webmcp` for the active tab of `surface`. */
+export function createWebMcp(surface: PlaywrightSurface, step: EngineStepFactory): WebMcp {
   return {
-    async tools() {
-      const label = 'browser.webmcp.tools';
-      const answer = await surface.guard(context.operation(), label, () => ask(surface.requirePage(), label, null));
+    tools: step({ name: 'context.webmcp.tools' }, async (operationCall) => {
+      const label = 'context.webmcp.tools';
+      const answer = await surface.guard(operationCall, label, () => ask(surface.requirePage(), label, null));
       return answer.tools;
-    },
-    async callTool(name, input) {
-      const label = 'browser.webmcp.callTool';
+    }),
+    callTool: step({ name: 'context.webmcp.callTool', label: (name) => String(name) }, async (operationCall, name: string, input?: { readonly [key: string]: JsonValue } | null) => {
+      const label = 'context.webmcp.callTool';
       if (typeof name !== 'string' || name === '') {
         throw new TestError('INVALID_ARGUMENT', `${label}: name must be a non-empty string`);
       }
@@ -263,7 +263,7 @@ export function createWebMcp(surface: PlaywrightSurface, context: EngineFixtureC
       // Only a failure after the call went to the page can have run the tool; one before it is a plain failure.
       let called = false;
       const answer = await surface.guard(
-        context.operation(),
+        operationCall,
         label,
         async (operation) => {
           const page = surface.requirePage();
@@ -284,6 +284,6 @@ export function createWebMcp(surface: PlaywrightSurface, context: EngineFixtureC
         throw new TestError('ACTION_FAILED', `${label}: the tool ${JSON.stringify(name)} ran, and its result has no JSON form: ${answer.outcome.unserializable}`);
       }
       return resultOf(answer.outcome.text);
-    },
+    }),
   };
 }

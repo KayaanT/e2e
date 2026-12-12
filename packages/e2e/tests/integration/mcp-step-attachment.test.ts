@@ -25,24 +25,22 @@ const CONFIG = `import { defineTool, getToolContext } from 'e2e/agent';
 import { z } from 'zod';
 import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
 
-let appLog;
+let emit;
 const { engine } = createFakeEngine({
   video: true,
   pixels: () => ({
     pixels: {
-      data: Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]),
+      data: new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')),
       mediaType: 'image/png',
-      width: 1,
-      height: 1,
       scale: 1,
     },
     maskedRegionCount: 1,
   }),
-  onStartAttempt(context) {
-    appLog = context.appLog;
+  onOpen(options) {
+    emit = options.onEvent;
   },
   onNavigate(url) {
-    appLog({ level: 'warning', source: 'console', text: 'App log for ' + new URL(url).pathname });
+    emit({ type: 'console', level: 'warning', text: 'App log for ' + new URL(url).pathname });
   },
   scene: () => [
     {
@@ -94,13 +92,13 @@ const projects: FixtureProject[] = [];
 const runs: ReturnType<typeof spawn>[] = [];
 const clients: Client[] = [];
 
-/** Writes a test that opens its app before the given statements run. */
-function project(body: string, config = CONFIG): string {
+/** Writes a test that opens its app before the given statements run; `fixtures` are the ones it takes. */
+function project(body: string, config = CONFIG, fixtures = 'app, screen'): string {
   const created = createProject({
     'e2e.config.ts': config,
     'tests/checkout.e2e.ts': `import { test } from 'e2e';
 
-test('completes checkout', async ({ app, screen }) => {
+test('completes checkout', async ({ ${fixtures} }) => {
   await app.open('/checkout');
   ${body}
 });
@@ -507,7 +505,7 @@ ${CONFIG.replace('  video: true,', `  video: true,
     expect(await held.exited).toBe(0);
     expect(readFileSync(path.join(dir, '.e2e/report.json'), 'utf8')).not.toContain(captured.text);
     expect(contentsUnder(path.join(dir, '.e2e/results')).map(([file]) => file)).toEqual(
-      expect.arrayContaining([expect.stringMatching(/fake\.webm$/)]),
+      expect.arrayContaining([expect.stringMatching(/video\/001\.webm$/)]),
     );
     expect(existsSync(path.join(dir, '.e2e/videos', attached.session))).toBe(false);
   });
@@ -658,16 +656,44 @@ ${CONFIG.replace('  video: true,', `  video: true,
     expect(report).not.toContain('Missing');
   });
 
-  it("gives attached run_code the engine's fixtures, as a standalone session's code has them", async () => {
-    const dir = project(`await screen.pause(); ${STEP}`, CONFIG.replace('video: true,', 'video: true,\n  fixtures: true,'));
+  it("opens the app from attached run_code on the first screen, as its screen reads, while a popup has focus", async () => {
+    const config = CONFIG.replace('const { engine } = createFakeEngine({', 'const fake = createFakeEngine({\n  screens: {},')
+      .replace('});\n\nexport default {', '});\nconst { engine } = fake;\n\nexport default {')
+      .replace('  onNavigate(url) {\n', "  onNavigate(url, _index, screen) {\n    if (new URL(url).pathname === '/from-code' && screen !== 'first') throw new Error('app.open went to screen ' + screen);\n")
+      .replace("    { id: 'email', role: 'textbox', name: 'Email' },", "    { id: 'email', role: 'textbox', name: 'Email' },\n    { id: 'popup', role: 'button', name: 'Open popup', on(action) { if (action.kind === 'tap') fake.screens.add('Popup'); } },");
+    expect(config).toContain("screen !== 'first'");
+    expect(config).toContain("fake.screens.add('Popup')");
+    const dir = project(
+      `await screen.getByRole('button', 'Open popup').tap(); const [, popup] = await context.screens(); await popup.activate(); await screen.pause(); ${STEP}`,
+      config,
+      'app, screen, context',
+    );
     const held = await pause(dir);
     const { client } = await mcp(dir);
     await openSession(client, { attach: held.id });
 
-    const ran = await invoke(client, 'call', { tool: 'run_code', args: { code: "return await gadget.poke('attached');" } });
+    // The config's navigate throws for an open of /from-code that names no first screen.
+    const ran = await invoke(client, 'call', {
+      tool: 'run_code',
+      args: { code: 'await app.open("/from-code"); await screen.getByRole("button", "Submit").tap(); return await screen.getByRole("button", "Submitted").isVisible();' },
+    });
+    expect(ran.isError, ran.text).toBe(false);
+    expect(ran.text).toContain('Returned: true');
+
+    expect(e2e(dir, 'run', '--step', 'next').status).toBe(0);
+    expect(await held.exited).toBe(0);
+  });
+
+  it("gives attached run_code what the engine adds to context, as a standalone session's code has it", async () => {
+    const dir = project(`await screen.pause(); ${STEP}`, CONFIG.replace('video: true,', 'video: true,\n  gadget: true,'));
+    const held = await pause(dir);
+    const { client } = await mcp(dir);
+    await openSession(client, { attach: held.id });
+
+    const ran = await invoke(client, 'call', { tool: 'run_code', args: { code: "return await context.gadget.poke('attached');" } });
     expect(ran.isError, ran.text).toBe(false);
     expect(ran.text).toContain('Returned: "poked attached"');
-    expect((await invoke(client, 'call', { tool: 'test_lines' })).text).toContain("await gadget.poke('attached');");
+    expect((await invoke(client, 'call', { tool: 'test_lines' })).text).toContain("await context.gadget.poke('attached');");
 
     expect(e2e(dir, 'run', '--step', 'next').status).toBe(0);
     expect(await held.exited).toBe(0);
@@ -675,16 +701,16 @@ ${CONFIG.replace('  video: true,', `  video: true,
     expect(readFileSync(path.join(dir, '.e2e/report.json'), 'utf8')).not.toContain('gadget.poke');
   });
 
-  it('keeps one set of engine fixtures for the whole attachment, so what a fixture holds carries to the next call', async () => {
-    const dir = project(`await screen.pause(); ${STEP}`, CONFIG.replace('video: true,', 'video: true,\n  fixtures: true,'));
+  it('keeps one set of engine context members for the whole attachment, so what a member holds carries to the next call', async () => {
+    const dir = project(`await screen.pause(); ${STEP}`, CONFIG.replace('video: true,', 'video: true,\n  gadget: true,'));
     const held = await pause(dir);
     const { client } = await mcp(dir);
     await openSession(client, { attach: held.id });
     const run = (code: string) => invoke(client, 'call', { tool: 'run_code', args: { code } });
 
-    // A web route lives in the browser fixture it was added on: an unroute in the next call reaches it only on the same instance.
-    expect((await run("gadget.mark = 'set in the first call'; return 'set';")).text).toContain('Returned: "set"');
-    const next = await run("return gadget.mark ?? 'gone';");
+    // A web route lives on the context it was added on: an unroute in the next call reaches it only on the same instance.
+    expect((await run("context.gadget.mark = 'set in the first call'; return 'set';")).text).toContain('Returned: "set"');
+    const next = await run("return context.gadget.mark ?? 'gone';");
     expect(next.isError, next.text).toBe(false);
     expect(next.text).toContain('Returned: "set in the first call"');
 

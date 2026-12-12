@@ -36,9 +36,9 @@ const PAGE = [
   '<svg><progress role="progressbar" aria-label="Foreign" data-testid="foreign" value="5"></progress></svg>',
 ].join('');
 
-test('reads range widgets', async ({ app, browser, screen }) => {
+test('reads range widgets', async ({ app, context, screen }) => {
   await app.open('/');
-  await browser.evaluate((html) => { document.body.innerHTML = html; }, PAGE);
+  await context.evaluate((html) => { document.body.innerHTML = html; }, PAGE);
   await expect(screen.getByRole('slider', { name: 'Volume' })).toHaveValue('50');
   await expect(screen.getByRole('slider', { name: 'Power' })).toHaveValue('On');
   await expect(screen.getByRole('spinbutton', { name: 'Seats' })).toHaveValue('3');
@@ -64,45 +64,45 @@ test('reads range widgets', async ({ app, browser, screen }) => {
   expect(await screen.getByRole('slider', { name: 'Power' }).inputValue()).toBe('On');
 });
 
-test('still refuses a range widget with no value', async ({ app, browser, screen }) => {
+test('still refuses a range widget with no value', async ({ app, context, screen }) => {
   await app.open('/');
-  await browser.evaluate((html) => { document.body.innerHTML = html; }, PAGE);
+  await context.evaluate((html) => { document.body.innerHTML = html; }, PAGE);
   await expect(screen.getByRole('progressbar', { name: 'Pending' })).toHaveValue('', { timeout: 300 });
 });
 
-test('still refuses a range widget with a blank value', async ({ app, browser, screen }) => {
+test('still refuses a range widget with a blank value', async ({ app, context, screen }) => {
   await app.open('/');
-  await browser.evaluate((html) => { document.body.innerHTML = html; }, PAGE);
+  await context.evaluate((html) => { document.body.innerHTML = html; }, PAGE);
   await expect(screen.getByRole('progressbar', { name: 'Blank' })).toHaveValue('', { timeout: 300 });
 });
 
-test('still refuses an indeterminate progress', async ({ app, browser, screen }) => {
+test('still refuses an indeterminate progress', async ({ app, context, screen }) => {
   await app.open('/');
-  await browser.evaluate((html) => { document.body.innerHTML = html; }, PAGE);
+  await context.evaluate((html) => { document.body.innerHTML = html; }, PAGE);
   await expect(screen.getByRole('progressbar', { name: 'Indeterminate' })).toHaveValue('', { timeout: 300 });
 });
 
-test('still refuses a stray value attribute on a range widget', async ({ app, browser, screen }) => {
+test('still refuses a stray value attribute on a range widget', async ({ app, context, screen }) => {
   await app.open('/');
-  await browser.evaluate((html) => { document.body.innerHTML = html; }, PAGE);
+  await context.evaluate((html) => { document.body.innerHTML = html; }, PAGE);
   await expect(screen.getByRole('progressbar', { name: 'Stray' })).toHaveValue('20', { timeout: 300 });
 });
 
-test('still refuses a meter with no value attribute', async ({ app, browser, screen }) => {
+test('still refuses a meter with no value attribute', async ({ app, context, screen }) => {
   await app.open('/');
-  await browser.evaluate((html) => { document.body.innerHTML = html; }, PAGE);
+  await context.evaluate((html) => { document.body.innerHTML = html; }, PAGE);
   await expect(screen.getByRole('meter', { name: 'Unset' })).toHaveValue('0', { timeout: 300 });
 });
 
-test('still refuses a progress outside the HTML namespace', async ({ app, browser, screen }) => {
+test('still refuses a progress outside the HTML namespace', async ({ app, context, screen }) => {
   await app.open('/');
-  await browser.evaluate((html) => { document.body.innerHTML = html; }, PAGE);
+  await context.evaluate((html) => { document.body.innerHTML = html; }, PAGE);
   await expect(screen.getByTestId('foreign')).toHaveValue('5', { timeout: 300 });
 });
 
-test('never runs a range widget value getter while finding another field', async ({ app, browser, screen }) => {
+test('never runs a range widget value getter while finding another field', async ({ app, context, screen }) => {
   await app.open('/');
-  await browser.evaluate(() => {
+  await context.evaluate(() => {
     customElements.define('upload-progress', class extends HTMLElement {
       get value(): number { throw new Error('upload-progress: not ready'); }
     });
@@ -112,9 +112,9 @@ test('never runs a range widget value getter while finding another field', async
   await expect(screen.getByLabel('Email', { exact: true })).toHaveValue('ada@example.test');
 });
 
-test('never runs a customized built-in value getter', async ({ app, browser, screen }) => {
+test('never runs a customized built-in value getter', async ({ app, context, screen }) => {
   await app.open('/');
-  await browser.evaluate(() => {
+  await context.evaluate(() => {
     customElements.define('throwing-progress', class extends HTMLProgressElement {
       override get value(): number { throw new Error('upload not ready'); }
     }, { extends: 'progress' });
@@ -130,9 +130,9 @@ test('never runs a customized built-in value getter', async ({ app, browser, scr
   await expect(screen.getByRole('progressbar', { name: 'Percent' })).toHaveValue('10');
 });
 
-test('reads a form control adopted from another frame as before', async ({ app, browser, screen }) => {
+test('reads a form control adopted from another frame as before', async ({ app, context, screen }) => {
   await app.open('/');
-  await browser.evaluate(() => {
+  await context.evaluate(() => {
     const frame = document.createElement('iframe');
     document.body.append(frame);
     const moved = frame.contentDocument!.createElement('input');
@@ -144,9 +144,9 @@ test('reads a form control adopted from another frame as before', async ({ app, 
   expect(await screen.getByLabel('Moved number', { exact: true }).inputValue()).toBe('');
 });
 
-test('clamps a progress adopted from another frame', async ({ app, browser, screen }) => {
+test('clamps a progress adopted from another frame', async ({ app, context, screen }) => {
   await app.open('/');
-  await browser.evaluate(() => {
+  await context.evaluate(() => {
     const frame = document.createElement('iframe');
     document.body.append(frame);
     const moved = frame.contentDocument!.createElement('progress');

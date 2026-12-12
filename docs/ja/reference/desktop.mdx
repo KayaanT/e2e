@@ -533,7 +533,7 @@ Windows では UI Automation のコントロール種別からロールが決ま
 
 `@e2e-dev/desktop/engine` は [`@e2e-dev/core`](/reference/core) でデスクトップアプリを操作するプログラム向けに、`test` を除いた `desktop` と型定義をエクスポートします。`e2e` がインストールされていなくても `desktop()` は読み込め、メインエントリーの `test` は使用時に `RUNNER_NOT_INSTALLED` を投げます。
 
-`DesktopOptions` の各メンバーは [オプション](#options) に、`Desktop` の各メンバーは [フィクスチャ](#the-desktop-fixture) にそれぞれ宣言があります。
+`DesktopOptions` の各メンバーは [オプション](#options) に、`Desktop` の各メンバーは [フィクスチャ](#context-members) にそれぞれ宣言があります。
 
 ```ts
 export type DesktopPlatform = 'macos' | 'windows';

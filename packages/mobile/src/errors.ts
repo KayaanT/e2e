@@ -198,20 +198,6 @@ const PRESENTATION = {
   firstMove: 'Rerun.',
 };
 
-/**
- * The `details.androidSnapshotHelperFailureReason` values agent-device gives
- * up on a capture with when the foreground holds too little to read: the
- * helper returned nothing, only a system window, or an app window with almost
- * no content. A cold-starting app on a slow emulator does this until it
- * renders. Mirrors agent-device's `isUnreadableCaptureContentError`, which
- * its root entry does not export (0.21.25).
- */
-const UNREADABLE_CAPTURE_REASONS: ReadonlySet<string> = new Set([
-  'empty-helper-output',
-  'system-window-only',
-  'content-poor-app-window',
-]);
-
 const RUNNER_RECOVERY =
   'If the next run meets it again, stop the daemon (`npx agent-device daemon stop`) and reboot the simulator (`xcrun simctl shutdown <udid>`, then `boot`).';
 
@@ -279,7 +265,7 @@ export function translateError(cause: unknown, operation: string, where?: string
 /**
  * True for a translated failure of the iOS automation runner itself: busy,
  * wedged, or past its watchdog. The runner, not the app, is what needs
- * attention, so a caller that tolerates an app that did not open (warm-up)
+ * attention, so a caller that tolerates a runner that did not start (warm-up)
  * must not tolerate this.
  */
 export function isRunnerFailure(error: unknown): boolean {
@@ -301,10 +287,11 @@ export function isSnapshotPresentationFailure(error: unknown): boolean {
  * caller that polls may read it as nothing there yet.
  */
 export function isUnreadableCapture(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  const reason = details(error.cause).androidSnapshotHelperFailureReason;
-  return typeof reason === 'string' && UNREADABLE_CAPTURE_REASONS.has(reason);
+  return error instanceof Error && UNREADABLE_CAPTURE_REASONS.has(details(error.cause).androidSnapshotHelperFailureReason);
 }
+
+/** The `androidSnapshotHelperFailureReason` values agent-device reports for a capture with too little content to read. */
+const UNREADABLE_CAPTURE_REASONS: ReadonlySet<unknown> = new Set(['empty-helper-output', 'system-window-only', 'content-poor-app-window']);
 
 /**
  * True for a translated read the iOS runner refused because XCTest sees the

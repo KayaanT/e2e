@@ -88,6 +88,6 @@ describe('app recordings', () => {
   });
 
   it("refuses a span while the test's video records, and keeps that video", () => {
-    expect(videosOf('refused while the video records')).toEqual([{ path: expect.stringMatching(/video\/video\.webm$/), step: undefined }]);
+    expect(videosOf('refused while the video records')).toEqual([{ path: expect.stringMatching(/video\/001\.webm$/), step: undefined }]);
   });
 });

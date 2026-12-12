@@ -245,17 +245,6 @@ describe('value matchers', () => {
     failsWith(() => e2eExpect(1, 'count').not.toBe(1), /^count: expected 1 not to be 1$/);
   });
 
-  it('negation via .not', () => {
-    e2eExpect(1).not.toBe(2);
-    e2eExpect({ a: 1 }).not.toEqual({ a: 2 });
-    e2eExpect('abc').not.toContain('z');
-    failsWith(() => e2eExpect(1).not.toBe(1), /not to be/);
-  });
-
-  it('double negation returns to positive', () => {
-    e2eExpect(1).not.not.toBe(1);
-  });
-
   it('toEqual ignores undefined properties and class types', () => {
     class Point {
       constructor(

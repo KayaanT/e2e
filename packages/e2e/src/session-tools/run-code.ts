@@ -1,8 +1,10 @@
 /**
  * The session's `run_code`: JavaScript run against the live app, in the
  * server's own Node process, on the objects a test body gets. `screen`,
- * `app`, `expect`, `credentials`, `secrets`, `services`, and the engine's
- * fixtures (`browser`, `device`) are the real ones, so a line waits,
+ * `app`, `expect`, `credentials`, `secrets`, `services`, and `context` with
+ * what the engine adds to it, flat (and a deprecated `browser`, `device`,
+ * `electron`, or `desktop` fixture the engine keeps, as a test body still
+ * gets it) are the real ones, so a line waits,
  * matches, and fails as it does in a test, and a line that passes here is
  * one a test can hold. `code-recorder.ts` stands between the code and those
  * objects only to write down the test line each call spells, for the result
@@ -21,11 +23,14 @@ import type { StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 import { asEngineError, classifyError, codedMessage, isE2EError, TestError } from '@e2e-dev/core/lib/internal/errors';
 import { cancelledError, withAbort, withTimeout } from '@e2e-dev/core/lib/internal/time';
-import { createScreen } from '@e2e-dev/core/lib/locator/screen';
-import { createScreenContext } from '@e2e-dev/core/lib/run/fixtures';
+import { createScreen, type ScreenContext } from '@e2e-dev/core/lib/locator/screen';
+import { contextMembers } from './engine-context.ts';
+import { ownScreen, type ScreenMembers } from '@e2e-dev/core/lib/run/context';
+import { engineStepFactory } from '@e2e-dev/core/lib/run/engine-steps';
+import { createScreenContext, pinnedScreenContext } from '@e2e-dev/core/lib/run/fixtures';
 import type { StandaloneAttempt } from '@e2e-dev/core/lib/run/standalone-attempt';
-import { credentialIn, secretIn } from '@e2e-dev/core/lib/secrets';
-import type { Credentials, Secrets } from '@e2e-dev/core/lib/types';
+import { credentialIn, secrets } from '@e2e-dev/core/lib/secrets';
+import type { Credentials, Screen } from '@e2e-dev/core/lib/types';
 import { SoftFailures } from '@e2e-dev/core/lib/expect/soft';
 import { expect } from '../expect/index.ts';
 import { KeptFailure, Recorder, type Outcome } from './code-recorder.ts';
@@ -41,16 +46,17 @@ const PROGRAM_TIMEOUT_MS = 300_000;
 const FILENAME = 'run_code';
 
 /** The parts of the attempt the code's objects are built from. */
-type RunCodeAttempt = Pick<StandaloneAttempt, 'agentRuntime' | 'budget' | 'session' | 'runId' | 'attemptId'> & {
-  readonly fixtures: Pick<StandaloneAttempt['fixtures'], 'app' | 'services'>;
+type RunCodeAttempt = Pick<StandaloneAttempt, 'agentRuntime' | 'budget' | 'session' | 'runId' | 'attemptId' | 'engineAliases'> & {
+  readonly fixtures: Pick<StandaloneAttempt['fixtures'], 'app' | 'services'> & {
+    /** The session's context, as a test body's: `platform`, `metadata`, `app`, `screen`, and what the engine adds (`EngineSessionHandle.extend`). */
+    readonly context?: object;
+  };
 };
 
 /** What the session hands `run_code`. */
 export interface RunCodeSession {
   /** The fixtures, runtime, and budget for this call on the session's attempt. */
   readonly attempt: (signal: AbortSignal | undefined) => RunCodeAttempt;
-  /** The fixtures of the target's engine that the attempt's `fixtures` hold, which the code gets by name. */
-  readonly engineFixtures: readonly string[];
 }
 
 interface RunCodeOptions extends RunCodeSession {
@@ -86,33 +92,36 @@ interface Ended {
 
 /** What `run_code`'s code may call, as the session's opening and the tool's description both spell it. */
 export function runCodeApi(session: RunCodeSession): readonly string[] {
-  return [...RUN_CODE_API, ...fixtureNames(session).map((name) => fixtureLine(session, name))];
+  return [...RUN_CODE_API, contextLine(session)];
 }
 
-/** One engine fixture and the members it has, read off the fixture itself: core names none of them. */
-function fixtureLine(session: RunCodeSession, name: string): string {
+/** What `context` holds: the core members, the window ones where the engine has screens, and what the engine adds, read off the context itself. */
+function contextLine(session: RunCodeSession): string {
+  let context: object | undefined;
   let members: readonly string[] = [];
   try {
-    const fixture: unknown = Reflect.get(session.attempt(undefined).fixtures, name);
-    if (typeof fixture === 'object' && fixture !== null) members = Object.keys(fixture);
+    context = session.attempt(undefined).fixtures.context;
+    members = contextMembers(context);
   } catch {
-    // A fixture that cannot be built now fails where the code first calls it, with its own error.
+    // Members that cannot be built now fail where the code first calls one, with their own error.
   }
-  return `${name}: the engine's fixture, as a test body gets it${members.length === 0 ? '' : `: ${members.join(', ')}`}.`;
+  const windows = ['screens', 'waitForScreen', 'newScreen'].filter((name) => context !== undefined && name in context).map((name) => `${name}()`);
+  const core = ['platform', 'metadata', 'app', 'screen', ...windows].join(', ');
+  return `context: a test body's context: ${core}${members.length === 0 ? '' : `; what the engine adds: ${members.join(', ')}`}.`;
 }
 
 const RUN_CODE_API: readonly string[] = [
   'These are the objects an e2e test body gets; there is no page.',
   "screen: getByRole(role, name?), getByLabel(text), getByText(text), getByPlaceholder(text), getByTestId(id), getByDisplayValue(value), each returning a locator; scrollUntilVisible(locator), scrollTo('bottom'), swipe({ direction: 'down' }), tapAt({ x, y }), tree().",
   "locator: the same getBy* queries, filter({ has: locator }), or(locator), first(), last(), nth(i); actions tap(), click(), doubleTap(), longPress(), fill(text), pressSequentially(text), clear(), press(key), check(), uncheck(), selectOption(value), hover(), dragTo(locator), scrollIntoView(), swipe({ direction: 'down' }), scrollUntilVisible(locator), scrollTo('bottom'), waitFor(), screenshot(label?); reads textContent(), allTextContents(), count(), inputValue(), getAttribute(name), isVisible(), isHidden(), isEnabled(), isDisabled(), isChecked(), boundingBox().",
-  'expect(locator): toBeVisible, toBeHidden, toBeEnabled, toBeDisabled, toBeEditable, toBeChecked, toHaveText, toContainText, toHaveValue, toHaveAttribute, toHaveCount, toHaveAccessibleName, toHaveRole, with .not. expect(value): toBe, toEqual, toContain, toMatch, toHaveLength, toBeGreaterThan, toBeLessThan, toBeTruthy.',
+  'expect(locator): toBeVisible, toBeHidden, toBeEnabled, toBeDisabled, toBeEditable, toBeChecked, toHaveText, toContainText, toHaveValue, toHaveAttribute, toHaveCount, toHaveAccessibleName, toHaveRole, with .not. expect(context): the matchers its engine attaches, such as toHaveURL and toHaveTitle on a browser. expect(value): toBe, toEqual, toContain, toMatch, toHaveLength, toBeGreaterThan, toBeLessThan, toBeTruthy.',
   'app: open(path?), restart(), clearState(), back().',
   "services: the config's services by name, the same as the services fixture. Their functions are async, so await them: await services.email.sent().",
   "Secrets: fill(credentials.user('name').password) and fill(secrets.get('name')) fill a configured value; credentials.user('name').username is the username. The names are the ones open_session lists.",
 ];
 
-function scopeNames(session: RunCodeSession): string {
-  return [...BUILT_IN, ...fixtureNames(session)].join(', ') + ', and console';
+function scopeNames(): string {
+  return [...BUILT_IN, 'context'].join(', ') + ', and console';
 }
 
 /** The `run_code` catalog tool. */
@@ -122,7 +131,7 @@ export function runCodeTool(options: RunCodeOptions): ToolSet[string] {
   const nextHandle = (): number => ++handles;
   return {
     description: [
-      `Run JavaScript against the live session: the body of an async function with ${scopeNames(options)} in scope, the objects a test body gets.`,
+      `Run JavaScript against the live session: the body of an async function with ${scopeNames()} in scope, the objects a test body gets.`,
       "await screen.getByLabel('Email').fill('ada@example.com'); await expect(screen.getByRole('status')).toHaveText('Saved');",
       'It is ordinary JavaScript in Node, so variables, loops, conditionals, try/catch, functions, and await import() of a Node built-in or a file by its absolute path work. Read values, compute on them, and act on what you find in one call:',
       "const rows = screen.getByRole('listitem'); const prices = (await rows.allTextContents()).map((text) => Number(text.match(/\\$([\\d.]+)/)[1])); return { prices, sorted: prices.every((price, i) => i === 0 || prices[i - 1] <= price) };",
@@ -134,7 +143,7 @@ export function runCodeTool(options: RunCodeOptions): ToolSet[string] {
       'The result shows <secret:name> where a configured secret value is.',
     ].join(' '),
     inputSchema: z.object({
-      code: z.string().min(1).describe(`JavaScript: the body of an async function; ${scopeNames(options)} are in scope`),
+      code: z.string().min(1).describe(`JavaScript: the body of an async function; ${scopeNames()} are in scope`),
       timeout: z
         .number()
         .int()
@@ -160,7 +169,10 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
   const stray: { readonly cause: unknown }[] = [];
   const soft = new SoftFailures();
   const plain = (value: unknown): unknown => redacted(value, redact, (item) => recorder.textOf(item));
-  const scope = { ...objects(options, attempt, args.timeout, recorder, soft), console: logging(logs, plain), queueMicrotask: queueRunCodeMicrotask };
+  const own = { ...objects(options, attempt, args.timeout, recorder, soft), console: logging(logs, plain), queueMicrotask: queueRunCodeMicrotask };
+  // In scope, but never named to the code: what it is told it has is `context`.
+  const aliases = memberAliases(own, attempt, recorder);
+  const scope = { ...aliases, ...own };
   // Aborted when the call ends the code itself, at its timeout or an error nothing caught; with the caller's cancel it is what ends the operation the code is in the middle of.
   const stop = new AbortController();
   const cut = signal === undefined ? stop.signal : AbortSignal.any([signal, stop.signal]);
@@ -174,7 +186,7 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
   // The limit holds for the lines the code left running too, which the call waits for after the code returned.
   const deadline = setTimeout(() => stop.abort(), PROGRAM_TIMEOUT_MS);
   try {
-    const body = compile(args.code, Object.keys(scope));
+    const body = compile(args.code, Object.keys(own), Object.keys(aliases));
     const call = asRunCodeCall(
       (cause) => {
         stray.push({ cause });
@@ -207,7 +219,7 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
   const softFailure = soft.close();
   // What the code threw first; then a failure it never waited on, which reached nothing in it.
   const failure = thrown ?? lost ?? stray[0] ?? (softFailure === undefined ? undefined : { cause: softFailure });
-  const ended: Ended = { value: failure === undefined ? plain(value) : undefined, error: failure === undefined ? undefined : describe(failure.cause, Object.keys(scope)), logs, notes };
+  const ended: Ended = { value: failure === undefined ? plain(value) : undefined, error: failure === undefined ? undefined : describe(failure.cause, Object.keys(own)), logs, notes };
   const { outcomes } = recorder;
   if (ended.error !== undefined) options.onFailed?.(ended.error.code ?? 'ERROR');
   options.record?.(outcomes.flatMap((outcome) => ('error' in outcome || outcome.read ? [] : [outcome.source])));
@@ -222,7 +234,7 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
 
 /**
  * The objects the code has in scope, each wrapped so its calls are recorded:
- * the attempt's `app`, `services`, and engine fixtures, a `screen` wired
+ * the attempt's `app`, `services`, and `context`, a `screen` wired
  * like the attempt's, with lines that wait `timeout` by default, and
  * `expect`, `credentials`, and `secrets` as a test imports them.
  */
@@ -231,23 +243,24 @@ function objects(options: RunCodeSession, attempt: RunCodeAttempt, timeout: numb
   const wait = (configured: number): number => timeout ?? Math.min(configured, RUN_CODE_TIMEOUT_MS);
   const runtime = attempt.agentRuntime;
   const { config } = runtime;
-  const screen = createScreen(
-    createScreenContext({
-      session: attempt.session,
-      budget: attempt.budget,
-      runId: attempt.runId,
-      attemptId: attempt.attemptId,
-      config: { ...config, actionTimeout: wait(config.actionTimeout), assertionTimeout: wait(config.assertionTimeout) },
-      steps: runtime.steps,
-      secrets: runtime.secrets,
-      artifacts: runtime.artifacts,
-      redaction: { redact: runtime.redact, redactCut: runtime.redactCut },
-      appOrigin: runtime.app.base?.origin,
-    }),
-  );
-  // The session's own config, not the registry the process holds: with several sessions open that is the newest one's.
+  const screenContext = createScreenContext({
+    session: attempt.session,
+    budget: attempt.budget,
+    runId: attempt.runId,
+    attemptId: attempt.attemptId,
+    config: { ...config, actionTimeout: wait(config.actionTimeout), assertionTimeout: wait(config.assertionTimeout) },
+    steps: runtime.steps,
+    secrets: runtime.secrets,
+    artifacts: runtime.artifacts,
+    redaction: { redact: runtime.redact, redactCut: runtime.redactCut },
+    appOrigin: runtime.app.base?.origin,
+  });
+  // On the first screen, as a test's `screen` is, so a line the agent ran and the same line in the test it writes reach one window.
+  const pinned = pinnedScreenContext(screenContext);
+  const screen = codeScreen(pinned, attempt);
+  // Credentials come from the session's own config, not the registry the process holds: with several sessions open that is the newest one's.
+  // `secrets.get()` returns pure references that resolve against this session's config at fill time.
   const credentials: Credentials = { user: (name) => credentialIn(config, name) };
-  const secrets: Secrets = { get: (name) => secretIn(config, name) };
   // A soft failure is the call's, not the attempt's: on a held test the attempt's own would fail the test once it goes on.
   const softly = (actual: unknown, message?: string): unknown => softened(Reflect.apply(expect, undefined, [actual, message]) as object, soft);
 
@@ -260,9 +273,7 @@ function objects(options: RunCodeSession, attempt: RunCodeAttempt, timeout: numb
     services: attempt.fixtures.services,
   };
 
-  for (const name of fixtureNames(options)) {
-    real[name] = Reflect.get(attempt.fixtures, name);
-  }
+  if (attempt.fixtures.context !== undefined) real['context'] = attempt.fixtures.context;
 
   return Object.fromEntries(
     Object.entries(real).map(([name, value]) => {
@@ -275,6 +286,41 @@ function objects(options: RunCodeSession, attempt: RunCodeAttempt, timeout: numb
       return [name, value];
     }),
   );
+}
+
+/**
+ * Each deprecated fixture the engine keeps (`EngineExtension.aliases`, such
+ * as `browser`) under its own name, as a test body still gets it, for code
+ * written that way. A member the context has too is spelled
+ * `context.<method>()`, the way a test should write it now; one only the
+ * alias has (`browser.newTab()`) keeps the alias, the one name it runs under.
+ */
+function memberAliases(scope: Readonly<Record<string, unknown>>, attempt: RunCodeAttempt, recorder: Recorder): Record<string, unknown> {
+  const aliases: Record<string, unknown> = {};
+  const scoped = scope['context'];
+  // An engine that keeps only aliases adds nothing to `context`, which the code then does not get: each alias is spelled as itself.
+  const context = typeof scoped === 'object' && scoped !== null ? scoped : undefined;
+  for (const [name, alias] of Object.entries(attempt.engineAliases())) {
+    if (alias === undefined || Object.hasOwn(scope, name)) continue;
+    aliases[name] = recorder.wrap(alias, context === undefined ? name : 'context', false, (key) => (context !== undefined && key in context ? 'context' : name));
+  }
+  return aliases;
+}
+
+/**
+ * The code's `screen`, built as a test's is (`ownScreen`): where the engine
+ * addresses screens, a window screen on the first one, its `title()` and the
+ * rest with it, and what the engine adds to a screen (`EngineExtension.screen`),
+ * such as the web engine's `locator` and `frameLocator`. The engine's members
+ * run their steps in this call's budget.
+ */
+function codeScreen(pinned: ScreenContext, attempt: Pick<RunCodeAttempt, 'session' | 'budget' | 'agentRuntime'>): Screen {
+  const { session } = attempt;
+  const members: ScreenMembers = (screen, own, info) => {
+    const step = engineStepFactory({ steps: attempt.agentRuntime.steps, budget: attempt.budget }, own.engine);
+    return session.extend(step, createScreen(own))?.screen?.(screen, info, step) ?? {};
+  };
+  return ownScreen(pinned, members).screen;
 }
 
 /**
@@ -307,42 +353,31 @@ function softened<E extends object>(expectation: E, soft: SoftFailures): E {
   });
 }
 
-/** The names the code always has, which an engine's fixture of the same name does not replace. */
+/** The names the code always has. */
 const BUILT_IN = ['screen', 'app', 'expect', 'credentials', 'secrets', 'services'] as const;
-
-/** The globals the code gets the call's own of. */
-const SHADOWED = ['console', 'queueMicrotask'] as const;
-
-/** The engine fixtures the code gets by name: the ones a name can bind, a built-in's aside. */
-function fixtureNames(session: RunCodeSession): readonly string[] {
-  return session.engineFixtures.filter((name) => bindable(name) && !BUILT_IN.some((own) => own === name) && !SHADOWED.some((own) => own === name));
-}
-
-/** Whether a name can be declared in the code's function: the manifest takes any lower-camel identifier, a reserved word such as `default` included. */
-function bindable(name: string): boolean {
-  try {
-    // Compiled, never run: the parser is what knows the reserved words.
-    return new Script(`'use strict'; async (${name}) => 0`) instanceof Script;
-  } catch {
-    return false;
-  }
-}
 
 const AsyncFunction = (async () => undefined).constructor as new (...parameters: string[]) => (scope: Record<string, unknown>) => Promise<unknown>;
 /** The lines ahead of the code in the function it is compiled into: the two the constructor writes, and the one below. */
 const HEAD_LINES = 3;
 
-/** The code as an async function of its scope. Strict, so an assignment to a name it never declared throws and leaves nothing on the server's globals. */
-function compile(code: string, names: readonly string[]): (scope: Record<string, unknown>) => Promise<unknown> {
-  const head = `'use strict'; const { ${names.join(', ')} } = __scope;`;
+/**
+ * The code as an async function of its scope. Strict, so an assignment to a
+ * name it never declared throws and leaves nothing on the server's globals.
+ * `names` are declared where the code runs; `outer` (the deprecated
+ * fixtures the engine keeps) a block outside it, so the code may declare
+ * one, as `const browser = context`, without a clash.
+ */
+function compile(code: string, names: readonly string[], outer: readonly string[] = []): (scope: Record<string, unknown>) => Promise<unknown> {
+  const head = `'use strict';${outer.length === 0 ? '' : ` const { ${outer.join(', ')} } = __scope;`} { const { ${names.join(', ')} } = __scope;`;
+  const body = `${head}\n${code}\n}`;
   try {
-    return new AsyncFunction('__scope', `${head}\n${code}`);
+    return new AsyncFunction('__scope', body);
   } catch (cause) {
     if (!(cause instanceof SyntaxError)) throw cause;
     // The scope's names are declared where the code runs, so the code cannot declare one again.
     const declared = /^Identifier '(.+)' has already been declared$/.exec(cause.message)?.[1];
     const hint = declared !== undefined && names.includes(declared) ? `; ${declared} is in scope already, so pick another name` : '';
-    throw new TestError('INVALID_ARGUMENT', `run_code: the code does not parse${syntaxLine(`async (__scope) => { ${head}\n${code}\n}`)}: ${cause.message}${hint}`);
+    throw new TestError('INVALID_ARGUMENT', `run_code: the code does not parse${syntaxLine(`async (__scope) => { ${body}\n}`)}: ${cause.message}${hint}`);
   }
 }
 

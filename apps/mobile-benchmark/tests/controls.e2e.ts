@@ -24,8 +24,8 @@ async function showSection(screen: Screen, name: 'Fields' | 'Toggles' | 'Gesture
 }
 
 test.describe('control inventory', () => {
-  test.beforeEach(async ({ app, device, screen }) => {
-    await openScenario({ app, device, screen }, 'Control Inventory');
+  test.beforeEach(async ({ context }) => {
+    await openScenario(context, 'Control Inventory');
   });
 
   // iOS reports a React Native text input twice, as a host view and the
@@ -93,16 +93,16 @@ test.describe('control inventory', () => {
     await expect(screen.getByTestId('key-status')).toHaveText('key: Enter');
   });
 
-  test('device.keyboard types into the focused field and Backspace deletes', async ({ device, screen }) => {
+  test('device.keyboard types into the focused field and Backspace deletes', async ({ context, screen }) => {
     const key = screen.getByTestId('key-input');
     await key.tap();
-    await device.keyboard.type('abc');
+    await context.keyboard.type('abc');
     await expect(key).toHaveValue('abc');
-    await device.keyboard.press('Backspace');
+    await context.keyboard.press('Backspace');
     await expect(key).toHaveValue('ab');
     await key.press('Backspace');
     await expect(key).toHaveValue('a');
-    await device.keyboard.press('Enter');
+    await context.keyboard.press('Enter');
     await expect(screen.getByTestId('key-status')).toHaveText('key: Enter');
   });
 
@@ -120,6 +120,17 @@ test.describe('control inventory', () => {
 
     await screen.getByRole('textbox', 'Autofocus field').press('Enter');
     await expect(status).toHaveText('focus: none');
+  });
+
+  test('press on a disabled field sends no key to the field that kept focus', async ({ screen }) => {
+    await screen.getByRole('button', 'Show focus fields').tap();
+    const first = screen.getByRole('textbox', 'Autofocus field');
+    await expect(first).toBeFocused();
+    for (const key of ['x', 'Enter']) {
+      expect((await rejection(screen.getByTestId('locked-input').press(key)))?.code).toBe('ACTION_FAILED');
+    }
+    await expect(first).toHaveValue('');
+    await expect(screen.getByTestId('focus-status')).toHaveText('focus: Autofocus field');
   });
 
   test('toBeFocused follows the focus', async ({ screen }) => {

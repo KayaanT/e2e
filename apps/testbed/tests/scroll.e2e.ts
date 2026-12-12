@@ -28,7 +28,7 @@ test.describe('scrolling', { platforms: ['web'], tags: ['scroll'] }, () => {
     await expect(screen.getByRole('status', 'Picked row')).toHaveText('picked Item 40');
   });
 
-  test('a viewport swipe and a wheel gesture both move the page', async ({ screen, browser }) => {
+  test('a viewport swipe and a wheel gesture both move the page', async ({ screen, context }) => {
     const position = screen.getByRole('status', 'Scroll position');
     await expect(position).toHaveText('0');
 
@@ -37,7 +37,7 @@ test.describe('scrolling', { platforms: ['web'], tags: ['scroll'] }, () => {
     const afterSwipe = Number(await position.textContent());
     expect(afterSwipe).toBeGreaterThan(0);
 
-    await browser.mouse.wheel(0, 600);
+    await context.mouse.wheel(0, 600);
     await expect(position).toHaveText(String(afterSwipe + 600));
 
     await screen.swipe({ direction: 'up' });

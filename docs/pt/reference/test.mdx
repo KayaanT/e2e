@@ -347,14 +347,11 @@ test('imports a large file', async ({ app }) => {
   mantêm o deles.
 - Hooks `afterEach` e `afterAll` e desmontagens de fixtures rodam com
   `cleanupTimeout`, então não podem mudar o tempo limite.
-- Uma sessão de [`host.openSession`](/reference/runner#host-opensession) não
-  roda nenhum teste do e2e, então também não pode. Passe `timeout` para
-  `host.openSession`.
 - Não existe `0` para desligar o tempo limite. Passe um valor grande em vez disso.
 
 | Lança | Quando |
 | --- | --- |
-| `INVALID_ARGUMENT` | Um tempo limite que não é um inteiro seguro positivo de milissegundos, um acima de 2147483647, ou uma chamada de um hook `afterEach` ou `afterAll`, da desmontagem de uma fixture ou de uma sessão hospedada; ou de código que um teste ou hook deixou rodando depois de terminar. |
+| `INVALID_ARGUMENT` | Um tempo limite que não é um inteiro seguro positivo de milissegundos, um acima de 2147483647, ou uma chamada de um hook `afterEach` ou `afterAll` ou da desmontagem de uma fixture; ou de código que um teste ou hook deixou rodando depois de terminar. |
 | `COLLECTION_ERROR` | Uma chamada fora de um teste ou hook em execução. Use a opção `timeout` nesse caso. |
 
 #### `test.slow`
@@ -387,7 +384,7 @@ test('renders the report', async ({ platform }) => {
 
 | Lança | Quando |
 | --- | --- |
-| `INVALID_ARGUMENT` | Uma chamada de um hook `afterEach` ou `afterAll`, da desmontagem de uma fixture ou de uma sessão hospedada; ou de código que um teste ou hook deixou rodando depois de terminar. |
+| `INVALID_ARGUMENT` | Uma chamada de um hook `afterEach` ou `afterAll` ou da desmontagem de uma fixture; ou de código que um teste ou hook deixou rodando depois de terminar. |
 | `COLLECTION_ERROR` | Uma chamada fora de um teste ou hook em execução, mesmo com uma condição falsa, ou `test.slow(title, fn)`. Use a opção `timeout` nesse caso. |
 
 #### `test.step`
@@ -410,9 +407,8 @@ test('buys a ticket', async ({ screen }) => {
 - Quando a função lança um erro, o passo falha e o erro segue para o
   teste. Capture o erro para continuar.
 - Chame-o no corpo de um teste, em um hook `beforeEach` ou `afterEach`, ou em
-  uma fixture. Em um hook `beforeAll` ou `afterAll`, em uma fixture de worker ou
-  em uma sessão de `openHost()`, a função roda, mas nenhum relatório traz o
-  passo.
+  uma fixture. Em um hook `beforeAll` ou `afterAll` ou em uma fixture de
+  worker, a função roda, mas nenhum relatório traz o passo.
 - Em uma fixture, chame-o antes ou depois de `use()`. Em uma fixture de teste,
   um `test.step` em volta de `use()` faz o teste falhar com `STEP_NOT_AWAITED`.
 - Um [`expect.soft`](/reference/expect#soft-assertions) com falha dentro do
@@ -425,7 +421,7 @@ test('buys a ticket', async ({ screen }) => {
 | --- | --- |
 | `INVALID_ARGUMENT` | Um título que não é uma string não vazia, ou nenhuma função. |
 | `CANCELLED` | Uma chamada de um trabalho que continuou rodando depois do fim da fase dele, como um corpo ou um hook que passou do tempo limite. |
-| `COLLECTION_ERROR` | Qualquer outra chamada fora de um teste, hook, fixture ou sessão de `openHost()` em execução, como uma chamada durante a coleta. |
+| `COLLECTION_ERROR` | Qualquer outra chamada fora de um teste, hook ou fixture em execução, como uma chamada durante a coleta. |
 
 #### `test.only`
 
@@ -460,7 +456,7 @@ test.setup('authenticate', { sessions: ['member'] }, async ({ app, screen, sessi
 
 - `test.setup` precisa ficar no nível superior, não dentro de `describe`.
 - A opção [`sessions`](#sessions) declara os nomes.
-- Um teste consome uma sessão salva com a opção [`session`](#session).
+- Um teste consome uma sessão salva com a opção `session`.
 - O corpo do teste de preparação recebe uma fixture extra, `session`:
 
 ```ts
@@ -747,7 +743,7 @@ e não tem worker para encerrar: um event loop bloqueado trava essa execução.
 | [`only`](#only) | `boolean` | - |
 | [`platforms`](#platforms) | `readonly string[]` | - |
 | [`targets`](#targets) | `readonly string[]` | todos os alvos |
-| [`session`](#session) | `string` | - |
+| `session` | `string` | - |
 | [`agentContext`](#agentcontext) | `string` | - |
 | [`agent`](#agent) | `string \| readonly string[]` | os agentes da execução |
 | [`trace`](#trace) | `RecordingMode` | o da execução |
@@ -1026,7 +1022,7 @@ versões anteriores só a aceitam em `test.setup`.
 
 Em `test` e `describe`: as sessões salvas das quais o teste inicia mais
 contextos, com [`context.create({ name, session })`](/reference/context#create).
-Os testes de preparação delas rodam primeiro, como o de [`session`](#session).
+Os testes de preparação delas rodam primeiro, como o de `session`.
 A lista mais interna prevalece.
 
 ```ts
@@ -1076,7 +1072,7 @@ O escopo decide que código pode usar uma fixture embutida:
   [fixtures de worker](#worker-fixtures) também a recebem.
 
 Uma engine própria define o escopo com
-[`isolation`](/reference/engine#fixture-isolation).
+[`isolation`](/reference/engine#lifecycle).
 
 `session` só chega aos corpos de `test.setup`. [`TestFixtures`](#testfixtures)
 descreve cada uma das fixtures principais. Qualquer outra fixture é uma das
@@ -1105,11 +1101,10 @@ fixtures](#your-own-fixtures) são preparadas antes do primeiro `beforeEach`.
 #### `services`
 
 Os valores produzidos pelos [`services`](/reference/config#services) da
-configuração, indexados por nome. Cada worker, sessão de `e2e mcp` ou host de
-`openHost` recebe uma cópia dos dados. Cada função produzida vira uma função
-assíncrona que chama a original no processo que iniciou os serviços (o runner,
-o servidor `e2e mcp` ou o host de `openHost`) e resolve para uma cópia do
-resultado.
+configuração, indexados por nome. Cada worker ou sessão de `e2e mcp` recebe
+uma cópia dos dados. Cada função produzida vira uma função assíncrona que chama
+a original no processo que iniciou os serviços (o runner ou o servidor
+`e2e mcp`) e resolve para uma cópia do resultado.
 
 ```ts
 import { expect, test as base } from 'e2e';
@@ -1547,7 +1542,7 @@ export type SuiteFixtures = WorkerFixtures;
 | `context` | O [contexto](/reference/context) do próprio teste: o `app`, a `screen` e o `agent` desse contexto e, em uma engine com abas ou janelas, as outras telas dele. |
 | `platform` | O rótulo da plataforma do alvo: `web`, `ios`, `android` ou uma string própria de uma engine. |
 | `request` | Chamadas HTTP, cada uma delas um passo. Um caminho é resolvido em relação à URL do app. |
-| `services` | Veja [`services`](#services). As sessões de um mesmo host de `openHost` compartilham a mesma cópia. |
+| `services` | Veja [`services`](#services). |
 
 `SuiteFixtures` está obsoleto: use `WorkerFixtures`.
 

@@ -16,8 +16,8 @@ test.describe('screenshots', { platforms: ['web'] }, () => {
     await expect(screen.getByTestId('far')).toHaveScreenshot('far.png');
   });
 
-  test('compares a block inside a frame', async ({ browser }) => {
-    await expect(browser.frameLocator('#swatch-frame').getByTestId('framed')).toHaveScreenshot('framed.png');
+  test('compares a block inside a frame', async ({ screen }) => {
+    await expect(screen.frameLocator('#swatch-frame').getByTestId('framed')).toHaveScreenshot('framed.png');
   });
 
   test('tells one block from another\'s stored screenshot', async ({ screen }) => {

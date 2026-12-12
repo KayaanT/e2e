@@ -39,8 +39,8 @@ test('screen.swipe({ from, to }) moves the pointer along the path', async ({ app
   await expect(screen.getByLabel('Pad state')).toHaveText('swiped from 10,20 to 250,20');
 });
 
-test('screen.tapAt and screen.swipe take percentages of the viewport', { platforms: ['web'] }, async ({ app, browser, screen }) => {
-  await browser.setViewport({ width: 1000, height: 800 });
+test('screen.tapAt and screen.swipe take percentages of the viewport', { platforms: ['web'] }, async ({ app, context, screen }) => {
+  await context.setViewport({ width: 1000, height: 800 });
   await app.open('/pointer');
   const box = await boxOf(screen.getByRole('image', 'Pointer pad'));
   const onPad = (x: number, y: number) => `${Math.round(x - box.x)},${Math.round(y - box.y)}`;
@@ -63,23 +63,23 @@ test('a path swipe drags and drops on the board', async ({ app, screen }) => {
 });
 
 test.describe('raw pointer input', { platforms: ['web'] }, () => {
-  test('raw mouse input drags along the pad', async ({ app, screen, browser }) => {
+  test('raw mouse input drags along the pad', async ({ app, screen, context }) => {
     await app.open('/pointer');
     const box = await boxOf(screen.getByRole('image', 'Pointer pad'));
 
-    await browser.mouse.move(box.x + 10, box.y + 20);
-    await browser.mouse.down();
-    await browser.mouse.move(box.x + 150, box.y + 20);
-    await browser.mouse.up();
+    await context.mouse.move(box.x + 10, box.y + 20);
+    await context.mouse.down();
+    await context.mouse.move(box.x + 150, box.y + 20);
+    await context.mouse.up();
     await expect(screen.getByLabel('Pad state')).toHaveText('swiped from 10,20 to 150,20');
   });
 });
 
-test('screen.doubleTapAt edits a label beneath a sibling SVG', { platforms: ['web'] }, async ({ app, browser, screen }) => {
+test('screen.doubleTapAt edits a label beneath a sibling SVG', { platforms: ['web'] }, async ({ app, context, screen }) => {
   await app.open('/pointer');
   const label = screen.getByRole('textbox', 'Edit label');
   const point = centerOf(await boxOf(label));
-  const hit = await browser.evaluate(({ x, y }: { x: number; y: number }) => {
+  const hit = await context.evaluate(({ x, y }: { x: number; y: number }) => {
     const node = document.querySelector<HTMLElement>('#diagram-node')!;
     node.dataset['events'] = '';
     for (const type of ['mousedown', 'mouseup', 'click', 'dblclick'] as const) {
@@ -92,7 +92,7 @@ test('screen.doubleTapAt edits a label beneath a sibling SVG', { platforms: ['we
   }, { x: point.x, y: point.y });
   expect(hit).toEqual({ tag: 'path', node: 'diagram-node' });
   await screen.doubleTapAt(point);
-  const events = await browser.evaluate(() => document.querySelector<HTMLElement>('#diagram-node')!.dataset['events'] ?? '');
+  const events = await context.evaluate(() => document.querySelector<HTMLElement>('#diagram-node')!.dataset['events'] ?? '');
   const at = `${Math.round(point.x)},${Math.round(point.y)}`;
   expect(events).toBe(
     `mousedown|true|0|1|${at};mouseup|true|0|1|${at};click|true|0|1|${at};` +

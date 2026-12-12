@@ -204,6 +204,15 @@ describe('prepareObservation', () => {
     expect(prepared.text).not.toContain('should-not-appear');
   });
 
+  it('counts the children a node left out of view on its line, and hands the count to an executor', () => {
+    const rows = [node('n3', { role: 'row', name: 'Finder' }), node('n4', { role: 'row', name: 'Dock' })];
+    const tree = node('n1', { children: [node('n2', { role: 'table', childrenOutOfView: 1_125, states: { focused: true }, children: rows })] });
+    const prepared = prepareObservation(observation(tree), { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096 });
+    expect(prepared.text).toContain('#n2 table (1125 more out of view) [focused]');
+    expect(prepared.text).not.toContain('#n3 row "Finder" (');
+    expect(projectTree(redactNode(tree, { redact: NO_REDACT, redactCut: NO_REDACT })).children?.[0]?.childrenOutOfView).toBe(1_125);
+  });
+
   it('replaces every exact registered secret value with its stable name', () => {
     const tree = node('n1', {
       children: [
@@ -335,22 +344,6 @@ describe('prepareObservation', () => {
     expect(again.get('n2')).toMatchObject({ name: '<secret:token>', children: [{ text: '<secret:token>' }] });
     expect(again.get('n2')?.children?.[0]).toBe(again.get('n3'));
     expect(again.get('n3')?.children).toBeUndefined();
-  });
-
-  it('truncates at the byte limit while keeping the root and flagging truncation', () => {
-    const children = Array.from({ length: 200 }, (_, index) =>
-      node(`c${index}`, { role: 'button', name: `Button number ${index}` }),
-    );
-    const prepared = prepareObservation(observation(node('n1', { role: 'document', children })), {
-      redact: NO_REDACT,
-      redactCut: NO_REDACT,
-      maxBytes: 256,
-    });
-    assert(prepared.kind === 'semantic');
-    expect(prepared.truncated).toBe(true);
-    expect(prepared.text.startsWith('#n1 document')).toBe(true);
-    expect(prepared.text).toContain('[observation truncated');
-    expect(prepared.nodes.size).toBe(201);
   });
 
   it('carries an engine-reported cut through as truncated, with its own marker', () => {
@@ -575,7 +568,7 @@ describe('disambiguating attributes', () => {
 });
 
 describe('observation byte budget', () => {
-  it('never exceeds the budget, including the truncation marker', () => {
+  it('never exceeds the budget, including the truncation marker, and keeps the root and every node', () => {
     // The budget is what keeps a request under the per-call token ceiling, so
     // overshooting it by the marker length can tip a large page over.
     const children = Array.from({ length: 400 }, (_, index) =>
@@ -588,8 +581,10 @@ describe('observation byte budget', () => {
       );
       expect(prepared.bytes).toBeLessThanOrEqual(maxBytes);
       assert(prepared.kind === 'semantic');
-    expect(prepared.truncated).toBe(true);
+      expect(prepared.truncated).toBe(true);
+      expect(prepared.text.startsWith('#n1 document')).toBe(true);
       expect(prepared.text).toContain('[observation truncated');
+      expect(prepared.nodes.size).toBe(401);
     }
   });
 });

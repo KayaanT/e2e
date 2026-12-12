@@ -11,8 +11,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { crc32 } from 'node:zlib';
-import type { Device } from '@e2e-dev/mobile';
-import type { Agent, AgentParam, App, Screen } from 'e2e';
+import type { Device, MobileContext } from '@e2e-dev/mobile';
+import type { Agent, AgentParam, Screen } from 'e2e';
 import { credentials } from 'e2e';
 import { expect, openScenario, test } from '../tests/fixtures.ts';
 
@@ -357,11 +357,11 @@ const SCENARIOS: readonly Scenario[] = [
 
 async function complete(
   scenario: Scenario,
-  { agent, app, device, platform, screen }: { agent: Agent; app: App; device: Device; platform: string; screen: Screen },
+  { agent, context, platform, screen }: { agent: Agent; context: MobileContext; platform: string; screen: Screen },
 ): Promise<void> {
   if (platform === 'ios') setSimulatorLocale();
-  await scenario.prepare?.({ device, platform });
-  await openScenario({ app, device, screen }, scenario.name);
+  await scenario.prepare?.({ device: context, platform });
+  await openScenario(context, scenario.name);
   const instruction = scenario.pixels === true
     ? `Complete this scenario as the screen instructs: ${scenario.goal}. The screen lists nothing useful; take a screenshot and work from it.`
     : `Complete this scenario as the screen instructs: ${scenario.goal}`;
@@ -386,6 +386,6 @@ for (const scenario of SCENARIOS) {
       ...(scenario.gap === undefined ? {} : { skip: scenario.gap }),
       ...(scenario.platforms === undefined ? {} : { platforms: scenario.platforms }),
     },
-    ({ agent, app, device, platform, screen }) => complete(scenario, { agent, app, device, platform, screen }),
+    ({ agent, context, platform, screen }) => complete(scenario, { agent, context, platform, screen }),
   );
 }

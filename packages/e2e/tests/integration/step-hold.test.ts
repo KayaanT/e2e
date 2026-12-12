@@ -6,7 +6,6 @@
 
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import type { EngineAttemptContext } from '@e2e-dev/core/lib/engine/index';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { StepGate } from '../../src/cli/step.ts';
 import { stepPromptText } from '../../src/report/list-steps.ts';
@@ -47,7 +46,7 @@ import type { E2EConfig } from 'e2e';
 import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
 
 const engine = createFakeEngine({
-  state: true,
+  storage: true,
   observe: () => appendFileSync(new URL('./observed.txt', import.meta.url), 'observe\\n'),
 }).engine;
 
@@ -201,7 +200,7 @@ describe('reading the held screen', () => {
     let observed = 0;
     const screens: (string | undefined)[] = [];
     const engine = createFakeEngine({
-      state: true,
+      storage: true,
       observe: () => {
         observed += 1;
       },
@@ -485,15 +484,16 @@ test('pauses on a locator', async ({ screen }) => {
   await locator.pause();
 });
 
-test('pauses on a frame', async ({ gadget }) => {
-  await gadget.frame().pause();
+test('pauses on a frame', async ({ screen }) => {
+  await (screen as unknown as { frame(): typeof screen }).frame().pause();
 });
 `,
       },
       {
         configSource: workerFakeConfigSource(1).replace(
-          'createFakeEngine({ state: true })',
-          'createFakeEngine({ state: true, fixtures: true })',
+          'createFakeEngine({ storage: true })',
+          // Screen members such as `frame()` need an engine that declares screens.
+          'createFakeEngine({ storage: true, gadget: true, screens: {} })',
         ),
         runOptions: { hold: { ask: async (step) => void held.push(step), steps: false } },
       },
@@ -559,21 +559,18 @@ it('runs the next test step on resume while an attached action is still in fligh
   const started = gate();
   const finish = gate();
   let nextRan = false;
-  let log: EngineAttemptContext['appLog'] | undefined;
-  const { engine } = createFakeEngine({
-    onStartAttempt: (context) => {
-      log = context.appLog;
-    },
-    onNavigate: async (url) => {
+  const fake = createFakeEngine({
+    onNavigate: async (url, index) => {
       if (new URL(url).pathname === '/attached') {
         started.open();
         await finish.promise;
       } else {
         nextRan = true;
-        log?.({ level: 'warning', source: 'console', text: 'app logged /next' });
+        fake.emit(index, { type: 'console', level: 'warning', text: 'app logged /next' });
       }
     },
   });
+  const { engine } = fake;
   let call: ReturnType<HeldTestAttachment['call']> | undefined;
   const project = createProject({ 'tests/paused.e2e.ts': `import { test } from 'e2e';
 test('opens a page after the pause', async ({ app, screen }) => {

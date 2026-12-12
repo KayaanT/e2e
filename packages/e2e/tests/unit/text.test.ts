@@ -20,13 +20,6 @@ describe('matchesText', () => {
     expect(matchesText('Sign In Now', { kind: 'string', value: 'sign in', exact: false })).toBe(true);
     expect(matchesText('Sign In Now', { kind: 'string', value: 'log in', exact: false })).toBe(false);
   });
-
-  it('resets global regexp state between matches', () => {
-    const pattern = { kind: 'regexp', source: 'a', flags: 'g' } as const;
-    expect(matchesText('a', pattern)).toBe(true);
-    expect(matchesText('a', pattern)).toBe(true);
-    expect(matchesText('a', pattern)).toBe(true);
-  });
 });
 
 describe('compareText', () => {

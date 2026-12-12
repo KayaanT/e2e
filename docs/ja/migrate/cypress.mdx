@@ -106,7 +106,7 @@ describe('todos', () => {
 | `.should($el => ...)` | 複数のアサーションには [`expect(fn).toPass()`](/reference/expect#retrying-a-block)、変化中の単一の値には [`expect.poll`](/reference/expect#polling-a-value) を使用 |
 | `have.text`, `contain`, `have.value`, `have.attr`, `have.length`, `not.exist` | `toHaveText`、`toContainText`、`toHaveValue`、`toHaveAttribute`、`toHaveCount(n)`、`toHaveCount(0)` |
 | `cy.url().should('include', p)`, `cy.title()` | `expect(browser).toHaveURL(/p/)`、`expect(browser).toHaveTitle(t)` |
-| `Cypress.browser.name`, `.family`, `Cypress.isBrowser('firefox')`, `Cypress.browser.version` | [`browser.name`](/reference/web#name-version)、`browser.name === 'firefox'`、`browser.version`。Chrome、Edge、Electron はすべて `chromium`。スキップするにはテスト本体で `test.skip(browser.name === 'firefox', reason)` |
+| `Cypress.browser.name`, `.family`, `Cypress.isBrowser('firefox')`, `Cypress.browser.version` | [`browser.name`](/reference/web#metadata)、`browser.name === 'firefox'`、`browser.version`。Chrome、Edge、Electron はすべて `chromium`。スキップするにはテスト本体で `test.skip(browser.name === 'firefox', reason)` |
 | `Cypress.platform`, `Cypress.arch` | `process.platform`、`process.arch`。テストは Node で実行 |
 | `cy.intercept('/api/users', body)` | `browser.route('**/api/users', route => route.fulfill({ json: body }))`。アプリの URL を基準に解決される URL の glob |
 | `cy.intercept('POST', '/api/users', body)` | `browser.route({ method: 'POST', url: '**/api/users' }, route => route.fulfill({ json: body }))` |
@@ -183,7 +183,7 @@ describe('todos', () => {
   <Card title="基本概念" icon="pen-to-square" href="/core-concepts">
     決め打ちのセレクターに代わる、ゴール、アサーション、ロケーター。
   </Card>
-  <Card title="ブラウザの操作" icon="globe" href="/reference/web#the-browser-fixture">
+  <Card title="ブラウザの操作" icon="globe" href="/reference/web#the-browser">
     ルート、ダイアログ、ダウンロード、iframe、ページ内のコード実行。
   </Card>
 </CardGroup>

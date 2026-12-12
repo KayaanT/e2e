@@ -8,6 +8,7 @@
  */
 
 import { readSemanticsFunction } from './in-page/read-semantics.ts';
+import { encodeJsonTransfer, type JsonTransfer } from './transfer.ts';
 
 /**
  * The one definition of a secure field.
@@ -161,6 +162,11 @@ interface TreeReadOptions {
   readonly mode: Extract<SemanticMode, { kind: 'tree' }>;
 }
 
+/** One walked document and its `location.href`, taken in the same call as the walk. */
+interface DocumentObservation extends HandleObservation {
+  href: string;
+}
+
 /**
  * Walks a whole document from its root element in one in-page call. Built
  * from the reader's source, so the caller
@@ -169,5 +175,20 @@ interface TreeReadOptions {
  */
 export const readDocumentSemanticsFunction = new Function(
   'options',
-  `return (${readSemanticsFunction.toString()})(document.documentElement, options);`,
-) as (options: TreeReadOptions) => HandleObservation;
+  `return { ...(${readSemanticsFunction.toString()})(document.documentElement, options), href: location.href };`,
+) as (options: TreeReadOptions) => DocumentObservation;
+
+/** A walked document's JSON data: everything but its live elements. */
+export type DocumentMetadata = Omit<DocumentObservation, 'elements'>;
+
+/**
+ * Picks a `readDocumentSemanticsFunction` answer's JSON data, called on the
+ * handle to that answer, and encodes it for transfer (`encodeJsonTransfer`,
+ * with `base64` as its own): one string instead of every field of every
+ * node encoded on its own across the protocol.
+ */
+export const transferDocumentMetadataFunction = new Function(
+  'observation',
+  'base64',
+  `return (${encodeJsonTransfer.toString()})({ nodes: observation.nodes, ids: observation.ids, truncated: observation.truncated, href: observation.href }, base64);`,
+) as (observation: DocumentObservation, base64: boolean) => JsonTransfer<DocumentMetadata>;

@@ -1,8 +1,8 @@
 /**
- * The URL glob grammar `browser.waitForURL` reads, copied from
+ * The URL glob grammar `context.waitForURL` reads, copied from
  * `@e2e-dev/web` (`packages/web/src/url-glob.ts`) so both engines read a
  * pattern the same way: a string with no wildcard matches that URL exactly,
- * a RegExp the full URL. `expect(browser).toHaveURL` compares a string
+ * a RegExp the full URL. `expect(context).toHaveURL` compares a string
  * exactly (`urlMatches` in core).
  */
 

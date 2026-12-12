@@ -1126,7 +1126,7 @@ export class ListReporter {
    * there (a config or collection failure, a failed download) counts from
    * the launch instead, so the time it took to fail is still on record.
    */
-  private summaryRows(final: boolean, durationMs?: number): string[] {
+  private summaryRows(final: boolean, durationMs?: number, loadWarning?: string): string[] {
     const { pc } = this;
     const files = this.fileCounters();
     const tests = this.testCounters();
@@ -1145,9 +1145,11 @@ export class ListReporter {
     const cache = cacheText(pc, this.runCache);
     if (cache !== undefined) rows.push(padTitle(pc, 'Cache') + cache);
     if (final) rows.push(...this.repeatRows());
-    if (this.skippedFailures.length > 0) {
-      rows.push(padTitle(pc, 'Warnings') + pc.yellow(`${this.skippedFailures.length} skipped after failure`));
-    }
+    const warnings = [
+      ...(this.skippedFailures.length > 0 ? [`${this.skippedFailures.length} skipped after failure`] : []),
+      ...(loadWarning === undefined ? [] : [loadWarning]),
+    ];
+    rows.push(...warnings.map((warning, index) => padTitle(pc, index === 0 ? 'Warnings' : '') + pc.yellow(bounded(warning))));
     if (this.errors.length > 0) {
       const count = this.errors.length;
       rows.push(padTitle(pc, 'Errors') + pc.bold(pc.red(`${count} error${count === 1 ? '' : 's'}`)));
@@ -1452,7 +1454,7 @@ export class ListReporter {
     this.printFailures('Skipped After Failure', this.skippedFailures, pages);
     this.printErrors();
     this.print('');
-    for (const row of this.summaryRows(true, event.durationMs)) this.print(row);
+    for (const row of this.summaryRows(true, event.durationMs, event.systemLoad?.warning)) this.print(row);
     // The report is for scripts, so a run names it only when it is missing: `--last-failed` reads it next.
     if (event.reportPath === undefined) this.print(padTitle(pc, 'Report') + pc.dim('(not written)'));
     const paged = Object.values(pages);

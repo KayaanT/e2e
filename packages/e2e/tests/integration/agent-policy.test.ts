@@ -428,7 +428,7 @@ describe('a secret the observed screen shows', () => {
     const revealed: SemanticNode = { ref: { id: 'out', revision: '' }, role: 'status', name: cutName, text: cutText, testId: probe };
     const fake = createFakeEngine({
       tree: { ref: { id: 'root', revision: '' }, role: 'document', children },
-      onStartAttempt: () => {
+      onOpen: () => {
         children.splice(2);
       },
       perform: (ref) => {

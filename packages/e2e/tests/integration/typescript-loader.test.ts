@@ -190,20 +190,20 @@ describe('the TypeScript loader', () => {
   it('reloads an edited config graph and tsconfig.json on a graph load, and only the config file otherwise', async () => {
     createProject({ type: 'module' });
     write({
-      'e2e.config.ts': "import { defineEngine } from 'e2e/engine';\nimport { targetName } from '@lib/config-helper';\nexport default { targets: [{ name: targetName, engine: defineEngine({ name: 'local', version: '1.0.0', spiVersion: 1, platform: 'test' }) }] };\n",
+      'e2e.config.ts': "import { defineEngine } from 'e2e/engine';\nimport { targetName } from '@lib/config-helper';\nexport default { targets: [{ name: targetName, engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', start: async () => ({ open: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n",
       'lib/other.ts': "export const targetName = 'other';\n",
     });
     const configPath = path.join(dir, 'e2e.config.ts');
-    const names = async (graph: boolean) => (await loadConfigModule(configPath, { graph })).targets?.map((target) => target.name);
-    expect(await names(false)).toEqual(['local']);
-    expect(await names(true)).toEqual(['local']);
+    const names = async (graph?: string) => (await loadConfigModule(configPath, { graph })).targets?.map((target) => target.name);
+    expect(await names()).toEqual(['local']);
+    expect(await names('g1')).toEqual(['local']);
 
     write({ 'lib/config-helper.ts': "export const targetName: string = 'edited';\n" });
-    expect(await names(false)).toEqual(['local']);
-    expect(await names(true)).toEqual(['edited']);
+    expect(await names()).toEqual(['local']);
+    expect(await names('g2')).toEqual(['edited']);
 
     write({ 'tsconfig.json': JSON.stringify({ compilerOptions: { paths: { '@lib/config-helper': ['./lib/other.ts'] } } }) });
-    expect(await names(true)).toEqual(['other']);
+    expect(await names('g3')).toEqual(['other']);
   });
 });
 
@@ -214,9 +214,9 @@ describe('nested TypeScript solution loading', () => {
       'tsconfig.json': JSON.stringify({ files: [], references: [{ path: 'configs/solution.json' }] }),
       'configs/solution.json': JSON.stringify({ files: [], references: [{ path: 'app.json' }] }),
       'configs/app.json': JSON.stringify({ compilerOptions: { baseUrl: '..', paths: { '@nested/*': ['lib/*'] } }, include: ['../*.ts', '../lib/*.ts'] }),
-      'e2e.config.ts': "import { defineEngine } from 'e2e/engine'; import { targetName } from '@nested/config-helper'; export default { targets: [{ name: targetName, engine: defineEngine({ name: 'local', version: '1.0.0', spiVersion: 1, platform: 'test' }) }] };\n",
+      'e2e.config.ts': "import { defineEngine } from 'e2e/engine'; import { targetName } from '@nested/config-helper'; export default { targets: [{ name: targetName, engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', start: async () => ({ open: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n",
     });
-    const loaded = await loadConfigModule(path.join(dir, 'e2e.config.ts'), { graph: true });
+    const loaded = await loadConfigModule(path.join(dir, 'e2e.config.ts'), { graph: 'solution-load' });
     expect(loaded.targets?.[0]?.name).toBe('local');
   });
 });

@@ -7,11 +7,12 @@ keywords: [WebDriver BiDi, Firefox, Chromium, cross-browser]
 `@e2e-dev/bidi` is a browser engine that drives Chromium or Firefox over
 [WebDriver BiDi](https://w3c.github.io/webdriver-bidi/), the W3C protocol
 both browsers speak. Tests use the same `agent`, `screen`, and `expect` APIs
-as on the [web engine](/web), and a `browser` fixture with the same names.
+as on the [web engine](/web), and browser members on `context` with the same
+names, such as `context.cookies()`.
 Available from `@e2e-dev/bidi` 0.0.1.
 
 <Warning>
-  **The BiDi engine is experimental.** It covers fewer `browser` features
+  **The BiDi engine is experimental.** It covers fewer browser features
   than `@e2e-dev/web`, and its options and behavior can change in any
   release, including a patch. Pin `@e2e-dev/bidi` to an exact version and read
   the [release notes](https://github.com/e2e-inc/e2e/releases) before you
@@ -95,30 +96,30 @@ so it starts with no cookies, storage, or tabs from another test.
 import { test } from '@e2e-dev/bidi';
 import { expect } from 'e2e';
 
-test('signs in', async ({ app, browser, screen }) => {
+test('signs in', async ({ app, screen, context }) => {
   await app.open('/sign-in');
   await screen.getByLabel('Email').fill('ada@example.test');
   await screen.getByRole('button', 'Sign in').tap();
-  await expect(browser).toHaveURL(/\/dashboard$/);
-  expect(await browser.cookies()).toContainEqual(expect.objectContaining({ name: 'session' }));
+  await expect(context).toHaveURL(/\/dashboard$/);
+  expect(await context.cookies()).toContainEqual(expect.objectContaining({ name: 'session' }));
 });
 ```
 
 A test written for `@e2e-dev/web` runs here unchanged when it uses only the
 members below.
 
-## What the browser fixture covers
+## What the browser covers
 
 | Area | Members |
 | --- | --- |
 | Navigation | `goto`, `reload`, `back`, `forward`, `url`, `title`, `waitForURL` |
-| Page | `locator`, `frameLocator`, `evaluate` |
+| Page | `evaluate`, and `screen.locator` and `screen.frameLocator` on each screen |
 | Input | `keyboard.press`, `down`, `up`, `type`; `mouse.move`, `wheel`, `down`, `up` |
 | Cookies | `cookies`, `setCookies`, `clearCookies` |
 | Dialogs | `onDialog` |
 | Screens | Each tab is a screen of the test's [`context`](/reference/context), as on the web engine: `context.screens()`, `waitForScreen()`, `newScreen()`, and `context.create()` for a second user |
 | Viewport | `setViewport` |
-| Matchers | `expect(browser).toHaveURL`, `toHaveTitle`, `toHaveClass` |
+| Matchers | `expect(context).toHaveURL`, `toHaveTitle`, `toHaveClass` |
 
 Sessions work too: a setup test's `session.save()` keeps the user context's
 cookies and each open origin's `localStorage`, and a restore replaces them.
@@ -126,10 +127,10 @@ See [Authentication](/authentication).
 
 ### Not supported yet
 
-- `browser.route()` and other network interception, `browser.clock`, video,
+- `context.route()` and other network interception, `context.clock`, video,
   and downloads
-- `app.permissions`, emulation (geolocation, locale, color scheme), and
-  hosted browser providers
+- `app.permissions`, `app.basicAuth`, emulation (geolocation, locale, color
+  scheme), and hosted browser providers
 - An HTML drag starts in the page: the drag events it fires aren't trusted,
   so an app that checks `event.isTrusted` on them ignores the drop
 
@@ -147,7 +148,7 @@ Chromium can see a different result there:
 
 <CardGroup cols={2}>
   <Card title="Web" icon="globe" href="/web">
-    The stable browser engine, with the full `browser` fixture.
+    The stable browser engine, with the full browser API.
   </Card>
   <Card title="Engines" icon="gears" href="/engines">
     How engines plug into e2e, and how to write one.

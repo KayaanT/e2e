@@ -1,12 +1,12 @@
 /**
- * The `device` fixture: deterministic device management this engine
- * contributes. Not an agent tool; a test calls these directly to arrange or
- * assert device state, and the harness records each call as a
- * `device.<method>` step bounded by the action timeout.
+ * The device members on `context`: deterministic device management this engine adds to a
+ * test's context (`extend`). Not an agent tool; a test calls these directly
+ * to arrange or assert device state, and the harness records each call as a
+ * `context.<method>` step bounded by the action timeout.
  */
 
 import type { AgentDeviceClient as DeviceSessionClient } from 'agent-device';
-import { parseKey, TestError, type EngineFixtureContext, type Locator, type ViewportSize } from '@e2e-dev/core/engine';
+import { customLocator, parseKey, TestError, type EngineCall, type EngineStepFactory, type Locator, type RevocableHandle, type Screen, type ViewportSize } from '@e2e-dev/core/engine';
 import { appLabel, linkLabel, linkTarget } from './links.ts';
 import { pressRemote, requireRemoteKey, type RemoteKey } from './remote.ts';
 import { pressButton, requireHardwareButton, type HardwareButton } from './buttons.ts';
@@ -42,7 +42,7 @@ export type { DeviceSessionClient };
 /** The raw driver session behind `device`; see `Device.unstable_raw`. */
 export interface DeviceSession {
   readonly platform: MobilePlatform;
-  /** The raw driver session name: `e2e-<target>-<worker slot>` (`e2e-<target>-<hostId>-<worker slot>` for a `launch()` host), or `<session>-<worker slot>` with the `session` option. */
+  /** The raw driver session name: `e2e-<run id>-<worker>`, or `<session>-<worker>` under the `session` option. */
   readonly session: string;
   /** The device id: a simulator UDID or an Android serial. */
   readonly deviceId: string;
@@ -102,6 +102,20 @@ export interface Device {
   clearLocation(): Promise<void>;
   /** Sets the system appearance. */
   setAppearance(mode: 'light' | 'dark'): Promise<void>;
+  /**
+   * Sets the device's language and region from a BCP 47 tag of a language,
+   * an optional script, and an optional region (`'fr-FR'`, `'ja'`,
+   * `'zh-Hans-CN'`); any other value is `INVALID_ARGUMENT` before any device
+   * command. It changes the whole device, every app on it: an iOS
+   * simulator's `AppleLanguages` and `AppleLocale`, an Android 8.0 or newer
+   * device's system locale list. An iOS app reads its locale at launch, so
+   * call it before `app.open()`, or relaunch; Android applies it to running
+   * apps at once. When the attempt ends (a serial group's whole attempt),
+   * the engine puts back the locale the device had before its first
+   * `setLocale`. A physical iPhone, and any device agent-device cannot
+   * change the locale of, is `UNSUPPORTED_CAPABILITY`.
+   */
+  setLocale(locale: string): Promise<void>;
   /** Rotates the device. */
   setOrientation(orientation: DeviceOrientation): Promise<void>;
   /** Reads the screen size in the coordinate space of screen taps. */
@@ -325,7 +339,7 @@ export interface Device {
 }
 
 /**
- * The coordinates `device.setLocation` was given, or `INVALID_ARGUMENT`
+ * The coordinates `context.setLocation` was given, or `INVALID_ARGUMENT`
  * naming the one out of range. agent-device refuses the same values, but as
  * a device failure.
  */
@@ -339,10 +353,10 @@ function coordinate(given: Record<string, unknown>, name: 'latitude' | 'longitud
   const value = given[name];
   if (typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= limit) return value;
   const shown = typeof value === 'string' ? JSON.stringify(value) : typeof value === 'object' && value !== null ? `type ${typeof value}` : String(value);
-  throw new TestError('INVALID_ARGUMENT', `device.setLocation: ${name} must be a finite number from -${limit} to ${limit}, got ${shown}`);
+  throw new TestError('INVALID_ARGUMENT', `context.setLocation: ${name} must be a finite number from -${limit} to ${limit}, got ${shown}`);
 }
 
-/** The raw driver session a surface is bound to: `device.unstable_raw`, and what `unstable_deviceSession()` hands a custom tool. */
+/** The raw driver session a surface is bound to: `context.unstable_raw`, and what `unstable_deviceSession()` hands a custom tool. */
 export function rawSession(surface: AgentDeviceSurface): DeviceSession {
   const { session, deviceId, deviceName } = surface.boundDevice;
   return {
@@ -357,232 +371,186 @@ export function rawSession(surface: AgentDeviceSurface): DeviceSession {
   };
 }
 
-/** Builds the device fixture for one attempt. */
-export function createDeviceFixture(surface: AgentDeviceSurface, context: EngineFixtureContext): Device {
-  const device: Device = {
+/** What `context.metadata` reads on a mobile target: the device the context drives. */
+export interface MobileMetadata {
+  /** The device id: a simulator UDID or an Android serial. */
+  readonly deviceId: string;
+  /** The device's name, such as `iPhone 16`. */
+  readonly deviceName: string;
+  /** The raw driver session name. */
+  readonly session: string;
+}
+
+/** `context.metadata` for one handle, read from its bound device on each access. */
+export function deviceMetadata(held: RevocableHandle<AgentDeviceSurface>): MobileMetadata {
+  return {
+    get deviceId() {
+      return held.value.boundDevice.deviceId;
+    },
+    get deviceName() {
+      return held.value.boundDevice.deviceName;
+    },
+    get session() {
+      return held.value.boundDevice.session;
+    },
+  };
+}
+
+/**
+ * Builds what a mobile handle adds to `context`, flat, and the deprecated
+ * `device` fixture, one object. Every method but `locator` is a
+ * `context.<method>` step `step` records and bounds by the action timeout;
+ * `screen` is the context's screen (`extend` gives it), which `locator` queries.
+ * Each call reads the handle's surface, so a `device` kept past its handle's
+ * dispose fails with `INVALID_STATE` rather than driving the next handle.
+ */
+export function createDevice(held: RevocableHandle<AgentDeviceSurface>, step: EngineStepFactory, screen: Screen): Device {
+  const resource = <Args extends unknown[], Result>(
+    name: string,
+    run: (call: EngineCall, ...args: Args) => Promise<Result>,
+    label?: (...args: Args) => string,
+  ): ((...args: Args) => Promise<Result>) => step<Args, Result>({ name: `context.${name}`, ...(label === undefined ? {} : { label }) }, run);
+  const setting = (call: EngineCall, label: string, update: (client: DeviceSessionClient) => Promise<unknown>): Promise<unknown> =>
+    held.value.command(label, update, call.signal);
+  return {
     get unstable_raw() {
-      return rawSession(surface);
+      return rawSession(held.value);
     },
-    locator: (selector) => context.locator({ kind: 'selector', selector }),
-    async setNetwork(state) {
-      if (surface.options.platform === 'ios') {
-        if (state === 'offline') throw unsupported(`device.setNetwork('offline') turns off an Android device's Wi-Fi; ${IOS_OFFLINE}`);
+    locator: (selector) => customLocator(screen, { kind: 'custom', type: 'selector', value: selector }),
+    setNetwork: resource('setNetwork', async (call, state: 'online' | 'offline') => {
+      if (held.value.options.platform === 'ios') {
+        if (state === 'offline') throw unsupported(`context.setNetwork('offline') turns off an Android device's Wi-Fi; ${IOS_OFFLINE}`);
         return;
       }
-      await surface.command(
-        'device.setNetwork',
-        (client) => client.settings.update({ ...surface.selection(), setting: 'wifi', state: state === 'offline' ? 'off' : 'on' }),
-        context.signal,
-      );
-    },
-    async setAirplaneMode(enabled) {
-      if (surface.options.platform === 'ios') {
-        if (enabled) throw unsupported(`device.setAirplaneMode(true) cuts an Android device's radios; ${IOS_OFFLINE}`);
+      await setting(call, 'context.setNetwork', (client) => client.settings.update({ ...held.value.selection(), setting: 'wifi', state: state === 'offline' ? 'off' : 'on' }));
+    }, (state) => state),
+    setAirplaneMode: resource('setAirplaneMode', async (call, enabled: boolean) => {
+      if (held.value.options.platform === 'ios') {
+        if (enabled) throw unsupported(`context.setAirplaneMode(true) cuts an Android device's radios; ${IOS_OFFLINE}`);
         return;
       }
-      await surface.command(
-        'device.setAirplaneMode',
-        (client) => client.settings.update({ ...surface.selection(), setting: 'airplane', state: enabled ? 'on' : 'off' }),
-        context.signal,
-      );
-    },
-    async setPermission(permission, state) {
-      await surface.setPermission(permission, state, context.signal);
-    },
-    async setLocation(coordinates) {
+      await setting(call, 'context.setAirplaneMode', (client) => client.settings.update({ ...held.value.selection(), setting: 'airplane', state: enabled ? 'on' : 'off' }));
+    }),
+    setPermission: resource('setPermission', async (call, permission: DevicePermission, state: PermissionState) => {
+      await held.value.setPermission(permission, state, call.signal);
+    }, (permission) => permission),
+    setLocation: resource('setLocation', async (call, coordinates: { latitude: number; longitude: number }) => {
       const { latitude, longitude } = requireCoordinates(coordinates);
       // Android reads a fix only while location services are on, and
       // `clearLocation` switched them off for good on the emulator (the
       // setting outlives the app); iOS has no such switch.
-      if (surface.options.platform === 'android') {
-        await surface.command(
-          'device.setLocation',
-          (client) => client.settings.update({ ...surface.selection(), setting: 'location', state: 'on' }),
-          context.signal,
-        );
+      if (held.value.options.platform === 'android') {
+        await setting(call, 'context.setLocation', (client) => client.settings.update({ ...held.value.selection(), setting: 'location', state: 'on' }));
       }
-      await surface.command(
-        'device.setLocation',
-        (client) => client.settings.update({ ...surface.selection(), setting: 'location', state: 'set', latitude, longitude }),
-        context.signal,
-      );
-    },
-    async clearLocation() {
-      await surface.command(
-        'device.clearLocation',
-        (client) => client.settings.update({ ...surface.selection(), setting: 'location', state: 'off' }),
-        context.signal,
-      );
-    },
-    async setAppearance(mode) {
-      await surface.command(
-        'device.setAppearance',
-        (client) => client.settings.update({ ...surface.selection(), setting: 'appearance', state: mode }),
-        context.signal,
-      );
-    },
-    async setOrientation(orientation) {
-      await surface.screenCommand('device.setOrientation', (client) => client.command.orientation({ ...surface.selection(), orientation }), context.signal);
-    },
-    async viewport() {
-      const operation = context.operation();
-      return surface.viewport(operation, surface.inputBudget('device.viewport', operation));
-    },
-    async fold(pose) {
-      await surface.fold(pose, context.signal);
-    },
-    async setBiometrics(sensor, result) {
-      await surface.command(
-        'device.setBiometrics',
-        (client) =>
-          sensor === 'fingerprint'
-            ? client.settings.update({ ...surface.selection(), setting: 'fingerprint', state: result })
-            : client.settings.update({ ...surface.selection(), setting: sensor, state: result }),
-        context.signal,
-      );
-    },
-    async enrollBiometrics(sensor, enrolled) {
-      await surface.command(
-        'device.enrollBiometrics',
-        (client) => client.settings.update({ ...surface.selection(), setting: sensor, state: enrolled ? 'enroll' : 'unenroll' }),
-        context.signal,
-      );
-    },
-    async installApp(appPath, options) {
-      return surface.installApp(appPath, options ?? {}, context.signal);
-    },
-    async uninstallApp(app) {
-      return surface.uninstallApp(app, context.signal);
-    },
-    async isAppInstalled(app) {
-      return surface.isAppInstalled(app, context.signal);
-    },
-    async openApp(app, options) {
-      await surface.openApp(app, options ?? {}, context.signal);
-    },
-    async openLink(url, options) {
-      await surface.openLink(linkTarget(url), options?.app, context.signal);
-    },
-    async closeApp() {
-      await surface.closeApp(context.signal);
-    },
-    async clearKeychain() {
-      await surface.clearKeychain(context.signal);
-    },
-    async foregroundApp() {
-      const state = await surface.command('device.foregroundApp', (client) => client.command.appState({}), context.signal);
+      await setting(call, 'context.setLocation', (client) => client.settings.update({ ...held.value.selection(), setting: 'location', state: 'set', latitude, longitude }));
+    }),
+    clearLocation: resource('clearLocation', async (call) => {
+      await setting(call, 'context.clearLocation', (client) => client.settings.update({ ...held.value.selection(), setting: 'location', state: 'off' }));
+    }),
+    setAppearance: resource('setAppearance', async (call, mode: 'light' | 'dark') => {
+      await setting(call, 'context.setAppearance', (client) => client.settings.update({ ...held.value.selection(), setting: 'appearance', state: mode }));
+    }, (mode) => mode),
+    // A JavaScript caller can pass anything; the label must still be text, so the step records the refusal.
+    setLocale: resource('setLocale', async (call, locale: string) => {
+      await held.value.setLocale(locale, call.signal);
+    }, (locale) => (typeof locale === 'string' ? locale : typeof locale)),
+    setOrientation: resource('setOrientation', async (call, orientation: DeviceOrientation) => {
+      await held.value.screenCommand('context.setOrientation', (client) => client.command.orientation({ ...held.value.selection(), orientation }), call.signal);
+    }, (orientation) => orientation),
+    viewport: resource('viewport', (call) => held.value.viewport(call, held.value.inputBudget('context.viewport', call))),
+    fold: resource('fold', async (call, pose: FoldPose) => {
+      await held.value.fold(pose, call.signal);
+    }, (pose) => pose),
+    setBiometrics: resource('setBiometrics', async (call, sensor: BiometricSensor, result: 'match' | 'nonmatch') => {
+      await setting(call, 'context.setBiometrics', (client) =>
+        sensor === 'fingerprint'
+          ? client.settings.update({ ...held.value.selection(), setting: 'fingerprint', state: result })
+          : client.settings.update({ ...held.value.selection(), setting: sensor, state: result }));
+    }),
+    enrollBiometrics: resource('enrollBiometrics', async (call, sensor: 'faceid' | 'touchid', enrolled: boolean) => {
+      await setting(call, 'context.enrollBiometrics', (client) => client.settings.update({ ...held.value.selection(), setting: sensor, state: enrolled ? 'enroll' : 'unenroll' }));
+    }),
+    installApp: resource(
+      'installApp',
+      (call, appPath?: string, options?: InstallAppOptions) => held.value.installApp(appPath, options ?? {}, call.signal),
+      (appPath) => appPath ?? held.current?.appPath ?? 'appPath',
+    ),
+    uninstallApp: resource('uninstallApp', (call, app?: string) => held.value.uninstallApp(app, call.signal), (app) => appLabel(app ?? held.current?.pinnedApp ?? 'app')),
+    isAppInstalled: resource('isAppInstalled', (call, app?: string) => held.value.isAppInstalled(app, call.signal), (app) => appLabel(app ?? held.current?.pinnedApp ?? 'app')),
+    openApp: resource('openApp', async (call, app: string, options?: OpenAppOptions) => {
+      await held.value.openApp(app, options ?? {}, call.signal);
+    }, (app) => appLabel(app)),
+    openLink: resource('openLink', async (call, url: string, options?: { app?: string }) => {
+      await held.value.openLink(linkTarget(url), options?.app, call.signal);
+    }, (url) => linkLabel(url)),
+    closeApp: resource('closeApp', (call) => held.value.closeApp(call.signal)),
+    clearKeychain: resource('clearKeychain', (call) => held.value.clearKeychain(call.signal)),
+    foregroundApp: resource('foregroundApp', async (call): Promise<ForegroundApp> => {
+      const state = await held.value.command('context.foregroundApp', (client) => client.command.appState({}), call.signal);
       if ('package' in state) return { name: state.package, bundleId: state.package };
       return {
         name: state.appName,
         ...(state.appBundleId === undefined ? {} : { bundleId: state.appBundleId }),
       };
-    },
-    async home() {
-      await surface.screenCommand('device.home', (client) => client.command.home(surface.selection()), context.signal);
-    },
-    async back() {
-      await surface.screenCommand('device.back', (client) => client.command.back({ ...surface.settleOptions }), context.signal);
-    },
-    async pressRemote(key) {
+    }),
+    home: resource('home', async (call) => {
+      await held.value.screenCommand('context.home', (client) => client.command.home(held.value.selection()), call.signal);
+    }),
+    back: resource('back', async (call) => {
+      await held.value.screenCommand('context.back', (client) => client.command.back({ ...held.value.settleOptions }), call.signal);
+    }),
+    pressRemote: resource('pressRemote', async (call, key: RemoteKey) => {
       requireRemoteKey(key);
-      const input = surface.inputBudget('device.pressRemote', { timeoutMs: context.timeouts.action, signal: context.signal });
-      await surface.screenCommand('device.pressRemote', (client) => input.send(() => pressRemote(client, key, surface.selection())), context.signal);
-    },
-    async pressButton(button) {
+      const input = held.value.inputBudget('context.pressRemote', call);
+      await held.value.screenCommand('context.pressRemote', (client) => input.send(() => pressRemote(client, key, held.value.selection())), call.signal);
+    }, (key) => key),
+    // A JavaScript caller can pass a key code; the label must still be text, so the step records the refusal.
+    pressButton: resource('pressButton', async (call, button: HardwareButton) => {
       requireHardwareButton(button);
-      const input = surface.inputBudget('device.pressButton', { timeoutMs: context.timeouts.action, signal: context.signal });
-      await surface.screenCommand('device.pressButton', (client) => input.send((signal) => pressButton(client, button, surface.selection(), signal)), context.signal);
-    },
-    async shake() {
-      await surface.screenCommand('device.shake', (client) => client.command.shake(surface.selection()), context.signal);
-    },
-    async lock() {
-      await surface.screenCommand('device.lock', (client) => client.command.lockScreen({ ...surface.selection(), action: 'lock' }), context.signal);
-    },
-    async unlock() {
-      await surface.screenCommand('device.unlock', (client) => client.command.lockScreen({ ...surface.selection(), action: 'unlock' }), context.signal);
-    },
-    async alert(action) {
-      await surface.screenCommand('device.alert', (client) => client.command.alert({ ...surface.selection(), action }), context.signal);
-    },
-    async dismissKeyboard() {
-      await surface.dismissKeyboard(context.signal, surface.inputBudget('device.dismissKeyboard', { timeoutMs: context.timeouts.action, signal: context.signal }));
-    },
-    async isKeyboardShown() {
-      return surface.keyboardShown(context.signal, surface.inputBudget('device.isKeyboardShown', { timeoutMs: context.timeouts.action, signal: context.signal }));
-    },
+      const input = held.value.inputBudget('context.pressButton', call);
+      await held.value.screenCommand('context.pressButton', (client) => input.send((signal) => pressButton(client, button, held.value.selection(), signal)), call.signal);
+    }, (button) => String(button)),
+    shake: resource('shake', async (call) => {
+      await held.value.screenCommand('context.shake', (client) => client.command.shake(held.value.selection()), call.signal);
+    }),
+    lock: resource('lock', async (call) => {
+      await held.value.screenCommand('context.lock', (client) => client.command.lockScreen({ ...held.value.selection(), action: 'lock' }), call.signal);
+    }),
+    unlock: resource('unlock', async (call) => {
+      await held.value.screenCommand('context.unlock', (client) => client.command.lockScreen({ ...held.value.selection(), action: 'unlock' }), call.signal);
+    }),
+    alert: resource('alert', async (call, action: 'accept' | 'dismiss') => {
+      await held.value.screenCommand('context.alert', (client) => client.command.alert({ ...held.value.selection(), action }), call.signal);
+    }, (action) => action),
+    dismissKeyboard: resource('dismissKeyboard', (call) => held.value.dismissKeyboard(call.signal, held.value.inputBudget('context.dismissKeyboard', call))),
+    isKeyboardShown: resource('isKeyboardShown', (call) => held.value.keyboardShown(call.signal, held.value.inputBudget('context.isKeyboardShown', call))),
     keyboard: {
-      async type(text) {
-        if (typeof text !== 'string') throw new TestError('INVALID_ARGUMENT', 'device.keyboard.type(text): text must be a string; fill a Secret into its field with locator.fill');
-        const operation = context.operation();
-        await surface.typeText(text, { replace: false }, operation, surface.inputBudget('device.keyboard.type', operation));
-      },
-      async press(key) {
+      type: resource('keyboard.type', async (call, text: string) => {
+        if (typeof text !== 'string') throw new TestError('INVALID_ARGUMENT', 'context.keyboard.type(text): text must be a string; fill a Secret into its field with locator.fill');
+        await held.value.typeText(text, { replace: false }, call, held.value.inputBudget('context.keyboard.type', call));
+      }, (text) => (typeof text === 'string' ? `${text.length} chars` : typeof text)),
+      press: resource('keyboard.press', async (call, key: string) => {
         if (typeof key !== 'string' || parseKey(key) === undefined) {
           throw new TestError(
             'INVALID_ARGUMENT',
-            `device.keyboard.press(${typeof key === 'string' ? `a string of ${key.length} chars` : typeof key}): not a key; press Enter, Space, Backspace, or one character`,
+            `context.keyboard.press(${typeof key === 'string' ? `a string of ${key.length} chars` : typeof key}): not a key; press Enter, Space, Backspace, or one character`,
           );
         }
-        const operation = context.operation();
-        await surface.pressFocusedKey(key, operation, surface.inputBudget('device.keyboard.press', operation));
-      },
+        await held.value.pressFocusedKey(key, call, held.value.inputBudget('context.keyboard.press', call));
+      }, pressLabel),
     },
-    async clipboard() {
-      const result = await surface.command(
-        'device.clipboard',
-        (client) => client.command.clipboard({ ...surface.selection(), action: 'read' }),
-        context.signal,
-      );
+    clipboard: resource('clipboard', async (call) => {
+      const result = await held.value.command('context.clipboard', (client) => client.command.clipboard({ ...held.value.selection(), action: 'read' }), call.signal);
       return result.action === 'read' ? result.text : '';
-    },
-    async setClipboard(text) {
-      await surface.command('device.setClipboard', (client) => client.command.clipboard({ ...surface.selection(), action: 'write', text }), context.signal);
-    },
+    }),
+    setClipboard: resource('setClipboard', async (call, text: string) => {
+      await held.value.command('context.setClipboard', (client) => client.command.clipboard({ ...held.value.selection(), action: 'write', text }), call.signal);
+    }, (text) => `${text.length} chars`),
   };
-  const action = { kind: 'resource' } as const;
-  return context.fixture('device', device, {
-    setNetwork: { ...action, label: (state) => state },
-    setAirplaneMode: action,
-    setPermission: { ...action, label: (permission) => permission },
-    setLocation: action,
-    clearLocation: action,
-    setAppearance: { ...action, label: (mode) => mode },
-    setOrientation: { ...action, label: (orientation) => orientation },
-    viewport: action,
-    fold: { ...action, label: (pose) => pose },
-    setBiometrics: action,
-    enrollBiometrics: action,
-    installApp: { ...action, label: (appPath) => appPath ?? surface.appPath ?? 'appPath' },
-    uninstallApp: { ...action, label: (app) => appLabel(app ?? surface.pinnedApp ?? 'app') },
-    isAppInstalled: { ...action, label: (app) => appLabel(app ?? surface.pinnedApp ?? 'app') },
-    openApp: { ...action, label: (app) => appLabel(app) },
-    openLink: { ...action, label: (url) => linkLabel(url) },
-    closeApp: action,
-    clearKeychain: action,
-    foregroundApp: action,
-    home: action,
-    back: action,
-    pressRemote: { ...action, label: (key) => key },
-    // A JavaScript caller can pass a key code; the label must still be text, so the step records the refusal.
-    pressButton: { ...action, label: (button) => String(button) },
-    shake: action,
-    lock: action,
-    unlock: action,
-    alert: { ...action, label: (value) => value },
-    dismissKeyboard: action,
-    isKeyboardShown: action,
-    keyboard: {
-      type: { ...action, label: (text) => (typeof text === 'string' ? `${text.length} chars` : typeof text) },
-      press: { ...action, label: pressLabel },
-    },
-    clipboard: action,
-    setClipboard: { ...action, label: (text) => `${text.length} chars` },
-  });
 }
 
 /**
- * The step label of `device.keyboard.press`: a named key as written, since
+ * The step label of `context.keyboard.press`: a named key as written, since
  * it says nothing of what was typed; a character, or a string that is no
  * key, by its length only, like `keyboard.type`, so a run of single presses
  * never spells a value into the report. The recorder labels a step before

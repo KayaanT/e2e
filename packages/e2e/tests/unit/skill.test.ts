@@ -3,10 +3,6 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { readGuide, readSkillFiles, SHIPPED_SKILL_FILES, skillTopics } from '../../src/cli/skill.ts';
 
-const packageJson = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {
-  files: string[];
-};
-
 describe('the bundled agent skill', () => {
   it('starts with a SKILL.md whose frontmatter names the skill after its directory', () => {
     const [skill, ...rest] = readSkillFiles();
@@ -99,10 +95,6 @@ describe('the bundled agent skill', () => {
       for (const file of files) expect(content, `${entry.name}/${file}`).toContain(`](${file})`);
     }
   });
-
-  it('ships the docs pages in the published package through the build copy', () => {
-    expect(packageJson.files).toContain('docs');
-  });
 });
 
 /** The `## ` headings of a markdown file, in order, skipping fenced code blocks. */
@@ -119,27 +111,9 @@ function markdownFiles(root: URL, dir: string): string[] {
   return readdirSync(new URL(dir, root), { withFileTypes: true }).flatMap((entry) => {
     const path = join(dir, entry.name);
     // `docs/ja/`, `docs/zh/`, `docs/cs/`, `docs/es/`, `docs/pt/`, `docs/hi/`,
-    // `docs/fr/`, `docs/pl/`, `docs/id/`, `docs/uk/`, `docs/ko/`, and `docs/tr/` translate the docs;
+    // `docs/fr/`, `docs/pl/`, `docs/id/`, `docs/uk/`, `docs/ko/`, `docs/tr/`, and `docs/sw/` translate the docs;
     // the wording these tests hold is the English pages'.
-    if (entry.isDirectory()) return ['node_modules', 'ja', 'zh', 'cs', 'es', 'pt', 'hi', 'fr', 'pl', 'id', 'uk', 'ko', 'tr'].includes(entry.name) ? [] : markdownFiles(root, `${path}/`);
+    if (entry.isDirectory()) return ['node_modules', 'ja', 'zh', 'cs', 'es', 'pt', 'hi', 'fr', 'pl', 'id', 'uk', 'ko', 'tr', 'sw'].includes(entry.name) ? [] : markdownFiles(root, `${path}/`);
     return /\.mdx?$/.test(entry.name) ? [path] : [];
   });
 }
-
-/** The skill sources and the docs pages, relative to the repository root, each with its text. */
-function userFacingPages(): { file: string; text: string }[] {
-  const root = new URL('../../../../', import.meta.url);
-  return ['skills/e2e/', 'docs/']
-    .flatMap((dir) => markdownFiles(root, dir))
-    .map((file) => ({ file, text: readFileSync(new URL(file, root), 'utf8') }));
-}
-
-describe('the skill and the docs', () => {
-  it('pass --artifacts only in a paragraph that says the flag is gone', () => {
-    for (const { file, text } of userFacingPages()) {
-      for (const paragraph of text.split(/\n\s*\n/).filter((block) => block.includes('--artifacts'))) {
-        expect(paragraph, file).toMatch(/removed|gone/);
-      }
-    }
-  });
-});

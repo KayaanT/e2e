@@ -1,58 +1,56 @@
 /**
- * The Electron surface: one app per attempt, launched by `app.open()` with
- * an empty user-data directory of the attempt's own, its windows read by
- * the in-page reader the web engines use, carried over the DevTools
- * protocol, and driven with trusted input events. Everything here goes through the engine
- * contract of `@e2e-dev/core/engine` and the DevTools protocol itself: the
- * engine starts the binary and speaks the protocol with no library between.
+ * The Electron surface of one handle: one app, launched by `app.open()` with
+ * an empty user-data directory of the handle's own, its windows read by the
+ * in-page reader the web engines use, carried over the DevTools protocol, and
+ * driven with trusted input events. Each handle owns its own app process and
+ * user-data directory, so a second one (`context.create()`) shares nothing
+ * with the first. Everything here goes through the engine contract of
+ * `@e2e-dev/core/engine` and the DevTools protocol itself: the engine starts
+ * the binary and speaks the protocol with no library between.
  *
- * The state has three lifetimes, each in a module of its own: the worker's
- * (options, executable), the attempt's (its user-data directory and
- * artifacts), and the running app's (`AppProcess` and `Windows`).
+ * The state has two lifetimes, each in a module of its own: the handle's (its
+ * user-data directory and scratch files), and the running app's (`AppProcess`
+ * and `Windows`).
  */
 
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, openAsBlob, rmSync } from 'node:fs';
+import { copyFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { ConfigurationError, Deadline, EngineError, pollCondition, raceAbort, sleep, TestError, validateComputedStyleProperties, withTimeout } from '@e2e-dev/core/engine';
+import { callAborted, ConfigurationError, Deadline, EngineError, isTimeoutReason, parseKey, pollCondition, raceAbort, sleep, TestError, waitDeadline, withTimeout } from '@e2e-dev/core/engine';
 import type {
-  ComputedStyleProperty,
-  ComputedStyleValues,
-  ViewportIntersection,
-  VideoSegment,
-  EngineAppInfo,
-  EngineAttemptContext,
-  EngineCleanupContext,
-  EngineDoctorCheck,
-  EngineDoctorInfo,
-  EngineInitInfo,
+  EngineCall,
+  EngineDisposeOptions,
+  EngineEvent,
   EngineObserveOptions,
   EngineScreen,
   EngineScreenshotOptions,
-  EnginePrepareInfo,
   EngineSnapshot,
   LocatorAction,
   LocatorExpression,
   NodeRef,
-  OperationContext,
   PointerAction,
   SemanticNode,
+  ViewportIntersection,
   ViewportPoint,
+  VideoSegment,
 } from '@e2e-dev/core/engine';
 import { performAtPoint, performOnNode, pressKey, swipeWindow, typeText, type ActionContext } from './actions.ts';
-import { AppProcess, DISCARD_CLOSE_MS, RESTART_CLOSE_MS, type AppDownload, type LaunchExtra } from './app-process.ts';
+import { AppProcess, DISCARD_CLOSE_MS, RESTART_CLOSE_MS, type AppDownload, type AppEvents, type LaunchExtra } from './app-process.ts';
 import { answerWithin, Budget, withBudget } from './budget.ts';
-import { screenshotFile, screenshotName, withPixels } from './capture.ts';
+import { screenshotBytes, withPixels } from './capture.ts';
+import { desktopDriver, driverCall, requireAccessibility, type DesktopDriver } from './desktop-driver.ts';
 import { DevTools } from './devtools.ts';
 import { DialogRouter, type DialogHandler } from './dialogs.ts';
-import type { ElectronMainModule } from './fixtures.ts';
+import type { ElectronMainModule, ElectronMenuItem } from './fixtures.ts';
 import { closedWindow, invalidState, notActionable } from './errors.ts';
 import { checkJsonArgument, EvaluateError, functionSource } from './evaluate.ts';
 import { ensureFfmpeg } from './ffmpeg.ts';
 import { outsideApp } from './file-bound.ts';
-import { appPathProblem, describeExecutable, ensureElectronBinary, resolveExecutable } from './executable.ts';
+import { menuItems, pressMenuPath } from './menu.ts';
+import { nativeCombo } from './native-keys.ts';
 import { locateIn, readWindow, snapshotOf, type ReadContext, type WindowRead } from './locate.ts';
-import { checkCwd, checkLaunchArguments, type ResolvedElectronOptions } from './options.ts';
+import type { ElectronApp, ResolvedElectronOptions } from './options.ts';
 import type { WindowMatcher } from './fixtures.ts';
 import { Recorder } from './video.ts';
 import { closedScreen, ROOT_ID, Windows, type AppWindow } from './windows.ts';
@@ -68,100 +66,131 @@ const TITLE_MS = 1_000;
 
 const NO_EXTRA: LaunchExtra = { args: [], env: {} };
 
+/** The desktop engine's native driver, with the permission it needs to read and drive another app. */
+function nativeDriver(what: string): DesktopDriver {
+  const driver = desktopDriver(what);
+  requireAccessibility(driver, what);
+  return driver;
+}
+
 function crashed(): Error {
   return invalidState('the window\'s renderer crashed: reload it from the main process with electron.evaluate, or restart the app');
 }
 
+/** What one handle is opened with: the worker's app and binary, and the handle's own ears. */
+export interface SurfaceSetup {
+  /** Directory relative paths in options and `app` resolve against. */
+  readonly projectRoot: string;
+  readonly app: ElectronApp;
+  /** The Electron binary, or a packaged app's, the worker resolved. */
+  readonly executable: string;
+  /** The run's environment, of which the app gets only a few variables. */
+  readonly env: Readonly<Record<string, string | undefined>>;
+  /** The handle keeps a trace: the screens a locate matched against and an action left go to `onEvent`. */
+  readonly traced?: boolean;
+  readonly onEvent?: (event: EngineEvent) => void;
+  /** The installed Electron's version, for `info` before the app first launched. */
+  readonly installed?: string;
+  /** Told once the handle is disposed, so the worker lets go of it. */
+  readonly released?: () => void;
+}
+
+/** A download `context.waitForDownload` saw finish. */
+export interface FinishedDownload {
+  /** Where the app saved it, in the handle's user-data directory unless the app chose another place. */
+  readonly path: string;
+  readonly suggestedFilename: string;
+}
+
 export class ElectronSurface {
-  private projectRoot = process.cwd();
-  private appInfo: EngineAppInfo = {};
-  private runEnv: Readonly<Record<string, string | undefined>> = {};
-  private executable: string | undefined;
-  private attempt: EngineAttemptContext | undefined;
-  private userDataDir: string | undefined;
-  /** What `electron.launch()` added to this attempt's launches. */
+  private readonly userDataDir: string;
+  /** Where the handle's recordings and download copies are written, kept until the handle is disposed. */
+  private scratchDir: string | undefined;
+  /** Downloads copied into the scratch directory, which names each copy. */
+  private downloads = 0;
+  /** What `context.launch()` added to this handle's launches. */
   private launchExtra: LaunchExtra = NO_EXTRA;
-  private artifactCounter = 0;
   private recorder: Recorder | undefined;
-  /** Recordings started this attempt, for their file names. */
+  /** Recordings started on this handle, for their file names. */
   private recordings = 0;
+  /** The versions the last launch reported, for `info`. */
+  private versions: Readonly<Record<string, string>> | undefined;
+  private disposed: Promise<void> | undefined;
   private readonly devtools = new DevTools();
   private readonly windowList = new Windows();
-  private readonly dialogs = new DialogRouter();
+  private readonly dialogs: DialogRouter;
   private readonly app: AppProcess;
+  private readonly events: AppEvents;
 
-  constructor(private readonly options: ResolvedElectronOptions) {
+  constructor(
+    private readonly options: ResolvedElectronOptions,
+    private readonly setup: SurfaceSetup,
+  ) {
+    this.dialogs = new DialogRouter((error) => this.emit({ type: 'error', error }));
     this.app = new AppProcess(options, this.windowList, this.dialogs);
     this.windowList.onShown = (window) => this.recorder?.follow(window?.page);
-  }
-
-  // --- run and worker lifecycle ---
-
-  async prepare(info: EnginePrepareInfo): Promise<void> {
-    await ensureElectronBinary(info.projectRoot, this.options.executablePath, info.env, info.log, info.signal);
-  }
-
-  doctor(info: EngineDoctorInfo): Promise<readonly EngineDoctorCheck[]> {
-    const executable = describeExecutable(info.projectRoot, this.options.executablePath, info.env);
-    const checks: EngineDoctorCheck[] = [{ id: 'electron', status: executable.status, message: executable.message }];
-    const problem = info.app.appPath === undefined ? undefined : appPathProblem(info.projectRoot, info.app.appPath);
-    if (problem !== undefined) checks.push({ id: 'electron-app', status: 'fail', message: problem });
-    return Promise.resolve(checks);
-  }
-
-  async init(info: EngineInitInfo): Promise<void> {
-    this.projectRoot = info.projectRoot;
-    this.appInfo = info.app;
-    this.runEnv = info.env;
-    this.executable = resolveExecutable(info.projectRoot, this.options.executablePath, info.env);
-    // Checked once here, so a wrong path is one error rather than every test's launch failing.
-    const problem = info.app.appPath === undefined ? undefined : appPathProblem(info.projectRoot, info.app.appPath);
-    if (problem !== undefined) throw new ConfigurationError('INVALID_CONFIG', problem);
-    checkLaunchArguments(info.app.launchArguments);
-    checkCwd('electron({ cwd })', info.projectRoot, this.options.cwd, 'INVALID_CONFIG');
-  }
-
-  startAttempt(context: EngineAttemptContext): Promise<void> {
-    this.attempt = context;
-    this.artifactCounter = 0;
-    this.recordings = 0;
-    this.dialogs.reset();
-    this.launchExtra = NO_EXTRA;
-    // The app's data lives here for the whole attempt: `app.restart()` keeps it, `app.clearState()` empties it.
+    this.events = {
+      log: (event) => this.emit(event),
+      navigated: (url) => this.emit({ type: 'navigation', line: url }),
+      versions: (facts) => {
+        this.versions = facts;
+      },
+    };
+    // The app's data lives here for the whole handle: `app.restart()` keeps it, `app.clearState()` empties it.
     this.userDataDir = mkdtempSync(path.join(tmpdir(), 'e2e-electron-'));
-    return Promise.resolve();
   }
 
-  async endAttempt(context: EngineCleanupContext): Promise<void> {
-    const uncollected = this.recorder;
-    this.recorder = undefined;
-    await uncollected?.abandon().catch(() => undefined);
-    await this.app.serialized(() => this.app.quit(context, DISCARD_CLOSE_MS));
-    const { userDataDir } = this;
-    this.userDataDir = undefined;
-    this.attempt = undefined;
-    // settleAttempt reported what the attempt's dialogs left; its handlers go with it.
-    this.dialogs.reset();
-    // Retried: Chromium's helper processes can still be closing their files in it.
-    if (userDataDir !== undefined) rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  /** Hands one event to the handle's listener; a listener that throws never fails what the app was doing. */
+  private emit(event: EngineEvent): void {
+    try {
+      this.setup.onEvent?.(event);
+    } catch {
+      // The listener is a reader.
+    }
   }
 
-  /** A dialog the test's last step opened has no next step to fail: the attempt fails with it, as a step would. */
-  async settleAttempt(context: EngineCleanupContext): Promise<void> {
-    await answerWithin(this.dialogs.settled(), context.timeoutMs);
-    this.failOnDialog();
+  /** A directory of the handle's own for the recordings core copies into the attempt. */
+  private scratch(): string {
+    this.scratchDir ??= mkdtempSync(path.join(tmpdir(), 'e2e-electron-artifacts-'));
+    return this.scratchDir;
   }
 
-  async dispose(context: EngineCleanupContext): Promise<void> {
-    await this.endAttempt(context);
+  /** Quits the app and removes everything the handle wrote. Idempotent. */
+  dispose(_options: EngineDisposeOptions): Promise<void> {
+    this.disposed ??= this.end();
+    return this.disposed;
+  }
+
+  private async end(): Promise<void> {
+    try {
+      const uncollected = this.recorder;
+      this.recorder = undefined;
+      await uncollected?.abandon().catch(() => undefined);
+      await this.app.serialized(() => this.app.quit({ timeoutMs: DISCARD_CLOSE_MS }, DISCARD_CLOSE_MS));
+    } finally {
+      // Retried: Chromium's helper processes can still be closing their files in it.
+      rmSync(this.userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      if (this.scratchDir !== undefined) rmSync(this.scratchDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      this.setup.released?.();
+    }
+  }
+
+  /** Waits for the dialog handlers running now, within the call's budget: what they fail with goes out as `error` events. Never throws. */
+  async flush(call: EngineCall): Promise<void> {
+    await answerWithin(this.dialogs.settled(), call.timeoutMs);
+  }
+
+  /** Facts about what the handle runs on: the versions of its last launch, else the installed binary's. */
+  info(): Readonly<Record<string, string>> {
+    if (this.versions !== undefined) return this.versions;
+    const { installed } = this.setup;
+    return installed === undefined ? {} : { electron: installed };
   }
 
   // --- the app ---
 
-  /** `app.open()` and `app.restart()`: quits the app if it runs and launches it again on the attempt's app data. */
-  async restart(operation: OperationContext): Promise<void> {
-    // A dialog the app left unanswered is this step's failure, not one of the next app's.
-    this.failOnDialog();
+  /** `app.open()` and `app.restart()`: quits the app if it runs and launches it again on the handle's app data. */
+  async restart(operation: EngineCall): Promise<void> {
     // Started now: the quit, and a launch or quit ahead in the queue, spend the operation's time too.
     const budget = new Budget(operation, 'app.open');
     return await this.app.serialized(async () => {
@@ -173,33 +202,30 @@ export class ElectronSurface {
   }
 
   /** `app.clearState()`: quits the app, empties its data, and launches it again. */
-  async reset(operation: OperationContext): Promise<void> {
-    this.failOnDialog();
+  async reset(operation: EngineCall): Promise<void> {
     const budget = new Budget(operation, 'app.clearState');
     return await this.app.serialized(async () => {
       budget.check();
       await this.app.quit(operation, DISCARD_CLOSE_MS);
       // A quit that took the rest of the time leaves the app's data as it was.
       budget.check();
-      if (this.userDataDir !== undefined) {
-        rmSync(this.userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-        // As private as mkdtemp made it: the app's data is no other local user's to list.
-        mkdirSync(this.userDataDir, { recursive: true, mode: 0o700 });
-      }
+      // A disposed handle already deleted it: emptying it again would bring it back.
+      this.checkOpen();
+      rmSync(this.userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      // As private as mkdtemp made it: the app's data is no other local user's to list.
+      mkdirSync(this.userDataDir, { recursive: true, mode: 0o700 });
       await this.launch(operation, budget);
     });
   }
 
-  /** `electron.userDataDir`: the attempt's own directory, there before the app is launched so a test can put data in it. */
+  /** `context.userDataDir`: the handle's own directory, there before the app is launched so a test can put data in it. */
   dataDirectory(): string {
-    if (this.userDataDir === undefined) throw invalidState('electron.userDataDir is read inside a test: no attempt is running');
     return this.userDataDir;
   }
 
-  /** `electron.launch()`: a fresh launch as `app.open()` does, with `extra` added to this and every later launch of the attempt. */
-  async launchWith(extra: LaunchExtra, operation: OperationContext): Promise<void> {
-    this.failOnDialog();
-    const budget = new Budget(operation, 'electron.launch');
+  /** `context.launch()`: a fresh launch as `app.open()` does, with `extra` added to this and every later launch of the handle. */
+  async launchWith(extra: LaunchExtra, operation: EngineCall): Promise<void> {
+    const budget = new Budget(operation, 'context.launch');
     return await this.app.serialized(async () => {
       budget.check();
       // Set in turn with the launches: one already under way starts with what it was asked for.
@@ -211,21 +237,24 @@ export class ElectronSurface {
 
   /** The project root, which a test's relative paths resolve against. */
   get root(): string {
-    return this.projectRoot;
+    return this.setup.projectRoot;
   }
 
-  private async launch(operation: OperationContext, budget: Budget): Promise<void> {
-    const { attempt, userDataDir, executable } = this;
-    if (attempt === undefined || userDataDir === undefined) throw invalidState('app.open() runs inside a test: no attempt is running');
-    if (executable === undefined) throw invalidState('the electron engine was not initialized');
-    await this.app.launch({ executable, projectRoot: this.projectRoot, app: this.appInfo, env: this.runEnv, userDataDir, attempt, extra: this.launchExtra }, operation, budget);
+  private checkOpen(): void {
+    if (this.disposed !== undefined) throw invalidState('the context has closed');
+  }
+
+  private async launch(operation: EngineCall, budget: Budget): Promise<void> {
+    this.checkOpen();
+    const { executable, projectRoot, app, env } = this.setup;
+    await this.app.launch({ executable, projectRoot, app, env, userDataDir: this.userDataDir, events: this.events, extra: this.launchExtra }, operation, budget);
     await this.recorder?.snap();
   }
 
   // --- reading ---
 
   private readContext(): ReadContext {
-    return { testIdAttribute: this.options.testIdAttribute, open: this.windowList.open() };
+    return { testIdAttribute: this.options.testIdAttribute };
   }
 
   /**
@@ -292,38 +321,31 @@ export class ElectronSurface {
     return true;
   }
 
-  async observe(operation: OperationContext, options?: EngineObserveOptions): Promise<EngineSnapshot> {
+  async observe(options: EngineObserveOptions, operation: EngineCall): Promise<EngineSnapshot> {
     return await withBudget(operation, 'observe', async () => {
       // An observation (the agent's, failure evidence) never waits on a crashed window.
-      const raw = await this.readTarget(operation.screen, new Deadline(0));
+      const raw = await this.readTarget(operation.screenId, new Deadline(0));
       if (raw === undefined) return { root: { ref: { id: ROOT_ID, revision: '' }, role: 'document' }, viewport: { width: 0, height: 0 } };
       // An observation goes to a model, a report, or a file: never of a local file the app's own pages are not.
       const left = this.leftApp(raw.window);
       if (left !== undefined) throw new ConfigurationError('POLICY_DENIED', left);
-      const snapshot = snapshotOf(raw, this.readContext());
-      return options?.pixels === true ? await withPixels(this.devtools, raw, snapshot, { fullPage: options.fullPage === true }) : snapshot;
+      const snapshot = snapshotOf(raw, this.windowList.open());
+      return options.pixels === true ? await withPixels(this.devtools, raw, snapshot, { fullPage: options.fullPage === true }) : snapshot;
     });
   }
 
-  async locate(expression: LocatorExpression, operation: OperationContext): Promise<readonly SemanticNode[]> {
+  async locate(expression: LocatorExpression, operation: EngineCall): Promise<readonly SemanticNode[]> {
     // An app that is not running has nothing to find, ever: say so rather than let the locator wait out its timeout.
-    this.failOnDialog();
     if (!this.app.running) throw this.app.notRunning();
     return await withBudget(operation, 'locate', async (budget) => {
       // A crashed window is waited on briefly, for a reload already under way; every read waiting the whole timeout
       // would make each step of a test whose app crashed take it.
-      const sink = this.attempt?.screen;
-      const located = await this.inTarget(operation.screen, new Deadline(Math.min(CRASH_RELOAD_WAIT_MS, budget.waits.remaining())), (window) =>
-        locateIn(this.devtools, window, expression, this.readContext(), sink !== undefined),
+      const traced = this.setup.traced === true;
+      const located = await this.inTarget(operation.screenId, new Deadline(Math.min(CRASH_RELOAD_WAIT_MS, budget.waits.remaining())), (window) =>
+        locateIn(this.devtools, window, expression, this.readContext(), traced),
       );
       if (located === undefined) return [];
-      if (sink !== undefined && located.screen !== undefined && this.leftApp(located.screen.window) === undefined) {
-        try {
-          sink(snapshotOf(located.screen, this.readContext()));
-        } catch {
-          // The trace is evidence; a sink that throws never fails the step.
-        }
-      }
+      if (traced && located.screen !== undefined && this.leftApp(located.screen.window) === undefined) this.emit({ type: 'snapshot', snapshot: snapshotOf(located.screen, this.windowList.open()) });
       return located.nodes;
     });
   }
@@ -333,24 +355,23 @@ export class ElectronSurface {
    * it matched against: bounded to a second, and never failing the action.
    */
   private async traceScreen(screen: string | undefined): Promise<void> {
-    const sink = this.attempt?.screen;
-    if (sink === undefined) return;
+    if (this.setup.traced !== true) return;
     try {
       const raw = await answerWithin(this.readTarget(screen, new Deadline(0)), TRACE_READ_MS);
-      if (raw !== undefined && this.leftApp(raw.window) === undefined) sink(snapshotOf(raw, this.readContext()));
+      if (raw !== undefined && this.leftApp(raw.window) === undefined) this.emit({ type: 'snapshot', snapshot: snapshotOf(raw, this.windowList.open()) });
     } catch {
-      // The trace is evidence; a read that fails or a sink that throws never fails the step.
+      // The trace is evidence; a read that fails never fails the step.
     }
   }
 
   // --- acting ---
 
-  private actions(operation: OperationContext): ActionContext {
+  private actions(operation: EngineCall): ActionContext {
     return {
       devtools: this.devtools,
       windows: this.windowList,
-      projectRoot: this.projectRoot,
-      screen: operation.screen,
+      projectRoot: this.setup.projectRoot,
+      screen: operation.screenId,
     };
   }
 
@@ -359,21 +380,14 @@ export class ElectronSurface {
     return outsideApp(window.page.url(), this.app.appDirectory);
   }
 
-  /** Fails the step that follows a dialog nothing answered, or whose handler failed. */
-  failOnDialog(): void {
-    const unhandled = this.dialogs.take();
-    if (unhandled !== undefined) throw unhandled;
-  }
-
   /**
    * The window an operation's input goes to: the one it names, else the shown
    * one. `INVALID_STATE` while the app is not running or has no open window,
    * and `ACTION_FAILED` for a window the operation names that has closed.
    */
-  private requireWindow(operation: OperationContext): AppWindow {
-    this.failOnDialog();
+  private requireWindow(operation: EngineCall): AppWindow {
     if (!this.app.running) throw this.app.notRunning();
-    const where = this.windowList.resolve(operation.screen);
+    const where = this.windowList.resolve(operation.screenId);
     if (where.kind === 'none') throw invalidState('the app has no open window');
     if (where.kind === 'closed') throw closedScreen(where.screen);
     return where.window;
@@ -385,13 +399,26 @@ export class ElectronSurface {
    * right after; a test's own steps verify with `expect`), then the screen
    * it left for the trace.
    */
-  private async act(operation: OperationContext, label: string, window: AppWindow, input: (budget: Budget) => Promise<void>): Promise<void> {
+  private async act(operation: EngineCall, label: string, window: AppWindow, input: (budget: Budget) => Promise<void>): Promise<void> {
     await withBudget(operation, label, (budget) => window.page.exclusive(() => input(budget), budget.deadline));
-    if (operation.origin === 'agent') await sleep(Math.min(this.options.settleMs, operation.timeoutMs), operation.signal);
-    await this.traceScreen(operation.screen);
+    if (operation.origin === 'agent') await this.settle(operation);
+    await this.traceScreen(operation.screenId);
   }
 
-  async perform(ref: NodeRef, action: LocatorAction, operation: OperationContext): Promise<void> {
+  /**
+   * The time an agent's action gets to settle before it reads the screen.
+   * The action is done: the call's timeout ending the wait fails nothing, a
+   * cancellation does.
+   */
+  private async settle(operation: EngineCall): Promise<void> {
+    try {
+      await sleep(Math.min(this.options.settleMs, operation.timeoutMs), operation.signal);
+    } catch (cause) {
+      if (!isTimeoutReason(operation.signal.reason)) throw cause;
+    }
+  }
+
+  async perform(ref: NodeRef, action: LocatorAction, operation: EngineCall): Promise<void> {
     if (ref.id === ROOT_ID) {
       const window = this.requireWindow(operation);
       if (action.kind === 'scrollIntoView') return;
@@ -399,58 +426,89 @@ export class ElectronSurface {
       await this.act(operation, 'swipe', window, (budget) => swipeWindow(this.actions(operation), window, action, budget));
       return;
     }
-    this.failOnDialog();
-    const { window, node } = this.windowList.bind(ref, operation.screen);
+    const { window, node } = this.windowList.bind(ref, operation.screenId);
     await this.act(operation, action.kind, window, async (budget) => {
       // Bound again once its turn has come: the gesture before it may have loaded another document.
-      this.windowList.bind(ref, operation.screen);
+      this.windowList.bind(ref, operation.screenId);
       return await performOnNode(this.actions(operation), window, await this.devtools.backendNodeOf(window.page, node), action, budget);
     });
   }
 
-  async performAt(point: ViewportPoint, action: PointerAction, operation: OperationContext): Promise<void> {
+  async performAt(point: ViewportPoint, action: PointerAction, operation: EngineCall): Promise<void> {
     const window = this.requireWindow(operation);
     await this.act(operation, action.kind, window, (budget) => performAtPoint(this.actions(operation), window, point, action, budget));
   }
 
-  async typeText(text: string, options: { readonly replace: boolean }, operation: OperationContext): Promise<void> {
+  async typeText(text: string, options: { readonly replace: boolean }, operation: EngineCall): Promise<void> {
     const window = this.requireWindow(operation);
     await this.act(operation, 'keyboard.type', window, (budget) => typeText(this.actions(operation), window, text, options.replace, budget));
   }
 
-  async pressKey(key: string, operation: OperationContext): Promise<void> {
+  async pressKey(key: string, operation: EngineCall): Promise<void> {
     const window = this.requireWindow(operation);
     await this.act(operation, 'keyboard.press', window, (budget) => pressKey(window, key, budget));
+  }
+
+  /**
+   * `context.keyboard.press(key, { native: true })`: the key goes through
+   * the operating system to the active window's OS window, as a keyboard's
+   * would, so the app's menu takes its accelerators and `before-input-event`
+   * sees it. macOS only; the window must be shown and be the app's key window.
+   */
+  async pressNativeKey(key: string, operation: EngineCall): Promise<void> {
+    const window = this.requireWindow(operation);
+    // Refused before it waits its turn; the modifiers held when the turn comes are added then.
+    nativeCombo(key);
+    const driver = nativeDriver('a native key press');
+    await this.act(operation, 'keyboard.press', window, async (budget) => {
+      const combo = nativeCombo(key, window.page.keyboard.modifiers());
+      const windowId = await this.app.osWindowId(window.page);
+      if (windowId === undefined) throw notActionable('a native key goes to an OS window, and the active window is a view inside one: activate the window that holds it');
+      const pid = this.app.pid();
+      await driverCall(driver, budget, true, (call) => driver.press({ pid, windowId, combo, physical: false, ...call }));
+      // The key went down and up through the OS: a hold of it by `keyboard.down` ended, as a page press ends it.
+      const pressed = parseKey(key)?.key;
+      if (pressed !== undefined) window.page.keyboard.forget(pressed.kind === 'named' ? pressed.name : pressed.char);
+    });
+  }
+
+  // --- the app's menu bar ---
+
+  /** `context.menu.items()`: the app's menu bar, read through macOS accessibility with the menus closed. */
+  async menuItems(operation: EngineCall): Promise<readonly ElectronMenuItem[]> {
+    const driver = nativeDriver('context.menu');
+    const pid = this.app.pid();
+    return await withBudget(operation, 'context.menu.items', async (budget) => menuItems(await driverCall(driver, budget, false, ({ timeoutMs }) => driver.menuBar(pid, timeoutMs))));
+  }
+
+  /**
+   * `context.menu.click(path)`: waits for the item the path names to be
+   * there and enabled, then presses it as choosing it from the open menu
+   * does, with the menus closed and the app where it is (`pressMenuPath`).
+   */
+  async clickMenu(menuPath: readonly (string | RegExp)[], operation: EngineCall): Promise<void> {
+    const driver = nativeDriver('context.menu');
+    const pid = this.app.pid();
+    await withBudget(operation, 'context.menu.click', (budget) => pressMenuPath(driver, budget, pid, menuPath));
+    await this.traceScreen(operation.screenId);
   }
 
   // --- the fixture's keyboard and mouse ---
 
   /**
-   * `electron.keyboard.*` and `electron.mouse.*`: input to the window the
+   * `context.keyboard.*` and `context.mouse.*`: input to the window the
    * operation goes to, the shown one for the fixture, wherever its focus and pointer are, taking its turn after the gestures
    * before it as every action does.
    */
-  async input(label: string, send: (window: AppWindow, budget: Budget) => Promise<void>, operation: OperationContext): Promise<void> {
+  async input(label: string, send: (window: AppWindow, budget: Budget) => Promise<void>, operation: EngineCall): Promise<void> {
     const window = this.requireWindow(operation);
     await this.act(operation, label, window, (budget) => send(window, budget));
-  }
-
-  // --- windows as tabs ---
-
-  async switchTab(index: number, operation: OperationContext): Promise<void> {
-    const window = this.windowList.show(index);
-    await withBudget(operation, 'switch window', () => window.page.bringToFront());
-  }
-
-  async closeTab(index: number, operation: OperationContext): Promise<void> {
-    const window = this.windowList.closable(index);
-    await withBudget(operation, 'close window', (budget) => budget.send(() => this.app.closeWindow(window.page)));
   }
 
   // --- windows as screens ---
 
   /** `screens.list`: the open windows in the order they opened, each with the id that names it in an operation. */
-  screens(operation: OperationContext): Promise<readonly EngineScreen[]> {
+  screens(operation: EngineCall): Promise<readonly EngineScreen[]> {
     // No title of a window that left the app's directory: nothing of it is read, and a listed title reaches errors and reports.
     return this.windowList.screens(async (window) => (this.leftApp(window) === undefined ? this.windowTitle(window, operation) : ''));
   }
@@ -491,8 +549,7 @@ export class ElectronSurface {
   }
 
   /** `window.activate()`: reads and acts in the window from now on. */
-  async activateWindow(window: AppWindow, operation: OperationContext): Promise<void> {
-    this.failOnDialog();
+  async activateWindow(window: AppWindow, operation: EngineCall): Promise<void> {
     await withBudget(operation, 'activate window', async (budget) => {
       // A call cancelled meanwhile (a waitForWindow whose trigger outlasted the step) shows no other window, one cancelled
       // while the window is raised included: the shown window changes last.
@@ -504,14 +561,13 @@ export class ElectronSurface {
   }
 
   /** `window.close()`: any window, the app's last one too. */
-  async closeWindow(window: AppWindow, operation: OperationContext): Promise<void> {
+  async closeWindow(window: AppWindow, operation: EngineCall): Promise<void> {
     if (window.page.isClosed()) return;
     await withBudget(operation, 'close window', (budget) => budget.send(() => this.app.closeWindow(window.page)));
   }
 
   /** `window.evaluate()`, and a screen's `evaluate()` as `api`: runs test code in the window's page, with the app's own globals. */
-  async evaluateInWindow<R, A>(window: AppWindow, fn: (arg: A) => R | Promise<R>, arg: A, operation: OperationContext, api = 'window.evaluate'): Promise<R> {
-    this.failOnDialog();
+  async evaluateInWindow<R, A>(window: AppWindow, fn: (arg: A) => R | Promise<R>, arg: A, operation: EngineCall, api = 'window.evaluate'): Promise<R> {
     if (window.page.isClosed()) throw new TestError('ACTION_FAILED', `${api}: the window has closed`);
     checkJsonArgument(arg, api);
     // Its message is the test's, never read for a pattern.
@@ -525,15 +581,13 @@ export class ElectronSurface {
   }
 
   /** `window.reload()` and `screen.reload()`: the window's document loaded again. */
-  async reloadWindow(window: AppWindow, operation: OperationContext, api = 'window.reload'): Promise<void> {
-    this.failOnDialog();
+  async reloadWindow(window: AppWindow, operation: EngineCall, api = 'window.reload'): Promise<void> {
     if (window.page.isClosed()) throw new TestError('ACTION_FAILED', `${api}: the window has closed`);
     await withBudget(operation, api, (budget) => budget.send(() => window.page.reload()));
   }
 
   /** `electron.window()`: the first open window `which` matches, waited for until the operation's deadline. */
-  async findWindow(which: WindowMatcher, operation: OperationContext): Promise<AppWindow> {
-    this.failOnDialog();
+  async findWindow(which: WindowMatcher, operation: EngineCall): Promise<AppWindow> {
     if (!this.app.running) throw this.app.notRunning();
     return await this.windowList.find(which, (page) => this.app.windowTitle(page), operation);
   }
@@ -543,17 +597,16 @@ export class ElectronSurface {
    * not open before it, and makes that window the active one. The trigger is
    * test code: its error is reported as it is.
    */
-  async waitForWindow(trigger: () => Promise<void>, operation: OperationContext): Promise<AppWindow> {
-    this.failOnDialog();
+  async waitForWindow(trigger: () => Promise<void>, operation: EngineCall): Promise<AppWindow> {
     if (!this.app.running) throw this.app.notRunning();
     const before = new Set(this.windowList.open());
-    const deadline = new Deadline(operation.timeoutMs);
+    const deadline = waitDeadline(operation.timeoutMs);
     const triggerMs = await runTrigger(trigger, deadline, 'electron.waitForWindow', operation);
     const timedOut = (): TestError => new TestError('ACTION_FAILED', `no window opened within ${operation.timeoutMs}ms; the trigger resolved after ${triggerMs}ms`);
     // The wait includes the trigger's own time: a window it opened after that ran out is not taken.
     if (deadline.expired()) throw timedOut();
     let opened: AppWindow | undefined;
-    await pollCondition({
+    await raceAbort(() => pollCondition({
       deadline,
       signal: operation.signal,
       negated: false,
@@ -562,7 +615,7 @@ export class ElectronSurface {
         return Promise.resolve(opened !== undefined);
       },
       onTimeout: timedOut,
-    });
+    }), operation.signal, 'electron.waitForWindow');
     if (opened === undefined) throw invalidState('the window was lost');
     await this.activateWindow(opened, operation);
     return opened;
@@ -573,7 +626,7 @@ export class ElectronSurface {
    * document with none, or one that does not answer as a crashed renderer's
    * does not. Either is a title `electron.window({ title })` matches.
    */
-  async windowTitle(window: AppWindow, operation: OperationContext): Promise<string> {
+  async windowTitle(window: AppWindow, operation: EngineCall): Promise<string> {
     const startedMs = Date.now();
     const document = await answerWithin(window.page.title(), Math.min(TITLE_MS, operation.timeoutMs));
     if (document !== undefined && document !== '') return document;
@@ -582,13 +635,13 @@ export class ElectronSurface {
   }
 
   /**
-   * The title `expect(electron).toHaveTitle` polls: the document's, read
+   * The title `expect(context).toHaveTitle` polls: the document's, read
    * within the operation so a read the deadline cuts off is a timeout and
    * never another title, else the OS window's for a document with none. A
    * window whose renderer crashed is waited on as `readShown` waits on it:
    * briefly, for the app to load it again, and then said to have crashed.
    */
-  async currentTitle(window: AppWindow, operation: OperationContext): Promise<string> {
+  async currentTitle(window: AppWindow, operation: EngineCall): Promise<string> {
     const { page } = window;
     const read = async (): Promise<string> => {
       const document = await page.title();
@@ -634,39 +687,32 @@ export class ElectronSurface {
     return this.app.running;
   }
 
-  /** `electron.onDialog()`: answers the app's dialogs from now on, until what it returns is called. */
+  /** `context.onDialog()`: answers the app's dialogs from now on, until what it returns is called. */
   onDialog(handler: DialogHandler): () => void {
     return this.dialogs.add(handler);
   }
 
   /** Runs a function in the app's main process. */
-  async evaluate<R, A>(fn: (electron: ElectronMainModule, arg: A) => R | Promise<R>, arg: A, operation: OperationContext): Promise<R> {
-    this.failOnDialog();
+  async evaluate<R, A>(fn: (electron: ElectronMainModule, arg: A) => R | Promise<R>, arg: A, operation: EngineCall): Promise<R> {
     // Started outside the bound, so a failure of the function's own is reported as it is.
     const run = this.app.evaluate(fn, arg);
     // A cancelled step never awaits it.
     run.catch(() => undefined);
     // Not input: a timeout is the function's, and nothing the engine sent may have committed.
-    return await withBudget(operation, 'electron.evaluate', () => run);
+    return await withBudget(operation, 'context.evaluate', () => run);
   }
 
   // --- reads of one node ---
 
-  async readStyle(ref: NodeRef, properties: readonly ComputedStyleProperty[], operation: OperationContext): Promise<ComputedStyleValues> {
-    const requested = validateComputedStyleProperties(properties);
-    const { window, node } = this.windowList.bind(ref, operation.screen);
-    return await withBudget(operation, 'read computed style', async () => this.devtools.callOn(window.page, await this.devtools.backendNodeOf(window.page, node), 'readStyle', requested));
-  }
-
-  async viewportIntersection(ref: NodeRef, operation: OperationContext): Promise<ViewportIntersection> {
-    const { window, node } = this.windowList.bind(ref, operation.screen);
+  async measureViewportIntersection(ref: NodeRef, operation: EngineCall): Promise<ViewportIntersection> {
+    const { window, node } = this.windowList.bind(ref, operation.screenId);
     return await withBudget(operation, 'measure viewport intersection', async () => this.devtools.callOn(window.page, await this.devtools.backendNodeOf(window.page, node), 'viewportIntersection'));
   }
 
   // --- history ---
 
   /** `app.back()`: the previous history entry of the window the operation goes to, when it has one. */
-  async back(operation: OperationContext): Promise<void> {
+  async back(operation: EngineCall): Promise<void> {
     const window = this.requireWindow(operation);
     await this.act(operation, 'back', window, async (budget) => {
       const { session } = window.page;
@@ -702,35 +748,31 @@ export class ElectronSurface {
 
   /**
    * Runs `trigger` and waits for the next download the app starts to finish,
-   * then copies the file into the attempt's artifacts. The trigger is test
-   * code: its error is reported as it is.
+   * then hands core the file (a `download` event), which it copies into the
+   * attempt. The trigger is test code: its error is reported as it is.
    */
-  async waitForDownload(trigger: () => Promise<void>, operation: OperationContext): Promise<{ readonly path: string; readonly absolutePath: string; readonly suggestedFilename: string }> {
-    const attempt = this.attempt;
-    if (attempt === undefined) throw invalidState('a download is waited for inside a test');
-    this.failOnDialog();
-    const deadline = new Deadline(operation.timeoutMs);
+  async waitForDownload(trigger: () => Promise<void>, operation: EngineCall): Promise<FinishedDownload> {
+    const deadline = waitDeadline(operation.timeoutMs);
     const unanswered = (): TestError => new TestError('ACTION_FAILED', `no download finished within ${operation.timeoutMs}ms: the app's main process did not answer`);
     // Read in the main process, which a busy app keeps from answering: each read ends with the wait. Its timeout is an
     // operation timeout, which the poll takes for a read the deadline cut off when it started with under a tick left.
-    const readTimedOut = (): EngineError => new EngineError('OPERATION_TIMEOUT', 'electron.waitForDownload: the app\'s main process did not answer', { retryable: false });
+    const readTimedOut = (): EngineError => new EngineError('OPERATION_TIMEOUT', 'context.waitForDownload: the app\'s main process did not answer', { retryable: false });
     // A step cancelled while the app was asked ends then, as cancelled.
     const downloads = (): Promise<readonly AppDownload[]> =>
-      raceAbort(() => withTimeout(this.app.downloads(), Math.max(1, deadline.remaining()), readTimedOut), operation.signal, 'electron.waitForDownload');
+      raceAbort(() => withTimeout(this.app.downloads(), Math.max(1, deadline.remaining()), readTimedOut), operation.signal, 'context.waitForDownload');
     // Any other read that timed out had time to answer in: the main process did not.
     const blocked = (cause: unknown): unknown => (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT' ? unanswered() : cause);
     const before = (await downloads().catch((cause: unknown) => Promise.reject(blocked(cause)))).length;
     // A trigger never runs once the wait is out of time, or its step was cancelled while the app was asked.
-    // Worded as raceAbort words the same cancel.
-    if (operation.signal.aborted) throw new EngineError('CANCELLED', 'electron.waitForDownload cancelled', { retryable: false });
+    if (operation.signal.aborted) throw callAborted(operation.signal, 'context.waitForDownload');
     if (deadline.expired()) throw unanswered();
-    const triggerMs = await runTrigger(trigger, deadline, 'electron.waitForDownload', operation);
+    const triggerMs = await runTrigger(trigger, deadline, 'context.waitForDownload', operation);
     const timedOut = (): TestError => new TestError('ACTION_FAILED', `no download finished within ${operation.timeoutMs}ms; the trigger resolved after ${triggerMs}ms`);
     // The wait includes the trigger's own time, as the window wait's does.
     if (deadline.expired()) throw timedOut();
     let finished: AppDownload | undefined;
     // The last read starts at the deadline with almost no time: the poll ends that one with the ordinary timeout.
-    await pollCondition({
+    await raceAbort(() => pollCondition({
       deadline,
       signal: operation.signal,
       negated: false,
@@ -741,50 +783,58 @@ export class ElectronSurface {
         return true;
       },
       onTimeout: timedOut,
-    }).catch((cause: unknown) => Promise.reject(blocked(cause)));
+    }), operation.signal, 'context.waitForDownload').catch((cause: unknown) => Promise.reject(blocked(cause)));
     if (finished === undefined) throw invalidState('the download was lost');
     if (finished.state !== 'completed') throw new EngineError('ENGINE_FAILURE', `the download of ${finished.filename} was ${finished.state}`, { retryable: false });
-    this.artifactCounter += 1;
-    const relative = path.posix.join('downloads', `${String(this.artifactCounter).padStart(3, '0')}-${path.basename(finished.filename).replace(/[^A-Za-z0-9._-]+/g, '-') || 'download'}`);
-    const absolute = path.join(attempt.artifactsDir, relative);
-    mkdirSync(path.dirname(absolute), { recursive: true });
-    copyFileSync(finished.path, absolute);
-    return { path: relative, absolutePath: absolute, suggestedFilename: finished.filename };
+    // The app's own file, which the test reads and may move or delete as soon as this returns: the report reads a copy of
+    // its own in the handle's scratch directory, which goes when the handle does.
+    let data: Blob | undefined;
+    try {
+      const copies = path.join(this.scratch(), 'downloads');
+      mkdirSync(copies, { recursive: true });
+      this.downloads += 1;
+      const copy = path.join(copies, `${String(this.downloads)}${path.extname(finished.filename)}`);
+      await copyFile(finished.path, copy);
+      data = await openAsBlob(copy);
+    } catch {
+      // Gone before it was copied: the download finished, and only the report's copy is lost.
+    }
+    // None is reported once the wait gave up: a late one would land in a later step.
+    if (operation.signal.aborted) throw callAborted(operation.signal, 'context.waitForDownload');
+    if (deadline.expired()) throw timedOut();
+    if (data !== undefined) this.emit({ type: 'download', data, suggestedFilename: finished.filename });
+    return { path: finished.path, suggestedFilename: finished.filename };
   }
 
   // --- pixels ---
 
-  /** The window's viewport, or with `options` its whole page, cut to their clip. */
-  async screenshot(label: string | undefined, operation: OperationContext, options?: EngineScreenshotOptions): Promise<string> {
+  /** The window's viewport, or the whole page `options` asks for, cut to its clip, as a PNG. */
+  async screenshot(options: EngineScreenshotOptions, operation: EngineCall): Promise<Blob> {
     const window = this.requireWindow(operation);
-    const attempt = this.attempt;
-    if (attempt === undefined) throw invalidState('a screenshot is taken inside a test');
-    return await withBudget(operation, 'screenshot', async () => {
-      this.artifactCounter += 1;
-      return await screenshotFile(this.devtools, window, attempt.artifactsDir, screenshotName(this.artifactCounter, label), () => this.leftApp(window), options);
-    });
+    const region = options.fullPage === true || options.clip !== undefined ? options : undefined;
+    const png = await withBudget(operation, 'screenshot', () => screenshotBytes(this.devtools, window, () => this.leftApp(window), region));
+    return new Blob([png], { type: 'image/png' });
   }
 
   // --- video ---
 
   /** Starts a recording: of the shown window now, and of each one shown after it, through a relaunch too. */
-  async startVideo(operation: OperationContext): Promise<void> {
-    const attempt = this.attempt;
-    if (attempt === undefined) throw invalidState('a video is recorded inside a test');
+  async startVideo(operation: EngineCall): Promise<void> {
     if (this.recorder !== undefined) throw invalidState('a video is already recording');
-    const ffmpeg = await withBudget(operation, 'video start', () => ensureFfmpeg(this.runEnv, operation.signal));
+    const ffmpeg = await withBudget(operation, 'video start', () => ensureFfmpeg(this.setup.env, operation.signal));
     this.recordings += 1;
-    const name = this.recordings === 1 ? 'video' : `video-part${this.recordings}`;
     // Never pixels of a local file outside the app's directory, as no screenshot is.
-    const recorder = new Recorder(ffmpeg, attempt.artifactsDir, path.posix.join('video', `${name}.webm`), (page) => outsideApp(page.url(), this.app.appDirectory) === undefined);
+    const recorder = new Recorder(ffmpeg, this.scratch(), path.join('video', `video-${this.recordings}.webm`), (page) => outsideApp(page.url(), this.app.appDirectory) === undefined);
     this.recorder = recorder;
     recorder.follow(this.windowList.current()?.page);
   }
 
+  /** Stops the recording and returns its file, which core copies into the attempt; the file goes with the handle. */
   async stopVideo(): Promise<readonly VideoSegment[]> {
     const recorder = this.recorder;
     this.recorder = undefined;
-    return (await recorder?.stop()) ?? [];
+    const recorded = (await recorder?.stop()) ?? [];
+    return await Promise.all(recorded.map(async ({ file, startedAt }) => ({ data: await openAsBlob(file, { type: 'video/webm' }), startedAt })));
   }
 }
 
@@ -793,7 +843,7 @@ export class ElectronSurface {
  * how long it took. A trigger still running at the deadline fails the wait
  * and is left to finish on its own; its error, before then, is its own.
  */
-async function runTrigger(trigger: () => Promise<void>, deadline: Deadline, api: string, operation: OperationContext): Promise<number> {
+async function runTrigger(trigger: () => Promise<void>, deadline: Deadline, api: string, operation: EngineCall): Promise<number> {
   const started = Date.now();
   // A step cancelled before its trigger runs never runs it; one cancelled while it runs ends then, as cancelled, not at
   // its timeout.

@@ -1,17 +1,24 @@
 /**
- * The links `device.openLink` takes: the scheme rule the runner applies to
- * every navigation, the label a link enters the report under, and the guard
- * that keeps a link out of `device.openApp`.
+ * The links a device opens: `app.linkBase` as a target declares it, the
+ * link `navigate` (`app.open(path)`, the agent's `navigate` verb) opens, the
+ * scheme rule `context.openLink` applies, the label a link enters the report
+ * under, and the guard that keeps a link out of `context.openApp`.
  *
- * The runner's own rule (`resolveNavigationUrl`, reached by a fixture as
- * `context.app.resolveUrl`) first demands an app URL, which a device engine
- * never declares, and admits http(s) alone, where a device link is any app's
- * custom scheme. So the check here is a list of refused schemes: the ones
- * that read local content or inline a document, and the browser wrappers
- * (`view-source:file:...`, `blob:`, `filesystem:`) that carry one inside.
+ * A device link may be any app's custom scheme. Every one of them refuses
+ * the schemes that read local content or inline a document, and the browser
+ * wrappers (`view-source:file:...`, `blob:`, `filesystem:`) that carry one
+ * inside; `navigate` narrows that further (`navigationLink`).
  */
 
-import { ConfigurationError, isRefusedLinkScheme, TestError } from '@e2e-dev/core/engine';
+import { ConfigurationError, TestError } from '@e2e-dev/core/engine';
+
+/** The schemes a device link may not take: the ones that read local content or inline a document, and the browser wrappers that carry one inside. */
+const REFUSED_LINK_SCHEMES: ReadonlySet<string> = new Set(['file:', 'data:', 'javascript:', 'view-source:', 'blob:', 'filesystem:']);
+
+/** Whether a link's scheme (`URL.protocol`, with its colon) is one no app link may take. */
+function isRefusedLinkScheme(protocol: string): boolean {
+  return REFUSED_LINK_SCHEMES.has(protocol.toLowerCase());
+}
 
 /**
  * What agent-device opens as a URL instead of resolving as an app: a
@@ -68,7 +75,7 @@ export function assertAppId(app: string): void {
   denyForbiddenScheme(`${(link[1] ?? '').toLowerCase()}:`);
   throw new TestError(
     'INVALID_ARGUMENT',
-    'openApp opens an app by bundle id, package, or display name; open a deep link or web link with device.openLink',
+    'openApp opens an app by bundle id, package, or display name; open a deep link or web link with context.openLink',
   );
 }
 
@@ -104,4 +111,75 @@ export function linkLabel(input: string): string {
  */
 export function appLabel(app: string): string {
   return isLink(app) ? LINK_PLACEHOLDER : app;
+}
+
+/** An absolute link: `scheme:` and the rest. */
+const HAS_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+
+/**
+ * `app.linkBase` as a target declares it: an absolute URL, or a bare custom
+ * scheme (`shopapp://`), with no query or fragment for a path to land after.
+ * The message never echoes the value: it may carry a token.
+ */
+export function checkLinkBase(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || value.trim() === '') throw new ConfigurationError('INVALID_CONFIG', 'app.linkBase must be a non-empty string');
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new ConfigurationError('INVALID_CONFIG', 'app.linkBase must be an absolute URL such as https://shop.example.com or a scheme such as shopapp://');
+  }
+  if (isRefusedLinkScheme(url.protocol)) throw new ConfigurationError('INVALID_CONFIG', `app.linkBase names a refused scheme, ${url.protocol}`);
+  // Checked on the raw string, which a path joins as written: the URL parser trims whitespace and drops an empty `?` or `#`.
+  if (/[?#]/.test(value)) throw new ConfigurationError('INVALID_CONFIG', 'app.linkBase must have no query or fragment: a path joins its end');
+  if (value.trim() !== value) throw new ConfigurationError('INVALID_CONFIG', 'app.linkBase must have no surrounding whitespace');
+  return value;
+}
+
+/**
+ * The link a path opens under a link base: an absolute link as given, else
+ * the path joined to the base with one slash, none after a bare scheme
+ * (`shopapp://` and `/orders/42` join to `shopapp://orders/42`).
+ */
+export function joinLink(linkBase: string, link: string): string {
+  if (HAS_SCHEME.test(link)) return link;
+  const tail = link.replace(/^\/+/, '');
+  if (linkBase.endsWith('://')) return `${linkBase}${tail}`;
+  return `${linkBase.replace(/\/+$/, '')}/${tail}`;
+}
+
+const WEB_SCHEMES: ReadonlySet<string> = new Set(['http:', 'https:']);
+
+/**
+ * The link `navigate` opens for `input`, as `app.open(path)` or the agent
+ * wrote it. With a link base, a path joins it, and a link may take http(s)
+ * or the base's own scheme; without one, a path is `APP_URL_REQUIRED` and a
+ * link may take http(s) alone. A link with credentials is refused: they
+ * would reach the report and the cache. The agent names the link and a screen can
+ * tell it to, so any other scheme (`tel:`, `sms:`, another app's) would let
+ * app content dial, text, or run something on the device; a test opens one
+ * with `context.openLink`.
+ */
+export function navigationLink(input: string, linkBase: string | undefined): URL {
+  const trimmed = input.trim();
+  if (linkBase === undefined && !HAS_SCHEME.test(trimmed)) {
+    throw new ConfigurationError('APP_URL_REQUIRED', `navigation to "${trimmed}" needs app.linkBase to join a path to; the target declares none`);
+  }
+  let url: URL;
+  try {
+    url = new URL(linkBase === undefined ? trimmed : joinLink(linkBase, trimmed));
+  } catch {
+    // Never echoed: a link that failed to parse may carry a token anywhere.
+    throw new ConfigurationError('POLICY_DENIED', 'navigate needs a well-formed link');
+  }
+  denyForbiddenScheme(url.protocol);
+  // A path joined to a bare scheme reads its first segment as the authority, so `user:pass@host/path` would become userinfo.
+  if (url.username !== '' || url.password !== '') throw new ConfigurationError('POLICY_DENIED', 'navigate refuses a link with credentials');
+  const own = linkBase === undefined ? undefined : new URL(linkBase).protocol;
+  if (!WEB_SCHEMES.has(url.protocol) && url.protocol !== own) {
+    const allowed = own === undefined ? 'http(s); declare app.linkBase to open a path or a link on its scheme' : `http(s) or the link base's ${own}`;
+    throw new ConfigurationError('POLICY_DENIED', `forbidden URL scheme: ${url.protocol}; navigate takes ${allowed}`);
+  }
+  return url;
 }

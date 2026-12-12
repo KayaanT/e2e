@@ -31,22 +31,26 @@ function resolveEntry(): { path: string; execArgv: string[] } {
 }
 
 /** Run-wide settings every child-process worker boots with. */
-export type ChildProcessSpawnOptions = Omit<WorkerBootstrap, 'targetName' | 'workerSlot'> & {
-  /** The environment each target's workers are spawned with. */
-  readonly envFor: (targetName: string) => NodeJS.ProcessEnv;
+export type ChildProcessSpawnOptions = Omit<WorkerBootstrap, 'targetName' | 'workerSlot' | 'worker'> & {
+  /** The environment every worker process is spawned with. */
+  readonly env: NodeJS.ProcessEnv;
+  /** The entry of what the target's engine prepared that the worker in `workerSlot` starts with; see `WorkerBootstrap.worker`. */
+  readonly workerFor: (targetName: string, workerSlot: number) => unknown;
   /** Handles a worker's call to a service function. */
   readonly callService: ServiceCaller;
 };
 
 /** Creates the spawn factory the scheduler uses for child-process execution. */
 export function childProcessSpawner(options: ChildProcessSpawnOptions): SpawnUnitRunner {
-  const { envFor, callService, ...bootstrap } = options;
-  return (targetName, workerSlot, events) =>
-    new ChildProcessRunner(
-      { ...bootstrap, targetName, workerSlot },
-      { projectRoot: bootstrap.projectRoot, env: envFor(targetName), callService },
+  const { env, workerFor, callService, ...bootstrap } = options;
+  return (targetName, workerSlot, events) => {
+    const worker = workerFor(targetName, workerSlot);
+    return new ChildProcessRunner(
+      { ...bootstrap, targetName, workerSlot, ...(worker === undefined ? {} : { worker }) },
+      { projectRoot: bootstrap.projectRoot, env, callService },
       events,
     );
+  };
 }
 
 /** One live worker process bound to a single target. */

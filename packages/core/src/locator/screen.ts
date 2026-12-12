@@ -92,6 +92,10 @@ const internalsSlot = realmSlot<LocatorInternals>('e2e.locatorInternals.v1');
 interface ScreenInternals {
   readonly context: ScreenContext;
   readonly scoped: boolean;
+  /** The locator's own expression, when the screen is a locator: what an expression built on it runs within. */
+  readonly scope: LocatorExpression | undefined;
+  /** Passes a query expression through the screen's wrap, as each of its own queries is. */
+  readonly build: (expression: LocatorExpression) => LocatorExpression;
 }
 
 /** A screen's internals, for `expect(screen)`, under the same kind of slot as a locator's. */
@@ -174,7 +178,7 @@ class ScreenImpl implements Screen {
     /** When set, every query expression is passed through it before use. */
     protected readonly wrap: ((expression: LocatorExpression) => LocatorExpression) | undefined = undefined,
   ) {
-    screenSlot.set(this, { context, scoped: wrap !== undefined });
+    screenSlot.set(this, { context, scoped: wrap !== undefined, scope, build: (expression) => this.build(expression) });
   }
 
   private build(expression: LocatorExpression): LocatorExpression {
@@ -281,9 +285,9 @@ class ScreenImpl implements Screen {
     // a scroll container pages without the pointer having to hover it first.
     // Every swipe is bounded by the scroll's own deadline, not the action timeout.
     const scope = this.scope;
-    const swipeStep = (deadline: Deadline) =>
+    const swipeStep = (deadline: Deadline, continuation: boolean) =>
       scope === undefined
-        ? engine.session.swipe(direction, momentum, engine.operationWithin(deadline))
+        ? engine.session.swipe(direction, momentum, engine.operationWithin(deadline), continuation)
         : engine.performUntil(scope, { kind: 'swipe', direction, momentum }, deadline);
     const label = describeExpression(internals.expression);
     await this.context.steps.run('screen', 'screen.scrollUntilVisible', label, async () => {
@@ -294,20 +298,20 @@ class ScreenImpl implements Screen {
           ...(cause === undefined ? {} : { cause }),
         });
       const reads = engine.reads(deadline);
-      let sampled = false;
+      let swiped = false;
       for (;;) {
         let node: SemanticNode | null;
         try {
           ({ node } = await engine.tryRead(internals.expression, reads));
         } catch (cause) {
-          if (sampled && reads.cutOff(cause)) throw notVisible(cause);
+          if (swiped && reads.cutOff(cause)) throw notVisible(cause);
           throw cause;
         }
-        sampled = true;
         if (isNodeVisible(node)) return;
         if (deadline.expired()) throw notVisible();
         try {
-          await swipeStep(deadline);
+          await swipeStep(deadline, swiped);
+          swiped = true;
         } catch (cause) {
           // A swipe cut by the scroll's deadline is the scroll timing out. The
           // engine's timer can wake a millisecond before this clock reads the
@@ -428,6 +432,21 @@ export function ownedLocator(context: ScreenContext, candidate: unknown, api: st
     );
   }
   return internals;
+}
+
+/**
+ * `candidate`'s expression, checked as `ownedLocator` checks it, with the
+ * context a locator built from it and `context`'s own resolves on: `context`
+ * itself, or `context` on `candidate`'s screen when only `candidate` names
+ * one. A locator that names no screen goes with any, so the combination reads
+ * where its pinned part reads, as `pinned.locator(selector)` would, and never
+ * applies that part's expression to the active screen instead.
+ */
+export function joinedLocator(context: ScreenContext, candidate: unknown, api: string): LocatorInternals {
+  const { expression, context: given } = ownedLocator(context, candidate, api);
+  const screen = given.engine.screen;
+  if (screen === undefined || context.engine.screen !== undefined) return { expression, context };
+  return { expression, context: { ...context, engine: context.engine.onScreen(screen) } };
 }
 
 class LocatorImpl extends ScreenImpl implements Locator {
@@ -749,8 +768,7 @@ class LocatorImpl extends ScreenImpl implements Locator {
   }
 
   async count(): Promise<number> {
-    const refs = await this.context.engine.resolveNow(this.expression);
-    return refs.length;
+    return (await this.context.engine.readAllNow(this.expression)).length;
   }
 
   async all(): Promise<Locator[]> {
@@ -785,8 +803,7 @@ class LocatorImpl extends ScreenImpl implements Locator {
           signal: engine.signal,
           negated: false,
           evaluate: async (reads) => {
-            const { node, stale } = await engine.tryRead(this.expression, reads, ABSENCE_STATES.has(state) ? 'empty' : 'wait');
-            if (stale) return undefined;
+            const { node } = await engine.tryRead(this.expression, reads, ABSENCE_STATES.has(state) ? 'empty' : 'wait');
             absent = node === null;
             samples.add(node === null ? 'absent' : isNodeVisible(node) ? 'visible' : 'hidden');
             return inWaitForState(node, state);
@@ -804,23 +821,23 @@ class LocatorImpl extends ScreenImpl implements Locator {
   filter(options: { hasText?: TextMatch; hasNotText?: TextMatch; has?: Locator; hasNot?: Locator }): Locator {
     rejectUnknownOptions('filter', options, ['hasText', 'hasNotText', 'has', 'hasNot'], 'INVALID_LOCATOR');
     const { hasText, hasNotText, has, hasNot } = options ?? {};
-    const hasExpression = has === undefined ? undefined : this.ownLocator(has, 'filter({ has })').expression;
-    const hasNotExpression =
-      hasNot === undefined ? undefined : this.ownLocator(hasNot, 'filter({ hasNot })').expression;
+    const hasPart = has === undefined ? undefined : joinedLocator(this.context, has, 'filter({ has })');
+    const hasNotPart =
+      hasNot === undefined ? undefined : joinedLocator(hasPart?.context ?? this.context, hasNot, 'filter({ hasNot })');
     return new LocatorImpl(
-      this.context,
+      hasNotPart?.context ?? hasPart?.context ?? this.context,
       filterExpression(this.expression, {
         ...(hasText !== undefined ? { hasText } : {}),
         ...(hasNotText !== undefined ? { hasNotText } : {}),
-        ...(hasExpression !== undefined ? { has: hasExpression } : {}),
-        ...(hasNotExpression !== undefined ? { hasNot: hasNotExpression } : {}),
+        ...(hasPart !== undefined ? { has: hasPart.expression } : {}),
+        ...(hasNotPart !== undefined ? { hasNot: hasNotPart.expression } : {}),
       }),
     );
   }
 
   or(other: Locator): Locator {
-    const right = this.ownLocator(other, 'or').expression;
-    return new LocatorImpl(this.context, { kind: 'union', left: this.expression, right });
+    const right = joinedLocator(this.context, other, 'or');
+    return new LocatorImpl(right.context, { kind: 'union', left: this.expression, right: right.expression });
   }
 
   first(): Locator {

@@ -76,13 +76,21 @@ test('app hooks reach the session', async ({ app, screen }) => {
 });
 `;
 
+/**
+ * The fake's handle each test ran on: the file's two tests run in order on
+ * one worker, and each opens one handle when it passes on its first attempt.
+ */
+const ACTIONS_HANDLE = 0;
+const HOOKS_HANDLE = 1;
+
 describe('scripted engine: actions and app hooks', () => {
   const run = scriptedSuite('actions.e2e.ts', ACTIONS);
 
   it('dispatches every action kind with the expected ref and payload', () => {
     assertValidReport(run.outcome.report);
     const attempt = passed(run.outcome, 'every node action reaches the engine');
-    const performs = run.fake.callsOf(attempt.id, 'perform').map((entry) => [entry.id, entry.action] as const);
+    expect(attempt.index).toBe(0);
+    const performs = run.fake.callsOf(ACTIONS_HANDLE, 'perform').map((entry) => [entry.id, entry.action] as const);
     const fixtureOne = path.join(run.project.dir, 'fixtures', 'one.txt');
     expect(performs).toEqual([
       ['submit', { kind: 'tap' }],
@@ -117,12 +125,12 @@ describe('scripted engine: actions and app hooks', () => {
       ['increment', { kind: 'tap' }],
       ['bold', { kind: 'tap' }],
     ]);
-    expect(run.fake.callsOf(attempt.id, 'keyboard')).toEqual([
-      { kind: 'keyboard', attemptId: attempt.id, method: 'type', text: 'Wa', replace: false },
-      { kind: 'keyboard', attemptId: attempt.id, method: 'type', text: 'r', replace: false },
-      { kind: 'keyboard', attemptId: attempt.id, method: 'type', text: 's', replace: false },
+    expect(run.fake.callsOf(ACTIONS_HANDLE, 'keyboard')).toEqual([
+      { kind: 'keyboard', handle: ACTIONS_HANDLE, method: 'type', text: 'Wa', replace: false },
+      { kind: 'keyboard', handle: ACTIONS_HANDLE, method: 'type', text: 'r', replace: false },
+      { kind: 'keyboard', handle: ACTIONS_HANDLE, method: 'type', text: 's', replace: false },
     ]);
-    expect(run.fake.callsOf(attempt.id, 'performAt')).toEqual([]);
+    expect(run.fake.callsOf(ACTIONS_HANDLE, 'performAt')).toEqual([]);
     const apis = attempt.steps.map((entry) => entry.api);
     expect(apis).toEqual(
       expect.arrayContaining([
@@ -138,20 +146,21 @@ describe('scripted engine: actions and app hooks', () => {
 
   it('routes app.open, back, restart, and clearState to the session hooks', () => {
     const attempt = passed(run.outcome, 'app hooks reach the session');
+    expect(attempt.index).toBe(0);
     const session = (method: RecordedSessionCall['method'], url?: string): RecordedSessionCall => ({
       kind: 'session',
-      attemptId: attempt.id,
+      handle: HOOKS_HANDLE,
       method,
       ...(url === undefined ? {} : { url }),
     });
-    expect(run.fake.callsOf(attempt.id, 'session')).toEqual([
-      session('open', `${FAKE_APP_URL}/`),
-      session('open', `${FAKE_APP_URL}/settings`),
+    expect(run.fake.callsOf(HOOKS_HANDLE, 'session')).toEqual([
+      session('navigate', `${FAKE_APP_URL}/`),
+      session('navigate', `${FAKE_APP_URL}/settings`),
       session('back'),
       session('restart'),
-      session('open', `${FAKE_APP_URL}/`),
+      session('navigate', `${FAKE_APP_URL}/`),
       session('reset'),
-      session('open', `${FAKE_APP_URL}/`),
+      session('navigate', `${FAKE_APP_URL}/`),
     ]);
     expect(attempt.steps.map((entry) => entry.api).slice(0, 5)).toEqual([
       'app.open', 'app.open', 'app.back', 'app.restart', 'app.clearState',

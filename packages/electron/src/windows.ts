@@ -5,7 +5,7 @@
  * that name a node in one.
  */
 
-import { FIRST_SCREEN, pollCondition, TestError, type EngineScreen, type NodeRef, type OperationContext } from '@e2e-dev/core/engine';
+import { FIRST_SCREEN, pollCondition, raceAbort, TestError, type EngineCall, type EngineScreen, type NodeRef } from '@e2e-dev/core/engine';
 import { invalidState, notActionable, stale } from './errors.ts';
 import { answerWithin, Budget } from './budget.ts';
 import type { WindowMatcher } from './fixtures.ts';
@@ -39,7 +39,7 @@ export function nodeId(window: AppWindow, generation: number, id: string): strin
   return `${window.serial}.${generation}.${id}`;
 }
 
-/** The id a window has as a screen (`OperationContext.screen`): its serial, which no later window of the worker gets. */
+/** The id a window has as a screen (`EngineCall.screenId`): its serial, which no later window of the worker gets. */
 export function screenId(window: AppWindow): string {
   return String(window.serial);
 }
@@ -198,10 +198,10 @@ export class Windows {
     const first = this.first();
     return titled
       .filter(({ window }) => this.includes(window))
-      .map(({ window, title: read }) => ({ id: screenId(window), title: read, location: window.page.url(), active: window === shown, first: window === first }));
+      .map(({ window, title: read }) => ({ id: screenId(window), title: read, location: window.page.url(), focused: window === shown, first: window === first }));
   }
 
-  /** Where a call goes, by its `OperationContext.screen`. Never throws: every caller maps `none` and `closed` to its own failure. */
+  /** Where a call goes, by its `EngineCall.screenId`. Never throws: every caller maps `none` and `closed` to its own failure. */
   resolve(screen: string | undefined): CallWindow {
     const open = this.open();
     const window = screen === undefined ? this.current() : screen === FIRST_SCREEN ? this.first() : open.find((each) => screenId(each) === screen);
@@ -235,16 +235,6 @@ export class Windows {
     return window;
   }
 
-  /** The open window at `index`, which closing leaves another open. */
-  closable(index: number): AppWindow {
-    const open = this.open();
-    const window = open[index];
-    if (window === undefined) throw notActionable(`no such window: the app has ${windowCount(open.length)} open`);
-    // The contract keeps the last tab open; for most apps the last window closing quits the app.
-    if (open.length === 1) throw notActionable('this is the app\'s only window; closing it would end the app');
-    return window;
-  }
-
   /** Makes an open window the shown one. */
   activate(window: AppWindow): void {
     if (!this.open().includes(window)) throw new TestError('ACTION_FAILED', 'the window has closed');
@@ -266,11 +256,11 @@ export class Windows {
   }
 
   /** The first open window `which` matches, waiting for it to open until a little before the operation's deadline. It is not shown: the caller activates it. */
-  async find(which: WindowMatcher, windowTitle: WindowTitle, operation: OperationContext): Promise<AppWindow> {
+  async find(which: WindowMatcher, windowTitle: WindowTitle, operation: EngineCall): Promise<AppWindow> {
     let described: readonly Described[] = [];
     let found: AppWindow | undefined;
     const budget = new Budget(operation, 'electron.window');
-    await pollCondition({
+    await raceAbort(() => pollCondition({
       deadline: budget.waits,
       signal: operation.signal,
       negated: false,
@@ -299,7 +289,7 @@ export class Windows {
         const open = which.title === undefined || described.length === 0 ? this.open().map((window) => window.page.url()) : described.map(({ title }) => title);
         return notActionable(`no window matches ${describeMatcher(which)}; open: ${open.map((each) => JSON.stringify(each)).join(', ') || 'none'}`);
       },
-    });
+    }), operation.signal, 'electron.window');
     if (found === undefined) throw notActionable(`no window matches ${describeMatcher(which)}`);
     return found;
   }
@@ -308,11 +298,13 @@ export class Windows {
 /**
  * How long one title read of a lookup gets: what is left of its wait, at
  * least `TITLE_FLOOR_MS` so a read near the wait's end still names the
- * windows, and never past the operation's own end, which the wait leaves a
- * margin before.
+ * windows, and ending within the margin the wait leaves before the
+ * operation's end, where the step itself times out: the lookup's own
+ * failure, naming the windows, lands first.
  */
 function titleReadMs(budget: Budget): number {
-  return Math.min(TITLE_MS, Math.max(TITLE_FLOOR_MS, budget.waits.remaining()), budget.deadline.remaining());
+  const withinMargin = (budget.deadline.remaining() + budget.waits.remaining()) / 2;
+  return Math.max(0, Math.min(TITLE_MS, Math.max(TITLE_FLOOR_MS, budget.waits.remaining()), withinMargin));
 }
 
 /** One open window as a matcher reads it. */

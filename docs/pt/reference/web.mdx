@@ -365,7 +365,7 @@ responde a um `401` de qualquer origem, como o Playwright faz por padrão.
 <Warning>
 A proteção do segredo vale só para texto. Uma página que renderiza a senha na
 tela não é mascarada nas capturas de tela nem nos pixels do modelo
-([Regras de segurança](/reference/security#secrets-in-engine-options)).
+([Regras de segurança](/reference/security#secrets-in-app-basicauth)).
 </Warning>
 
 #### `credentialOrigins`
@@ -523,8 +523,8 @@ que roda na página. Para navegação, interações e verificações, use
 
 | Membro | Retorna |
 | --- | --- |
-| [`name`](#name-version) | `BrowserName` |
-| [`version`](#name-version) | `string` |
+| [`name`](#metadata) | `BrowserName` |
+| [`version`](#metadata) | `string` |
 | [`goto`](#goto) | `Promise<void>` |
 | [`reload`](#reload-back-forward) | `Promise<void>` |
 | [`back`](#reload-back-forward) | `Promise<void>` |

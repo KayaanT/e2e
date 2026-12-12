@@ -1,13 +1,10 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { screenshotFile } from '../../src/capture.ts';
+import { describe, expect, it } from 'vitest';
+import { screenshotPng } from '../../src/capture.ts';
 import type { MaskState } from '@e2e-dev/dom';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
 import { Tab } from '../../src/tab.ts';
 
-/** A 1x1 PNG's signature and header: all `readPngSize` reads. */
+/** A 1x1 PNG. */
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 
 /** What one browsing context answers to the mask calls; undefined throws in the page, as a document that is gone does. */
@@ -57,19 +54,11 @@ function fakeTab(scripted: Record<string, Scripted>, frames: { before: string[];
 }
 
 describe('masked capture', () => {
-  let dir: string | undefined;
-  afterEach(() => {
-    if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
-    dir = undefined;
-  });
-  const shoot = (tab: Tab): Promise<string> => {
-    dir = mkdtempSync(path.join(tmpdir(), 'e2e-bidi-capture-'));
-    return screenshotFile(tab, dir, 'shot.png');
-  };
+  const shoot = (tab: Tab): Promise<Uint8Array> => screenshotPng(tab);
 
   it('keeps a capture whose masks held in every document', async () => {
     const tab = fakeTab({ top: { place: CLEAN, remove: CLEAN }, frame: { place: CLEAN, remove: CLEAN } }, { before: ['frame'], after: ['frame'] });
-    await expect(shoot(tab)).resolves.toBe('screenshots/shot.png');
+    await expect(shoot(tab)).resolves.toEqual(new Uint8Array(PNG));
   });
 
   it('withholds a capture of a password-free document that another one replaced under it', async () => {
@@ -106,7 +95,7 @@ describe('masked capture', () => {
 
   it('keeps a capture when a frame with no password field appeared under it', async () => {
     const tab = fakeTab({ top: { place: CLEAN, remove: CLEAN }, late: { place: CLEAN, remove: CLEAN } }, { before: [], after: ['late'] });
-    await expect(shoot(tab)).resolves.toBe('screenshots/shot.png');
+    await expect(shoot(tab)).resolves.toEqual(new Uint8Array(PNG));
   });
 
   it('withholds a capture when a document with a masked password field cannot be read after it', async () => {
@@ -126,11 +115,11 @@ describe('masked capture', () => {
 
   it('keeps a capture whose password field stayed under its mask', async () => {
     const tab = fakeTab({ top: { place: PASSWORD, remove: PASSWORD } }, { before: [], after: [] });
-    await expect(shoot(tab)).resolves.toBe('screenshots/shot.png');
+    await expect(shoot(tab)).resolves.toEqual(new Uint8Array(PNG));
   });
 
   it('keeps a capture when a password-free frame went away under it', async () => {
     const tab = fakeTab({ top: { place: CLEAN, remove: CLEAN }, frame: { place: CLEAN, remove: undefined } }, { before: ['frame'], after: [] });
-    await expect(shoot(tab)).resolves.toBe('screenshots/shot.png');
+    await expect(shoot(tab)).resolves.toEqual(new Uint8Array(PNG));
   });
 });

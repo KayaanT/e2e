@@ -6,7 +6,7 @@
  * and rewritten under `updateSnapshots`.
  */
 
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { decodeSync, encodeSync } from '@swc/anyfiles-image';
 import { describe, expect, it } from 'vitest';
@@ -50,14 +50,14 @@ function screenPng(background: Rgb, button: Rgb, scale = 1): ObservationPixels {
       rgba[at + 3] = 255;
     }
   }
-  return { data: new Uint8Array(encodeSync({ width, height, data: rgba }, { format: 'png' })), mediaType: 'image/png', width, height, scale };
+  return { data: new Uint8Array(encodeSync({ width, height, data: rgba }, { format: 'png' })), mediaType: 'image/png', scale };
 }
 
 /** A white page `height` CSS pixels tall and as wide as the viewport, at one image pixel per CSS pixel, scrolled down by `scrollY`. */
 function pagePng(height: number, scrollY: number): ObservationPixels {
   const rgba = new Uint8Array(WIDTH * height * 4).fill(255);
   const data = new Uint8Array(encodeSync({ width: WIDTH, height, data: rgba }, { format: 'png' }));
-  return { data, mediaType: 'image/png', width: WIDTH, height, scale: 1, scroll: { x: 0, y: scrollY } };
+  return { data, mediaType: 'image/png', scale: 1, scroll: { x: 0, y: scrollY } };
 }
 
 /** The RGB of one pixel of an image the runner stored. */
@@ -81,21 +81,24 @@ interface ScreenEngineOptions {
   readonly tree?: SemanticNode;
   /** Runs before every observation: a wait, or a throw. */
   readonly observe?: () => void | Promise<void>;
-  /** Declares `fullPageScreenshots`. */
+  /** Captures the whole page; without it a `fullPage` capture is `UNSUPPORTED_CAPABILITY`. */
   readonly fullPage?: boolean;
+  /** Declares screens, which screen members such as `frame()` need. */
+  readonly screens?: boolean;
 }
 
 /** A fake engine whose screen is `current()`, recording every observe option it was asked for. */
 function screenEngine(
   current: () => ObservationPixels | undefined,
-  { tree = TREE, observe, fullPage = false }: ScreenEngineOptions = {},
+  { tree = TREE, observe, fullPage = false, screens = false }: ScreenEngineOptions = {},
 ): { fake: FakeEngineHandle; asked: EngineObserveOptions[] } {
   const asked: EngineObserveOptions[] = [];
   const fake = createFakeEngine({
     platform: 'web',
     tree,
-    fixtures: true,
-    ...(fullPage ? { fullPageScreenshots: true, artifacts: true } : {}),
+    gadget: true,
+    ...(fullPage ? { fullPage: true } : {}),
+    ...(screens ? { screens: {} } : {}),
     ...(observe === undefined ? {} : { observe }),
     locate: (expression) => {
       if (expression.kind === 'query' && expression.query.kind === 'role') return [tree.children![0]!];
@@ -362,7 +365,6 @@ test('after a fill', async ({ app, screen }) => {
       let captures = 0;
       const withheld = createFakeEngine({
         tree: SECURE_TREE,
-        fixtures: true,
         pixels: () => {
           captures += 1;
           return { maskedRegionCount: 0 };
@@ -386,7 +388,6 @@ test('after a fill', async ({ app, screen }) => {
       let captures = 0;
       const fake = createFakeEngine({
         tree: SECURE_TREE,
-        fixtures: true,
         pixels: () => {
           captures += 1;
           return undefined;
@@ -538,7 +539,7 @@ test('clipped', async ({ app, screen }) => {
   );
 
   it(
-    'compares the whole page on an engine that declares fullPageScreenshots, with masks moved by how far the page is scrolled',
+    'compares the whole page on an engine that captures it, with masks moved by how far the page is scrolled',
     async () => {
       const { fake, asked } = screenEngine(() => pagePng(HEIGHT * 3, 600), { fullPage: true });
       const test = `import { test, expect } from 'e2e';
@@ -570,7 +571,7 @@ test('page', async ({ app, screen }) => {
   );
 
   it(
-    'refuses fullPage on an engine that does not declare fullPageScreenshots and a clip on a locator before it reads the screen, and a clip outside the viewport at once',
+    'refuses fullPage on an engine that captures the viewport only and a clip on a locator before it reads the screen, and a clip outside the viewport at once',
     async () => {
       const { fake, asked } = screenEngine(() => screenPng(WHITE, BLUE));
       const test = `import { test, expect } from 'e2e';
@@ -594,7 +595,7 @@ test('clip below the viewport', async ({ app, screen }) => {
       try {
         expect(attemptOf(outcome, 'no full page').error).toMatchObject({
           code: 'UNSUPPORTED_CAPABILITY',
-          message: expect.stringContaining('does not declare fullPageScreenshots'),
+          message: 'the fake engine captures the viewport only',
         });
         expect(attemptOf(outcome, 'locator clip').error).toMatchObject({
           code: 'INVALID_ARGUMENT',
@@ -846,12 +847,12 @@ test('${title}', async ({ app, screen }) => {
   it(
     'refuses a screen scoped to a frame instead of comparing the whole viewport',
     async () => {
-      const { fake, asked } = screenEngine(() => screenPng(WHITE, BLUE));
+      const { fake, asked } = screenEngine(() => screenPng(WHITE, BLUE), { screens: true });
       const test = `import { test, expect } from 'e2e';
 
-test('frame', async ({ app, gadget }) => {
+test('frame', async ({ app, screen }) => {
   await app.open('/');
-  await expect(gadget.frame()).toHaveScreenshot('pay.png');
+  await expect((screen as unknown as { frame(): typeof screen }).frame()).toHaveScreenshot('pay.png');
 });
 `;
       const { outcome, project } = await runProject({ 'tests/frame.e2e.ts': test }, { appUrl: FAKE_APP_URL, config: fakeConfig(fake) });
@@ -989,6 +990,75 @@ test('labelled screen', async ({ app, screen }) => {
         const screenError = attemptOf(outcome, 'labelled screen').error;
         expect(screenError?.code).toBe('ASSERTION_FAILED');
         expect(screenError?.message.startsWith('the page changed: expect.not.toHaveScreenshot failed\nno stored screenshot')).toBe(true);
+      } finally {
+        project.cleanup();
+      }
+    },
+    30_000,
+  );
+
+  it(
+    'preserves unmodified PNG bytes verbatim on baseline write and matches byte-identical captures',
+    async () => {
+      const raw = screenPng(WHITE, BLUE);
+      const { fake } = screenEngine(() => raw);
+      const suite = `import { test, expect } from 'e2e';
+
+test('home', async ({ app, screen }) => {
+  await app.open('/');
+  await expect(screen).toHaveScreenshot('home', { timeout: 1000 });
+});
+`;
+      const { outcome, project } = await runProject(
+        { 'tests/home.e2e.ts': suite },
+        { appUrl: FAKE_APP_URL, config: fakeConfig(fake), runOptions: { updateSnapshots: true } },
+      );
+      try {
+        const stored = path.join(project.dir, 'tests', 'home.e2e.ts-snapshots', `home${SUFFIX}.png`);
+        expect(attemptOf(outcome, 'home').status).toBe('passed');
+        // Unmodified 1:1 PNG bytes are written directly without re-encoding.
+        expect(Buffer.compare(readFileSync(stored), raw.data)).toBe(0);
+        // Byte-identical capture matches via the byte-equality fast path.
+        const second = await runExisting(project, { appUrl: FAKE_APP_URL, config: fakeConfig(fake) });
+        expect(attemptOf(second, 'home').status).toBe('passed');
+      } finally {
+        project.cleanup();
+      }
+    },
+    30_000,
+  );
+
+  it(
+    'rejects identical truncated PNG bytes and unreadable stored paths as INVALID_ARGUMENT',
+    async () => {
+      const truncated = screenPng(WHITE, BLUE).data.subarray(0, 33);
+      const { fake } = screenEngine(() => ({ data: truncated, mediaType: 'image/png', scale: 1 }));
+      const suite = `import { test, expect } from 'e2e';
+
+test('corrupt', async ({ app, screen }) => {
+  await app.open('/');
+  await expect(screen).toHaveScreenshot('corrupt', { timeout: 1000 });
+});
+`;
+      const { project } = await runProject({ 'tests/corrupt.e2e.ts': suite }, { appUrl: FAKE_APP_URL, config: fakeConfig(fake) });
+      try {
+        // Identical truncated bytes on disk and from the engine must fail as INVALID_ARGUMENT, not short-circuit.
+        const storedFile = path.join(project.dir, 'tests', 'corrupt.e2e.ts-snapshots', `corrupt${SUFFIX}.png`);
+        mkdirSync(path.dirname(storedFile), { recursive: true });
+        writeFileSync(storedFile, truncated);
+        const corruptRun = await runExisting(project, { appUrl: FAKE_APP_URL, config: fakeConfig(fake) });
+        expect(attemptOf(corruptRun, 'corrupt').error).toMatchObject({
+          code: 'INVALID_ARGUMENT',
+          message: expect.stringContaining('could not read the stored screenshot'),
+        });
+        // A directory at the stored path must also map to INVALID_ARGUMENT rather than a raw EISDIR error.
+        rmSync(storedFile, { force: true });
+        mkdirSync(storedFile, { recursive: true });
+        const dirRun = await runExisting(project, { appUrl: FAKE_APP_URL, config: fakeConfig(fake) });
+        expect(attemptOf(dirRun, 'corrupt').error).toMatchObject({
+          code: 'INVALID_ARGUMENT',
+          message: expect.stringContaining('could not read the stored screenshot'),
+        });
       } finally {
         project.cleanup();
       }

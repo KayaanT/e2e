@@ -187,7 +187,7 @@ bunx e2e run --last-failed --action-timeout 5000
 | `page.addInitScript()`, `page.emulateMedia({ colorScheme, reducedMotion })` | `browser.addInitScript()` 或 `web({ initScripts })`；`browser.emulateMedia()` |
 | `page.clock.install()`, `pauseAt()`, `runFor()`, `fastForward()`, `resume()`, `setFixedTime()`, `setSystemTime()` | `browser.clock`，方法和参数相同；作用于所有标签页，类似 `context.clock` |
 | `context.addCookies()`, `cookies(urls)`, `clearCookies()` | `browser.setCookies()`、`browser.cookies(urls)`、`browser.clearCookies()` |
-| `browserName` 测试夹具、`browser.browserType().name()`、`browser.version()` | [`browser.name`](/reference/web#name-version)、`browser.version`；在测试体中使用 `test.skip(browser.name === 'firefox', reason)` |
+| `browserName` 测试夹具、`browser.browserType().name()`、`browser.version()` | [`browser.name`](/reference/web#metadata)、`browser.version`；在测试体中使用 `test.skip(browser.name === 'firefox', reason)` |
 | `context.setOffline(true)` | [`browser.setNetwork('offline')`](/reference/web#setnetwork)，用 `'online'` 恢复 |
 | `request` 测试夹具：`get()`、`post()`、`put()`、`patch()`、`delete()`、`head()`、`fetch()` | [`request`](/reference/request) 上相同：用 `{ json }` 代替 `data`（拒绝 `undefined` 值或 `Date`），将 `params` 写入 URL 查询字符串，用 `{ redirect: 'manual' }` 代替 `maxRedirects: 0`，`status` 和 `headers` 为属性。调用之间不保留 Cookie：请在 `headers` 中传入令牌或会话 Cookie |
 | 共享页面 Cookie 的 `page.request` | `request` 配合从 `browser.cookies(url)` 构造的 `cookie` 请求头，参阅[已登录请求](/api-testing#signed-in-requests) |

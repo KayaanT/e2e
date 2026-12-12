@@ -9,7 +9,7 @@ description: "Referência da API de e2e/engine, o contrato para construir uma en
 interface de usuário, como um navegador ou um simulador.
 [`defineEngine`](#defineengine) transforma uma implementação em um handle para
 `targets` na configuração. O runner controla a engine, que roda em um processo
-próprio, pelo [protocolo de engine](/reference/engine-protocol); veja
+próprio, pelo [protocolo de engine](/reference/engine); veja
 [Engines](/engines). Use fixtures de `test.extend` para recursos fora da UI,
 como APIs ou bancos de dados. `@e2e-dev/core/engine` é o mesmo módulo: uma
 engine publicada o importa de lá e tem `@e2e-dev/core` como peer dependency, então
@@ -90,7 +90,7 @@ export interface EngineHandle<
 Toda função do handle fica vinculada à especificação de onde veio, então uma
 instância de classe é um corpo tão válido quanto um objeto literal.
 
-`Fixtures` tipa o que as [`fixtures`](#contributed-fixtures) da engine
+`Fixtures` tipa o que as [`fixtures`](#extensions) da engine
 contribuem, como `{ browser: Browser }`. O compilador exige em `fixtures` uma
 factory para cada fixture que esse tipo nomeia, retornando essa fixture;
 `screen`, `app` e `platform` não precisam de factory, já que toda sessão as
@@ -126,9 +126,9 @@ regras:
 | `spiVersion` | Qualquer valor diferente de `1`. |
 | `platform` | Ausente ou vazio. |
 | `workers` | Não é um inteiro seguro positivo. |
-| `observe`, `readStyle`, `viewportIntersection`, `locate`, `perform`, `performAt`, `prepare`, `finish`, `doctor`, `init`, `startAttempt`, `settleAttempt`, `endAttempt`, `dispose`, `validateApp` | Não é uma função. |
+| `observe`, `viewportIntersection`, `locate`, `perform`, `performAt`, `prepare`, `finish`, `doctor`, `init`, `startAttempt`, `settleAttempt`, `endAttempt`, `dispose`, `validateApp` | Não é uma função. |
 | qualquer outra chave de nível superior | Em um objeto literal, incluindo `app`: declare o app no alvo e verifique-o em `validateApp`. Os campos próprios de uma instância de classe não são verificados. |
-| `readStyle`, `perform`, `locate`, `performAt`, `keyboard` | Declarado sem `observe`. |
+| `perform`, `locate`, `performAt`, `keyboard` | Declarado sem `observe`. |
 | `viewportIntersection` | Declarado sem `locate`. |
 | `perform`, `actions` | Um sem o outro. Uma lista `actions` vazia, que repete um tipo ou que nomeia um tipo fora de `KNOWN_LOCATOR_ACTION_KINDS`. |
 | `performAt`, `pointerActions` | Um sem o outro. Uma lista `pointerActions` vazia, que repete um tipo ou que nomeia um tipo fora de `POINTER_ACTION_KINDS`. |
@@ -162,7 +162,6 @@ O corpo de um alvo. Todo membro exceto `name`, `version`, `spiVersion` e
 | `platform` | `string` |
 | `workers` | `number` |
 | [`observe`](#observation) | método |
-| [`readStyle`](#rendered-node-properties) | método |
 | [`viewportIntersection`](#viewport-intersection) | método |
 | [`perform`, `actions`](#actions) | método, tipos |
 | [`locate`](#capabilities) | método |
@@ -170,20 +169,20 @@ O corpo de um alvo. Todo membro exceto `name`, `version`, `spiVersion` e
 | [`tapModifiers`](#capabilities) | `boolean` |
 | [`selectsDevice`](#capabilities) | `boolean` |
 | [`grantsAllPermissions`](#capabilities) | `boolean` |
-| [`launchArgumentValues`](#engineappinfo) | `boolean` |
+| [`launchArgumentValues`](#engineapp) | `boolean` |
 | [`fileApps`](#capabilities) | `boolean` |
 | [`fullPageScreenshots`](#capabilities) | `boolean` |
 | [`keyboard`](#keyboard) | `EngineKeyboard` |
 | [`screens`](#screens) | `EngineScreens` |
-| [`fixtures`](#contributed-fixtures) | factories |
+| [`fixtures`](#extensions) | factories |
 | [`members`](#context-and-screen-members) | factories |
-| [`sibling`](#sibling) | método |
-| [`isolation`](#fixture-isolation) | `'attempt' \| 'worker'` |
-| [`state`](#state) | `EngineStateCapability` |
+| [`sibling`](#open) | método |
+| [`isolation`](#lifecycle) | `'attempt' \| 'worker'` |
+| [`state`](#storage) | `EngineStateCapability` |
 | [`artifacts`](#artifacts) | `EngineArtifacts` |
 | [`validateApp`](#app) | método |
-| [`secrets`](#startattempt) | `Secret[]` |
-| [`session`](#session) | `EngineSession` |
+| [`secrets`](#open) | `Secret[]` |
+| [`session`](#navigation) | `EngineSession` |
 | [`prepare`, `finish`, `doctor`, `init`, `startAttempt`, `settleAttempt`, `endAttempt`, `dispose`](#lifecycle) | hooks |
 
 ```ts
@@ -194,7 +193,6 @@ export interface Engine {
   readonly platform: string;
   readonly workers?: number;
   observe?(context: OperationContext, options?: EngineObserveOptions): Promise<EngineSnapshot>;
-  readStyle?(ref: NodeRef, properties: readonly ComputedStyleProperty[], context: OperationContext): Promise<ComputedStyleValues>;
   viewportIntersection?(ref: NodeRef, context: OperationContext): Promise<ViewportIntersection>;
   perform?(ref: NodeRef, action: LocatorAction, context: OperationContext): Promise<void>;
   readonly actions?: readonly LocatorActionKind[];
@@ -284,7 +282,6 @@ qual membro. Duas ausências têm outro desfecho:
 | Membro | Capability | Requer | Libera |
 | --- | --- | --- | --- |
 | `observe` | `observation` | - | A camada de julgamento, os snapshots para o prompt, o replay de traces, a raiz do gesto de deslizar no viewport. |
-| `readStyle` | `computed-style` | `observe` | Propriedades renderizadas da lista de permissões, para ferramentas do projeto somente leitura. |
 | `perform` + `actions` | `actions` | `observe` | Ações em nós dos tipos declarados, com as verificações de acionabilidade da plataforma. |
 | `locate` | `location` | `observe` | `screen`, `Locator`, `expect(locator)`. |
 | `viewportIntersection` | `viewport-intersection` | `locate` | `expect(locator).toBeInViewport()`. |
@@ -302,28 +299,6 @@ qual membro. Duas ausências têm outro desfecho:
 | `artifacts` | `artifacts` | - | Capturas de tela e vídeos. |
 | `validateApp` | - | - | Uma verificação do `app` do alvo ao carregar a configuração. |
 | `session` | - | - | Os métodos de controle de `app` e os verbos `navigate`, `back`, `resize_viewport`, `switch_tab` e `close_tab` do agente. |
-
-#### Propriedades de nós renderizados
-
-`readStyle(ref, properties, context)` retorna strings de CSS calculadas para as
-propriedades pedidas, sem mudar o estado do app. `ref` vem da observação mais
-recente. Retorne uma string para cada propriedade pedida. Lance `NODE_STALE`,
-que permite nova tentativa, se o nó não estiver mais vinculado. O harness
-oculta os valores antes de devolvê-los às ferramentas.
-
-```ts
-export type ComputedStyleProperty =
-  | 'color' | 'background-color' | 'font-size' | 'font-weight' | 'font-style'
-  | 'text-align' | 'text-decoration-line' | 'display' | 'visibility' | 'opacity';
-
-export type ComputedStyleValues = Readonly<Partial<Record<ComputedStyleProperty, string>>>;
-```
-
-`COMPUTED_STYLE_PROPERTIES` exporta a lista de permissões como um array
-congelado. `validateComputedStyleProperties(properties)` retorna uma cópia sem
-duplicatas e lança `INVALID_ARGUMENT` para uma lista vazia ou uma propriedade
-fora da lista de permissões. Chame essa função antes de acessar a página.
-Veja [Ferramentas do projeto](/tools#read-a-nodes-computed-style) para `ToolContext.read`.
 
 #### Interseção com o viewport
 
@@ -440,7 +415,6 @@ engine.capabilities.has('location'); // true: the engine implements locate
 ```ts
 export type EngineCapability =
   | 'observation'
-  | 'computed-style'
   | 'viewport-intersection'
   | 'actions'
   | 'location'
@@ -488,12 +462,12 @@ opcional. A entrada de cada hook abaixo define o contrato dele.
 | Hook | Roda |
 | --- | --- |
 | [`prepare(info)`](#prepare) | Uma vez por alvo, antes de qualquer worker |
-| [`finish(info)`](#finish) | Depois que o último worker do alvo se encerra |
+| [`finish(info)`](#dispose) | Depois que o último worker do alvo se encerra |
 | [`doctor(info)`](#doctor) | Uma vez por alvo em `e2e doctor`, nunca em uma execução |
-| [`init(info)`](#init) | Uma vez por worker, antes do primeiro passo desse worker |
-| [`startAttempt(context)`](#startattempt) | Antes de cada tentativa |
-| [`settleAttempt(context)`](#settleattempt) | Depois do corpo e depois da desmontagem |
-| [`endAttempt(context)`](#endattempt) | Depois de cada tentativa |
+| [`init(info)`](#start) | Uma vez por worker, antes do primeiro passo desse worker |
+| [`startAttempt(context)`](#open) | Antes de cada tentativa |
+| [`settleAttempt(context)`](#flush) | Depois do corpo e depois da desmontagem |
+| [`endAttempt(context)`](#dispose) | Depois de cada tentativa |
 | [`dispose(context)`](#dispose) | No encerramento do worker |
 
 #### `prepare`
@@ -553,7 +527,7 @@ export interface EnginePrepareInfo extends EngineHostIdentity {
 | `result.workers` | Reduz o limite de workers do alvo nesta execução, de `1` a `info.slots`. |
 | `result.env` | Variáveis com que todo worker deste alvo é iniciado, além do ambiente da execução: é assim que `prepare` entrega o que provisionou ao `init` de cada worker. As variáveis da própria execução prevalecem em caso de conflito. |
 | `info.hostId` | Definido quando um host de `launch()` detém o alvo: um token que nenhum outro host tem. Os hosts nomeiam os alvos da mesma forma, então uma engine que nomeia o que detém com o nome do alvo, como uma sessão de dispositivo, acrescenta este valor para manter os hosts separados. `init` e `finish` também o recebem. |
-| `info.projectRoot` | O diretório a partir do qual os caminhos relativos da configuração são resolvidos, como em [`init`](#init). |
+| `info.projectRoot` | O diretório a partir do qual os caminhos relativos da configuração são resolvidos, como em [`init`](#start). |
 | `info.app` | O app que o alvo declara, como `init` o recebe: o que um dispositivo instala ou aquece aqui. |
 | `info.slots` | Os slots de worker que a execução vai iniciar para este alvo, de `0` a `slots - 1`: o menor entre o limite de workers da execução, os `workers` declarados pela engine e as unidades de trabalho selecionadas para o alvo. `0` quando nada roda nele enquanto outro alvo tem trabalho. Provisione exatamente esses slots; `init` então os encontra prontos. |
 | `info.env` | O ambiente da execução: aquele com que todo worker é iniciado. Um host pode entregar à execução um ambiente diferente do ambiente do próprio processo do runner, então resolva e inicie processos com base neste, não em `process.env`. |
@@ -639,7 +613,7 @@ export interface EngineDoctorCheck {
 
 | Campo | Descrição |
 | --- | --- |
-| `info.projectRoot` | O diretório a partir do qual os caminhos relativos da configuração são resolvidos, como em [`init`](#init). |
+| `info.projectRoot` | O diretório a partir do qual os caminhos relativos da configuração são resolvidos, como em [`init`](#start). |
 | `info.app` | O app que o alvo declara, como `prepare` o recebe. |
 | `info.env` | O ambiente com que uma execução começaria. |
 | `info.headed` | Se a execução mostraria a superfície (`--headed`). |
@@ -683,7 +657,7 @@ export interface EngineInitInfo extends EngineHostIdentity {
 | Campo | Descrição |
 | --- | --- |
 | `projectRoot` | O diretório a partir do qual os caminhos relativos da configuração são resolvidos: o diretório do arquivo de configuração, ou o `cwd` da execução para uma configuração programática. Resolva aqui uma opção da engine que nomeia um arquivo, como um build para instalar, e nunca com base em `process.cwd()`, que uma execução no mesmo processo não muda. |
-| `app` | O app que o alvo declara; veja [`EngineAppInfo`](#engineappinfo). |
+| `app` | O app que o alvo declara; veja [`EngineAppInfo`](#engineapp). |
 | `env` | O ambiente deste worker: o da execução, mais o que o `prepare` deste alvo retornou no `env` do resultado. Leia daqui o que `prepare` provisionou, nunca de `process.env`: um worker no mesmo processo compartilha o processo com o runner e com todos os outros alvos. |
 | `headed` | Se a execução pediu uma superfície visível (`--headed`). |
 | `liveSession` | `true` quando o worker serve uma sessão ao vivo que um agente de código controla (`e2e mcp`), nunca em uma execução de testes (`e2e run`, `openHost`, um host de `launch()` ou `open_session {test}`, que roda um teste primeiro). Uma engine pode oferecer a uma sessão o que um teste não pode fazer, como controlar um app que o usuário já tem aberto. Um harness mais antigo omite o campo: trate a ausência como uma execução de testes. Disponível a partir do `e2e` 0.27.0. |
@@ -694,7 +668,7 @@ export interface EngineInitInfo extends EngineHostIdentity {
 #### `startAttempt`
 
 Roda antes de cada tentativa, para montar o isolamento por teste que
-[`endAttempt`](#endattempt) desmonta.
+[`endAttempt`](#dispose) desmonta.
 
 ```ts
 async startAttempt(context) {
@@ -1204,7 +1178,7 @@ export function parseKey(key: string): ParsedKey | undefined;
 O app em teste é declarado no alvo (`targets: [{ engine, app }]`, veja
 [o app em teste](/reference/config#the-app-under-test)); uma engine apenas
 controla o app. O harness verifica o formato de todo campo. Depois, entrega a
-declaração a [`validateApp`](#validateapp) no carregamento da configuração.
+declaração a [`validateApp`](#validate) no carregamento da configuração.
 
 | Campo do alvo | Chega à engine como |
 | --- | --- |
@@ -1301,7 +1275,7 @@ dois. Um objeto em uma engine sem `launchArgumentValues: true` falha no
 carregamento da configuração com `INVALID_CONFIG`. Uma engine que aceita as duas
 formas lê o que estiver presente e converte um objeto para o comando de
 inicialização da plataforma. Uma engine de iOS ou macOS converte o objeto com
-[`appleUserDefaults`](#appleuserdefaults):
+`appleUserDefaults`:
 
 ```ts
 const launchArguments = info.app.launchArgumentValues ?? info.app.launchArguments;
@@ -1437,7 +1411,7 @@ members: {
 ```
 
 - Cada factory declara os membros dela por `context.fixture('context', ...)`
-  ou `context.fixture('screen', ...)`, como uma [fixture](#contributed-fixtures)
+  ou `context.fixture('screen', ...)`, como uma [fixture](#extensions)
   faz.
 - `screen` roda uma vez por tela, e ali `context.operation()` nomeia essa
   tela. Esse membro exige `screens`.
@@ -1465,7 +1439,7 @@ export function hyperdrive(options: HyperdriveOptions = {}) {
 ```
 
 Ele roda no processo que detém o handle, nunca pelo
-[protocolo de engine](/reference/engine-protocol): passe-o para
+[protocolo de engine](/reference/engine): passe-o para
 `connectEngine`. Um sibling com outro nome, versão ou plataforma de engine é
 `INVALID_CONFIG`.
 
@@ -1597,21 +1571,20 @@ funções em vez de manter uma cópia própria.
 | --- | --- |
 | [`matchesText`, `toTextPattern`, `describePattern`](#text-patterns) | `boolean`, `TextPattern`, `string` |
 | [`resolveExpression`, `expressionSelectors`](#resolveexpression) | `SemanticNode[]`, `readonly string[]` |
-| [`shownText`](#showntext) | `string \| undefined` |
+| `shownText` | `string \| undefined` |
 | [`urlMatches`](#urlmatches) | `boolean` |
 | [`siteOf`, `sameSite`](#site-helpers) | `string`, `boolean` |
-| [`isRefusedLinkScheme`](#isrefusedlinkscheme) | `boolean` |
+| `isRefusedLinkScheme` | `boolean` |
 | [`pollCondition`, `Deadline`](#pollcondition) | `Promise<void>`, `Deadline` |
 | [`validateJsonValue`](#validatejsonvalue) | `void` |
 | [`rejectUnknownKeys`](#rejectunknownkeys) | `void` |
-| [`checkLaunchArguments`](#checklauncharguments) | `ResolvedLaunchArguments \| undefined` |
-| [`appleUserDefaults`](#appleuserdefaults) | `readonly string[]` |
+| `checkLaunchArguments` | `ResolvedLaunchArguments \| undefined` |
+| `appleUserDefaults` | `readonly string[]` |
 | [`rejectUnknownOptions`](#rejectunknownoptions) | `void` |
-| [`obj`](#obj) | `WithoutUndefined<T>` |
+| `obj` | `WithoutUndefined<T>` |
 | [`raceAbort`, `withTimeout`, `sleep`, `withinCleanupBudget`](#timing-helpers) | `Promise<T>`, `Promise<T>`, `Promise<void>`, `Promise<void>` |
-| [`readPngSize`](#readpngsize) | `{ width, height } \| undefined` |
 | [`isSecret`](#issecret) | `boolean` |
-| [`isProviderRecording`, `stopProviderRecording`](#provider-recordings) | `boolean`, `Promise<VideoSegment>` |
+| `isProviderRecording`, `stopProviderRecording` | `boolean`, `Promise<VideoSegment>` |
 
 #### Padrões de texto
 
@@ -1656,7 +1629,7 @@ async locate(expression) {
 ```
 
 - `text` corresponde ao `text` de um nó, ou ao `name` dele quando `text` é
-  omitido ou vazio ([`shownText`](#showntext)); `label` corresponde ao `name`.
+  omitido ou vazio (`shownText`); `label` corresponde ao `name`.
 - Em um `filter`, o `hasText` lê `name`, `text` e `value`, então mantém um nó
   que uma consulta `text` ignora.
 - `text` e `label` respondem com a correspondência mais interna quando um
@@ -1940,17 +1913,6 @@ const operation = context.operation(stepTimeout(options?.timeout, 'kiosk.print')
   `NaN` ou infinito resulta em `INVALID_ARGUMENT`.
 - `withinCleanupBudget` nunca rejeita. Resolve quando a promise é concluída,
   inclusive com falha, quando `signal` aborta ou quando `timeoutMs` passa.
-
-#### `readPngSize`
-
-```ts
-export function readPngSize(data: Uint8Array): { readonly width: number; readonly height: number } | undefined;
-```
-
-Lê o tamanho em pixels de um PNG a partir do cabeçalho dele, para
-`ObservationPixels.width` e `height`: o tamanho precisa ser o dos bytes, já
-que as coordenadas do modelo são relativas a eles. Retorna `undefined` para
-bytes que não são um PNG.
 
 #### `isSecret`
 
@@ -2236,7 +2198,7 @@ A factory roda uma vez por tentativa com um `EngineFixtureContext`:
 | Membro | Uso |
 | --- | --- |
 | `targetName` | O alvo que a fixture atende. |
-| [`fixture(name, surface, operations)`](#declaring-operations) | Declara quais métodos são passos registrados. |
+| [`fixture(name, surface, operations)`](#steps) | Declara quais métodos são passos registrados. |
 | `app` | O app resolvido, mais `resolveUrl(url)`, que resolve um destino de navegação com base na URL base. |
 | `timeouts` | Os orçamentos `test`, `action` e `assertion`. |
 | `signal` | O sinal da fase em andamento: o da tentativa durante `beforeEach` e o corpo, depois um novo para cada hook `afterEach`, para que a desmontagem ainda consiga controlar o app depois de um tempo limite estourado no corpo. Leia o sinal a cada chamada; uma factory que o captura uma vez fica com um sinal que já está morto na desmontagem. |
@@ -2385,7 +2347,7 @@ return context.fixture('printer', printer, { print: { kind: 'resource' } });
 `ResolveExpressionOptions`, `PollConditionOptions`, `WithoutUndefined`,
 `FixtureOperation`, `EngineIsolation`, `OBSERVED_NAME_LIMIT` e `OBSERVED_TEXT_LIMIT` são
 exportados de `e2e/engine`. Também são exportados, do
-[protocolo de engine](/reference/engine-protocol), `connectEngine`,
+[protocolo de engine](/reference/engine), `connectEngine`,
 `serveEngine`, `describeEngine`, `spawnTransport`, `socketTransport`,
 `loopbackTransport`, `ENGINE_METHODS`, `ENGINE_PROTOCOL_VERSION` e os tipos
 deles.
@@ -2477,7 +2439,7 @@ do jeito que a plataforma encadeia um seletor depois do outro. `scope` está
 disponível a partir do `e2e` 0.27.0. A engine web usa o
 `scope.locator(selector)` do Playwright, e `resolveExpression` busca nos
 descendentes do escopo. `browser.locator(selector, { within })` monta um
-seletor assim por meio de [`expressionOf`](#contributed-fixtures). Uma engine
+seletor assim por meio de [`expressionOf`](#extensions). Uma engine
 que resolve as expressões por conta própria precisa respeitar `scope`: uma
 que o ignora corresponde à tela inteira.
 
@@ -2495,7 +2457,7 @@ expressão, também sob um escopo, um filtro ou um índice.
 
 [Engines](/engines) compara as formas de construir uma.
 [Escrevendo uma engine](/writing-an-engine) explica `defineEngine` passo a
-passo, e um [servidor de engine](/reference/engine-protocol#engine-servers)
+passo, e um [servidor de engine](/reference/engine)
 roda uma engine em outro processo, outra máquina ou outra linguagem.
 `@e2e-dev/web` ([referência](/reference/web)) e `@e2e-dev/mobile`
 ([referência](/reference/mobile)) implementam este contrato com o mesmo

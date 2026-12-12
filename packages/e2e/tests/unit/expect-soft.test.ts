@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { publishAttempt } from '@e2e-dev/core/lib/expect/attempt';
 import { expect as e2eExpect } from '../../src/expect/index.ts';
 import { SoftFailures, soften } from '@e2e-dev/core/lib/expect/soft';
+import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
 import { TestError } from '@e2e-dev/core/lib/internal/errors';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
@@ -14,11 +15,11 @@ function attempt(): { soft: SoftFailures; end: () => void } {
   publishAttempt(
     {
       attemptId: 'attempt',
-      owner: 'suite',
       testKind: 'test',
       assertionTimeout: 5000,
       budget: new AttemptBudget(new AbortController().signal, new Deadline(10_000)),
       soft,
+      toPass: DEFAULT_PASS_OPTIONS, recordSecondaryError: () => undefined,
     },
     end.signal,
   );

@@ -12,10 +12,12 @@ import { snapshot } from './snapshot.ts';
 /** Action and assertion timeout of the fixture, short enough for failing-path tests. */
 export const SCREEN_FIXTURE_TIMEOUT_MS = 300;
 
-export function createScreenFixture(nodes: readonly SemanticNode[]): Screen {
-  return screenOver({
+/** A screen over `nodes`, its session's handle open. */
+export async function createScreenFixture(nodes: readonly SemanticNode[]): Promise<Screen> {
+  const { screen } = await screenOver({
     locate: (expression) => resolveExpression(expression, nodes),
     observe: () => snapshot(nodes),
     timeoutMs: SCREEN_FIXTURE_TIMEOUT_MS,
-  }).screen;
+  });
+  return screen;
 }

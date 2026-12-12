@@ -333,6 +333,17 @@ test.setup('a cut save leaves the declared session missing', { sessions: ['cut']
 
 const NOT_AWAITED = /returned before expect\.poll\(\.\.\.\)\.toBe\(\.\.\.\) finished; put `await` in front of every expect\.poll, resolves, rejects, and toPass matcher$/;
 
+/** The fake config with a slow capture and a log of every navigation; throws if the helper's engine options moved. */
+const CONFIG = (() => {
+  const plain = workerFakeConfigSource(1);
+  const options = '{ storage: true }';
+  if (!plain.includes(options)) throw new Error(`workerFakeConfigSource no longer passes ${options}`);
+  return plain.replace(
+    options,
+    `{ storage: true, onCapture: () => new Promise((resolve) => setTimeout(resolve, 150)), onNavigate(url) { appendFileSync(new URL('./navigations.txt', import.meta.url), url + '\\n'); } }`,
+  );
+})();
+
 describe('expect.poll not awaited, in a run', () => {
   let outcome: RunOutcome;
   let project: FixtureProject;
@@ -351,10 +362,7 @@ describe('expect.poll not awaited, in a run', () => {
         'tests/g-cut-save.setup.e2e.ts': CUT_SAVE_SUITE,
         'tests/g-uses-cut.e2e.ts': "import { test } from 'e2e';\ntest('needs the cut session', { session: 'cut' }, async () => {});",
       },
-      { configSource: `import { appendFileSync } from 'node:fs';\n${workerFakeConfigSource(1).replace(
-        '{ state: true }',
-        `{ state: true, onCapture: () => new Promise((resolve) => setTimeout(resolve, 150)), onNavigate(url) { appendFileSync(new URL('./navigations.txt', import.meta.url), url + '\\n'); } }`,
-      )}` },
+      { configSource: `import { appendFileSync } from 'node:fs';\n${CONFIG}` },
     ));
   }, 180_000);
 

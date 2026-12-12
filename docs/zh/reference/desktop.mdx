@@ -528,7 +528,7 @@ expect(await main.isActive()).toBe(true);
 
 `@e2e-dev/desktop/engine` 仅导出 `desktop` 和类型定义（不含 `test`），供使用 [`@e2e-dev/core`](/reference/core) 驱动桌面应用的程序使用。未安装 `e2e` 时，`desktop()` 仍可正常加载，但使用主入口导出的 `test` 会抛出 `RUNNER_NOT_INSTALLED`。
 
-`DesktopOptions` 的各个成员声明见[选项](#options)，`Desktop` 的各个成员声明见 [desktop 测试夹具](#the-desktop-fixture)。
+`DesktopOptions` 的各个成员声明见[选项](#options)，`Desktop` 的各个成员声明见 [desktop 测试夹具](#context-members)。
 
 ```ts
 export type DesktopPlatform = 'macos' | 'windows';

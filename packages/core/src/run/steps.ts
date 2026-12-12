@@ -16,8 +16,8 @@ import { abortError, cancelledError, withAbort } from '../internal/time.ts';
 import { sourceLocation, type SourceLocation } from '../internal/source.ts';
 import type { PhaseTimeout } from './budget.ts';
 import type { GuestRecord } from './guest-steps.ts';
-import type { AppLogEntry, AppLogSource } from '../engine/index.ts';
-import { APP_LOG_LIMITS } from '../engine/session.ts';
+import type { AppLogEntry, AppLogSource } from '../engine/surface.ts';
+import { APP_LOG_LIMITS } from '../engine/session-routes.ts';
 import type { AppEvent } from '../engine/surface.ts';
 import { compareScreens, type ScreenText, type StepScreen } from './step-screens.ts';
 import { insidePollRead, pollReadSignal } from '../expect/poll-scope.ts';
@@ -204,10 +204,9 @@ export interface StepRecord {
   api: string;
   label: string;
   /**
-   * The session the step ran on, when it is not the test's own: one the test
-   * drives beside it through `launch()`, named in the order they joined it
-   * (`launch-1`), which is when the test opened one, or first used one
-   * opened outside it. Absent for a step of the test's own session.
+   * The context the step ran on, when it is not the test's own: one the test
+   * made beside it with `context.create()`, by its name. Absent for a step
+   * of the test's own session.
    */
   actor?: string;
   /** The index of the `test.step` the step ran inside; absent for a step outside one. */
@@ -556,7 +555,7 @@ interface ActiveStep {
 interface ActiveGroup extends ActiveStep {
   /** What the steps that failed inside it threw on. Each is that step's error, which this one does not record again. */
   readonly rethrown: Set<unknown>;
-  /** The calls still running directly inside it, a `launch()` session's included. */
+  /** The calls still running directly inside it, a made context's included. */
   readonly inside: Set<Promise<unknown>>;
 }
 
@@ -1100,10 +1099,24 @@ export class StepRecorder {
    * step (a fixture call that clicked a link, say) still owns what it produced.
    */
   attachArtifact(artifactId: string): void {
+    this.captureAttachment().attach(artifactId);
+  }
+
+  /**
+   * Captures the step that owns an artifact right now, so an asynchronous
+   * write (such as a streamed download) still attaches to the step that
+   * triggered it after that step returns.
+   */
+  captureAttachment(): { readonly stepId: string | undefined; readonly attach: (artifactId: string) => void } {
     // Cleanup outside a scope may attach to the last step. Work inherited
     // from a closed scope must never attach to a newer step.
     const target = this.scope.getStore() === undefined ? this.lastOwn() : this.current();
-    if (target !== undefined) target.artifacts.push(artifactId);
+    return {
+      stepId: target?.id,
+      attach: (artifactId: string): void => {
+        if (target !== undefined) target.artifacts.push(artifactId);
+      },
+    };
   }
 
   /** Records one child event of the running step. */

@@ -6,7 +6,7 @@ const test = base.extend<{ controls: WindowScreen }>({
   controls: [
     async ({ app, screen, context, desktop }, use) => {
       await app.open();
-      // Through `desktop`, which makes the window active: the real pointer and keyboard go to the active window.
+      // Through the deprecated `desktop.waitForWindow`, which makes the window active: the real pointer and keyboard go to the active window.
       await desktop.waitForWindow(() => screen.getByRole('button', 'Controls…').tap());
       const [controls] = await context.screens({ title: 'Controls' });
       await use(controls!);

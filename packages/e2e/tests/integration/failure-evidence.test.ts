@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { OperationContext, SemanticNode } from '@e2e-dev/core/lib/engine/contract';
+import type { EngineCall, SemanticNode } from '@e2e-dev/core/lib/engine/index';
 import type { E2EConfig } from '../../src/index.ts';
 import { createFakeEngine, FAKE_APP, FAKE_APP_URL, type FakeEngineHandle } from '../helpers/fake-engine.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
@@ -161,7 +161,7 @@ describe('failure evidence', () => {
         expect(failure.nodes).toBe(text.trim().split('\n').length);
         const shot = attempt.artifacts.find((artifact) => artifact.id === failure.screenshot)!;
         expect(shot.kind).toBe('screenshot');
-        expect(fake.operations.some((operation) => operation.method === 'artifacts.screenshot(failure)')).toBe(true);
+        expect(fake.operations.some((operation) => operation.method === 'artifacts.screenshot')).toBe(true);
       } finally {
         project.cleanup();
       }
@@ -178,7 +178,7 @@ describe('failure evidence', () => {
         expect(reported(outcome, 'fails, then tears down').attempts.at(-1)?.failure?.screen).toBeDefined();
         const methods = fake.operations.map((operation) => operation.method);
         const evidenceObserve = methods.indexOf('observe');
-        const teardownNavigate = methods.findIndex((method) => method.startsWith('session.open(') && method.includes('/after'));
+        const teardownNavigate = methods.findIndex((method) => method.startsWith('navigate(') && method.includes('/after'));
         expect(evidenceObserve).toBeGreaterThan(-1);
         expect(teardownNavigate).toBeGreaterThan(evidenceObserve);
       } finally {
@@ -229,7 +229,7 @@ describe('failure evidence', () => {
         expect(attempt.failure?.screen).toBeDefined();
         expect(attempt.failure?.screenshot).toBeDefined();
         expect(attempt.failure?.candidates).toBeUndefined();
-        expect(fake.operations.some((operation) => operation.method.startsWith('artifacts.screenshot('))).toBe(true);
+        expect(fake.operations.some((operation) => operation.method === 'artifacts.screenshot')).toBe(true);
       } finally {
         project.cleanup();
       }
@@ -240,7 +240,7 @@ describe('failure evidence', () => {
   it.each([
     [
       'honors its cancellation',
-      (operation: OperationContext) =>
+      (operation: EngineCall) =>
         new Promise<void>((_, reject) => operation.signal.addEventListener('abort', () => reject(new Error('observe cancelled')))),
     ],
     ['ignores its cancellation', () => new Promise<void>(() => undefined)],

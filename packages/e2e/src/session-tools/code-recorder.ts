@@ -102,14 +102,18 @@ export class Recorder {
     return this.slots.filter((slot) => slot !== undefined);
   }
 
-  /** `real` as the code holds it: every call on it runs on `real` and is recorded under `text`. */
-  wrap<T extends object>(real: T, text: string, reads = false): T {
+  /**
+   * `real` as the code holds it: every call on it runs on `real` and is
+   * recorded under `text`, or a member under the receiver `receiverOf` names
+   * for its key.
+   */
+  wrap<T extends object>(real: T, text: string, reads = false, receiverOf: (key: string) => string = () => text): T {
     if (reads) this.reading.add(text);
     const known = this.proxies.get(real);
     if (known !== undefined) return known as T;
     // Not `real` itself: a frozen fixture's members could not be answered with their wrappers.
     const proxy = new Proxy(typeof real === 'function' ? () => undefined : {}, {
-      get: (_, key) => (typeof key === 'symbol' ? own(real, key) : this.member(real, key, memberText(text, key))),
+      get: (_, key) => (typeof key === 'symbol' ? own(real, key) : this.member(real, key, memberText(receiverOf(key), key))),
       apply: (_, __, args: unknown[]) => this.call(real, undefined, text, args),
       set: (_, key, value) => Reflect.set(real, key, value, real),
       has: (_, key) => Reflect.has(real, key),

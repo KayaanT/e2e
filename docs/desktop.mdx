@@ -140,9 +140,9 @@ hands the launch to a copy that is already running, so `app.open()` fails and
 names that copy: quit it first. Every test ends with the app quit. On macOS, no
 window the app saved at its last quit comes back.
 
-On macOS, an `e2e mcp` session can work in the copy you already run instead,
+On macOS, a session or test can work in the copy you already run instead,
 with [`desktop({ attach: true })`](/reference/desktop#attach). Closing the
-session leaves that copy open. Test runs refuse the option. A running copy
+session leaves that copy open. A running copy
 cannot be given launch arguments, so on a target that declares
 `launchArguments`, `app.open()` fails with `INVALID_STATE` while one runs.
 
@@ -174,13 +174,14 @@ control's `Name` in Windows Forms, `AutomationProperties.AutomationId` in
 WPF and WinUI). See [Roles and names](/reference/desktop#roles-and-names)
 for how elements map to roles.
 
-## The desktop fixture
+## Control the app
 
-`desktop` is what a test asks of the desktop itself: send keys with
-`keyboard.press()` and `keyboard.type()`, and end the app with `closeApp()`.
-Its window methods are deprecated: windows are screens of
+`context` on a desktop target also does what a test asks of the desktop
+itself: send keys with `context.keyboard.press()` and
+`context.keyboard.type()`, and end the app with `context.closeApp()`. Its
+window methods are deprecated: windows are screens of
 [`context`](/reference/context).
-The [desktop engine reference](/reference/desktop#the-desktop-fixture) lists
+The [desktop engine reference](/reference/desktop#context-members) lists
 every member with its parameters, defaults, and errors.
 
 ## Work with several windows
@@ -207,10 +208,29 @@ A screen has everything `screen` has, and `title()`, `isClosed()`,
 keys to the front window. For a window that's already open, such as a dialog
 the app showed by itself, pick it from `context.screens({ title })`.
 
-The `desktop` fixture and the agent act on one active window instead: the
+`context.keyboard` and the agent act on one active window instead: the
 one a test made active with `activate()`, else
 the app's focused window. See
 [Windows and the active window](/reference/desktop#windows-and-the-active-window).
+
+## Test a menu bar app
+
+Available from `@e2e-dev/desktop` 0.2.0.
+
+On macOS, `screen` reads the app's status items, the ones it puts at the
+right of the menu bar, along with the active window. Each one is a `menuitem` under a
+`menubar`. Tap it to open its menu, and tap it again to close the menu.
+
+```ts
+await app.open();
+await screen.getByRole('menuitem', 'Focus').tap();
+await screen.getByRole('menuitem', 'Start focus').tap();
+await expect(screen.getByRole('menuitem', 'Focus 25:00')).toBeVisible();
+```
+
+An app with no Dock icon opens on its status items alone, with no window.
+See [Status items](/reference/desktop#status-items) for how an item is named
+and what doesn't work without a window.
 
 ## What differs from the web
 
@@ -218,11 +238,12 @@ the app's focused window. See
 | --- | --- |
 | Input | The app runs in the background. Actions use the macOS Accessibility API or Windows UI Automation, so your mouse and keyboard stay free. On Windows, some actions can still bring the app forward, as in WPF and WinUI apps and in an app that runs as administrator. Apps that don't open a window in the background, like document-based apps, need `--headed` or `physicalInput: true`. See [Input](/reference/desktop#input) |
 | Physical input | `doubleTap`, `hover`, and coordinate taps require `desktop({ physicalInput: true })`, which brings the app forward and uses the real pointer and keyboard. See [Physical input](/reference/desktop#physical-input) |
-| Keys | `press` and typing reach only the focused control in the app's key window. Shortcuts that quit, lock, or log out, like `ControlOrMeta+q` on macOS and `Alt+F4` on Windows, are blocked: `desktop.closeApp()` ends the app instead. `ControlOrMeta` is Command on macOS and Control on Windows, and some shortcuts need `physicalInput`. See [Keys](/reference/desktop#keys) |
+| Clipboard | On macOS, e2e puts back your clipboard when a test or session that pressed Copy or Cut ends. On Windows, a Copy or Cut replaces your clipboard. See [Clipboard](/reference/desktop#clipboard) |
+| Keys | `press` and typing reach only the focused control in the app's key window. Shortcuts that quit, lock, or log out, like `ControlOrMeta+q` on macOS and `Alt+F4` on Windows, are blocked: `context.closeApp()` ends the app instead. `ControlOrMeta` is Command on macOS and Control on Windows, and some shortcuts need `physicalInput`. See [Keys](/reference/desktop#keys) |
 | Select | `selectOption` matches by option label, not index. For editable combo boxes, use `fill()` instead. See [Select](/reference/desktop#select) |
 | Windows | `screen` reads the app's [first window](#work-with-several-windows), with its sheets and open menus. Minimized windows and rows scrolled out of their list read as hidden, so `getByRole` skips them. See [Visibility](/reference/desktop#visibility) |
 | Reading | A read that finds the screen locked fails at once. If the window is too deep or too large to read whole, locators keep retrying until timeout instead of returning false negatives. See [Reading a window](/reference/desktop#reading-a-window) |
-| Menu bar | The app's menu bar isn't readable yet; trigger menu items with a key shortcut (`press`). |
+| Menu bar | The app's own menus (File, Edit) aren't readable yet; trigger their items with a key shortcut (`press`). Its [status items](#test-a-menu-bar-app) are. |
 | Web content | Browser windows, Electron apps, and web views aren't supported. Use `@e2e-dev/web` for web apps and [`@e2e-dev/electron`](/electron) for Electron apps. |
 | Workers | Limited to one worker per desktop target. If you run two desktop targets with `physicalInput: true`, set `workers: 1` so they don't fight over the cursor and keyboard. |
 | Scrolling | `scrollTo(edge)` isn't supported. Use `scrollUntilVisible` instead. |
@@ -237,7 +258,7 @@ the app's focused window. See
 
 <CardGroup cols={2}>
   <Card title="Desktop engine reference" icon="book" href="/reference/desktop">
-    Every option and `desktop` fixture member, with defaults and errors.
+    Every option and desktop member of `context`, with defaults and errors.
   </Card>
   <Card title="Mobile" icon="mobile" href="/mobile">
     Run the same tests on iOS simulators and Android emulators.

@@ -160,7 +160,7 @@ export class AgentError extends Error {
 | `COLLECTION_ERROR` | 在收集阶段之外注册；标题无效；测试体不是函数；`describe` 的函数体为异步；嵌套串行组；串行组内使用了禁止的选项；`describe` 内包含准备测试；会话名称无效；测试选项格式错误，例如 `tags` 不是不重复名称的列表；`targets` 选项指定了配置未声明的测试目标；测试或 `describe` 使用了调用不接受的选项键（消息会指出最接近的键）；在没有位置参数的运行中，或位置参数选中了该文件时，测试文件导入失败；所选测试使用的会话，或 `e2e explore --session` 指定的会话，没有任何已收集的准备测试生成它（消息会列出声明的会话）；使用会话的测试目标，其引擎没有用于保存会话的 `state` 能力；位置参数路径在项目根目录之外；或违反了测试夹具规则，报告时带有代码所在的文件和行号：测试体、钩子或 `test.extend()` 测试夹具函数没有解构第一个参数、在其中使用剩余属性或是绑定函数，要运行的测试列出了配置中任何测试目标都没有的测试夹具名称，`beforeAll`、`afterAll` 或工作进程测试夹具列出了测试作用域的测试夹具，测试夹具互相列出形成循环，或 `test.extend()` 测试夹具的 `scope` 或 `auto` 与它所扩展的测试夹具不同 | configuration | 2 |
 | `SESSION_MISMATCH` | 已存储会话与当前运行、测试目标、引擎、平台或应用标识不匹配。也包括将 `@e2e-dev/core` 的 `SessionState` 传给其他引擎、平台或应用的宿主 | configuration | 2 |
 | `SESSION_EXPIRED` | 已存储会话或 `@e2e-dev/core` 的 `SessionState` 在恢复或导入时已过期（configuration，退出码 2），或准备测试保存的状态，其过期时间不晚于创建时间（test，退出码 1） | configuration 或 test | 2 或 1 |
-| `SESSION_INVALID` | 已存储会话未通过身份验证，遭到篡改或损坏。也包括 `SessionState.import`（`@e2e-dev/core`）接收到的字节不是 `session-state-1` 文档，或无法用该密钥通过身份验证：密钥不同，或某个字节已更改 | configuration | 2 |
+| `SESSION_INVALID` | 已存储会话未通过身份验证，遭到篡改或损坏。也包括 `SessionState.import`（`@e2e-dev/core`）接收到的字节不是 `session-state-2` 文档，或无法用该密钥通过身份验证：密钥不同，或某个字节已更改 | configuration | 2 |
 | `SESSION_UNAVAILABLE` | 测试要求的会话没有任何所选准备测试生成 | configuration | 2 |
 | `SESSION_CONTRACT` | 准备测试保存同一会话两次、保存了未声明的名称，或结束时未保存某个已声明的会话 | test | 1 |
 | `TEST_TIMEOUT` | 尝试超过了解析后的测试 `timeout`。测试体不会被停止，但它当前执行的操作会被取消，其测试夹具随尝试结束而失效。如果测试阻塞事件循环，在超时后再经过 `cleanupTimeout`（至少 5 秒），其工作进程会被终止。参阅[钩子](/reference/test#hooks) | test | 1 |

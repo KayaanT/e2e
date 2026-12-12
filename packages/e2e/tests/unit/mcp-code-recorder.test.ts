@@ -49,6 +49,14 @@ function fakeScreen(seen: unknown[] = []) {
 }
 
 describe('run_code recorder', () => {
+  it('spells a member under the receiver its key names, as an alias whose own members keep its name', async () => {
+    const recorder = recording();
+    const browser = recorder.wrap({ reload: () => Promise.resolve(), newTab: () => Promise.resolve() }, 'context', false, (key) => (key === 'reload' ? 'context' : 'browser'));
+    await browser.reload();
+    await browser.newTab();
+    expect(sources(recorder.outcomes)).toEqual(['await context.reload();', 'await browser.newTab();']);
+  });
+
   it('spells each line as a test writes it, and tells a read from an action', async () => {
     const recorder = recording();
     const screen = recorder.wrap(fakeScreen(), 'screen', true);

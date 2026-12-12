@@ -3,8 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { expect, it } from 'vitest';
-import { buildEngine } from '../../src/engine.ts';
-import { AgentDeviceSurface } from '../../src/surface.ts';
+import { buildEngine, mobileRuntime } from '../../src/engine.ts';
 import { mobileTools } from '../../src/tools.ts';
 import { createFakeClient, SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
 
@@ -26,7 +25,7 @@ it('offers pixel verbs after a secret fill', async () => {
       await agent.act('inspect the pixels');
     });`);
   const fake = createFakeClient({ 'capture.snapshot': () => SETTINGS_SNAPSHOT });
-  const engine = buildEngine(new AgentDeviceSurface({ platform: 'ios' }, () => fake.client));
+  const engine = buildEngine(mobileRuntime({ platform: 'ios' }, () => fake.client));
   let offered: string[] = [];
   const model = {
     specificationVersion: 'v4' as const, provider: 'test', modelId: 'scripted', supportedUrls: {},

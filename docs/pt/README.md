@@ -365,7 +365,7 @@ translation moves or goes with it in the same change.
 | consequential action (WebMCP) | ação com consequências |
 | stop at (a closed shadow root) | não atravessar |
 | abort signal | sinal de aborto |
-| factory form (`serveEngine`) | forma de factory |
+| factory form | forma de factory |
 | mixed in (agent steps among locator steps) | intercalados |
 | cloud browser | navegador em nuvem |
 | sandbox | sandbox (keep in English, o sandbox) |

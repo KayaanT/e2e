@@ -192,6 +192,11 @@ getByLabel(text: TextMatch, options?: TextMatchOptions): Locator;
 await screen.getByLabel('Email').fill('ada@example.test');
 ```
 
+In a browser, `getByLabel` matches elements labelled by `aria-label`,
+`aria-labelledby`, or a `<label>`. It doesn't match an element by its own text,
+placeholder, `title`, or `alt`. On a device or desktop app, it matches the
+element's accessibility label.
+
 #### `getByPlaceholder`
 
 ```ts
@@ -286,7 +291,7 @@ copy of content in the document, such as a closed drawer or an inactive tab
 panel, and without `visible` both copies match.
 
 ```ts
-await browser.reload();
+await context.reload();
 // Two "No memories yet" nodes exist for a moment; one is display:none.
 await expect(screen.getByText('No memories yet', { visible: true })).toBeVisible();
 await screen.getByPlaceholder('Search memory...', { visible: true }).fill('launch');
@@ -314,7 +319,7 @@ and `waitFor()`: what renders, as Playwright reads it.
 - It works with scopes, `filter`, `first`, `last`, and `nth`:
   `getByText('Save', { visible: true }).first()` is the first visible match.
 
-Prefer it over `browser.locator('p:visible')`, which ties the test to CSS.
+Prefer it over `screen.locator('p:visible')`, which ties the test to CSS.
 
 ### Refinement
 
@@ -612,7 +617,7 @@ inside the page, call it on the list: [`scrollTo`](#scrollto).
 - On the web, it resolves at once when the container is already at the edge
   or nothing scrolls. On a device it still sends one drag to confirm, which
   can trigger pull-to-refresh.
-- A frame's screen (`browser.frameLocator()`) refuses it. Call it on a
+- A frame's screen (`screen.frameLocator()`) refuses it. Call it on a
   locator inside the frame.
 
 | Throws | When |
@@ -737,9 +742,9 @@ Next: e2e run --step next to resume the test, or e2e run --step stop to end the 
   `n`, `a`, or `e2e run --step rest`.
 - Paused time doesn't count toward any timeout.
 - A test isn't paused in a session that an [MCP](/coding-agents#let-the-agent-use-the-app)
-  `open_session {test}` opens, in a program on `@e2e-dev/core` or
-  `openHost`, or in `run()` from `e2e/runner`. With `CI` set, the test still
-  fails with `PAUSE_UNAVAILABLE` in `run()`, as in `e2e run`.
+  `open_session {test}` opens, in a program on `@e2e-dev/core`, or in
+  `run()` from `e2e/runner`. With `CI` set, the test still fails with
+  `PAUSE_UNAVAILABLE` in `run()`, as in `e2e run`.
 - In `e2e run --watch`, only the current run is cancelled when `q` is pressed
   at a pause or `e2e run --step stop` is run.
 - A locator doesn't have it.
@@ -802,7 +807,7 @@ await screen.keyboard.press('Escape');
 #### `screen.keyboard.dismiss`
 
 Mobile only. Hides the on-screen keyboard, as
-[`device.dismissKeyboard`](/reference/mobile#dismisskeyboard) does, and fails
+[`context.dismissKeyboard`](/reference/mobile#dismisskeyboard) does, and fails
 in the same cases.
 
 ```ts
@@ -890,7 +895,7 @@ await screen.getByText('Shipping address').tap({ count: 3 });
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | An unknown or repeated modifier, `modifiers` beside `position`, a `count` that is not a positive safe integer, or a `count` above 1 beside `position`. |
-| `UNSUPPORTED_CAPABILITY` | `modifiers` on an engine that does not declare `tapModifiers`, the mobile engine among them; thrown before it acts. |
+| `UNSUPPORTED_CAPABILITY` | `modifiers` on an engine whose `actions` do not declare `modifiers`, the mobile engine among them; thrown before it acts. |
 | `UNSUPPORTED_CAPABILITY` | A `count` of 3 or more on an engine without the `multiTap` action, or above the engine's limit (200 on the mobile engine); thrown before it acts. |
 | `UNSUPPORTED_CAPABILITY` | `position` on an engine without the `tap` pointer action. |
 | `ACTION_FAILED` | `position` on a node the browser engine cannot bring into view; its scroll waits for visibility. Other engines fail as they report it. |

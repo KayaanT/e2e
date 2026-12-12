@@ -75,7 +75,7 @@ test('checks out', async ({ app, screen }) => {
 
 const APP = `import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
 
-let log;
+let emit;
 const { engine } = createFakeEngine({
   tree: {
     ref: { id: 'items', revision: '' },
@@ -86,16 +86,16 @@ const { engine } = createFakeEngine({
       name: 'Item ' + String(index + 1).padStart(2, '0') + (index === 0 ? ' ' + 'x'.repeat(140) : ''),
     })),
   },
-  onStartAttempt(context) {
-    log = context.appLog;
-    log({ source: 'console', level: 'info', text: 'App started' });
+  onOpen(options) {
+    emit = options.onEvent;
+    emit({ type: 'console', level: 'info', text: 'App started' });
   },
   onNavigate(url) {
     if (url.endsWith('/cart')) {
       for (let line = 1; line <= 9; line++) {
-        log({ source: 'console', level: 'info', text: 'Cart line ' + line });
+        emit({ type: 'console', level: 'info', text: 'Cart line ' + line });
       }
-      log({ source: 'network', level: 'error', text: 'GET /checkout 500 | \`details\`\\u001b[31m' });
+      emit({ type: 'network', method: 'GET', url: '/checkout', error: '500 | \`details\`\\u001b[31m' });
     }
   },
 });
@@ -340,11 +340,11 @@ describe('the terminal screen and app log viewer', () => {
   it('uses the prompt and trace step number on an app log line after a nested step', async (context) => {
     const config = `import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
 
-let log;
+let emit;
 const { engine } = createFakeEngine({
   pointerActions: ['tap'],
-  onStartAttempt(context) { log = context.appLog; },
-  onNavigate(url) { log({ source: 'console', level: 'info', text: new URL(url).pathname }); },
+  onOpen(options) { emit = options.onEvent; },
+  onNavigate(url) { emit({ type: 'console', level: 'info', text: new URL(url).pathname }); },
 });
 const executor = {
   name: 'tap',
@@ -650,7 +650,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
 
 const { engine } = createFakeEngine({
-  state: true,
+  storage: true,
   async observe() {
     if (!existsSync(new URL('./retry', import.meta.url))) {
       throw new Error('The app closed the screen.');

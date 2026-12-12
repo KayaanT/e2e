@@ -12,7 +12,7 @@ pública `defineEngine` e são exemplos completos.
 
 Esta página constrói uma em TypeScript, servida no processo do runner. Para
 rodar uma em outro processo ou em outra linguagem, veja
-[Servidores de engine](/reference/engine-protocol#engine-servers).
+[Servidores de engine](/reference/engine).
 [Engines](/engines) compara os dois caminhos.
 
 Engines controlam apenas interfaces de usuário. Para uma caixa de entrada, um
@@ -122,7 +122,7 @@ estes:
 | `observe(context, options?)` | Observações do agente e o cache de replay |
 | `perform(ref, action, context)` + `actions` | Ações em nós dos tipos declarados, incluindo a rolagem do viewport por `swipe` |
 | `locate(expression, context)` | `screen`, `Locator` e `expect(locator)` |
-| `validateApp(app, info)` | Uma verificação do `app` do alvo no carregamento da configuração. Lance `INVALID_CONFIG` nomeando `info.targetName` para um campo de que a plataforma precisa ou que ela não consegue controlar. Veja [`validateApp`](/reference/engine#validateapp) |
+| `validateApp(app, info)` | Uma verificação do `app` do alvo no carregamento da configuração. Lance `INVALID_CONFIG` nomeando `info.targetName` para um campo de que a plataforma precisa ou que ela não consegue controlar. Veja [`validateApp`](/reference/engine#validate) |
 | `session.{open?,back?,resize?,switchTab?,closeTab?,restart?,reset?}` | `app.open()`, `app.back()`, `app.restart()`, `app.clearState()` e os verbos `navigate`, `back`, `resize_viewport`, `switch_tab` e `close_tab` do agente |
 
 Ações de ponteiro, o teclado, o estado salvo, os artefatos e as fixtures
@@ -263,9 +263,7 @@ Uma engine pode fornecer fixtures como `browser` ou `device`. Para um teste,
 elas são [fixtures embutidas](/reference/test#fixtures). Envolva os métodos
 delas com `context.fixture` para registrar cada chamada como um passo
 `<fixture>.<method>`, com artefatos e falhas próprios. As fixtures rodam no
-processo do runner, ao lado do teste. Um servidor de engine as recebe de
-`connectEngine`; veja
-[Mantenha o trabalho do host no cliente](/reference/engine-protocol#keep-host-work-on-the-client).
+processo do runner, ao lado do teste.
 
 ```ts
 fixtures: {
@@ -289,7 +287,7 @@ export const test = base.extend<{ device: Device }>();
 O contexto da fixture também oferece verificações da política de URL, tempos
 limite, orçamentos, artefatos e factories de localizadores e de asserções, como
 `expectable(target, factory)` para `expect(fixture)`. Veja
-[Fixtures contribuídas em `e2e/engine`](/reference/engine#contributed-fixtures).
+[Fixtures contribuídas em `e2e/engine`](/reference/engine#extensions).
 
 ## Abas, janelas e um segundo usuário
 
@@ -355,8 +353,5 @@ tem exemplos dessas verificações.
   </Card>
   <Card title="Referência da engine mobile" icon="mobile-screen" href="/reference/mobile">
     Uma engine de dispositivo completa para ler junto.
-  </Card>
-  <Card title="Servidores de engine" icon="network-wired" href="/reference/engine-protocol#engine-servers">
-    Rode a engine em outro processo, outra máquina ou outra linguagem.
   </Card>
 </CardGroup>

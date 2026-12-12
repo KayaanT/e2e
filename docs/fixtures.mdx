@@ -98,29 +98,27 @@ With `{ scope: 'worker', auto: true }` it runs once per worker.
 
 ## Extend a built-in fixture
 
-Give a fixture the name of a built-in fixture, such as `app` or `device`, to
+Give a fixture the name of a built-in fixture, such as `app` or `screen`, to
 run code around it. Inside the function the name is the built-in. Tests and
 hooks that name it get the value you pass to `use`:
 
 ```ts title="tests/fixtures.ts"
 export const test = base.extend({
-  device: async ({ device }, use) => {
-    await device?.setPermission('camera', 'deny');
-    await use(device);
+  app: async ({ app }, use) => {
+    await app.open('/dashboard');
+    await use(app);
   },
 });
 ```
 
-This override is a test fixture, so it runs for each test that uses `device`.
-To run it once per worker and use it in `beforeAll`, define it as
-`[fn, { scope: 'worker' }]`. See
-[Extending a fixture](/reference/test#extending-a-fixture).
+This override is a test fixture, so it runs for each test that uses `app`.
+See [Extending a fixture](/reference/test#extending-a-fixture).
 
 ## Run one test on web and mobile
 
 You can run the same test on targets whose engines have different fixtures.
-For example, in a config with web and iOS targets, `device` is `undefined` on
-web.
+For example, in a config with web and iOS targets, `context.clearKeychain` is
+`undefined` on web.
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
@@ -143,7 +141,8 @@ you pass that type to `test.extend<{}, {}, typeof config>()`, you get a type
 error.
 
 Pass `typeof config` as the third type argument of `test.extend`. Check
-`platform === 'ios'` to narrow `device` to `Device`:
+`context.platform === 'ios'` to narrow `context` to the iOS target's, with
+the device methods:
 
 ```ts title="tests/fixtures.ts"
 import { test as base } from 'e2e';
@@ -151,9 +150,9 @@ import type config from '../e2e.config.ts';
 
 export const test = base.extend<{ signedOut: void }, {}, typeof config>({
   /** Signs the app out. On iOS, the keychain is cleared first, since `app.clearState()` doesn't clear it. */
-  signedOut: async ({ app, platform, device }, use) => {
-    if (platform === 'ios') {
-      await device.clearKeychain();
+  signedOut: async ({ app, context }, use) => {
+    if (context.platform === 'ios') {
+      await context.clearKeychain();
     }
 
     await app.clearState();
@@ -168,13 +167,10 @@ it:
 ```ts title="tests/menu.e2e.ts"
 import { test } from './fixtures.ts';
 
-test('closes the menu with Escape', { platforms: ['web'] }, async ({ browser }) => {
-  await browser.keyboard.press('Escape');
+test('closes the menu with Escape', { platforms: ['web'] }, async ({ context }) => {
+  await context.keyboard.press('Escape');
 });
 ```
-
-If you [extend `device`](#extend-a-built-in-fixture), your override is called
-on web too, with `device` set to `undefined`.
 
 ## Share a fixture across a worker
 
@@ -209,11 +205,7 @@ runtime handles these reloads differently:
   the module's variables, so pass shared state to tests through the fixture
   value.
 - On Node.js, ES module imports with different URL queries or fragments each
-  get their own fixture instance. If an older version of e2e in the same
-  process registered the module loader first, worker fixtures go by file
-  path, and those imports can share one instance.
-  [Worker fixtures](/reference/test#worker-fixtures) lists the mixed-version
-  cases.
+  get their own fixture instance.
 - On Node.js, another module `resolve` hook that changes a module's URL
   differently from one load to the next can set the fixture up again while
   the earlier instance is still active.
@@ -233,10 +225,8 @@ test.beforeEach(async ({ screen, project }) => {
 });
 ```
 
-`beforeAll` and `afterAll` get worker fixtures only. A device keeps its state
-between tests, so on mobile the built-in fixtures `device`, `app`, and
-`screen` are worker fixtures too. A browser test gets a new context, so put UI
-setup in `beforeEach`. See the scope of each
+`beforeAll` and `afterAll` get worker fixtures only, never `app`, `screen`,
+or `context`, so put UI setup in `beforeEach`. See the scope of each
 [built-in fixture](/reference/test#fixtures).
 
 ## When a fixture fails

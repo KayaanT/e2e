@@ -78,8 +78,6 @@ export interface NodeOps {
   isFileInput(): boolean;
   /** Whether the node, the focused element, takes typed text, typed keys as a widget's typeahead, or keys the app handles itself. */
   takesText(): boolean;
-  /** The element's computed value of each named CSS property. */
-  readStyle(names: readonly string[]): Record<string, string>;
   /** How much of the element's box is inside the window, past what its scrolling ancestors clip. */
   viewportIntersection(): { readonly intersects: boolean; readonly ratio: number };
 }
@@ -422,10 +420,6 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const target = live();
       return target instanceof HTMLInputElement && target.type === 'file';
     },
-    readStyle(names) {
-      const computed = getComputedStyle(live());
-      return Object.fromEntries(names.map((property) => [property, computed.getPropertyValue(property)]));
-    },
     // Measured from the boxes rather than with an IntersectionObserver, which answers at the page's next frame: a
     // window the app keeps hidden draws none.
     viewportIntersection() {
@@ -504,7 +498,7 @@ export function queryAll(selector: string): Element[] {
   return found;
 }
 
-/** Resolves after the next frame renders, or at once in a hidden window, which renders none. Sent as source text: self-contained. */
+/** Resolves after the next frame renders, or at once when the document reports hidden, since it renders none then. Sent as source text: self-contained. */
 export function nextFrame(): Promise<void> {
   if (document.visibilityState === 'hidden') return Promise.resolve();
   return new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));

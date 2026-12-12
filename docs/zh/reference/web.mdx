@@ -275,7 +275,7 @@ WebKit 无法将凭据限定到使用其协议默认端口（`https://staging.ex
 </Note>
 
 <Warning>
-机密值保护只针对文本。如果页面在屏幕上渲染密码，截图或模型像素中的密码不会被遮盖（[安全规则](/reference/security#secrets-in-engine-options)）。
+机密值保护只针对文本。如果页面在屏幕上渲染密码，截图或模型像素中的密码不会被遮盖（[安全规则](/reference/security#secrets-in-app-basicauth)）。
 </Warning>
 
 #### `credentialOrigins`
@@ -394,8 +394,8 @@ export type WebInitScript = string | { readonly path: string } | (() => unknown)
 
 | 成员 | 返回值 |
 | --- | --- |
-| [`name`](#name-version) | `BrowserName` |
-| [`version`](#name-version) | `string` |
+| [`name`](#metadata) | `BrowserName` |
+| [`version`](#metadata) | `string` |
 | [`goto`](#goto) | `Promise<void>` |
 | [`reload`](#reload-back-forward) | `Promise<void>` |
 | [`back`](#reload-back-forward) | `Promise<void>` |

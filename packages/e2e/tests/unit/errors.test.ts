@@ -12,7 +12,6 @@ import {
   sanitizeRecordedText,
   sanitizeText,
   setErrorRedactor,
-  withHint,
   serializeError,
   TestError,
   translateEngineError,
@@ -41,6 +40,7 @@ describe('translateProvisioningError', () => {
     );
     expect(cancelled.category).toBe('infrastructure');
     expect(cancelled.code).toBe('CANCELLED');
+    expect(cancelled.message).toBe('browser install cancelled');
   });
 
   it('keeps the category of a harness-classified error', () => {
@@ -173,14 +173,6 @@ describe('sanitizeText', () => {
     expect(sanitizeText('a\r\nb')).toBe('a\uFFFD\nb');
     expect(sanitizeRecordedText('a\r\nb\u0007\u000c\u000e\u001b[31mc')).toBe('a\r\nb\uFFFD\uFFFD\uFFFDc');
     expect(sanitizeRecordedText('failed\rpassed\r\r\nend\r')).toBe('failed\uFFFDpassed\uFFFD\r\nend\uFFFD');
-  });
-});
-
-describe('withHint', () => {
-  it('joins a clause to one line and starts a new line after a paragraph', () => {
-    expect(withHint('nope', 'try this')).toBe('nope; try this');
-    expect(withHint('first line\nsecond line\n\n', 'try this')).toBe('first line\nsecond line\ntry this');
-    expect(withHint('nope', '')).toBe('nope');
   });
 });
 
