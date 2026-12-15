@@ -346,6 +346,7 @@ these members too, each on the engines
 | [`isActive`](#screen-isactive) | `Promise<boolean>` |
 | [`activate`](#screen-activate) | `Promise<void>` |
 | [`close`](#screen-close) | `Promise<void>` |
+| [`logs`, `errors`](#screen-logs-and-screen-errors) | `LogStream<LogEntry>`, `LogStream<AppError>` |
 | [`url`](#screen-url) | `Promise<string>` |
 | [`waitForURL`](#screen-waitforurl) | `Promise<void>` |
 | [`locator`](#screen-locator) | `Locator` |
@@ -390,6 +391,33 @@ is. A recorded step named `screen.activate`.
 
 Closes the screen. Closing one that has already closed does nothing. A
 recorded step named `screen.close`.
+
+#### `screen.logs` and `screen.errors`
+
+Available from `e2e` 0.27.0, with `@e2e-dev/web` 0.18.0 or
+`@e2e-dev/electron` 0.2.0.
+
+Console messages and uncaught errors from this tab or window during the test
+attempt, oldest first. Both streams share the same `snapshot()`, `watch()`,
+and `subscribe()` methods, entry limits, and secret redaction as
+[`app.logs`](/reference/app#logs) and [`app.errors`](/reference/app#errors),
+which collect entries across every screen.
+
+```ts
+const popup = await context.waitForScreen(() => screen.getByRole('link', 'Receipt').tap());
+await expect(popup.getByText('Paid')).toBeVisible();
+expect(await popup.errors.snapshot()).toEqual([]);
+```
+
+- Reads in the background without switching the active screen.
+- Keeps recorded entries after the tab or window closes.
+- Includes entries from the tab's iframes and dedicated workers. A service
+  worker runs outside any single tab, so its console messages appear only in
+  `app.logs`.
+- On Electron, main-process console output appears in `app.logs` only.
+  Workers and frames from another site don't report logs or errors.
+- Throws `UNSUPPORTED_CAPABILITY` on engines that don't support logs or errors,
+  such as desktop.
 
 #### `screen.url`
 
@@ -503,6 +531,7 @@ await agent.act('Pay with the saved card');
 | `reload`, `keyboard.down`, `keyboard.up`, `mouse` on a screen | yes | yes | - | - |
 | `keyboard.insertText` on a screen | web | yes | - | - |
 | `forward` on a screen | yes | - | - | - |
+| `logs`, `errors` on a screen | yes | yes | - | - |
 | [`keyboard.dismiss`, `keyboard.isShown`](/reference/mobile#screen) on a screen | - | - | - | yes |
 | `context.storage.get`, `context.storage.set` | yes | - | - | - |
 | `context.create` | yes | yes | - | yes |
@@ -516,6 +545,7 @@ A dash usually means a type error with the engine's `test` or
 - `context.create({ session })` fails on Electron and mobile, where setup tests cannot save sessions.
 - `context.create()` fails on a web target without a fresh browser context.
 - `close()` fails on the test's own context.
+- `logs` and `errors` on a screen throw `UNSUPPORTED_CAPABILITY` on desktop.
 
 A mobile target has one screen. Electron and the desktop engine save no
 sessions.
@@ -571,6 +601,8 @@ export interface WindowScreen extends Screen {
   isActive(): Promise<boolean>;
   activate(): Promise<void>;
   close(): Promise<void>;
+  readonly logs: LogStream<LogEntry>;
+  readonly errors: LogStream<AppError>;
 }
 
 export interface ScreenMatcher {

@@ -158,6 +158,10 @@ export function handleShapeProblem(handle: EngineSessionHandle): string | undefi
     const group: unknown = handle[name];
     if (group !== undefined && (typeof group !== 'object' || group === null)) return `declares ${name} as ${group === null ? 'null' : typeof group}, not an object`;
   }
+  for (const name of ['logs', 'errors'] as const) {
+    const flag: unknown = handle[name];
+    if (flag !== undefined && typeof flag !== 'boolean') return `declares ${name} as ${flag === null ? 'null' : typeof flag}, not a boolean`;
+  }
   const kinds = (declared: { readonly kinds?: unknown } | undefined): boolean => Array.isArray(declared?.kinds) && declared.kinds.length > 0;
   const pairs: readonly (readonly [boolean, boolean, string])[] = [
     [handle.perform !== undefined, handle.actions !== undefined, 'declare perform and actions together'],

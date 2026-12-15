@@ -4,7 +4,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { chromium, type Page } from 'playwright-core';
-import { FIRST_SCREEN, type EngineCall } from '@e2e-dev/core/engine';
+import { FIRST_SCREEN, type EngineCall, type EngineEvent } from '@e2e-dev/core/engine';
 import { web, type WebConnectOptions, type WebEngine, type WebOptions, type Browser } from '../../src/index.ts';
 import type { PlaywrightSurface } from '../../src/surface.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
@@ -29,6 +29,8 @@ const heading = { kind: 'query', query: { kind: 'role', value: { kind: 'string',
 interface Started {
   readonly engine: WebEngine;
   readonly handle: PlaywrightSurface;
+  /** Every event the handle reported but `error`, in order. */
+  readonly events: EngineEvent[];
 }
 
 describe('CDP session recovery', () => {
@@ -67,15 +69,16 @@ describe('CDP session recovery', () => {
   async function start(connect: WebConnectOptions, options: Omit<WebOptions, 'connect'> = {}): Promise<Started> {
     const { engine, worker } = await startWorker(web({ ...options, connect }), { app: appAt(app.url) });
     let handle: PlaywrightSurface;
+    let events: EngineEvent[];
     try {
-      ({ handle } = await openHandle(worker));
+      ({ handle, events } = await openHandle(worker));
     } catch (cause) {
       await worker.dispose(cleanup());
       throw cause;
     }
     activeHandles.add(handle);
     await handle.navigate({ url: `${app.url}/login` }, operation());
-    return { engine, handle };
+    return { engine, handle, events };
   }
 
   it('keeps the exact page, document state, storage, viewport, routes, and dialog handlers', async () => {
@@ -255,6 +258,39 @@ describe('CDP session recovery', () => {
       await handle.requireContext().browser()!.close();
       await handle.navigate({ url: `${app.url}/login` }, operation());
       expect(await trail()).toEqual(['config', 'test']);
+    } finally {
+      await handle.worker.dispose(cleanup());
+      await closeRemoteChrome(remote);
+    }
+  }, 60_000);
+
+  it('reports each console message and error once across a reconnect, from the same screen', async () => {
+    const remote = await host();
+    const { handle, events } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
+    // Chrome's own notices about `/login`'s form are `verbose` console messages, which the engine reports as `debug`.
+    const reported = () =>
+      events.filter((event): event is Extract<EngineEvent, { type: 'console' | 'pageError' }> => (event.type === 'console' && event.level !== 'debug') || event.type === 'pageError');
+    const texts = () => reported().map((event) => (event.type === 'pageError' ? event.error?.message : event.text)).toSorted();
+    try {
+      const fixture = fixtureOf(handle);
+      await handle.navigate({ url: `${app.url}/page-errors` }, operation());
+      await fixture.evaluate(() => {
+        console.log('before');
+        return null;
+      });
+      await expect.poll(texts).toEqual(['before', 'rejected', 'thrown']);
+
+      await handle.requireContext().browser()!.close();
+      await fixture.evaluate(() => {
+        console.log('after');
+        return null;
+      });
+
+      // Chrome replays the document's earlier entries to the new CDP client, before the one logged after it.
+      await expect.poll(texts).toEqual(['after', 'before', 'rejected', 'thrown']);
+      const [first] = reported();
+      expect(first?.screenId).toMatch(/^tab-\d+$/);
+      expect(reported().map((event) => [event.screenId, event.firstScreen])).toEqual(reported().map(() => [first?.screenId, true]));
     } finally {
       await handle.worker.dispose(cleanup());
       await closeRemoteChrome(remote);

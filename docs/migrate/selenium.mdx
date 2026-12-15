@@ -99,6 +99,7 @@ test('signs in', async ({ screen, context }) => {
 | `getCapabilities().getBrowserName()`, `getBrowserVersion()`, WebdriverIO `browser.capabilities` | [`context.metadata.browser`](/reference/web#metadata), which is `chromium`, `firefox`, or `webkit` and never a brand, and `context.metadata.version` |
 | `getCapabilities().getPlatformName()` | `process.platform` for a browser on the runner's machine; for a hosted one, `screen.evaluate(() => navigator.platform)` |
 | `executeScript(script, args)` | `screen.evaluate(fn, arg)`, JSON in and out only |
+| `manage().logs().get('browser')` | Call `snapshot()` on [`app.logs`](/reference/app#logs) for console output and on [`app.errors`](/reference/app#errors) for uncaught errors. Calling `snapshot()` keeps the stored entries. Available from `e2e` 0.27.0 and `@e2e-dev/web` 0.18.0 |
 | Page objects | A fixture from `test.extend`, or a goal for `agent.act`, see [Page objects](/page-object-model) |
 
 ## What e2e doesn't have yet
@@ -114,7 +115,7 @@ e2e leaves it out on purpose.
 | `ChromeOptions.addArguments`, `setBinary`, `Proxy`, `acceptInsecureCerts` | Start Chrome or Edge with the flags, then attach with `web({ connect })` |
 | `@BeforeSuite`, `@AfterSuite`, pytest session-scoped fixtures, WebdriverIO `onPrepare` | Once for the run: the script `app.command` starts, or a wrapper around `e2e run`. Once for a file: `beforeAll` and `afterAll`. Sign-in: a top-level `test.setup` that saves a session |
 | BrowserStack or Sauce Labs for web | Your own [browser provider](/reference/web#write-a-provider), if the vendor has a CDP endpoint |
-| `manage().logs()`, request listeners, geolocation | Patch the page in `context.addInitScript`, record requests in `context.route` |
+| Request listeners, geolocation | Record requests in `context.route`, stub geolocation in `context.addInitScript` |
 | `setNetworkConditions` | For offline, [`context.setNetwork('offline')`](/reference/web#setnetwork). No throttling or latency, keep those tests in Selenium |
 
 ### Not yet

@@ -23,6 +23,7 @@ import { MAX_EVENT_DETAIL_CHARS, type StepEvent } from './step-event.ts';
 import { compareScreens, type ScreenText, type StepScreen } from './step-screens.ts';
 import { insidePollRead, pollReadSignal } from '../expect/poll-scope.ts';
 import { processSecrets, registerProviderKeys } from './secrecy.ts';
+import { AppLogStore } from './log-stream.ts';
 
 export { MAX_EVENT_DETAIL_CHARS, type StepEvent };
 
@@ -371,6 +372,12 @@ export interface StepRecorderOptions {
    * right away.
    */
   readonly hold?: RecorderHold;
+  /**
+   * Where `recordAppEvent` keeps what `app.logs` and `app.errors` read; a
+   * store of its own by default. `e2e mcp`'s code on a held test shares the
+   * test's.
+   */
+  readonly appLogs?: AppLogStore;
 }
 
 /** Options for holding an attempt at steps and pauses. */
@@ -462,7 +469,7 @@ function stepStack(projectRoot: string | undefined): string | undefined {
  */
 export interface AppLogRecord {
   readonly source: AppLogSource;
-  readonly level: AppLogEntry['level'];
+  readonly level: Exclude<AppLogEntry['level'], 'debug'>;
   readonly text: string;
   readonly at: string;
   readonly step?: number;
@@ -470,6 +477,13 @@ export interface AppLogRecord {
 
 /** Characters of a step label an error message quotes before clipping it. */
 const MAX_QUOTED_LABEL_CHARS = 80;
+/**
+ * Characters of an app log line the trace keeps until it is read: far past
+ * the cut `appLog` makes, so a secret learned later that starts before that
+ * cut is still whole when it redacts again, and bounded, so an app that
+ * logs megabytes holds no more than this per line.
+ */
+const KEPT_APP_LOG_CHARS = 4_096;
 
 function quoted(label: string): string {
   return `"${label.length > MAX_QUOTED_LABEL_CHARS ? `${label.slice(0, MAX_QUOTED_LABEL_CHARS - 3)}...` : label}"`;
@@ -562,8 +576,10 @@ export class StepRecorder {
   private readonly abandonedPromises: Promise<unknown>[] = [];
   /** The index every step before which a passed verification proves, or -1 when none has passed. */
   private lastVerified = -1;
-  /** What the app logged this attempt, within `APP_LOG_LIMITS`. */
+  /** What the app logged this attempt, within `APP_LOG_LIMITS`: redacted when it arrived, and cut only to `KEPT_APP_LOG_CHARS`, so `appLog` can redact it again before its own cut. */
   private readonly logged: AppLogRecord[] = [];
+  /** What `app.logs` and `app.errors` read: the console entries and errors, whole, apart from `logged`. */
+  readonly appLogs: AppLogStore;
   /** App log entries of each kind `APP_LOG_LIMITS` counts, kept so far. */
   private readonly loggedCounts = { errorsAndWarnings: 0, info: 0 };
   /** The last screen a finished step saw, the one the next step's is compared with. */
@@ -597,6 +613,7 @@ export class StepRecorder {
     this.redactThrown = options.redactThrown === true;
     this.retainSteps = options.retainSteps;
     this.hold = options.hold;
+    this.appLogs = options.appLogs ?? new AppLogStore((text) => this.redactText(text));
   }
 
   /** Names what times the running phase out, until the returned function is called. One at a time: a phase has one timeout. */
@@ -1103,8 +1120,9 @@ export class StepRecorder {
    * async context, else the step that started last: an engine reports from
    * its own event callbacks, outside any step's context, so a request that
    * fails after a tap resolved lands with the tap. A log line goes to the
-   * attempt's app log (`appLog`), within `APP_LOG_LIMITS`; where the app went
-   * is an event of the step, and one before the first step waits for it.
+   * attempt's app log (`appLog`), within `APP_LOG_LIMITS`, and a console
+   * line or an error also to `appLogs`, whole; where the app went is an
+   * event of the step, and one before the first step waits for it.
    */
   recordAppEvent(event: AppEvent, at: string = timestamp()): void {
     const target = this.current() ?? this.lastOwn();
@@ -1117,17 +1135,32 @@ export class StepRecorder {
       return;
     }
     const { entry } = event;
+    this.appLogs.push(entry, at);
+    // The report's app log has no debug level: debug entries are for `app.logs` alone.
+    if (entry.level === 'debug') return;
     const counted = entry.level === 'info' ? 'info' : 'errorsAndWarnings';
     if (this.loggedCounts[counted] >= APP_LOG_LIMITS[counted]) return;
     this.loggedCounts[counted] += 1;
-    // Redacted before it is cut, so no cut leaves the head of a secret behind.
-    const text = bound(this.redactText(entry.text.replace(/\s+/g, ' ').trim()), MAX_EVENT_DETAIL_CHARS);
+    const { location } = entry;
+    const line = entry.text.replace(/\s+/g, ' ').trim();
+    const raw =
+      entry.source === 'console' && location !== undefined && location.url !== ''
+        ? `${line} (at ${location.url}${location.line === undefined ? '' : `:${location.line}`})`
+        : line;
+    // Redacted now, while a session beside this one still shares its secrets, and cut only to `KEPT_APP_LOG_CHARS` until read.
+    registerProviderKeys(process.env);
+    const text = bound(this.redactText(raw), KEPT_APP_LOG_CHARS);
     this.logged.push({ source: entry.source, level: entry.level, text, at, ...(target === undefined ? {} : { step: target.index }) });
   }
 
-  /** What the app logged this attempt, oldest first. */
+  /**
+   * What the app logged this attempt, oldest first. Redacted again with
+   * what the attempt has learned since each line arrived, before it is cut,
+   * so no cut leaves the head of a secret behind.
+   */
   appLog(): readonly AppLogRecord[] {
-    return this.logged;
+    registerProviderKeys(process.env);
+    return this.logged.map((record) => ({ ...record, text: bound(this.redactText(record.text), MAX_EVENT_DETAIL_CHARS) }));
   }
 
   /**

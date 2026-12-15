@@ -322,8 +322,12 @@ Test lines: 2, 1 failed.
   code returns nothing and logs nothing. Otherwise `return` the value.
 - The lines that pass, except reads, join the [`test_lines`](#test_lines)
   draft in the order they ran. A read is a call on `screen` or a locator
-  that resolves with a value. A call on `app` or an engine member of `context` is
-  drafted whatever it returns. An object a call
+  that resolves with a value, or `snapshot()` on `app.logs`, `app.errors`,
+  a screen's `logs` or `errors`, or a stream from `watch()`. Every other call on `app` or an engine member
+  of `context` joins the draft regardless of what it returns. A call that
+  returns without a promise, such as `app.logs.subscribe()`, leaves no line, so
+  add it to the test yourself. A subscription the code makes ends when the
+  call returns. An object a call
   resolves with, such as a new tab, gets a `const` line that names it. A
   line that passes a function the server calls, such as a route handler, is
   drafted with the function's text and a comment: declare the variables it
@@ -756,7 +760,10 @@ result if it's still connected.
 
 [`run_code`](#run_code) gets the engine's members over the held test's app,
 as a normal session's code does, so a desktop window's `activate()` there
-changes the window the test reads after it resumes.
+changes the window the test reads after it resumes. It shares the held
+test's `app.logs` and `app.errors`, so your code sees entries logged before
+the hold, and the test sees entries logged during your call after it
+resumes. Available from `e2e` 0.27.0.
 
 The report and trace record the test's own steps. App logs and screen
 updates from an attached call can appear in the trace if they arrive after

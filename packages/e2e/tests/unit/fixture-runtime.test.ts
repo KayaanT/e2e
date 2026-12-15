@@ -645,11 +645,11 @@ describe('app steering hooks', () => {
     expect(steps.all().map((step) => [step.api, step.label])).toEqual([['app.open', '{ restart: true }'], ['context.storage.clear', ''], ['app.open', '']]);
   });
 
-  it('shares one app with the context and exposes only the lifecycle on a generic engine', async () => {
+  it('shares one app with the context and exposes only the lifecycle and logs on a generic engine', async () => {
     const { engine, app } = steerable({ url: 'http://127.0.0.1:4599/app/' });
     const { fixtures } = await runtime(engine, {}, app);
     expect(fixtures.app).toBe(fixtures.context.app);
-    expect(Object.keys(fixtures.app).toSorted()).toEqual(['close', 'open']);
+    expect(Object.keys(fixtures.app).toSorted()).toEqual(['close', 'errors', 'logs', 'open']);
   });
 
   it('opens nothing on a surface without an address: a restart is APP_URL_REQUIRED, and opening after a clear fails the same way', async () => {

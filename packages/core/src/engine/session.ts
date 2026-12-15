@@ -25,7 +25,7 @@ import {
 import { baseMediaType, writeBlob } from '../internal/blob.ts';
 import { requireKey } from '../internal/keys.ts';
 import { pollDelay, sleep, withAbort } from '../internal/time.ts';
-import { pixelsProvenMasked } from '../run/secrecy.ts';
+import { pixelsProvenMasked, registerProviderKeys } from '../run/secrecy.ts';
 import { screenPixels } from './screen-pixels.ts';
 import type {
   Engine,
@@ -44,7 +44,7 @@ import type {
 import { FIRST_SCREEN, type EngineCall, type LocatorAction } from './contract.ts';
 import { MAX_UNSETTLED, PendingErrors } from './pending-errors.ts';
 import { checkExtension, checkIntersection, checkStorage, handleShapeProblem, withScreenSteps } from './results.ts';
-import { appLogEntry, createAppLogRoute, createDownloadRoute, createEnvironmentFacts, redactHeardEvent, tell } from './session-routes.ts';
+import { acceptLogEvent, appLogEntry, logEventEntry, createAppLogRoute, createDownloadRoute, createEnvironmentFacts, redactHeardEvent, tell, type LogEvent } from './session-routes.ts';
 import { engineCall, raceAbort } from './timing.ts';
 import {
   EngineError,
@@ -81,11 +81,12 @@ export interface HandleSessionOptions {
   readonly redact?: ((text: string) => string) | undefined;
 }
 
-/** What the engine or the app did on its own, as a program's `onEvent` hears it: an engine event other than a download or a snapshot. */
-export type SessionEvent = Extract<
-  EngineEvent,
-  { readonly type: 'notice' | 'console' | 'pageError' | 'network' | 'system' | 'navigation' | 'error' }
->;
+/**
+ * What the engine or the app did on its own, as a program's `onEvent` hears
+ * it: an engine event other than a download or a snapshot, a `console` or
+ * `pageError` one as the app log takes it.
+ */
+export type SessionEvent = Extract<EngineEvent, { readonly type: 'notice' | 'network' | 'system' | 'navigation' | 'error' }> | LogEvent;
 
 /** What `HandleSession.open` hands `EngineWorker.open` besides the session's own callbacks. */
 export interface HandleSessionOpenOptions {
@@ -602,10 +603,23 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     });
   };
 
+  /** `event` with every secret the session knows by now replaced. */
+  const redacted = <T extends SessionEvent>(event: T): T => {
+    if (options.redact === undefined) {
+      return event;
+    }
+
+    // A host may set a provider key after the session opened, and the app may print it before any step reads the environment.
+    registerProviderKeys(process.env);
+    return redactHeardEvent(event, options.redact);
+  };
+  /** Tells the program one event it may hear as it is. */
+  const tellRedacted = (event: SessionEvent): void => {
+    if (options.onEvent !== undefined) tell(options.onEvent, event);
+  };
   /** Tells the program one event, redacted, so no secret the app printed reaches a listener. */
   const hear = (event: SessionEvent): void => {
-    if (options.onEvent === undefined) return;
-    tell(options.onEvent, options.redact === undefined ? event : redactHeardEvent(event, options.redact));
+    if (options.onEvent !== undefined) tellRedacted(redacted(event));
   };
   /** Routes one event the engine reported, and tells the program what it hears of it; a malformed one is dropped. */
   const route = (event: EngineEvent): void => {
@@ -620,18 +634,32 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         hear({ type: 'error', error: event.error });
         return;
       case 'console':
-      case 'pageError':
-      case 'network':
-      case 'system': {
-        const entry = appLogEntry(event);
-        if (entry !== undefined) appLog.push(entry);
-        hear(event);
+      case 'pageError': {
+        const accepted = acceptLogEvent(event);
+        if (accepted === undefined) return;
+        // Redacted before it can wait for a step recorder: a session beside this one takes its secrets back when it closes,
+        // so a secret that session shared is known now, and may no longer be once a recorder takes the entry.
+        const safe = redacted(accepted);
+        appLog.push(logEventEntry(safe));
+        tellRedacted(safe);
         return;
       }
-      case 'navigation':
-        appLog.navigated(event.line);
-        hear(event);
+      case 'network':
+      case 'system': {
+        const safe = redacted(event);
+        // Built from the redacted URL, as the label drops the query and would leave the rest of a secret that runs into it,
+        // and redacted again whole.
+        const entry = appLogEntry(safe);
+        if (entry !== undefined) appLog.push(options.redact === undefined ? entry : { ...entry, text: options.redact(entry.text) });
+        tellRedacted(safe);
         return;
+      }
+      case 'navigation': {
+        const safe = redacted(event);
+        appLog.navigated(safe.line);
+        tellRedacted(safe);
+        return;
+      }
       case 'download':
         if (!(event.data instanceof Blob)) return;
         downloads.push({ data: event.data, ...(typeof event.suggestedFilename === 'string' ? { suggestedFilename: event.suggestedFilename } : {}) });
@@ -665,6 +693,12 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     },
     get tapModifiers() {
       return handle?.actions?.modifiers === true;
+    },
+    get reportsLogs() {
+      return handle?.logs === true;
+    },
+    get reportsErrors() {
+      return handle?.errors === true;
     },
     get measuresViewport() {
       return handle?.measureViewportIntersection !== undefined;

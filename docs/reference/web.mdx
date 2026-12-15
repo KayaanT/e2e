@@ -265,6 +265,10 @@ What survives:
   before acting.
 - Code that uses [`surfaceOf(engine)`](#surfaceof) must read its accessors
   again after recovery.
+- [`app.logs`](/reference/app#logs), [`app.errors`](/reference/app#errors),
+  and each screen's `logs` and `errors` keep entries recorded before the
+  reconnect without duplicating them. New entries from a tab continue to
+  appear on that same screen.
 
 A `browser` provider with `scope: 'attempt'` rides the same persistent
 context, with the same limits. The lease's `cdpEndpoint` provisions the
@@ -1333,7 +1337,10 @@ await screen.getByRole('textbox', 'Verification code').fill(code ?? '');
 
 A screen has the whole [`screen` API](/reference/screen), the
 [screen members](#screen-members), and `title()`, `url()`, `evaluate()`,
-`isClosed()`, `activate()`, and `close()`. Every call but `activate()` runs in the background and leaves
+`isClosed()`, `activate()`, `close()`,
+[`logs`](/reference/context#screen-logs-and-screen-errors), and
+[`errors`](/reference/context#screen-logs-and-screen-errors).
+Every call except `activate()` runs in the background and leaves
 the active tab as it is, unless it closes that tab.
 [`context.screens()`](/reference/context#screens) lists the open tabs, and
 [`context.newScreen(url?)`](/reference/context#newscreen) opens one, blank
@@ -1911,6 +1918,45 @@ lease. A failed `stop` runs one more time when the attempt ends, so no
 recording keeps running on a shared browser. When the service can't record
 a browser (a headless one, say), leave `record` out and the engine records
 the screencast. [Kernel](/integrations/kernel#recordings) records this way.
+
+## Console logs and errors
+
+Available from `@e2e-dev/web` 0.18.0.
+
+`@e2e-dev/web` collects console messages and uncaught errors from every tab,
+frame, and worker in the context, and exposes them through
+[`app.logs`](/reference/app#logs) and [`app.errors`](/reference/app#errors),
+as well as that tab's
+[`screen.logs` and `screen.errors`](/reference/context#screen-logs-and-screen-errors).
+A service worker runs outside any single tab, so its console messages appear
+only in `app.logs`. Its uncaught errors aren't collected.
+
+- Console methods map to log levels: `console.error()` and
+  `console.assert()` produce `error`, `console.warn()` produces `warning`,
+  `console.debug()`, `console.trace()`, and Chrome's verbose messages
+  produce `debug`, and all other methods produce `info`.
+- `@e2e-dev/web` skips the browser's built-in `Failed to load resource:`
+  message for failed network requests because the trace already records
+  those requests under network activity. It keeps an app's own
+  `console.error('Failed to load resource: ...')` call.
+- It keeps other browser-generated messages, such as Chrome deprecation and
+  Content Security Policy notices.
+- When code throws a value that isn't an `Error`, such as a string,
+  `message` holds its whole text. In Chromium, `name` and `stack` are
+  empty.
+- In Chromium, a value that a cross-site frame in its own process throws
+  arrives split at its first colon. `name` holds the text before the colon,
+  and `message` the text after it, minus the first character. For
+  `'token:hunter2'`, `name` is `token` and `message` is `unter2`, so
+  redaction can't find a secret split this way.
+- When an unhandled promise rejection happens in WebKit, WebKit sets `name`
+  to `Unhandled Promise Rejection`, puts the rejected value as text in
+  `message` (such as `Error: rejected`), and leaves `stack` empty.
+- When you [connect](#connect) to an existing browser, `app.logs` and
+  `app.errors` include only messages logged during the attempt in the
+  attempt's tabs, ignoring earlier output and other open tabs. A
+  [CDP reconnect](#recovering-a-cdp-transport) keeps entries collected
+  before the disconnect.
 
 ## Shadow DOM
 

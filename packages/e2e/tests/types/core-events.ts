@@ -17,11 +17,15 @@ const listener: NonNullable<LaunchOptions['onEvent']> = (event: SessionEvent) =>
       event.error satisfies unknown;
       return;
     case 'console':
+      event.level satisfies 'error' | 'warning' | 'info' | 'debug';
+      event.location?.url satisfies string | undefined;
+      return;
     case 'system':
       event.level satisfies 'error' | 'warning' | 'info';
       return;
     case 'pageError':
       event.text satisfies string;
+      event.error?.stack satisfies string | undefined;
       return;
     case 'network':
       event.url satisfies string;

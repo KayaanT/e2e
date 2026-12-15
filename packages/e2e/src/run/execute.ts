@@ -720,6 +720,12 @@ export class TargetExecutor extends WorkerEngine implements SerialHost {
       session.appLog.route((event, at) => {
         if (heldTools?.runningCall !== true) {
           steps.recordAppEvent(event, at);
+          return;
+        }
+
+        // While `e2e mcp` runs a call on the held test, the trace leaves the app's lines out; `app.logs` keeps them, since the call's code reads the test's.
+        if (event.kind === 'log') {
+          steps.appLogs.push(event.entry, at);
         }
       });
       // A download is the attempt's whoever triggered it: a held test's tool call included.
@@ -1075,10 +1081,12 @@ export class TargetExecutor extends WorkerEngine implements SerialHost {
         record.cleanup = 'failed';
         secondaryErrors.push(serializeError(cause, { phase: 'cleanup', projectRoot: this.config.projectRoot, redact }));
       }
-      // What a shared session's app logs from here waits for the next member.
-      openSession?.appLog.route(undefined);
+      // What a shared session's app logs from here waits for the next member,
+      // as the trace's alone: that member's `app.logs` starts empty.
+      openSession?.appLog.route(undefined, { traceOnly: true });
       openSession?.downloads.route(undefined);
       openSession?.screens.route(undefined);
+      steps.appLogs.close();
     }
 
     // Size and digest land asynchronously; the record is read right after.

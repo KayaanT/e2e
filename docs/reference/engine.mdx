@@ -175,6 +175,7 @@ camera. Every operation takes an [`EngineCall`](#enginecall) last.
 | [`screens`](#screens) | `EngineScreens` |
 | [`storage`](#storage) | `EngineStorage` |
 | [`artifacts`](#artifacts) | `EngineArtifacts` |
+| [`logs`, `errors`](#events) | `boolean` |
 | [`extend`](#extensions) | method |
 | [`dispose`](#dispose) | method |
 
@@ -199,6 +200,8 @@ export interface EngineSessionHandle<Extension extends AnyEngineExtension = AnyE
   readonly screens?: EngineScreens;
   readonly storage?: EngineStorage;
   readonly artifacts?: EngineArtifacts;
+  readonly logs?: boolean;
+  readonly errors?: boolean;
   extend?(step: EngineStepFactory, screen: ScreenScope): Extension;
 }
 ```
@@ -214,7 +217,8 @@ without `actions` with at least one kind, `performAt` without
 `pointerActions` with at least one kind (or either group without its
 method), `keyboard` without `type` and `press`, `screens` without `list`,
 `focus`, and `close`, `storage` without `get` and `set`, `artifacts` without
-`screenshot`, or `startVideo` without `stopVideo`.
+`screenshot`, `startVideo` without `stopVideo`, or a `logs` or `errors`
+that is not a boolean.
 
 #### `EngineCall`
 
@@ -274,6 +278,8 @@ which member. Two gaps are found as the handle opens:
 | `navigate`, `back`, `resize`, `openApp`, `closeApp`, `reset` | - | `screen.navigate()`, `screen.back()`, `app.open()`, `app.close()`, `context.storage.clear()`, and the agent's `navigate`, `back`, and `resize_viewport` verbs. See [Navigation](#navigation). |
 | `flush` | - | Waiting for background handlers before the verdict. See [`flush`](#flush). |
 | `info` | - | Facts about the handle on the trace page. |
+| `logs: true` | - | [`app.logs`](/reference/app#logs) and [`screen.logs`](/reference/context#screen-logs-and-screen-errors), read from the handle's `console` [events](#events). Available from `e2e` 0.27.0. |
+| `errors: true` | - | [`app.errors`](/reference/app#errors) and [`screen.errors`](/reference/context#screen-logs-and-screen-errors), read from the handle's `pageError` [events](#events). Available from `e2e` 0.27.0. |
 | `extend` | - | Members on `context` and each screen, and agent tools. See [Extensions](#extensions). |
 
 #### Viewport intersection
@@ -378,6 +384,8 @@ reaches the engine.
 | `screen.navigate(url)`, `screen.back()` | the `navigate` and `back` hooks, or specialized [`screen` members](#context-and-screen-members) |
 | `app.open(options)` | `openApp(options, call)` |
 | `app.close()` | `closeApp` |
+| `app.logs`, `screen.logs` | `logs: true`. Available from `e2e` 0.27.0 |
+| `app.errors`, `screen.errors` | `errors: true`. Available from `e2e` 0.27.0 |
 | `context.storage.clear()` | `reset` |
 
 For a target with `app.url`, `e2e explore` calls `openApp` or falls back to
@@ -690,8 +698,12 @@ running.
 ```ts
 export type EngineEvent =
   | EngineNoticeEvent
-  | { readonly type: 'console'; readonly level: 'error' | 'warning' | 'info'; readonly text: string }
-  | { readonly type: 'pageError'; readonly text: string }
+  | ({ readonly type: 'console'; readonly level: LogLevel; readonly text: string; readonly location?: LogLocation } & EngineLogOrigin)
+  | ({
+      readonly type: 'pageError';
+      readonly text?: string;
+      readonly error?: { readonly name: string; readonly message: string; readonly stack: string };
+    } & EngineLogOrigin)
   | {
       readonly type: 'network';
       readonly method: string;
@@ -705,13 +717,27 @@ export type EngineEvent =
   | { readonly type: 'download'; readonly data: Blob; readonly suggestedFilename?: string }
   | { readonly type: 'snapshot'; readonly snapshot: EngineSnapshot }
   | { readonly type: 'error'; readonly error: unknown };
+
+export interface EngineLogOrigin {
+  readonly screenId?: string;
+  readonly firstScreen?: boolean;
+  readonly traceOnly?: boolean;
+}
+
+export type LogLevel = 'error' | 'warning' | 'info' | 'debug';
+
+export interface LogLocation {
+  readonly url: string;
+  readonly line?: number;
+  readonly column?: number;
+}
 ```
 
 | Event | Reports |
 | --- | --- |
 | `notice` | One line of progress, such as a device lease. It goes where `start`'s notices go, with the same worker prefix in `e2e run`, and is redacted with the session's secrets first. |
-| `console` | A line of the app's console. |
-| `pageError` | An error nothing in the app caught. |
+| `console` | A console message from the app. Feeds `app.logs` and `screen.logs` when the handle declares `logs`. |
+| `pageError` | An uncaught error from the app. Feeds `app.errors` and `screen.errors` when the handle declares `errors`. |
 | `network` | A request that failed (`error`) or received an error status. The app log shows the method, URL, and error or status, including the HTTP reason phrase (`statusText`) when present. Statuses from 400 are warnings. Statuses from 500 and failed requests are errors. |
 | `system` | The system the app runs on, such as a crash or an OS log. |
 | `navigation` | Where the app went on its own, as one line such as `navigated to /login`: a navigation the engine did not start, a tab, a frame. Shown under the step that was running. |
@@ -720,10 +746,28 @@ export type EngineEvent =
 | `error` | A failure on a path no step awaited. See [`flush`](#flush). |
 
 - An event of another shape, or a blank text, is dropped.
-- Log entries past a per-attempt cap are dropped: 200 errors and warnings,
-  and 100 `info` lines apart, so chatter never crowds out an error.
+- The trace drops entries past a per-attempt cap of 200 errors and
+  warnings plus 100 `info` lines, so verbose output never crowds out an
+  error. `app.logs` and `app.errors` keep their own separate limits. See
+  [`app.logs`](/reference/app#logs).
 - A program that opened the context with `launch({ onEvent })` hears every
   event except `download` and `snapshot`.
+
+Fields of `console` and `pageError` events (available from `e2e` 0.27.0):
+
+| Field | Description |
+| --- | --- |
+| `level` | `'debug'` entries go to `app.logs` and `screen.logs` only. The trace page skips them. |
+| `text` | The full message line. The trace clips long lines, while `app.logs` keeps up to 65,536 characters. A `pageError` that sets `error` can omit `text`, and e2e builds it from `name: message` plus the top stack frame for the trace and `launch({ onEvent })`. |
+| `location` | Source location for a `console` line, with `url` and optional 1-based `line` and `column` numbers. |
+| `error` | Structured `{ name, message, stack }` returned by `app.errors`. When omitted, `message` falls back to `text`, and `name` and `stack` default to `''`. |
+| `screenId` | The `EngineScreen.id` of the screen that produced the event, used to populate `screen.logs` and `screen.errors`. When omitted, the entry appears only in `app.logs` and `app.errors`. |
+| `firstScreen` | Provisional, and may change in a later release. Set to `true` alongside `screenId` on every event from the initial screen (`FIRST_SCREEN`), from handle open through screen close. Core uses this flag alone to match the test's own `screen`, so an engine that sends `screenId` without it gets empty results from `screen.logs` and `screen.errors` on that screen, with no error. |
+| `traceOnly` | When `true`, the event appears only on the trace page (such as an engine notice) and stays out of `app.logs` and `app.errors`. |
+
+e2e drops any `console` or `pageError` event that has a malformed field, sets
+`firstScreen` without `screenId`, or uses `'first'` as its `screenId`. It
+passes only these fields to `launch({ onEvent })`.
 
 #### `flush`
 
@@ -2386,7 +2430,7 @@ extend() {
 `ViewportPoint`, `ViewportSize`, `ViewportIntersection`, `ObservationPixels`,
 `LocatorAction`, `LocatorActionKind`, `PointerAction`, `PointerActionKind`,
 `ScrollDirection`, `ScrollEdge`, `Momentum`, `SelectOption`, `Key`,
-`KeyModifier`, `KeyName`, `ParsedKey`, `FIRST_SCREEN`, `LOCATOR_ACTION_KINDS`,
+`KeyModifier`, `KeyName`, `ParsedKey`, `LogLevel`, `LogLocation`, `FIRST_SCREEN`, `LOCATOR_ACTION_KINDS`,
 `POINTER_ACTION_KINDS`, `KEY_NAMES`, `parseKey`, `EngineErrorCode`,
 `Expectable`, `Locator`, `Screen`, `ScreenScope`, `Secret`, `isSecret`, `TextMatch`,
 `JsonValue`, `JsonValueRules`, `ResolveExpressionOptions`,

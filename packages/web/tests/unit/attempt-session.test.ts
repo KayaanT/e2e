@@ -188,6 +188,79 @@ describe('AttemptSession', () => {
     await owner.close(cleanup());
   });
 
+  it('leaves the persistent tab on its earlier document until the attempt\'s first page opens', async () => {
+    const current = remote('current');
+    const initial = target('initial');
+    const calls: string[] = [];
+    Object.assign(initial.page, {
+      goto: async (url: string) => { calls.push(`goto ${url}`); return null; },
+    });
+    current.pages.push(initial.page);
+    vi.mocked(connectCdp).mockResolvedValue(current.browser);
+    const owner = session({ configure: async () => { calls.push('configure'); } });
+    await owner.start(new AbortController().signal);
+    await owner.ensurePage();
+    expect(calls).toEqual(['configure', 'goto about:blank']);
+    await owner.close(cleanup());
+  });
+
+  it('opens a fresh page instead of adopting a second tab that kept its earlier document if the initial tab closes', async () => {
+    const current = remote('current');
+    const first = target('first');
+    const second = target('second');
+    const fresh = target('fresh');
+    let firstClosed = false;
+    const secondCalls: string[] = [];
+    Object.assign(first.page, { isClosed: () => firstClosed });
+    Object.assign(second.page, {
+      goto: async (url: string) => { secondCalls.push(`goto ${url}`); return null; },
+    });
+    current.pages.push(first.page, second.page);
+    vi.mocked(connectCdp).mockResolvedValue(current.browser);
+    const owner = session();
+    await owner.start(new AbortController().signal);
+    firstClosed = true;
+    current.pages.push(fresh.page);
+    expect(await owner.ensurePage()).toBe(fresh.page);
+    expect(secondCalls).toEqual([]);
+    await owner.close(cleanup());
+  });
+
+  it('leaves the tabs\' documents alone when it reconnects', async () => {
+    const original = remote('current');
+    const recovered = remote('current');
+    const tab = target('tab');
+    const calls: string[] = [];
+    Object.assign(tab.page, {
+      goto: async (url: string) => { calls.push(`goto ${url}`); return null; },
+    });
+    recovered.pages.push(tab.page);
+    vi.mocked(connectCdp).mockResolvedValueOnce(original.browser).mockResolvedValue(recovered.browser);
+    const owner = session({ configure: async () => { calls.push('configure'); } });
+    await owner.start(new AbortController().signal);
+    original.disconnect();
+    await owner.run(operation(), 'read', async () => undefined);
+    expect(owner.current().browser).toBe(recovered.browser);
+    expect(calls).toEqual(['configure', 'configure']);
+    await owner.close(cleanup());
+  });
+
+  it('leaves out a popup of another client\'s tab that the browser lists before its opener when it reconnects', async () => {
+    const original = remote('current');
+    const recovered = remote('current');
+    const popup = closable('popup', 'other');
+    const other = closable('other');
+    recovered.pages.push(popup.page, other.page);
+    vi.mocked(connectCdp).mockResolvedValueOnce(original.browser).mockResolvedValue(recovered.browser);
+    const owner = session();
+    await owner.start(new AbortController().signal);
+    original.disconnect();
+    await owner.run(operation(), 'read', async () => undefined);
+    expect(owner.isLeftOut(popup.page)).toBe(true);
+    expect(owner.isLeftOut(other.page)).toBe(true);
+    await owner.close(cleanup());
+  });
+
   it('never makes a tab the app opened the first one, whichever of its joining and the last tab closing came first', async () => {
     for (const order of ['joined, then closed', 'closed, then joined'] as const) {
       const current = remote('current');

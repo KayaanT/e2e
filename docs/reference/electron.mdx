@@ -845,7 +845,7 @@ These hold on an Electron target and differ from a web target.
 | Theme and locale | `prefers-color-scheme` follows `nativeTheme` and the OS. Chromium UI strings follow the OS locale; add `--lang=en-US` to `app.launchArguments` to pin English. |
 | Long press | Holds for 800 ms by default, compared to 500 ms on the web. |
 | Upload | `setInputFiles` attaches files by path, resolved from the project root, or from memory, where a file keeps the `name` and `mimeType` you give it. A file from memory has no path on disk, so `webUtils.getPathForFile()` returns an empty string for it: use a file path when the Electron app needs a disk-backed file. It works on a file `<input>` and on a button that opens a file chooser, and `[]` clears an input. An input with `webkitdirectory` takes one directory, alone, and gets the files under it. A path that names no file, a directory for any other input or beside other paths, files for an input with `webkitdirectory`, or a path that the file system cannot look up (a name too long, a link loop) is `INVALID_ARGUMENT`, and so are several files for a chooser that takes one. |
-| Crashed renderers | A crashed window fails reads with `APP_NOT_OPEN` until you reload it with `screen.reload()` or restart the app. |
+| Crashed renderers | A crashed window fails reads with `APP_NOT_OPEN` until you reload it with `screen.reload()` or restart the app. A crash also adds an error to `app.errors` and that window's `screen.errors`. See [Console logs and errors](#console-logs-and-errors). |
 | Video | The recording follows the active window, through `app.open({ restart: true })` too, and is saved as one `.webm`. Encoding needs ffmpeg with VP9: the one `E2E_FFMPEG_PATH` names, else the one the engine downloaded before and keeps in the e2e cache, else the one on your `PATH`, else one the engine downloads on the first recording. A failed download fails the recording with `ELECTRON_INSTALL_FAILED`. On a platform with no build to download, recording fails with `UNSUPPORTED_CAPABILITY` until you set `E2E_FFMPEG_PATH`. |
 | Headless mode | Electron always opens windows unless your app hides them, and `--headed` has no effect. On Linux CI, run under `xvfb-run`. |
 
@@ -856,7 +856,39 @@ These hold on an Electron target and differ from a web target.
 - Routes and cookies. Use `session.defaultSession` in
   [`app.evaluate()`](#evaluate) instead.
 - Session save and restore.
-- Reading the app's console from a test.
+
+### Console logs and errors
+
+Available from `@e2e-dev/electron` 0.2.0.
+
+Your tests can read console messages and uncaught errors from every window
+through [`app.logs`](/reference/app#logs) and
+[`app.errors`](/reference/app#errors), or from one window through
+[`screen.logs` and `screen.errors`](/reference/context#screen-logs-and-screen-errors).
+
+- `console.error()` and `console.assert()` map to `error`, `console.warn()`
+  maps to `warning`, `console.debug()` and `console.trace()` map to `debug`,
+  and all other console methods map to `info`. e2e skips calls with blank
+  text.
+- Main-process console output appears in `app.logs` only, with each line
+  prefixed with `[main] `. Apps that disable the main-process inspector
+  don't report main-process logs. Uncaught errors in the main process don't
+  appear in `app.errors`, which holds errors from windows and renderer
+  crashes.
+- Same-site frames report logs and errors under their parent window.
+  Workers and frames from another site don't appear in `logs` or `errors`.
+- When a window's renderer crashes, `app.errors` and that window's
+  `screen.errors` add an entry with `name` set to `Crash`, `message` set to
+  `a window's renderer crashed`, and an empty `stack`.
+- Chromium's own messages, such as failed loads, and app dialogs appear in
+  the test trace only.
+- A string over 100 characters inside a logged object or array appears as
+  `…`. Chromium keeps only its start and end, and redaction can't match a
+  part of a secret.
+- `app.logs` and a window's `screen.logs` capture messages logged while the
+  app starts, in arrival order. Only `app.logs` includes main-process lines.
+  After that, a window that is slow to load can add its first messages after
+  messages other windows logged later.
 
 ## Security
 

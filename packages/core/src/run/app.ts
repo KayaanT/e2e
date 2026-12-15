@@ -158,6 +158,8 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
     return { capture: captureState, restore: restoreState };
   };
 
+  const { logs, errors } = steps.appLogs.streams({ owner: 'app', steps, session: environment.session });
+
   return {
     async openInitial() {
       const { base } = target.app;
@@ -285,6 +287,8 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
         adoptSecrets(sessionLedger(environment.session, config.allSecrets), secrets);
         await restore({ data }, engine.operation(lifecycleMs()));
       }),
+    logs,
+    errors,
   };
 }
 
@@ -298,7 +302,7 @@ export async function openInitialApp(app: App): Promise<boolean> {
 
 /** Bind the handle's lifecycle and copy the engine's additional app members. */
 export function createApp(lifecycle: AppLifecycle, members: object | undefined): App {
-  const app: App = { open: lifecycle.open, close: lifecycle.close };
+  const app: App = { open: lifecycle.open, close: lifecycle.close, logs: lifecycle.logs, errors: lifecycle.errors };
   if (members !== undefined) addMembers(app, members, 'app');
   lifecycles.set(app, lifecycle);
   return app;

@@ -199,6 +199,7 @@ calls on `context` run only in a browser, so a test that uses them declares
 | `browser.newContext()` for a second user | `await context.create({ name: 'reviewer', session: 'reviewer' })`, see [Two users in one test](/authentication#two-users-in-one-test) |
 | `page.evaluate(fn, arg)` | `screen.evaluate(fn, arg)`, JSON in and out |
 | `page.webmcp.tools()`, `page.webmcp.callTool(name, input)` | the same on `context.webmcp`, with `web({ webmcp: true })` in place of the launch argument or preferences; the main frame only, see [WebMCP](/reference/web#webmcp) |
+| `page.consoleMessages()`, `page.pageErrors()`, `page.on('console')`, `page.on('pageerror')` | [`app.logs`](/reference/app#logs) and [`app.errors`](/reference/app#errors) for every tab, or [`screen.logs` and `screen.errors`](/reference/context#screen-logs-and-screen-errors) for a single tab. `.snapshot()` reads entries captured so far, `.watch()` narrows to new entries, and `.subscribe(listener)` calls `listener` for existing entries first and then each new one, like `page.on('console')`. Available from `e2e` 0.27.0 and `@e2e-dev/web` 0.18.0 |
 | `page.addInitScript()`, `page.emulateMedia({ colorScheme, reducedMotion })` | `context.addInitScript()` or `web({ initScripts })`; `context.emulateMedia()` |
 | `page.clock.install()`, `pauseAt()`, `runFor()`, `fastForward()`, `resume()`, `setFixedTime()`, `setSystemTime()` | `context.clock`, the same methods and arguments; it covers every tab, like Playwright's `context.clock` |
 | `context.addCookies()`, `cookies(urls)`, `clearCookies()` | `context.setCookies()`, `context.cookies(urls)`, `context.clearCookies()` |
@@ -319,7 +320,6 @@ purpose. Use the workaround, or keep the test in Playwright.
 | `page.on('request')`, `response.ok()` | Wait for one request with `context.waitForRequest` or `context.waitForResponse`. To observe every request, record `route.request` in a `context.route` handler and call `route.fallback()`. For `response.ok()`, use `expect(response).toBeOK()` or check `response.status` |
 | `route.fulfill({ response })`, `route.abort(code)`, `route.fetch(options)`, `request.postDataJSON()` | Pass `status`, `headers`, and `body` from `route.fetch()` to `route.fulfill()`. For `postDataJSON()`, read `postData` on the `WebRequest`: `undefined` with no body, where Playwright returns `null`; `JSON.parse` it for JSON, `Object.fromEntries(new URLSearchParams(postData))` for a form |
 | `page.addLocatorHandler()` | Dismiss the overlay in `beforeEach`, or set its consent cookie with `context.setCookies` |
-| `page.on('console')`, `page.on('pageerror')` | A `context.addInitScript` that records to a `window` array |
 | `setGeolocation()`, `grantPermissions()` | A `context.addInitScript` stub; `app.permissions` on the target |
 | `ignoreHTTPSErrors`, `proxy`, `channel`, `launchOptions` | Serve the app over `http`; start the browser yourself and attach with `web({ connect })` |
 
@@ -454,7 +454,7 @@ an example test.
 | `page.waitForEvent('close')` | `await expect.poll(() => window.isClosed()).toBe(true)` |
 | `page.getByRole`, `getByLabel`, `getByTestId`, `locator(css)` | `screen.getByRole`, `getByLabel`, `getByTestId`, and `screen.locator(css)`, which takes CSS only: no `text=`, `:has-text()`, `:visible`, or `>>`. Use `.filter({ hasText })` and `.filter({ has })` |
 | A query for an element behind an open modal | `getByText`, `getByTestId`, or `screen.locator(css)`: the page behind a modal is `inert`, and `getByRole` and `getByLabel` leave an inert subtree out. It can be read, and `tap()` or `fill()` on it fails |
-| `page.on('console')`, `electronApp.on('console')` | Recorded in the test's trace under App log, main-process lines prefixed `[main]`. A test cannot read them |
+| `page.on('console')`, `page.on('pageerror')`, `electronApp.on('console')` | Use [`app.logs`](/reference/app#logs) and [`app.errors`](/reference/app#errors) across all windows, or [`screen.logs` and `screen.errors`](/reference/context#screen-logs-and-screen-errors) for one window. Main-process console lines appear in `app.logs` prefixed with `[main] `. Available from `e2e` 0.27.0 and `@e2e-dev/electron` 0.2.0 |
 | `electronApp.close()` | Nothing: every test ends with the app quit |
 
 ## Next

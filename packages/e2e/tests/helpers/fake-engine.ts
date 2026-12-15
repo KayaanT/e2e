@@ -185,6 +185,10 @@ export interface FakeEngineBehavior {
   extend?(calls: string[]): (handle: FakeHandle, step: EngineStepFactory) => AnyEngineExtension;
   /** Captures the whole page on `fullPage` observations and screenshots; without it such a capture is `UNSUPPORTED_CAPABILITY`, as an engine that captures the viewport only throws. */
   fullPage?: boolean;
+  /** Declares `logs`, so `app.logs` and `screen.logs` read the `console` events the test emits. */
+  logs?: boolean;
+  /** Declares `errors`, so `app.errors` and `screen.errors` read the `pageError` events the test emits. */
+  errors?: boolean;
   /** Declares `back`, `restart`, and `reset` beside `navigate`; with a scene, the last two close the app. */
   navigation?: boolean;
   /** A URL handle that accepts navigate but has no app lifecycle hook. */
@@ -509,6 +513,8 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
         sceneOf(handle, call)?.perform(ref.id, action);
         await behavior.perform?.(ref, action, call, index);
       },
+      ...(behavior.logs === undefined ? {} : { logs: behavior.logs }),
+      ...(behavior.errors === undefined ? {} : { errors: behavior.errors }),
       ...(behavior.pointerActions === undefined
         ? {}
         : {

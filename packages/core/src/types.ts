@@ -656,6 +656,71 @@ export interface WindowScreen extends Screen {
   activate(): Promise<void>;
   /** Closes the screen. Idempotent: a screen that has closed stays as it is. */
   close(): Promise<void>;
+  /**
+   * What the app wrote to its console on this screen during the attempt, as
+   * `app.logs` keeps it. A screen that has closed keeps its entries. Needs an
+   * engine that declares `logs`; any other fails with `UNSUPPORTED_CAPABILITY`.
+   */
+  readonly logs: LogStream<LogEntry>;
+  /**
+   * The errors nothing caught on this screen during the attempt, as
+   * `app.errors` keeps them. Needs an engine that declares `errors`; any
+   * other fails with `UNSUPPORTED_CAPABILITY`.
+   */
+  readonly errors: LogStream<AppError>;
+}
+
+/** How bad a console entry is. */
+export type LogLevel = 'error' | 'warning' | 'info' | 'debug';
+
+/** Where in the app's code a console entry came from. */
+export interface LogLocation {
+  /** A URL, a file path, or a runtime name (`https://...`, `file:///...`, `node:...`). */
+  readonly url: string;
+  /** 1-based line number, when the engine knows it. */
+  readonly line?: number;
+  /** 1-based column number, when the engine knows it. */
+  readonly column?: number;
+}
+
+/** One entry the app wrote to its console, secrets redacted. */
+export interface LogEntry {
+  /** When the harness received it, as an ISO 8601 timestamp. */
+  readonly at: string;
+  readonly level: LogLevel;
+  /** The text, cut past 65,536 characters with a `…[cut: <n> more characters]` marker. */
+  readonly text: string;
+  readonly location?: LogLocation;
+}
+
+/** One error nothing in the app caught, secrets redacted. */
+export interface AppError {
+  /** When the harness received it, as an ISO 8601 timestamp. */
+  readonly at: string;
+  /** The error's name, such as `TypeError`; empty when the engine reports none. */
+  readonly name: string;
+  readonly message: string;
+  /** The stack as the app's runtime printed it; empty when the engine reports none. */
+  readonly stack: string;
+}
+
+/**
+ * What an attempt kept of the app's console or its errors, oldest first. It
+ * keeps 500 errors, 500 console errors and warnings, and 500 other console
+ * entries, each dropping its oldest past the cap, so chatter never pushes an
+ * error out. Each test, retry, and context starts with none.
+ */
+export interface LogStream<T> {
+  /** Every entry this view holds now, as a new array. */
+  snapshot(): Promise<readonly T[]>;
+  /** A view of the same entries holding only those that arrive after this call. */
+  watch(): LogStream<T>;
+  /**
+   * Calls `listener` with each entry this view holds, oldest first, then
+   * with each one that arrives, until the returned function is called,
+   * `signal` aborts, or the attempt ends. A listener that throws is ignored.
+   */
+  subscribe(listener: (entry: T) => void, options?: { readonly signal?: AbortSignal }): () => void;
 }
 
 /** Picks screens by what a user sees of them. */
@@ -827,6 +892,19 @@ export interface App<OpenOptions extends AppOpenOptions = AppOpenOptions> {
    * stay, and the next `open()` starts the app fresh.
    */
   close(options?: ActionOptions): Promise<void>;
+  /**
+   * What the app wrote to its console during the attempt, on every screen.
+   * Reads before `open()` and after a screen closes hold what was kept. Needs
+   * an engine that declares `logs`; any other fails with
+   * `UNSUPPORTED_CAPABILITY`.
+   */
+  readonly logs: LogStream<LogEntry>;
+  /**
+   * The errors nothing in the app caught during the attempt, on every
+   * screen. Needs an engine that declares `errors`; any other fails with
+   * `UNSUPPORTED_CAPABILITY`.
+   */
+  readonly errors: LogStream<AppError>;
 }
 
 /** A rectangle of a screenshot to keep, in CSS pixels from its top-left corner. */
