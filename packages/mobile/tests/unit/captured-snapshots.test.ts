@@ -124,7 +124,7 @@ describe('captured device snapshots', () => {
         it.each(captures)('%s takes its title from the navigation bar', (capture) => {
           const scenario = capture.replace(/\.json$/, '');
           expect(Object.keys(IOS_TITLES), `add ${scenario} to IOS_TITLES`).toContain(scenario);
-          expect(screenTitle(project(path.join(dir, capture)).projected)).toBe(IOS_TITLES[scenario]);
+          expect(screenTitle(project(path.join(dir, capture)).projected, platform)).toBe(IOS_TITLES[scenario]);
         });
       }
 

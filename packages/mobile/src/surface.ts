@@ -1588,6 +1588,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return logicalScreenSize(result);
   }
 
+  /** Observations and traces use the same title rules, even when the capture lacks screen coordinates. */
+  private locationFor(raw: RawSnapshot, projected: ProjectedScreen, viewport: ViewportSize): string | undefined {
+    const title = screenTitle({ ...projected, viewport: projected.originUnknown ? undefined : viewport }, this.options.platform);
+    return screenLocation(raw.appBundleId ?? raw.appName ?? this.appIdentity, title);
+  }
+
   /** Reads the screen size in the coordinate space of screen taps. */
   async viewport(operation: EngineCall, budget: InputBudget): Promise<ViewportSize> {
     const raw = await this.snapshotOrEmpty(operation, this.interactiveSnapshots, budget);
@@ -1603,7 +1609,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const projected = this.project(raw);
     this.generation = new Map(projected.index.map((entry) => [entry.id, this.bind(entry, projected)]));
     const viewport = await this.viewportFor(projected.viewport, operation.signal, budget);
-    const location = screenLocation(raw.appBundleId ?? raw.appName ?? this.appIdentity, screenTitle({ ...projected, viewport: projected.originUnknown ? undefined : viewport }));
+    const location = this.locationFor(raw, projected, viewport);
     const capture = options?.pixels === true ? await this.capturePixels(operation, projected, viewport, { normalizeStatusBar: options.comparable === true }, budget) : undefined;
     const keyboardVisible = measuredKeyboard(raw);
     return {
@@ -1644,7 +1650,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const viewport = this.knownViewport;
     const onEvent = handle?.onEvent;
     if (handle?.traced !== true || onEvent === undefined || viewport === undefined) return;
-    const location = screenLocation(raw.appBundleId ?? raw.appName ?? this.appIdentity, screenTitle({ ...projected, viewport: projected.originUnknown ? undefined : viewport }));
+    const location = this.locationFor(raw, projected, viewport);
     const snapshot: EngineSnapshot = {
       root: screenRoot(projected.roots, viewport),
       viewport,

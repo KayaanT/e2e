@@ -9,6 +9,7 @@
 
 import type { CaptureSnapshotResult, SnapshotNode } from 'agent-device';
 import type { SemanticNode, ViewportSize } from '@e2e-dev/core/engine';
+import type { MobilePlatform } from './options.ts';
 import type { Rect } from './support.ts';
 
 /**
@@ -927,13 +928,13 @@ export function screenRoot(roots: readonly SemanticNode[], viewport: ViewportSiz
  * honest answer for a launch screen, a full-screen sheet, or Android's
  * Settings home.
  */
-export function screenTitle(snapshot: ProjectedSnapshot): string | undefined {
+export function screenTitle(snapshot: ProjectedSnapshot, platform: MobilePlatform): string | undefined {
   // Whitespace is not a title. Trimming stays here: nonEmpty feeds every node's name.
   const textOf = (value: string | undefined): string | undefined => (value === undefined || value.trim() === '' ? undefined : value);
   const bar =
     snapshot.index.find((entry) => entry.kind === 'navigation-bar') ??
     snapshot.index.find((entry) => ANDROID_TITLE_IDS.some((suffix) => entry.raw.identifier?.endsWith(suffix) === true));
-  if (bar === undefined) return titleHeading(snapshot)?.raw.label;
+  if (bar === undefined) return platform === 'ios' ? titleHeading(snapshot)?.raw.label : undefined;
   if (bar.kind === 'navigation-bar') {
     const identifier = textOf(bar.raw.identifier);
     const shown =

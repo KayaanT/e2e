@@ -208,7 +208,7 @@ describe('snapshot projection', () => {
     ]);
     expect(projected.index[6]?.node.states).toEqual({ secure: true });
     expect(projected.viewport).toEqual({ width: 390, height: 844 });
-    expect(screenTitle(projected)).toBe('Settings');
+    expect(screenTitle(projected, 'ios')).toBe('Settings');
   });
 
   it('reads the XCUIElementType class names a WebDriver session reports as the native XCTest types', () => {
@@ -628,8 +628,8 @@ describe('snapshot projection', () => {
     expect(title.value).toBeUndefined();
     expect(projected.index[6]!.node.value).toBe('wifi');
     expect(title.testId).toBe('android:id/title');
-    expect(screenTitle(projected)).toBe('Network & internet');
-    expect(screenTitle(project([{ ref: 'e1', type: 'android.widget.FrameLayout', label: 'x' }]))).toBeUndefined();
+    expect(screenTitle(projected, 'android')).toBe('Network & internet');
+    expect(screenTitle(project([{ ref: 'e1', type: 'android.widget.FrameLayout', label: 'x' }]), 'android')).toBeUndefined();
   });
 
   it('marks an Android password EditText secure by attribute and leaves a plain EditText its value', () => {
@@ -728,45 +728,54 @@ describe('snapshot projection', () => {
   });
 
   it('reads an iOS title from the bar identifier only when the bar shows that text', () => {
-    expect(screenTitle(project(SETTINGS_NODES))).toBe('General');
+    expect(screenTitle(project(SETTINGS_NODES), 'ios')).toBe('General');
     const pushed = project([
       { ref: '@e1', depth: 0, type: 'NavigationBar', label: 'Benchmark Examples', identifier: 'Today' },
       { ref: '@e2', depth: 1, type: 'Button', label: 'Benchmark Examples' },
       { ref: '@e3', depth: 1, type: 'StaticText', label: 'Today' },
     ]);
-    expect(screenTitle(pushed)).toBe('Today');
-    expect(screenTitle(project([{ ref: '@e1', type: 'NavigationBar', identifier: 'About' }]))).toBeUndefined();
-    expect(screenTitle(project([{ ref: '@e1', depth: 0, type: 'NavigationBar', identifier: 'MyApp.InboxController' }, { ref: '@e2', depth: 1, type: 'Button', label: 'Back' }]))).toBeUndefined();
+    expect(screenTitle(pushed, 'ios')).toBe('Today');
+    expect(screenTitle(project([{ ref: '@e1', type: 'NavigationBar', identifier: 'About' }]), 'ios')).toBeUndefined();
+    expect(screenTitle(project([{ ref: '@e1', depth: 0, type: 'NavigationBar', identifier: 'MyApp.InboxController' }, { ref: '@e2', depth: 1, type: 'Button', label: 'Back' }]), 'ios')).toBeUndefined();
     const untitled = project([
       { ref: '@e1', depth: 0, type: 'NavigationBar', identifier: '_TtGC7SwiftUI32NavigationStackHosting' },
       { ref: '@e2', depth: 1, type: 'Button', label: 'Share' },
     ]);
-    expect(screenTitle(untitled)).toBeUndefined();
+    expect(screenTitle(untitled, 'ios')).toBeUndefined();
     const textOnly = project([
       { ref: '@e1', depth: 0, type: 'navigation-bar' },
       { ref: '@e2', depth: 1, type: 'static-text', label: 'About' },
     ]);
-    expect(screenTitle(textOnly)).toBeUndefined();
-    expect(screenTitle(project([{ ref: '@e1', type: 'NavigationBar', label: 'Settings', identifier: ' ' }]))).toBeUndefined();
-    expect(screenTitle(project([{ ref: '@e1', type: 'button', label: 'Go' }]))).toBeUndefined();
+    expect(screenTitle(textOnly, 'ios')).toBeUndefined();
+    expect(screenTitle(project([{ ref: '@e1', type: 'NavigationBar', label: 'Settings', identifier: ' ' }]), 'ios')).toBeUndefined();
+    expect(screenTitle(project([{ ref: '@e1', type: 'button', label: 'Go' }]), 'ios')).toBeUndefined();
+  });
+
+  it('uses a bare Heading as a screen title only on iOS', () => {
+    const projected = project([
+      { ref: 'e1', type: 'Window', rect: { x: 0, y: 0, width: 390, height: 844 } },
+      { ref: 'e2', type: 'Heading', label: 'Today', rect: { x: 20, y: 80, width: 100, height: 30 } },
+    ]);
+    expect(screenTitle(projected, 'android')).toBeUndefined();
+    expect(screenTitle(projected, 'ios')).toBe('Today');
   });
 
   it("reads an iOS title from the top heading of a tree read through the accessibility service, which has no navigation bar", () => {
     // Settings > General on a Revyl simulator, read through IDB and flattened as agent-device's Revyl plugin hands it over.
     const nodes = JSON.parse(readFileSync(path.join(import.meta.dirname, '../fixtures/revyl-ios-settings-general.json'), 'utf8')) as RawNode[];
-    expect(screenTitle(project(nodes))).toBe('General');
+    expect(screenTitle(project(nodes), 'ios')).toBe('General');
     const scrolled = nodes.map((node) => (node.type === 'Heading' ? { ...node, rect: { ...node.rect!, y: node.rect!.y - 400 } } : node));
-    expect(screenTitle(project(scrolled))).toBeUndefined();
+    expect(screenTitle(project(scrolled), 'ios')).toBeUndefined();
     const lower = nodes.map((node) => (node.type === 'Heading' ? { ...node, rect: { ...node.rect!, y: node.rect!.y + 400 } } : node));
-    expect(screenTitle(project(lower))).toBeUndefined();
+    expect(screenTitle(project(lower), 'ios')).toBeUndefined();
     const barred = [...nodes, { ref: 'e9', index: 8, parentIndex: 0, depth: 1, type: 'NavigationBar', identifier: 'Keyboard' }, { ref: 'e10', index: 9, parentIndex: 8, depth: 2, type: 'StaticText', label: 'Keyboard' }];
-    expect(screenTitle(project(barred))).toBe('Keyboard');
-    expect(screenTitle(project([...nodes.filter((node) => node.type !== 'Heading'), { ref: 'e9', index: 8, parentIndex: 0, depth: 1, type: 'StaticText', label: 'General', heading: true, rect: { x: 40, y: 241, width: 80, height: 26 } }]))).toBeUndefined();
+    expect(screenTitle(project(barred), 'ios')).toBe('Keyboard');
+    expect(screenTitle(project([...nodes.filter((node) => node.type !== 'Heading'), { ref: 'e9', index: 8, parentIndex: 0, depth: 1, type: 'StaticText', label: 'General', heading: true, rect: { x: 40, y: 241, width: 80, height: 26 } }]), 'ios')).toBeUndefined();
   });
 
   it('reads no heading title once a scroll moves the title above the screen, even with the subtitle heading still in the top band', () => {
     const nodes = JSON.parse(readFileSync(path.join(import.meta.dirname, '../fixtures/revyl-ios-settings-general.json'), 'utf8')) as RawNode[];
-    const scrolledBy = (offset: number) => screenTitle(project(nodes.map((node) => (node.parentIndex === 2 ? { ...node, rect: { ...node.rect!, y: node.rect!.y - offset } } : node))));
+    const scrolledBy = (offset: number) => screenTitle(project(nodes.map((node) => (node.parentIndex === 2 ? { ...node, rect: { ...node.rect!, y: node.rect!.y - offset } } : node))), 'ios');
 
     expect([0, 100, 200].map(scrolledBy)).toEqual(['General', 'General', 'General']);
     expect([245, 250, 300].map(scrolledBy)).toEqual([undefined, undefined, undefined]);
@@ -775,7 +784,7 @@ describe('snapshot projection', () => {
   it('takes no heading title from a heading that is not drawn on the screen, sits in a web page, or is an Android class, nor without screen positions', () => {
     const nodes = JSON.parse(readFileSync(path.join(import.meta.dirname, '../fixtures/revyl-ios-settings-general.json'), 'utf8')) as RawNode[];
     const before = (heading: RawNode) => [nodes[0]!, nodes[1]!, nodes[2]!, { index: 8, parentIndex: 2, depth: 2, type: 'Heading', ...heading }, ...nodes.slice(3)];
-    const titleWith = (heading: RawNode) => screenTitle(project(before(heading)));
+    const titleWith = (heading: RawNode) => screenTitle(project(before(heading)), 'ios');
 
     expect(titleWith({ ref: 'h1', label: 'Hidden', visibleToUser: false, rect: { x: 40, y: 120, width: 80, height: 26 } })).toBe('General');
     expect(titleWith({ ref: 'h1', label: 'Zero', rect: { x: 40, y: 120, width: 0, height: 0 } })).toBe('General');
@@ -784,13 +793,13 @@ describe('snapshot projection', () => {
     expect(titleWith({ ref: 'h1', label: '   ', rect: { x: 40, y: 120, width: 80, height: 26 } })).toBe('General');
     expect(titleWith({ ref: 'h1', label: 'Android', type: 'com.example.widgets.Heading', rect: { x: 40, y: 120, width: 80, height: 26 } })).toBe('General');
     const inPage = [...nodes.slice(0, 3), { ref: 'w1', index: 8, parentIndex: 2, depth: 2, type: 'WebView', rect: { x: 0, y: 100, width: 440, height: 800 } }, { ref: 'w2', index: 9, parentIndex: 8, depth: 3, type: 'Heading', label: 'Article H1', rect: { x: 20, y: 120, width: 300, height: 30 } }, ...nodes.slice(3)];
-    expect(screenTitle(project(inPage))).toBe('General');
-    expect(screenTitle({ ...project(nodes), viewport: undefined })).toBeUndefined();
+    expect(screenTitle(project(inPage), 'ios')).toBe('General');
+    expect(screenTitle({ ...project(nodes), viewport: undefined }, 'ios')).toBeUndefined();
   });
 
   it("never reads an Android toolbar's resource id as its title", () => {
     const untitled = project([{ ref: 'e1', type: 'android.view.ViewGroup', identifier: 'com.example:id/toolbar' }]);
-    expect(screenTitle(untitled)).toBeUndefined();
+    expect(screenTitle(untitled, 'android')).toBeUndefined();
   });
 });
 
