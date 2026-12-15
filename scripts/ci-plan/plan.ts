@@ -30,6 +30,7 @@ export interface Plan {
   /** The packages the `packages` leg tests, or `all` for `pnpm run test:packages`. */
   readonly packages: readonly string[] | 'all';
   readonly testbed: boolean;
+  readonly bidiTestbed: boolean;
   readonly bun: boolean;
   readonly install: boolean;
   readonly crates: boolean;
@@ -90,10 +91,10 @@ const SOURCE_READS: Readonly<Record<string, readonly string[]>> = {
 /**
  * Workspace packages only e2e's unit tests read by path, so a change to one
  * runs the `runner unit` leg: package-imports.test.ts reads github's, acp's,
- * and limrun's sources (and mobile's, which SOURCE_READS already names), and
+ * limrun's, and argent's sources (and mobile's, which SOURCE_READS already names), and
  * init-gateways.test.ts acp's.
  */
-const RUNNER_UNIT_READS: readonly string[] = ['@e2e-dev/github', '@e2e-dev/acp', '@e2e-dev/limrun'];
+const RUNNER_UNIT_READS: readonly string[] = ['@e2e-dev/github', '@e2e-dev/acp', '@e2e-dev/limrun', '@e2e-dev/argent-cloud'];
 
 interface Rule {
   readonly paths: readonly string[];
@@ -117,7 +118,7 @@ const RULES: readonly Rule[] = [
   // What every job runs on: the workflow, its actions, the driver pin the
   // install step reads, the stamp every package build writes, and this plan.
   {
-    paths: ['.github/workflows/spec.yml', '.github/actions/**', '.github/scripts/agent-device.cjs', 'scripts/stamp-dist.ts', 'scripts/ci-plan/**'],
+    paths: ['.github/workflows/spec.yml', '.github/actions/**', '.github/scripts/agent-device.cjs', 'scripts/stamp-dist.ts', 'scripts/compact-in-page.ts', 'scripts/ci-plan/**'],
     full: true,
   },
   { paths: ['crates/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'rustfmt.toml'], jobs: ['crates', 'native', 'native-windows'] },
@@ -192,7 +193,7 @@ export function ruleFor(file: string): Rule | undefined {
   return RULES.find((rule) => rule.paths.some((glob) => PATTERNS.get(glob)!.test(file)));
 }
 
-const ALL_JOBS = { testbed: true, bun: true, install: true, crates: true, native: true, nativeWindows: true, electron: true } as const;
+const ALL_JOBS = { testbed: true, bidiTestbed: true, bun: true, install: true, crates: true, native: true, nativeWindows: true, electron: true } as const;
 
 function fullPlan(why: string, workspace: readonly WorkspacePackage[]): Plan {
   return { suites: SUITES, packages: 'all', ...ALL_JOBS, full: why, affected: workspace.map((pkg) => pkg.name).toSorted() };
@@ -291,6 +292,7 @@ export function planPullRequest(files: readonly string[], workspace: readonly Wo
     suites,
     packages,
     testbed: affected.has('@e2e-dev/testbed'),
+    bidiTestbed: affected.has('@e2e-dev/bidi') || affected.has('@e2e-dev/bidi-testbed'),
     bun: reached.has('e2e'),
     install: jobs.has('install') || INSTALL_SMOKE.some((name) => reached.has(name)),
     crates: jobs.has('crates'),

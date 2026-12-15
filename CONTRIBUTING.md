@@ -167,9 +167,7 @@ This project is a pnpm monorepo. `packages/` holds what publishes to npm,
 - `docs/`: the documentation pages
 - `skills/e2e/`: the agent skill shipped with the package and installed by `e2e init`
 - `skills/create-verification-skill/`: the generator of a project-local `verify-<app>` skill, installed with `npx skills add e2e-inc/e2e --skill create-verification-skill`
-- `skills/migrate-to-e2e/`: ports an existing Playwright, Cypress, Selenium, Appium, Detox, Maestro, XCUITest, or TesterArmy suite one slice at a time, installed with `npx skills add e2e-inc/e2e --skill migrate-to-e2e`
-- `skills/desktop-computer-use/`: operates a desktop app on the user's computer over `e2e mcp` with no project, installed with `npx skills add e2e-inc/e2e --skill desktop-computer-use`
-- `plugins/e2e/`: the Claude Code, Codex, Cursor, and Devin plugin of the four skills, installed from this repository as a marketplace with `claude plugin marketplace add e2e-inc/e2e` or `codex plugin marketplace add e2e-inc/e2e`, or copied into `~/.cursor/plugins/local/` for Cursor, or added in Devin from this repository with the subdirectory `plugins/e2e`
+- `plugins/e2e/`: the Claude Code, Codex, Cursor, and Devin plugin for the two skills and MCP server, installed from this repository as a marketplace with `claude plugin marketplace add e2e-inc/e2e` or `codex plugin marketplace add e2e-inc/e2e`, or copied into `~/.cursor/plugins/local/` for Cursor, or added in Devin from this repository with the subdirectory `plugins/e2e`
 - `.dev/skills/`: the skills coding agents use to work on this repo, symlinked from `.claude/skills/` so `npx skills add e2e-inc/e2e` offers only `skills/*`
 
 On Windows, enable Developer Mode and clone with
@@ -194,6 +192,12 @@ Before sending a pull request, make sure the full gate passes:
 pnpm check   # lint -> check:dead-code -> typecheck -> docs:check
 pnpm test    # unit + integration
 ```
+
+`pnpm test` builds once, then runs four groups of suites in parallel. The
+runner integration tests use half the available CPUs locally, rounded down,
+with at least one worker and at most nine. To reduce load, build once and
+run the groups in order with `pnpm run --sequential "/^test:local:/"`.
+Set `VITEST_MAX_WORKERS` to limit workers inside the Vitest suites.
 
 Integration tests need Chromium:
 
@@ -385,23 +389,15 @@ prompts and tool descriptions.
 
 ### Breaking changes
 
-- A breaking change to a covered surface ships with a deprecation first. The
-  old form keeps working, prints a one-line warning naming the replacement,
-  and is documented as deprecated on its reference page and in the changelog.
-- The window is six months. Deprecations are batched at the start of a
-  window; the first window opens on October 1, 2026, so removals from that
-  batch land no earlier than April 1, 2027. The next batch is April 1, and so
-  on, twice a year.
-- Removal happens at the end of the window, in a minor release while the
-  packages are `0.x` (semver treats `0.x` minors as breaking) and in a major
+- While the packages are `0.x`, breaking changes to a covered surface land in
+  a minor release (semver treats `0.x` minors as breaking) and in a major
   release from `1.0` onward. The changeset body opens with `**Breaking:**`,
   names both the removed form and its replacement, and the PR title carries the `!`.
-- A deprecation is announced in three places when it lands: the changeset
-  (so it reaches the changelog and the GitHub release), the reference page
-  for the surface, and a runtime warning the first time the old form is used
-  in a run.
-- Security fixes are the exception. If keeping the old form open is itself
-  the vulnerability, it is removed in a patch and the advisory says so.
+- When an old form is kept temporarily as deprecated, announce it in the
+  changeset, mark it deprecated on its reference page, and print a one-line
+  runtime warning naming the replacement on first use.
+- Security fixes that require removing a vulnerable form may land in a patch
+  release, noted in the advisory.
 
 ### Engine contract
 

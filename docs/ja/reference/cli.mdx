@@ -57,7 +57,6 @@ $ npx e2e --version
 | [`e2e login`](#e2e-login) | モデルのサブスクリプションにサインインします |
 | [`e2e logout`](#e2e-logout) | 保存済みのログイン情報を削除します |
 | [`e2e models`](#e2e-models) | 保存済みのログインで使えるモデルを一覧表示します |
-| [`e2e guide`](#e2e-guide) | エージェントスキルを表示します |
 | [`e2e mcp`](#e2e-mcp) | MCP 経由でライブセッションを提供します |
 | [`e2e run`](#e2e-run) | テストを実行します |
 | [`e2e explore`](#e2e-explore) | ゴールに沿ってアプリを探索します |
@@ -128,7 +127,7 @@ bunx e2e init --yes --gateway openrouter --skills .agents/skills --mcp .mcp.json
 - **エンジン。** 少なくとも 1 つ選びます。**Web**（デフォルト）は `@e2e-dev/web` を追加します。**Mobile** は `@e2e-dev/mobile` を追加し、macOS では iOS、それ以外では Android をデフォルトにして、設定アプリを開きます。**Electron** は `@e2e-dev/electron` と、`app.appPath` にプロジェクトディレクトリを指定したターゲットを追加します。**Desktop** は `@e2e-dev/desktop` を追加して計算機を開きます。macOS 以外では、`init` はそのターゲットが動作しないことを案内します。
 - **エージェントステップの実行主体。** Vercel AI Gateway、OpenRouter、OpenAI 互換またはローカルエンドポイント、Claude Code、Codex、ChatGPT、GitHub Copilot、OpenCode Console、SuperGrok、または **今はスキップ**（ロケーターだけを使うテスト向け）から選びます。ウィザードは API キーを尋ねません。サブスクリプションを使う場合はその後 [`e2e login`](#e2e-login) で、Claude Code や Codex を使う場合は `claude` または `codex login` でサインインします。[モデル](/models)と[サブスクリプション](/subscriptions)を参照してください。
 - **モデル。** Vercel AI Gateway と OpenRouter を選んだ場合、ツール呼び出しと画像に対応するモデルの検索可能な一覧から選びます。ほかのモデルプロバイダーではデフォルトモデルが設定され、Claude Code と Codex ではエージェント自身が選択します。
-- **エージェントスキルのインストール先**（[e2e guide](#e2e-guide) を参照）。`.agents/skills/` は Codex、Cursor、Copilot、Gemini CLI、OpenCode、Zed 用、`.claude/skills/` は Claude Code 用です。最初は両方が選択されています。
+- **エージェントスキルのインストール先**（[Coding agents](/coding-agents) を参照）。`.agents/skills/` は Codex、Cursor、Copilot、Gemini CLI、OpenCode、Zed 用、`.claude/skills/` は Claude Code 用です。最初は両方が選択されています。
 - **[MCP サーバー](/reference/mcp)の登録先。** Claude Code 用の `.mcp.json`、Cursor 用の `.cursor/mcp.json`、Codex 用の `.codex/config.toml` です。最初はすべて選択されています。Codex は信頼済みのプロジェクトで設定を読み込みます。依存関係のインストール後、新しいセッションを始めてください。
 - **CI パイプライン。** Web またはモバイルエンジンがあるプロジェクトでは、GitHub Actions または GitLab CI/CD を選び、プラットフォームごとのジョブを作成します。リポジトリのリモート、`.github/` フォルダー、`.gitlab-ci.yml` から判断したサービスを、ウィザードがあらかじめ選択します。[CI パイプライン](#ci-pipeline)を参照してください。
 

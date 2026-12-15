@@ -122,6 +122,11 @@ export interface RunUnitsOptions {
   readonly interruptGraceMs: number;
   readonly interruptSignal: AbortSignal;
   /**
+   * Aborts only on external cancellation (Ctrl-C or a CI signal), not on an
+   * internal run abort. Defaults to `interruptSignal` when omitted.
+   */
+  readonly externalInterruptSignal?: AbortSignal | undefined;
+  /**
    * A forced interrupt: every busy worker is told to dispose its engine at
    * once instead of finishing its unit, and is killed after `forceGraceMs`.
    * The runner aborts it only with or after `interruptSignal`.
@@ -1222,9 +1227,15 @@ class Scheduler {
     }
 
     if (unit !== undefined) {
-      // A worker the scheduler told to stop and then killed when its grace
-      // ran out exited as asked; only an exit nobody asked for is an error.
-      if (!worker.terminated && !worker.killed && state.unavailable?.kind !== 'app-exit') {
+      // A worker the scheduler told to stop, killed when its grace ran out,
+      // or that a CI/OS cancellation signal killed while the run was already
+      // externally cancelled exited from the stop; only another exit is an error.
+      const externalInterrupt = (this.options.externalInterruptSignal ?? this.options.interruptSignal).aborted;
+      const asked =
+        worker.terminated ||
+        worker.killed ||
+        (externalInterrupt && (isInterruptSignal(signal) || signal === 'SIGKILL'));
+      if (!asked && state.unavailable?.kind !== 'app-exit') {
         this.options.events.onRunError({
           error: serializeError(
             new InfrastructureError(
@@ -1234,7 +1245,7 @@ class Scheduler {
           ),
         });
       }
-      this.synthesizeCrashResults(state, worker, unit, active);
+      this.synthesizeCrashResults(state, worker, unit, active, asked);
     } else if (tracked && !worker.becameReady && state.unavailable === undefined && !this.interrupting && !this.excusedSignal(worker, signal)) {
       // The interrupt retires every worker still starting; those exits were
       // asked for and say nothing about whether the target can boot.
@@ -1281,9 +1292,10 @@ class Scheduler {
     worker: SchedulerWorker,
     unit: WorkUnit,
     active: WatchedAttempt | undefined,
+    asked: boolean,
   ): void {
     const appExited = state.unavailable?.kind === 'app-exit';
-    const interrupted = appExited || (this.interrupting && (worker.terminated || worker.killed));
+    const interrupted = appExited || (this.interrupting && asked);
     const skip = state.unavailable?.skip ?? this.stopSkip ?? INTERRUPTED_BEFORE_START;
     const crash = serializeError(new InfrastructureError('WORKER_CRASH', 'worker process exited during this test'));
     const hung = appExited ? undefined : worker.hung;

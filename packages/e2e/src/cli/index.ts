@@ -34,7 +34,6 @@ import { docsLine, examples, helpSection, pc } from './help.ts';
 import { EXIT_CODES } from './exit-codes.ts';
 import type { DoctorReport } from './doctor.ts';
 import { ERROR_CODE_LIMIT, feedback, FEEDBACK_LIMITS, FEEDBACK_TYPES, type FeedbackReport } from './feedback.ts';
-import { guide, guideTopics } from './guide.ts';
 import { addInitOptions, checkInitFlags, type InitFlagValues } from './init/flags.ts';
 import { parseList, parseNames } from './parse-names.ts';
 import { SESSION_BOUNDS } from '../session-tools/bounds.ts';
@@ -493,7 +492,6 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
           'e2e list --tag smoke',
           'e2e doctor',
           'e2e cache ls',
-          'e2e guide',
           'e2e upgrade',
           'e2e mcp',
           'e2e feedback --type bug -m "e2e list ignores --grep"',
@@ -600,21 +598,6 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
     .action(async (provider: string | undefined) => {
       const { runModels } = await import('../oauth/cli.ts');
       process.exitCode = await runModels(provider);
-    });
-
-  program
-    .command('guide')
-    .summary('print the e2e skill for coding agents')
-    .description(
-      'Print the skill that init installs: how to set up e2e, write tests, use agent steps, run the CLI, and read a failing run. Without a topic, prints the overview and the topic list.',
-    )
-    .argument('[topic]', 'one topic of the guide; the overview when omitted')
-    // Read when help prints: the topics are those of the guide this project gets, which may be an installed copy's.
-    .addHelpText('after', () =>
-      ['', `Topics: ${guideTopics({ version }).join(', ')}`, '', examples(['e2e guide', 'e2e guide writing-tests']), '', docsLine('/reference/cli#e2e-guide')].join('\n'),
-    )
-    .action((topic: string | undefined) => {
-      process.exitCode = guide(topic, { version });
     });
 
   program

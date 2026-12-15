@@ -57,7 +57,6 @@ $ npx e2e --version
 | [`e2e login`](#e2e-login) | 登录模型订阅 |
 | [`e2e logout`](#e2e-logout) | 清除已保存的登录信息 |
 | [`e2e models`](#e2e-models) | 列出已保存登录信息可用的模型 |
-| [`e2e guide`](#e2e-guide) | 输出智能体技能 |
 | [`e2e mcp`](#e2e-mcp) | 通过 MCP 提供实时会话 |
 | [`e2e run`](#e2e-run) | 运行测试 |
 | [`e2e explore`](#e2e-explore) | 围绕目标探索应用 |
@@ -128,7 +127,7 @@ bunx e2e init --yes --gateway openrouter --skills .agents/skills --mcp .mcp.json
 - **引擎。** 至少选择一个。**Web**（默认）会添加 `@e2e-dev/web`。**Mobile** 会添加 `@e2e-dev/mobile`，在 macOS 上默认使用 iOS，其他系统使用 Android，并打开“设置”应用。**Electron** 会添加 `@e2e-dev/electron`，并将测试目标的 `app.appPath` 设为项目目录。**Desktop** 会添加 `@e2e-dev/desktop` 并打开计算器；在非 macOS 系统上，`init` 会提示该测试目标无法在该系统上运行。
 - **执行智能体步骤的方式：** Vercel AI Gateway、OpenRouter、兼容 OpenAI 的或本地端点、Claude Code、Codex、ChatGPT、GitHub Copilot、OpenCode Console、SuperGrok，或 **Skip for now**（适用于只使用定位器的测试）。向导不会询问 API 密钥。订阅用户随后通过 [`e2e login`](#e2e-login) 登录，Claude Code 和 Codex 用户则通过 `claude` 或 `codex login` 登录。参阅[模型](/models)和[订阅](/subscriptions)。
 - **模型**（针对 Vercel AI Gateway 和 OpenRouter）：支持工具调用和图像的模型可搜索列表。其他模型提供方使用其默认模型；Claude Code 和 Codex 自行选择模型。
-- **智能体技能的安装位置**（参阅 [e2e guide](#e2e-guide)）。`.agents/skills/` 供 Codex、Cursor、Copilot、Gemini CLI、OpenCode 和 Zed 使用；`.claude/skills/` 供 Claude Code 使用。两者默认均选中。
+- **智能体技能的安装位置**（参阅 [Coding agents](/coding-agents)）。`.agents/skills/` 供 Codex、Cursor、Copilot、Gemini CLI、OpenCode 和 Zed 使用；`.claude/skills/` 供 Claude Code 使用。两者默认均选中。
 - **[MCP 服务器](/reference/mcp)的注册位置。** Claude Code 使用 `.mcp.json`，Cursor 使用 `.cursor/mcp.json`，Codex 使用 `.codex/config.toml`。默认全部选中。Codex 会在受信任的项目中加载配置；安装依赖项后，请启动新会话。
 - **CI 流水线**，适用于使用网页端或移动端引擎的项目：GitHub Actions 或 GitLab CI/CD，每个平台一个作业。向导会根据仓库远程地址、`.github/` 文件夹或 `.gitlab-ci.yml` 预选对应服务。参阅 [CI 流水线](#ci-pipeline)。
 
