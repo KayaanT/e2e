@@ -2323,7 +2323,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const capture = this.unchangedCapture;
     const states = field.node.states;
     if (!capture?.raw.focusRead || isTruncated(capture.raw) || !field.ref) return undefined;
-    if (field.node.role !== 'textbox' || states?.disabled || states?.hidden || states?.secure || states?.readonly) return undefined;
+    if (field.node.role !== 'textbox') return undefined;
+    if (states?.disabled || states?.hidden || states?.secure || states?.readonly) return undefined;
     // Each capture mints new ids, even when the driver reuses a ref.
     const { index } = capture.projected;
     if (!index.some(entry => entry.id === field.id)) return undefined;

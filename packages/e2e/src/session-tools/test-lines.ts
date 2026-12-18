@@ -232,9 +232,9 @@ export class SessionTestLines {
     this.entries.push({ tool: 'open_session', line });
   }
 
-  /** Records the lines `run_code` ran and passed, as its recorder wrote them. */
-  ran(lines: readonly string[]): void {
-    for (const line of lines) this.entries.push({ tool: 'run_code', line });
+  /** Records what `run_code` ran, as its recorder wrote it: the lines that passed, and why reads a test needs have none. */
+  ran(lines: readonly (string | { readonly reason: string })[]): void {
+    for (const line of lines) this.entries.push(typeof line === 'string' ? { tool: 'run_code', line } : { tool: 'run_code', ...line });
   }
 
   /** The grammar tools, each that has a line answering with it after its lead. */
@@ -260,7 +260,7 @@ export class SessionTestLines {
   tool(): ToolSet[string] {
     return {
       description:
-        "The test lines this session's actions printed so far, in order, as a draft test body. They are the screen.* and app.* calls that repeat each action, with a comment where an action has none, and the lines run_code passed. " +
+        "The test lines this session's actions printed so far, in order, as a draft test body. They are the screen.* and app.* calls that repeat each action, with a comment where an action has none, and the lines run_code passed, with a comment where it read a stream in chunks. " +
         this.guidance() +
         ` See ${this.guide}.`,
       inputSchema: z.object({}).strict(),

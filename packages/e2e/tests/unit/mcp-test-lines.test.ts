@@ -745,13 +745,15 @@ describe('SessionTestLines', () => {
 
   it('drafts the lines run_code passed among the action lines', async () => {
     const session = await harness({ screen: [save], matches: { 'getByRole("button", name: "Save")': [save] } });
-    session.lines.ran(["await screen.getByLabel('Email').fill(credentials.user('admin').password);", "await expect(screen.getByRole('status')).toHaveText('Saved');"]);
+    // Where run_code read without a line, the draft has a comment in that place, which is not counted as a line.
+    session.lines.ran(["await screen.getByLabel('Email').fill(credentials.user('admin').password);", { reason: 'the code read get1.body in chunks' }, "await expect(screen.getByRole('status')).toHaveText('Saved');"]);
     await session.run('tap', { target: 'n2' });
     const draft = session.lines.draft();
-    expect(draft.split("\n").slice(0, 5)).toEqual([
+    expect(draft.split("\n").slice(0, 6)).toEqual([
       "Draft test body from this session's actions, in order (3 lines):",
       '',
       "await screen.getByLabel('Email').fill(credentials.user('admin').password);",
+      '// run_code: no test line: the code read get1.body in chunks',
       "await expect(screen.getByRole('status')).toHaveText('Saved');",
       'await screen.getByRole("button", "Save").tap();',
     ]);

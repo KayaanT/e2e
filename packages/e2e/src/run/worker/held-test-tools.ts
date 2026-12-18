@@ -429,6 +429,7 @@ export class HeldTestTools {
       return {
         agentRuntime: { ...runtime, engine: members.engine, steps },
         budget: statementBudget,
+        signal,
         session,
         client: { app: members.app, screen: members.context.screen, services: this.options.services, context: members.context },
       };

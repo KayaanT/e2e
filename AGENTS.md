@@ -29,6 +29,7 @@ pnpm --filter e2e exec vitest run <file>      # single test file against built d
 
 Work is done when verified against built packages, reviewed in a fresh context, green, threads handled, and `e2e-oss-bot` has applied `Ready for Human Review` (never stop after opening a PR to ask whether to babysit, never add `Ready for Human Review` yourself, and never merge or approve).
 
+- `.dev/skills/grill-me/SKILL.md` - frontier-round interview to settle intent, API budget, invariants, and edge cases before coding.
 - `.dev/skills/ship-pr/SKILL.md` - checks, real-CLI verification, fresh-context self-review, open PR, then babysit.
 - `.dev/skills/writing-pr/SKILL.md` - PR title (Conventional Commits, Linear id for team) and body (<=120 visible words, edit in place after pushes). Always link Linear tickets as `[ENG-123](https://linear.app/e2e-inc/issue/ENG-123)` wherever Markdown renders (PR bodies, comments, chat).
 - `.dev/skills/writing-changesets/SKILL.md` - changeset bump rules and format.

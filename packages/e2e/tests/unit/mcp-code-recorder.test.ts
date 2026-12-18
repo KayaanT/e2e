@@ -5,6 +5,7 @@
  * line that failed with nothing waiting on it is what the call fails with.
  */
 
+import { queryObjects } from 'node:v8';
 import { describe, expect, it } from 'vitest';
 import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 import { KeptFailure, Recorder, type Outcome } from '../../src/session-tools/code-recorder.ts';
@@ -384,6 +385,31 @@ describe('run_code recorder', () => {
     await second.browser.newTab();
     expect(sources(first.recorder.outcomes)).toEqual(["await screen.getByRole('textbox').fill('<secret:apiKey>');", 'const newTab1 = await browser.newTab();', 'await browser.body();']);
     expect(sources(second.recorder.outcomes)).toEqual(['const newTab2 = await browser.newTab();']);
+  });
+
+  it('releases discarded chunks while the recorder is still collecting lines', async () => {
+    // queryObjects collects garbage before counting only this stream's byte arrays.
+    class Chunk extends Uint8Array {}
+    const recorder = recording();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let i = 0; i < 64; i++) controller.enqueue(new Chunk(1024));
+        controller.close();
+      },
+    });
+    const reader = recorder.wrap(new Response(body), 'response', true).body!.getReader();
+    let bytes = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+    }
+    expect(bytes).toBe(65536);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(queryObjects(Chunk)).toBe(0);
+    expect(recorder.outcomes.filter((line) => 'read' in line && line.read)).toMatchObject([
+      { value: { chunks: 64, bytes: 65536 } },
+    ]);
   });
 
   it('keeps a list a line resolved with a real array, and records what the code does with each item', async () => {
