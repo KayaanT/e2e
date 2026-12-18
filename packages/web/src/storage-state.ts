@@ -159,17 +159,12 @@ function normalizeEncodedForPlaywright(root: unknown): unknown {
       if (node.ta.buf !== undefined) {
         const full = resolveBackingBuffer(node.ta.buf);
         const offset = node.ta.o === undefined ? 0 : node.ta.o;
-        const length = node.ta.l === undefined ? full.byteLength - (typeof offset === 'number' ? offset : 0) : node.ta.l;
-        const validIntegers =
-          typeof offset === 'number' && typeof length === 'number' && Number.isInteger(offset) && Number.isInteger(length);
-        const validBounds =
-          validIntegers &&
-          offset >= 0 &&
-          length >= 0 &&
-          offset + length <= full.byteLength &&
-          offset % bpe === 0 &&
-          length % bpe === 0;
-        if (!validBounds) {
+        if (typeof offset !== 'number' || !Number.isInteger(offset)) throw new ConfigurationError('SESSION_INVALID', 'malformed IndexedDB typed array bounds');
+        const length = node.ta.l === undefined ? full.byteLength - offset : node.ta.l;
+        if (typeof length !== 'number' || !Number.isInteger(length)) throw new ConfigurationError('SESSION_INVALID', 'malformed IndexedDB typed array bounds');
+        const inBounds = offset >= 0 && length >= 0 && offset + length <= full.byteLength;
+        const aligned = offset % bpe === 0 && length % bpe === 0;
+        if (!inBounds || !aligned) {
           throw new ConfigurationError('SESSION_INVALID', 'malformed IndexedDB typed array bounds');
         }
         const b = full.subarray(offset, offset + length).toString('base64');

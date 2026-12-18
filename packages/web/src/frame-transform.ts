@@ -50,7 +50,8 @@ export function readFrame(frame: Element): FrameRead {
     let current = '';
     let depth = 0;
     for (const char of value) {
-      depth += char === '(' ? 1 : char === ')' ? -1 : 0;
+      if (char === '(') depth += 1;
+      else if (char === ')') depth -= 1;
       if (char === ' ' && depth === 0) {
         found.push(current);
         current = '';

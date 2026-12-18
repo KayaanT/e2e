@@ -1131,7 +1131,7 @@ const card = await screen.getByTestId('order-summary').screenshot('summary');
 | `LOCATOR_AMBIGUOUS` | 複数のノードが一致した場合。 |
 | `ACTION_FAILED`、`ENGINE_FAILURE` | アニメーションが止まらない Web 要素など、スクロールまたは撮影が失敗またはタイムアウトした場合。 |
 | `UNSUPPORTED_CAPABILITY` | エンジンがスクリーンショットを撮れない、または PNG 以外を書き出す場合。 |
-| `POLICY_DENIED` | iOS と Android で、画面上の機密フィールドにマスキングすべき範囲がない場合。 |
+| `POLICY_DENIED` | iOS と Android で、画面上の機密フィールドにマスキングすべき範囲がない場合。 Chromium では、ビジー状態が続くサードパーティのウィジェットなど、ページ上のフレームをマスキングできない場合や、スクリーンショットの撮影中にページが変化した場合。スクリーンショット全体が保留されます。 |
 
 #### `count`
 

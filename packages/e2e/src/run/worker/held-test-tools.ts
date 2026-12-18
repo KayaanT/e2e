@@ -1,5 +1,4 @@
 import path from 'node:path';
-import { GRAMMAR_TOOL_NAMES } from '@e2e-dev/core/lib/agent/action-names';
 import { createActionSession } from '@e2e-dev/core/lib/agent/action-session';
 import { loadAiSdkIfInstalled } from '@e2e-dev/core/lib/agent/ai-sdk';
 import type { AgentContext } from '@e2e-dev/core/lib/agent/invocation';
@@ -129,9 +128,7 @@ export class HeldTestTools {
             return await this.run(requestId, attachment, async (signal) => {
               const result = await invokeTool(request.name, this.tool(attachment, catalog, request.name), request.args, { signal }, attachment.gateway);
               const store = heldTestToolCallScope.getStore();
-              const output = GRAMMAR_TOOL_NAMES.has(request.name)
-                ? (store?.errorCode !== undefined ? { ...result, isError: true } : actionResult(request.name, result))
-                : result;
+              const output = actionResult(request.name, result, store?.errorCode !== undefined);
 
               return {
                 kind: 'call',

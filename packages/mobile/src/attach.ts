@@ -51,12 +51,8 @@ function daemonScope(): string {
   if (url !== undefined) return url.replace(/\/+$/, '');
   const stateDir = nonBlank(process.env['AGENT_DEVICE_STATE_DIR']);
   const home = nonBlank(process.env['HOME']) ?? homedir();
-  const raw = stateDir === undefined
-    ? path.join(home, '.agent-device')
-    : stateDir === '~' || stateDir.startsWith('~/')
-      ? path.join(home, stateDir.slice(1))
-      : stateDir;
-  const resolved = path.resolve(raw);
+  const raw = stateDir ?? path.join(home, '.agent-device');
+  const resolved = path.resolve(raw === '~' || raw.startsWith('~/') ? path.join(home, raw.slice(1)) : raw);
   try {
     return realpathSync(resolved);
   } catch {

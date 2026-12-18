@@ -139,7 +139,7 @@ const header = await app.screenshot({ clip: { x: 0, y: 0, width: 1280, height: 8
 | --- | --- |
 | `INVALID_ARGUMENT` | 未知のオプション、正のサイズを持たない矩形の `clip`、またはビューポートやページの内側にまったく入らない `clip` を指定した場合。 |
 | `UNSUPPORTED_CAPABILITY` | エンジンがスクリーンショットに対応していない場合、`fullPageScreenshots` を宣言していないエンジンで `fullPage` を指定した場合、`observe` がないかスクリーンショットが PNG ではないエンジンで `clip` を指定した場合、または Electron でページ全体の画像が 1 辺 16384 ピクセルを超える場合（`clip` を使ってください）。 |
-| `POLICY_DENIED` | iOS および Android で、画面上の機密フィールドにマスキング用の境界情報がない場合。 |
+| `POLICY_DENIED` | iOS および Android で、画面上の機密フィールドにマスキング用の境界情報がない場合。 Chromium では、ビジー状態が続くサードパーティのウィジェットなど、ページ上のフレームをマスキングできない場合や、スクリーンショットの撮影中にページが変化した場合。スクリーンショット全体が保留されます。 |
 | `ENGINE_FAILURE` | 撮影に失敗した場合。 |
 
 <Note>

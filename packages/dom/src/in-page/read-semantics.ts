@@ -353,9 +353,56 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     }
   };
 
+  /** A header cell's role depends on its scope and the neighboring cells. */
+  const tableHeaderRole = (el: Element): string | null => {
+    const scope = (el.getAttribute('scope') ?? '').toLowerCase();
+    if (scope === 'row' || scope === 'rowgroup') return 'rowheader';
+    if (scope === 'col' || scope === 'colgroup') return 'columnheader';
+    const previous = el.previousElementSibling;
+    const next = el.nextElementSibling;
+    if (previous === null && next === null) {
+      const row = el.parentElement;
+      const table = row !== null && tagOf(row).toLowerCase() === 'tr' ? row.closest('table') : null;
+      return table !== null && (table as HTMLTableElement).rows.length <= 1 ? null : 'columnheader';
+    }
+    if (previous !== null && tagOf(previous).toLowerCase() === 'th' && next !== null && tagOf(next).toLowerCase() === 'th') return 'columnheader';
+    const hasDataNeighbor = [previous, next].some((cell) =>
+      cell !== null && tagOf(cell).toLowerCase() === 'td' && ((cell.textContent ?? '').trim() !== '' || cell.children.length > 0));
+    return hasDataNeighbor ? 'rowheader' : 'columnheader';
+  };
+
+  /** A datalist can turn a text input into a combobox. */
+  const inputRole = (el: HTMLInputElement): string | null => {
+    const type = (el.getAttribute('type') ?? '').toLowerCase();
+    // The browser normalizes an unknown type to text and resolves list to an actual datalist.
+    if (el.list !== null && ['text', 'search', 'tel', 'url', 'email'].indexOf(el.type) !== -1) return 'combobox';
+    switch (type) {
+      case 'button':
+      case 'submit':
+      case 'reset':
+      case 'image':
+      // A file input is its picker button, as Chrome and Playwright read it.
+      case 'file':
+        return 'button';
+      case 'checkbox':
+        return 'checkbox';
+      case 'radio':
+        return 'radio';
+      case 'range':
+        return 'slider';
+      case 'number':
+        return 'spinbutton';
+      case 'search':
+        return 'searchbox';
+      case 'hidden':
+        return null;
+      default:
+        return 'textbox';
+    }
+  };
+
   const tagRole = (el: Element): string | null => {
     const tag = tagOf(el).toLowerCase();
-    const type = (el.getAttribute('type') ?? '').toLowerCase();
     switch (tag) {
       case 'a':
         return hasAttribute.call(el, 'href') ? 'link' : null;
@@ -437,54 +484,14 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         const tableRole = table === null ? null : explicitRole(table);
         return tableRole === 'grid' || tableRole === 'treegrid' ? 'gridcell' : 'cell';
       }
-      case 'th': {
-        const scope = (el.getAttribute('scope') ?? '').toLowerCase();
-        if (scope === 'row' || scope === 'rowgroup') return 'rowheader';
-        if (scope === 'col' || scope === 'colgroup') return 'columnheader';
-        const previous = el.previousElementSibling;
-        const next = el.nextElementSibling;
-        if (previous === null && next === null) {
-          const row = el.parentElement;
-          const table = row !== null && tagOf(row).toLowerCase() === 'tr' ? row.closest('table') : null;
-          return table !== null && (table as HTMLTableElement).rows.length <= 1 ? null : 'columnheader';
-        }
-        if (previous !== null && tagOf(previous).toLowerCase() === 'th' && next !== null && tagOf(next).toLowerCase() === 'th') return 'columnheader';
-        const hasDataNeighbor = [previous, next].some((cell) =>
-          cell !== null && tagOf(cell).toLowerCase() === 'td' && ((cell.textContent ?? '').trim() !== '' || cell.children.length > 0));
-        return hasDataNeighbor ? 'rowheader' : 'columnheader';
-      }
+      case 'th':
+        return tableHeaderRole(el);
       case 'dialog':
         return 'dialog';
       case 'output':
         return 'status';
       case 'input':
-        // HTML-AAM: a text field with suggestions from a datalist is a combobox.
-        // `list` resolves the attribute to a datalist element, null for anything else.
-        // The `type` property, not the attribute: a type the browser does not know is `text`.
-        if ((el as HTMLInputElement).list !== null && ['text', 'search', 'tel', 'url', 'email'].indexOf((el as HTMLInputElement).type) !== -1) return 'combobox';
-        switch (type) {
-          case 'button':
-          case 'submit':
-          case 'reset':
-          case 'image':
-          // A file input is its picker button, as Chrome and Playwright read it.
-          case 'file':
-            return 'button';
-          case 'checkbox':
-            return 'checkbox';
-          case 'radio':
-            return 'radio';
-          case 'range':
-            return 'slider';
-          case 'number':
-            return 'spinbutton';
-          case 'search':
-            return 'searchbox';
-          case 'hidden':
-            return null;
-          default:
-            return 'textbox';
-        }
+        return inputRole(el as HTMLInputElement);
       default:
         return null;
     }
@@ -904,6 +911,10 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return owned;
   };
 
+  /** Input buttons can supply their own text or a default label. */
+  const isButtonInput = (el: Element): el is HTMLInputElement & { type: 'button' | 'submit' | 'reset' } =>
+    el instanceof HTMLInputElement && (el.type === 'button' || el.type === 'submit' || el.type === 'reset');
+
   /**
    * What one element contributes to a name computed through another: as an
    * aria-labelledby target (accname 2B) or as a descendant read for name from
@@ -932,9 +943,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (ariaLabel !== null && ariaLabel.trim() !== '') return ariaLabel.trim();
     const alternative = altOf(el) ?? svgTitleOf(el);
     if (alternative !== null) return alternative;
-    const isButtonInput =
-      el instanceof HTMLInputElement && (el.type === 'button' || el.type === 'submit' || el.type === 'reset');
-    if (isButtonInput && !elMatches(el, options.secureFieldSelector)) {
+    if (isButtonInput(el) && !elMatches(el, options.secureFieldSelector)) {
       if (el.value.trim() !== '') return el.value.trim();
       if (el.type === 'submit') return 'Submit';
       if (el.type === 'reset') return 'Reset';
@@ -1278,9 +1287,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const ariaLabel = el.getAttribute('aria-label');
     if (ariaLabel !== null && ariaLabel.trim() !== '') return ariaLabel.trim();
     // Playwright / HTML-AAM: native submit, reset, and button inputs read their value / default name before associated `<label>`.
-    const isButtonInput =
-      el instanceof HTMLInputElement && (el.type === 'button' || el.type === 'submit' || el.type === 'reset');
-    if (accnameOnly && isButtonInput) {
+    if (accnameOnly && isButtonInput(el)) {
       if (el.value.trim() !== '') return el.value.trim();
       if (el.type === 'submit') return 'Submit';
       if (el.type === 'reset') return 'Reset';
@@ -1310,9 +1317,11 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const alternative = altOf(el) ?? (isPresentational(el) ? null : svgTitleOf(el));
     if (alternative !== null) return alternative;
     const caption = namingChildOf(el);
-    const captionText = caption === undefined ? '' : accnameOnly ? accnameOf(caption) : nameTextOf(caption, true);
-    if (captionText !== '') return captionText;
-    if (el instanceof HTMLInputElement && (el.type === 'button' || el.type === 'submit' || el.type === 'reset')) {
+    if (caption !== undefined) {
+      const captionText = accnameOnly ? accnameOf(caption) : nameTextOf(caption, true);
+      if (captionText !== '') return captionText;
+    }
+    if (isButtonInput(el)) {
       if (el.value.trim() !== '') return el.value.trim();
       // HTML-AAM: a submit or reset button with no value reads its default label.
       if (el.type === 'submit') return 'Submit';
@@ -1802,7 +1811,12 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (dialog === undefined) return undefined;
     const ancestors = new Set<Element>();
     for (let up = parentOrHostOf(dialog); up !== null; up = parentOrHostOf(up)) ancestors.add(up);
-    return { placeOf: (el) => (ancestors.has(el) ? 'ancestor' : isInFlatTree(el, dialog) ? 'inside' : 'outside') };
+    return {
+      placeOf(el) {
+        if (ancestors.has(el)) return 'ancestor';
+        return isInFlatTree(el, dialog) ? 'inside' : 'outside';
+      },
+    };
   };
 
   /** A closed select has no option boxes; explicit exclusions still remove choices it does not offer. */
@@ -2103,6 +2117,20 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return Number.isInteger(ariaLevel) && ariaLevel > 0 ? ariaLevel : null;
   };
 
+  /** A secure field takes precedence over any autocomplete hint on it. */
+  const purposeOf = (autocomplete: string, secure: boolean): RawNodeData['inputPurpose'] => {
+    if (secure || autocomplete === 'current-password' || autocomplete === 'new-password') return 'password';
+    if (autocomplete === 'username' || autocomplete === 'one-time-code') return autocomplete;
+    return 'none';
+  };
+
+  /** Hidden elements can still have a layout box, even though innerText skips their text. */
+  const projectedText = (el: Element, style: CSSStyleDeclaration | undefined): string => {
+    if (projection.lineText) return lineTextOf(el);
+    // Size alone says nothing about visibility. Reading textContent from a zero-sized body could include scripts and styles.
+    return style?.visibility === 'visible' ? textOf(el) : paintableTextOf(el);
+  };
+
   const describe = (el: Element, style = styleOf(el)): RawNodeData => {
     const tag = tagOf(el).toLowerCase();
     const autocomplete = (el.getAttribute('autocomplete') ?? '').toLowerCase();
@@ -2165,12 +2193,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       if (selection !== null && projection.textLimit !== null) selection = selection.slice(0, projection.textLimit);
     }
 
-    let inputPurpose: RawNodeData['inputPurpose'] = 'none';
-    if (secure) {inputPurpose = 'password';}
-    else if (autocomplete === 'username') {inputPurpose = 'username';}
-    else if (autocomplete === 'current-password' || autocomplete === 'new-password') {
-      inputPurpose = 'password';
-    } else if (autocomplete === 'one-time-code') {inputPurpose = 'one-time-code';}
+    const inputPurpose = purposeOf(autocomplete, secure);
 
     const attributes: Record<string, string> = Object.create(null);
     for (const attribute of Array.from(el.attributes)) {
@@ -2190,16 +2213,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       }
     }
 
-    let text: string;
-    if (secure) text = '';
-    else if (projection.lineText) text = lineTextOf(el);
-    // innerText leaves out the text of a `visibility: hidden` element, which it still lays out; its text content is
-    // what a browser's text query reads, as innerText itself answers for an element that is not rendered at all. Only
-    // `visibility` takes this way: a box with no size (a `<body>` whose content is all positioned) still has
-    // innerText, and its text content would carry the source of its inline scripts and styles.
-    else if (style === undefined || style.visibility !== 'visible') text = paintableTextOf(el);
-    else text = textOf(el);
-    if (projection.textLimit !== null) text = text.slice(0, projection.textLimit);
+    const content = secure ? '' : projectedText(el, style);
+    const text = projection.textLimit === null ? content : content.slice(0, projection.textLimit);
 
     let name = reportedName(el, accessibleName(el));
     if (projection.nameLimit !== null && name !== null) name = name.slice(0, projection.nameLimit);
@@ -2368,6 +2383,28 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   if (options.mode.kind === 'all') {
     const { keep } = options;
     const { filter, countSkipped = false } = options.mode;
+    /** A hidden or renamed label can supply a different accessible name for a role query. */
+    const needsAccname = (target: Element): boolean =>
+      isReferenceHidden(target)
+      || hasAttribute.call(target, 'aria-label')
+      || hasAttribute.call(target, 'aria-labelledby')
+      || hasAttribute.call(target, 'title')
+      || (((target as Element & { ariaLabelledByElements?: readonly Element[] | null }).ariaLabelledByElements?.length ?? 0) > 0);
+
+    /** Role queries use stricter naming rules than the observation tree. */
+    const needsRoleName = (el: Element, role: string): boolean => {
+      if (prohibitsName(role)) return true;
+      if (isPlaceholderNamed(el, role)) {
+        if (hasAttribute.call(el, 'aria-placeholder') || (isEditingHost(el) && editorPlaceholderOf(el) !== null)) return true;
+      }
+      if (NAME_FROM_CONTENT_ROLES.has(role) && !ACCNAME_CONTENT_ROLES.has(role)) return true;
+      if (associatedLabels(el).some(needsAccname)) return true;
+      const caption = namingChildOf(el);
+      if (caption !== undefined && needsAccname(caption)) return true;
+      if (isButtonInput(el) || (el instanceof HTMLInputElement && el.type === 'file')) return true;
+      return styleOf(el)?.display === 'contents';
+    };
+
     /**
      * Marks what a role query reads of a listed node beside its states: whether
      * it is out of the accessibility tree, whether it is mixed, and for an
@@ -2391,32 +2428,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         return;
       }
       if (node.role === null) return;
-      // Observation trees name `listitem`, `status`, and `alert` from their text content and skip hidden or ARIA-renamed `<label>` / native captions;
-      // W3C accname and Playwright role queries follow Playwright precedence for those, native submit/reset/button/file inputs, and display:contents wrappers.
-      const caption = namingChildOf(el);
-      const needsAccname = (target: Element): boolean =>
-        isReferenceHidden(target)
-        || hasAttribute.call(target, 'aria-label')
-        || hasAttribute.call(target, 'aria-labelledby')
-        || hasAttribute.call(target, 'title')
-        || (((target as Element & { ariaLabelledByElements?: readonly Element[] | null }).ariaLabelledByElements?.length ?? 0) > 0);
-      const needsStrictAccname = (role: string): boolean => {
-        if (prohibitsName(role)) return true;
-        if (
-          isPlaceholderNamed(el, role) &&
-          (hasAttribute.call(el, 'aria-placeholder') || (isEditingHost(el) && editorPlaceholderOf(el) !== null))
-        ) {
-          return true;
-        }
-        if (NAME_FROM_CONTENT_ROLES.has(role) && !ACCNAME_CONTENT_ROLES.has(role)) return true;
-        if (associatedLabels(el).some(needsAccname)) return true;
-        if (caption !== undefined && needsAccname(caption)) return true;
-        if (el instanceof HTMLInputElement) {
-          if (el.type === 'file' || el.type === 'button' || el.type === 'submit' || el.type === 'reset') return true;
-        }
-        return styleOf(el)?.display === 'contents';
-      };
-      if (needsStrictAccname(node.role)) {
+      if (needsRoleName(el, node.role)) {
         const raw = nameAs(el, node.role, true);
         const name = reportedName(el, raw);
         if (name !== node.name || raw !== name) {
@@ -2686,6 +2698,12 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       /** Under `aria-hidden`: out of the accessibility tree though it may paint. */
       readonly ariaHidden: boolean;
     }
+    /** Even skipped elements can be matched by an explicit selector, test id, placeholder or label. */
+    const requestedByLocator = (el: Element): boolean => {
+      if (keep?.has(el) === true || hasAttribute.call(el, options.testIdAttribute) || hasAttribute.call(el, 'placeholder')) return true;
+      if (hasAttribute.call(el, 'aria-label') || hasAttribute.call(el, 'aria-labelledby')) return true;
+      return ((el as Element & { labels?: NodeListOf<HTMLLabelElement> | null }).labels?.length ?? 0) > 0;
+    };
     // Every element, hidden ones too: a locator finds a hidden element (and `toBeHidden` asks about it); a role query
     // leaves hidden ones out by their state, as the harness's resolver does.
     const walkAll = (el: Element, parent: number, above: Above): void => {
@@ -2699,13 +2717,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       let index = parent;
       // An element the walk does not read (a `<title>`, a `<col>`, a canvas's fallback content) is still one a CSS
       // selector or a test id names, as a browser's own locator finds it: it is listed when a locator asks for it.
-      const hasLocatorLabel = (): boolean =>
-        hasAttribute.call(el, options.testIdAttribute) ||
-        hasAttribute.call(el, 'placeholder') ||
-        hasAttribute.call(el, 'aria-label') ||
-        hasAttribute.call(el, 'aria-labelledby') ||
-        ((el as Element & { labels?: NodeListOf<HTMLLabelElement> | null }).labels?.length ?? 0) > 0;
-      if (!unread || keep?.has(el) === true || hasLocatorLabel()) {
+      if (!unread || requestedByLocator(el)) {
         if (nodes.length >= maxNodes) {
           truncated = true;
           return;

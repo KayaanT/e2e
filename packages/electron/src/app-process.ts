@@ -388,10 +388,7 @@ export class AppProcess {
       log: (page, event) => {
         if (replaced()) return;
         const kind = heldKind(event);
-        const chars =
-          event.type === 'pageError' ? (event.text?.length ?? 0) + (event.error === undefined ? 0 : event.error.name.length + event.error.message.length + event.error.stack.length)
-          : event.text.length + (event.type === 'console' ? (event.location?.url.length ?? 0) : 0);
-        held.push({ page, event, kind, chars });
+        held.push({ page, event, kind, chars: heldChars(event) });
 
         const same = held.filter((each) => each.kind === kind);
         let count = same.length;
@@ -748,13 +745,14 @@ function launchError(
     const how = describeExit(seen.exited);
     return new EngineError('INVALID_STATE', `the app quit ${seen.opened ? 'right after it opened its first window' : 'before it opened a window'}${how === '' ? '' : ` (${how})`}${noDisplayHint(output)}${output}`, { retryable: false, cause });
   }
-  const message =
-    seen.ready === false
-      ? `Electron did not become ready within ${seen.timeout}ms (its ready event never fired), so the app opened no window`
-      : seen.stuck > 0
-        ? `the app opened no window that loaded a page within ${seen.timeout}ms: ${seen.stuck} window${seen.stuck === 1 ? ' has' : 's have'} loaded nothing yet`
-        : `the app opened no window within ${seen.timeout}ms`;
-  return new EngineError('INVALID_STATE', `${message}${keychainHint()}${output}`, { retryable: false, cause });
+  const timeout = (message: string) => new EngineError('INVALID_STATE', `${message}${keychainHint()}${output}`, { retryable: false, cause });
+  if (seen.ready === false) {
+    return timeout(`Electron did not become ready within ${seen.timeout}ms (its ready event never fired), so the app opened no window`);
+  }
+  if (seen.stuck > 0) {
+    return timeout(`the app opened no window that loaded a page within ${seen.timeout}ms: ${seen.stuck} window${seen.stuck === 1 ? ' has' : 's have'} loaded nothing yet`);
+  }
+  return timeout(`the app opened no window within ${seen.timeout}ms`);
 }
 
 /** What the app wrote to stderr, for a failure's message; empty when it wrote nothing. */
@@ -775,7 +773,8 @@ function keychainHint(): string {
 }
 
 function describeExit({ code, signal }: ProcessExit): string {
-  return signal !== null ? `on ${signal}` : code !== null ? `with exit code ${code}` : '';
+  if (signal !== null) return `on ${signal}`;
+  return code !== null ? `with exit code ${code}` : '';
 }
 
 /** The Electron and Chromium versions of the running app, for the report's environment. */
@@ -942,6 +941,15 @@ export function launchEnv(runEnv: Readonly<Record<string, string | undefined>>, 
   }
   for (const layer of layers) for (const [key, value] of Object.entries(layer)) if (validEnvName(key) && !REFUSED_ENV.has(key.toUpperCase())) set(key, value);
   return env;
+}
+
+/** Include the location or error details retained alongside the log text. */
+function heldChars(event: AppLogEvent): number {
+  const text = event.text?.length ?? 0;
+  if (event.type === 'console') return text + (event.location?.url.length ?? 0);
+  if (event.type !== 'pageError' || event.error === undefined) return text;
+  const { name, message, stack } = event.error;
+  return text + name.length + message.length + stack.length;
 }
 
 /** Which `HELD_LOG_LIMIT` and `HELD_LOG_CHARS` bucket a held line counts against. */

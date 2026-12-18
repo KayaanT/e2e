@@ -192,9 +192,11 @@ function onScreenRects(rects: readonly Rect[], screen: ViewportSize): Rect[] {
 
 /** The frames of the tree's drawn nodes (a nonzero frame, not hidden from the user) that `include` picks, by default every keyboard element. */
 function drawnKeyboardRects(nodes: readonly RawNode[], include: (node: RawNode) => boolean = isKeyboardElement): Rect[] {
-  return nodes.flatMap((node) =>
-    node.rect !== undefined && node.rect.width > 0 && node.rect.height > 0 && node.visibleToUser !== false && include(node) ? [node.rect] : [],
-  );
+  return nodes.flatMap((node) => {
+    const { rect } = node;
+    if (rect === undefined || !(rect.width > 0 && rect.height > 0)) return [];
+    return node.visibleToUser !== false && include(node) ? [rect] : [];
+  });
 }
 
 /**
@@ -739,7 +741,8 @@ export function projectSnapshot(
     const spelled = android || kind !== 'other' ? undefined : reactNativeValue(source.value);
     const role = editableRole(spelled?.role ?? describedRole(source, echoedTexts.has(position)) ?? roleOf(kind, android, containerKind(parent)), source.editable);
     const editable = source.editable === true || (role !== undefined && TEXT_INPUT_ROLES.has(role));
-    const value = showsHint(source, android, editable) ? '' : spelled === undefined ? source.value : spelled.value;
+    const fieldValue = spelled === undefined ? source.value : spelled.value;
+    const value = showsHint(source, android, editable) ? '' : fieldValue;
     // iOS names a secure field by class; UIAutomator flags a password
     // `EditText` by attribute, the class being the plain one.
     const secure = SECURE_KINDS.has(kind) || source.password === true;
@@ -1039,9 +1042,8 @@ const SCROLL_KINDS: ReadonlySet<string> = new Set([
 function scrollBox(entry: ProjectedNode): ScrollBox | undefined {
   const rect = entry.node.rect;
   const scrolls = SCROLL_KINDS.has(entry.kind) || entry.raw.scrollable === true;
-  if (!scrolls || rect === undefined || rect.width <= 0 || rect.height <= 0 || entry.node.states?.hidden === true) {
-    return undefined;
-  }
+  if (!scrolls || entry.node.states?.hidden === true) return undefined;
+  if (rect === undefined || rect.width <= 0 || rect.height <= 0) return undefined;
   return { ...rect, hiddenAbove: entry.raw.hiddenContentAbove === true, hiddenBelow: entry.raw.hiddenContentBelow === true };
 }
 

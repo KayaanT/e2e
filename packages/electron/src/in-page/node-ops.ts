@@ -149,7 +149,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const fileInput = (inDocument: boolean): HTMLInputElement => {
     if (inDocument) live();
     if (owner instanceof HTMLInputElement && owner.type === 'file') return owner;
-    throw new Error(`the input no longer takes files: it is ${owner instanceof HTMLInputElement ? `a ${owner.type} input` : owner === null ? 'no element' : `a <${owner.tagName.toLowerCase()}>`}`);
+    if (owner === null) throw new Error('the input no longer takes files: it is no element');
+    const description = owner instanceof HTMLInputElement ? `a ${owner.type} input` : `a <${owner.tagName.toLowerCase()}>`;
+    throw new Error(`the input no longer takes files: it is ${description}`);
   };
   /** An input's type as the browser reads it (an unknown type is `text`); another element's type attribute. */
   const typeOf = (target: Element): string => (target instanceof HTMLInputElement ? target.type : (target.getAttribute('type') ?? '').toLowerCase());
@@ -197,6 +199,15 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     const root = target.getRootNode();
     return (root instanceof Document || root instanceof ShadowRoot) && root.activeElement === target;
   };
+  /** Prefer an explicit index or value. A label match wins over a trimmed text match. */
+  const optionIndex = (options: readonly HTMLOptionElement[], wanted: WantedOption): number => {
+    if (wanted.index !== undefined) return wanted.index >= 0 && wanted.index < options.length ? wanted.index : -1;
+    if (wanted.value !== undefined) return options.findIndex((option) => option.value === wanted.value);
+    const byLabel = options.findIndex((option) => option.label === wanted.label);
+    if (byLabel >= 0) return byLabel;
+    return options.findIndex((option) => !option.hasAttribute('label') && option.text.trim() === wanted.label);
+  };
+
   /**
    * The index of the option `wanted` names, or a reason it cannot be chosen. A
    * label matches an option's label, which is its text unless it has a label
@@ -204,11 +215,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
    */
   const findOption = (select: HTMLSelectElement, wanted: WantedOption): { readonly index: number } | Readiness => {
     const options = [...select.options];
-    const byLabel = options.findIndex((option) => option.label === wanted.label);
-    let index: number;
-    if (wanted.index !== undefined) index = wanted.index >= 0 && wanted.index < options.length ? wanted.index : -1;
-    else if (wanted.value !== undefined) index = options.findIndex((option) => option.value === wanted.value);
-    else index = byLabel >= 0 ? byLabel : options.findIndex((option) => !option.hasAttribute('label') && option.text.trim() === wanted.label);
+    const index = optionIndex(options, wanted);
     const option = options[index];
     if (option === undefined) {
       const byValue = wanted.label !== undefined && options.some((each) => each.value === wanted.label) ? `; an option has the value ${JSON.stringify(wanted.label)}: pass { value: ${JSON.stringify(wanted.label)} }` : '';
@@ -241,8 +248,11 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const hit = (root instanceof ShadowRoot ? root : document).elementFromPoint(x, y);
       if (hit === null) return { ok: false, reason: 'its centre is outside the window' };
       // Walk up from the hit through slots, parents, and shadow hosts: Node.contains stops at a slot and a shadow root.
-      for (let at: Node | null = hit; at !== null; at = at instanceof Element && at.assignedSlot !== null ? at.assignedSlot : (at.parentNode ?? (at instanceof ShadowRoot ? at.host : null))) {
+      let at: Node | null = hit;
+      while (at !== null) {
         if (at === element) return { ok: true };
+        if (at instanceof Element && at.assignedSlot !== null) at = at.assignedSlot;
+        else at = at.parentNode ?? (at instanceof ShadowRoot ? at.host : null);
       }
       // A click inside the label of the element reaches it, unless it presses another control the label holds. Only
       // the control the label activates: a link in the same label, covered, is not what the click would press.
@@ -367,7 +377,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (!CHECKED_ROLES.has(target.getAttribute('role')?.trim().split(/\s+/)[0]?.toLowerCase() ?? '')) return null;
       const aria = target.getAttribute('aria-checked')?.toLowerCase();
       // A mixed checkbox is not checked: check() clicks it.
-      return aria === 'true' ? true : aria === 'false' || aria === 'mixed' ? false : null;
+      if (aria === 'true') return true;
+      return aria === 'false' || aria === 'mixed' ? false : null;
     },
     readCheckedAsLeft() {
       return owner instanceof HTMLInputElement && (owner.type === 'checkbox' || owner.type === 'radio') ? owner.checked : null;

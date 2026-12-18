@@ -473,5 +473,6 @@ function counted(count: number, noun: string): string {
 function firstLine(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
   const line = text.split('\n').find((candidate) => candidate.trim().length > 0);
-  return line === undefined ? (error instanceof Error ? error.name : 'an unknown error') : line.trim();
+  if (line !== undefined) return line.trim();
+  return error instanceof Error ? error.name : 'an unknown error';
 }

@@ -18,6 +18,24 @@ interface Command {
 
 const COMMITTING_ERROR = { error: { code: -32000, message: 'Not attached to an active page' } } as const;
 
+const DEFAULT_REPLIES: Readonly<Record<string, object>> = {
+  'Browser.getVersion': { userAgent: 'Chrome/145' },
+  'Target.attachToTarget': { sessionId: 'S1' },
+  'Page.getFrameTree': {
+    frameTree: {
+      frame: {
+        id: 'F1',
+        loaderId: 'L1',
+        url: 'http://127.0.0.1/b',
+        securityOrigin: 'http://127.0.0.1',
+        mimeType: 'text/html',
+      },
+    },
+  },
+  'Page.addScriptToEvaluateOnNewDocument': { identifier: '1' },
+  'Runtime.evaluate': { result: { value: 'complete' } },
+};
+
 /** Attaches a `CdpPage` to a fake flat CDP transport whose handler scripts replies and events. */
 async function attachScriptedPage(
   reply: (command: Command, count: number, emit: (message: object) => void) => Reply | 'defer' | undefined,
@@ -36,23 +54,7 @@ async function attachScriptedPage(
         queueMicrotask(() => emit({ id: command.id, ...custom }));
         return;
       }
-      let result: object = {};
-      if (command.method === 'Browser.getVersion') result = { userAgent: 'Chrome/145' };
-      else if (command.method === 'Target.attachToTarget') result = { sessionId: 'S1' };
-      else if (command.method === 'Page.getFrameTree') {
-        result = {
-          frameTree: {
-            frame: {
-              id: 'F1',
-              loaderId: 'L1',
-              url: 'http://127.0.0.1/b',
-              securityOrigin: 'http://127.0.0.1',
-              mimeType: 'text/html',
-            },
-          },
-        };
-      } else if (command.method === 'Page.addScriptToEvaluateOnNewDocument') result = { identifier: '1' };
-      else if (command.method === 'Runtime.evaluate') result = { result: { value: 'complete' } };
+      const result = DEFAULT_REPLIES[command.method] ?? {};
       queueMicrotask(() => emit({ id: command.id, result }));
     },
     onMessage(handler) {

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
 import { cleanup, contextOn, harness, openHandle, operation, testCall, IOS_TARGET, OWNER, HOST_TAG } from '../helpers/harness.ts';
 import { surfaceOf } from '../../src/handle.ts';
-import { autoAdvanceTimers, observed, screenRootOf, testIdQuery } from '../helpers/engine.ts';
+import { autoAdvanceTimers, deferred, observed, screenRootOf, testIdQuery } from '../helpers/engine.ts';
 
 // The harness's project root, `/project`, is not on disk: a build under it
 // counts as present, so `installApp` reaches the fake client.
@@ -187,6 +187,26 @@ describe('lifecycle', () => {
     await openHandle(h, { resource: { binding: { device: 'iPhone 17' }, session: `e2e-h${HOST_TAG}-p2000000000-run_1-${IOS_TARGET}-0`, runId: 'run-1', targetName: 'ios' } });
     await h.worker.launch({ signal: new AbortController().signal });
     expect(h.sessions.at(-1)).toMatch(new RegExp(`^e2e-${OWNER}-run_1-${IOS_TARGET}-0-ctx-[0-9a-f]{8}$`));
+  });
+
+  it('reports extra context cleanup failures after disposing every device', async () => {
+    const target = harness({ device: ['iPhone 17', 'iPhone 17 Pro', 'iPhone 16'] });
+    await openHandle(target);
+    const second = await target.worker.launch({ signal: new AbortController().signal });
+    const third = await target.worker.launch({ signal: new AbortController().signal });
+    const primaryDispose = vi.spyOn(surfaceOf(target.handle)!, 'dispose');
+    const finish = deferred();
+    vi.spyOn(surfaceOf(third)!, 'dispose').mockReturnValueOnce(finish.promise);
+    vi.spyOn(surfaceOf(second)!, 'dispose').mockRejectedValueOnce(new Error('scrub failed'));
+    const disposal = target.worker.dispose(cleanup());
+    try {
+      const nextTurn = new Promise<string>((resolve) => setImmediate(() => resolve('pending')));
+      await expect(Promise.race([disposal, nextTurn])).resolves.toBe('pending');
+    } finally {
+      finish.resolve();
+    }
+    await expect(disposal).rejects.toThrow('scrub failed');
+    expect(primaryDispose).toHaveBeenCalledOnce();
   });
 
   it('opens a second handle on another free device of the pool, and refuses one when none is free', async () => {

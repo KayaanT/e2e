@@ -132,7 +132,7 @@ function rawHttpRequest(
   return new Promise((resolve, reject) => {
     const parsed = new URL(url);
     const transport = parsed.protocol === 'https:' ? https : http;
-    const bodyBuf = payload === undefined ? undefined : typeof payload === 'string' ? Buffer.from(payload) : payload;
+    const bodyBuf = typeof payload === 'string' ? Buffer.from(payload) : payload;
     const outHeaders: Record<string, string> = { ...headers };
     if (bodyBuf !== undefined && outHeaders['content-length'] === undefined && outHeaders['transfer-encoding'] === undefined) {
       outHeaders['content-length'] = String(bodyBuf.byteLength);
@@ -338,12 +338,20 @@ function continueHeaders(request: WebRequest, overrides: HeadersMap): Protocol.F
     }
   }
   for (const [name, value] of Object.entries(request.headers)) {
-    if (name === 'origin' || name === 'referer' || name.startsWith('sec-') ||
-      name === 'access-control-request-headers' || name === 'access-control-request-method') {
+    const preflight = name === 'access-control-request-headers' || name === 'access-control-request-method';
+    if (name === 'origin' || name === 'referer' || name.startsWith('sec-') || preflight) {
       headers[name] = value;
     }
   }
   return headerEntries(headers);
+}
+
+/** An explicit media type overrides the default inferred from the response body. */
+function responseContentType({ contentType, json, path }: FulfillDecision): string | undefined {
+  if (contentType !== undefined) return contentType;
+  if (json !== undefined) return 'application/json';
+  if (path !== undefined) return mimeTypeForPath(path) ?? 'application/octet-stream';
+  return undefined;
 }
 
 /** Sends fixture bytes without converting binary bodies through a string. */
@@ -357,8 +365,7 @@ async function fulfill(session: Session, requestId: string, interception: Interc
     headers['access-control-allow-origin'] = origin;
     headers['access-control-allow-credentials'] ??= 'true';
   }
-  const type = decision.contentType ?? (json !== undefined ? 'application/json'
-    : file !== undefined ? mimeTypeForPath(file) ?? 'application/octet-stream' : undefined);
+  const type = responseContentType(decision);
   if (type !== undefined) headers['content-type'] = type;
   if (bytes.length) headers['content-length'] ??= String(bytes.length);
   // Chromium can discard the body before Network.getResponseBody, e.g. for a rejected stylesheet.
@@ -367,6 +374,12 @@ async function fulfill(session: Session, requestId: string, interception: Interc
     requestId, responseCode: status, responsePhrase: STATUS_CODES[status] ?? 'Unknown',
     responseHeaders: headerEntries(headers), body: bytes.toString('base64'),
   });
+}
+
+/** Max-Age takes precedence over Expires. CDP reserves nonpositive timestamps for session cookies. */
+function cookieExpiry(maxAge: number | undefined, expires: number | undefined): number | undefined {
+  if (maxAge !== undefined) return maxAge <= 0 ? 1 : Math.floor(Date.now() / 1000) + maxAge;
+  return expires === undefined ? undefined : Math.max(1, expires);
 }
 
 /** Parses one RFC 6265 `Set-Cookie` header against `url` for CDP `Network.setCookies`; undefined when rejected by cookie rules. */
@@ -433,7 +446,7 @@ function parseSetCookie(header: string, url: URL): Protocol.Network.CookieParam 
   if (name.startsWith('__Host-') && !validHostCookie) return undefined;
   const lastSlash = url.pathname.lastIndexOf('/');
   const defaultPath = url.pathname.startsWith('/') && lastSlash > 0 ? url.pathname.slice(0, lastSlash) : '/';
-  const finalExpires = maxAge !== undefined ? (maxAge <= 0 ? 1 : Math.floor(Date.now() / 1000) + maxAge) : expires !== undefined ? Math.max(1, expires) : undefined;
+  const finalExpires = cookieExpiry(maxAge, expires);
   const pathValue = cookiePath ?? defaultPath;
   // Chromium forces `secure: true` whenever `url` uses https:, even if `secure: false` is passed.
   const cookieUrl = secure ? url.href : `http://${url.host}${url.pathname}`;
@@ -565,10 +578,14 @@ export class CdpNetworkManager {
           if (earlier !== undefined && earlier !== event.requestId) state.authAttempts.delete(earlier);
           state.fetchIds.set(event.networkId, event.requestId);
         }
-        const work = (preflightMatched ? this.preflight(session, event.requestId, paused.request.headers)
-          : isPreflight ? this.continuePreflight(session, event.requestId, paused.request)
-          : redirected ? this.continueRedirect(session, event.networkId ? ownerOf(event.networkId, 'redirects') : state, event, paused.request)
-          : this.route(session, state, event, paused)).catch(() => {
+        const dispatch = (): Promise<void> => {
+          if (preflightMatched) return this.preflight(session, event.requestId, paused.request.headers);
+          if (isPreflight) return this.continuePreflight(session, event.requestId, paused.request);
+          if (!redirected) return this.route(session, state, event, paused);
+          const owner = event.networkId ? ownerOf(event.networkId, 'redirects') : state;
+          return this.continueRedirect(session, owner, event, paused.request);
+        };
+        const work = dispatch().catch(() => {
           // A target can close before an automatic continuation reaches Chromium.
           return session.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'Aborted' }).catch(() => undefined);
         });
@@ -580,12 +597,12 @@ export class CdpNetworkManager {
       }),
     );
     try {
-      await Promise.all([
-        // A worker starts online with no rule. Its offline rule cannot hold it back (the page starts it either way),
-        // so a refusal must not drop it from request tracking too.
-        this.configure(session, state), ...(type !== 'worker' ? [this.emulate(session)] : this.offline ? [this.emulate(session).catch(() => undefined)] : []),
-        ...(type === 'page' && this.headers !== undefined ? [this.blockRegistration(session, state)] : []),
-      ]);
+      const setup = [this.configure(session, state)];
+      // A worker starts online. Refusal of its offline rule must not drop it from request tracking.
+      if (type === 'page') setup.push(this.emulate(session));
+      else if (this.offline) setup.push(this.emulate(session).catch(() => undefined));
+      if (type === 'page' && this.headers !== undefined) setup.push(this.blockRegistration(session, state));
+      await Promise.all(setup);
       state.off.push(session.onDetach(() => void this.detachSession(session).catch(() => undefined)));
     } catch (cause) {
       await this.detachSession(session);
@@ -791,12 +808,16 @@ export class CdpNetworkManager {
     }
     if (original.hasPostData && payload === undefined) throw new TestError('ACTION_FAILED', 'route.fetch: request body bytes are unavailable');
     if (payload !== undefined) headers['content-type'] ??= 'application/octet-stream';
+    /** Only retry an unauthenticated challenge from an origin allowed to receive credentials. */
+    const acceptsCredentials = (status: number, challenge: string | null): boolean => {
+      if (status !== 401 || headers['authorization'] !== undefined) return false;
+      return credentialScope.has(new URL(request.url).origin) && challengesBasic(challenge);
+    };
     if (globalThis.fetch === NATIVE_FETCH && /^https?:/i.test(request.url)) {
       const sendRaw = () => raceAbort(() => rawHttpRequest(request.url, request.method, headers, payload, signal), signal, 'route.fetch');
       try {
         let result = await sendRaw();
-        if (result.status === 401 && basicAuth && credentialScope.has(new URL(request.url).origin) &&
-          headers['authorization'] === undefined && challengesBasic(result.headers['www-authenticate'] ?? null)) {
+        if (basicAuth && acceptsCredentials(result.status, result.headers['www-authenticate'] ?? null)) {
           headers['authorization'] = `Basic ${Buffer.from(`${basicAuth.username}:${basicAuth.password}`).toString('base64')}`;
           result = await sendRaw();
         }
@@ -817,8 +838,7 @@ export class CdpNetworkManager {
     }), signal, 'route.fetch');
     try {
       let result = await send();
-      if (result.status === 401 && basicAuth && credentialScope.has(new URL(request.url).origin) &&
-        headers['authorization'] === undefined && challengesBasic(result.headers.get('www-authenticate'))) {
+      if (basicAuth && acceptsCredentials(result.status, result.headers.get('www-authenticate'))) {
         await result.body?.cancel();
         headers['authorization'] = `Basic ${Buffer.from(`${basicAuth.username}:${basicAuth.password}`).toString('base64')}`;
         result = await send();

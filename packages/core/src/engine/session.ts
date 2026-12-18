@@ -258,7 +258,9 @@ function declaredVerbs(engine: EngineSessionHandle): ReadonlySet<GrammarVerb> {
 function observedTabs(screens: EngineSnapshot['screens']): { readonly count: number; readonly active: number } | undefined {
   if (typeof screens !== 'object' || screens === null) return undefined;
   const { count, active } = screens;
-  return Number.isSafeInteger(count) && count >= 2 && Number.isSafeInteger(active) && active >= 0 && active < count ? { count, active } : undefined;
+  if (!Number.isSafeInteger(count) || count < 2) return undefined;
+  if (!Number.isSafeInteger(active) || active < 0 || active >= count) return undefined;
+  return { count, active };
 }
 
 /** A label as a file name: the filename alphabet only, at most 64 characters. */
@@ -868,7 +870,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         if (handle?.screens?.title !== undefined) return screenTitle(operation);
         const listed = await listWindows(operation);
         const { screenId } = operation;
-        const id = screenId === undefined ? listed.activeId : screenId === FIRST_SCREEN ? listed.primaryId : screenId;
+        const id = screenId === FIRST_SCREEN ? listed.primaryId : screenId ?? listed.activeId;
         const found = listed.screens.find((each) => each.id === id);
         if (found === undefined) throw new TestError('ACTION_FAILED', 'the screen has closed; context.screens() lists the open ones');
         return found.title;

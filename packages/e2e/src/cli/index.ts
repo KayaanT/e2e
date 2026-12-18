@@ -1120,7 +1120,8 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
       output.end();
       if (options.json === true) writeTerminal('stdout', `${JSON.stringify(report, null, 2)}\n`);
       else process.stdout.write(formatDoctorReport(report));
-      process.exitCode = signals.interruptSignal.aborted ? 130 : report.ok ? 0 : 2;
+      const exitCode = report.ok ? 0 : 2;
+      process.exitCode = signals.interruptSignal.aborted ? 130 : exitCode;
     });
 
   registerCacheCommand(program);

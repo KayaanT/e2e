@@ -82,7 +82,9 @@ export function errorResult(cause: unknown): McpToolResult {
  * testing agent, so the result keeps it; its lead (`tap #n9 failed:
  * LOCATOR_NOT_FOUND: …`) carries the code.
  */
-export function actionResult(name: string, result: McpToolResult): McpToolResult {
+export function actionResult(name: string, result: McpToolResult, recordedFailure: boolean): McpToolResult {
+  if (!GRAMMAR_TOOL_NAMES.has(name)) return result;
+  if (recordedFailure) return { ...result, isError: true };
   const lead = result.content.find((part) => part.type === 'text');
   return lead !== undefined && isFailedResult(name, lead.text) ? { ...result, isError: true } : result;
 }

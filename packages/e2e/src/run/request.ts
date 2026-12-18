@@ -248,7 +248,8 @@ function withParams(url: URL, params: unknown): URL {
   const sent = new URL(url);
   // The `?` is written out: the `search` setter drops one leading `?`, which would otherwise eat one the params begin with only when the URL had no query.
   // A query that already ends in `&` gets no second one.
-  sent.search = url.search === '' ? `?${query}` : url.search.endsWith('&') ? `${url.search}${query}` : `${url.search}&${query}`;
+  const separator = url.search === '' || url.search.endsWith('&') ? '' : '&';
+  sent.search = `${url.search || '?'}${separator}${query}`;
   return sent;
 }
 

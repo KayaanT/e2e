@@ -394,9 +394,7 @@ export function resolveAgents(
   raw: AgentsConfig | undefined,
   selected: readonly string[] | undefined,
 ): { agents: ReadonlyMap<string, ResolvedAgentConfig>; agentNames: readonly string[]; agent: ResolvedAgentConfig } {
-  const isInvalidAgents =
-    typeof raw !== 'object' || raw === null || Array.isArray(raw) || isStepExecutor(raw);
-  if (raw !== undefined && isInvalidAgents) {
+  if (raw !== undefined && (!isRecord(raw) || isStepExecutor(raw))) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
       'agents must be an object of agents by name: agents: { default: { model } }',

@@ -1051,12 +1051,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     let selection = planned.selection;
     if (!interrupted.aborted) {
       for (const skipped of collection.uncollected) {
-        const why =
-          options.tests !== undefined
-            ? 'collected only for its setup tests'
-            : collection.includedFiles?.has(skipped.file) === false
-              ? 'which selection.include left out'
-              : 'which no positional selected';
+        const why = skippedFileReason(skipped.file, options.tests, collection.includedFiles);
         notice('collect', `skipped ${skipped.file}, ${why} and which failed to collect: ${skipped.reason}`);
       }
     }
@@ -1120,12 +1115,9 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       durationOf: (targetName, file) => previous?.get(fileDurationKey(targetName, file)),
     };
     plans = orderWorkPlans(plans, order);
-    const timeLimit: TimeLimit | undefined =
-      options.maxDuration !== undefined
-        ? { ms: options.maxDuration, source: '--max-duration' }
-        : config.maxDuration === undefined
-          ? undefined
-          : { ms: config.maxDuration, source: 'maxDuration' };
+    const maxDuration = options.maxDuration ?? config.maxDuration;
+    const source = options.maxDuration === undefined ? 'maxDuration' : '--max-duration';
+    const timeLimit: TimeLimit | undefined = maxDuration === undefined ? undefined : { ms: maxDuration, source };
 
     // Provisioning: an engine that must fetch something onto this machine (a
     // first-run browser download) does it here, once per target, before the
@@ -1473,6 +1465,13 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   } finally {
     for (const release of bridges) release();
   }
+}
+
+/** Explains why a collection failure outside the selected files is only a notice. */
+function skippedFileReason(file: string, tests: InMemoryTests | undefined, includedFiles: ReadonlySet<string> | undefined): string {
+  if (tests !== undefined) return 'collected only for its setup tests';
+  if (includedFiles?.has(file) === false) return 'which selection.include left out';
+  return 'which no positional selected';
 }
 
 /**

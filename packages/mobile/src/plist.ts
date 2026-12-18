@@ -34,7 +34,8 @@ export function parsePlist(data: Buffer): PlistValue | undefined {
 /** Reads `Info.plist` fields relevant to iOS bundle validation as a plain record. */
 export function parsePlistDict(data: Buffer): Readonly<Record<string, PlistValue>> | undefined {
   const value = parsePlist(data);
-  if (typeof value !== 'object' || value === null || Array.isArray(value) || Buffer.isBuffer(value) || value instanceof Date) {
+  if (typeof value !== 'object' || value === null) return undefined;
+  if (Array.isArray(value) || Buffer.isBuffer(value) || value instanceof Date) {
     return undefined;
   }
   return value as Readonly<Record<string, PlistValue>>;

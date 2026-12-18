@@ -395,11 +395,15 @@ describe('the loop guard waits longer on the built-in observe only', () => {
   it('warns each wait in a step, not only the first', async () => {
     const { context } = fakeExecutorContext({ secrets: [] });
     let looks = 0;
+    // The opening look and six observes show the first save in progress. The second save never ends.
+    const screenAt = (look: number) => {
+      if (look <= 7) return '#n1 button "Saving" [disabled]';
+      if (look === 8) return '#n1 button "Saved"\n#n2 button "Send"';
+      return '#n2 button "Sending" [disabled]';
+    };
     const observe = async () => {
       looks += 1;
-      // The opening look and six observes show the first save in progress; then it is done, and the second save never ends.
-      const text = looks <= 7 ? '#n1 button "Saving" [disabled]' : looks === 8 ? '#n1 button "Saved"\n#n2 button "Send"' : '#n2 button "Sending" [disabled]';
-      return { revision: String(looks), text, truncated: false, viewport: { width: 800, height: 600 } };
+      return { revision: String(looks), text: screenAt(looks), truncated: false, viewport: { width: 800, height: 600 } };
     };
     let sent = false;
     const model = installFakeLoopModel((call) => {

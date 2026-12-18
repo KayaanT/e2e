@@ -171,6 +171,12 @@ export function initCompletedEvent(outcome: InitOutcome): TelemetryEvent {
   };
 }
 
+/** Only known release channels may be sent verbatim. */
+function upgradeTarget(target: UpgradeOutcome['target']): string {
+  if (target.kind === 'version') return 'version';
+  return UPGRADE_TAGS.has(target.tag) ? target.tag : 'other';
+}
+
 /**
  * The upgrade event: e2e's own versions and dist-tags, and the sibling
  * packages by their name inside the `@e2e-dev` scope. A tag e2e does not
@@ -185,7 +191,7 @@ export function upgradeCompletedEvent(outcome: UpgradeOutcome): TelemetryEvent {
     name: EVENT_UPGRADE_COMPLETED,
     properties: {
       result: outcome.result,
-      target: outcome.target.kind === 'version' ? 'version' : UPGRADE_TAGS.has(outcome.target.tag) ? outcome.target.tag : 'other',
+      target: upgradeTarget(outcome.target),
       from_version: from,
       to_version: to,
       prerelease: to === null ? null : to.split('+')[0]!.includes('-'),
@@ -352,7 +358,8 @@ function agentActions(steps: readonly ReportStep[]): Record<string, number> {
     if (step.kind !== 'agent') continue;
     for (const event of step.events) {
       if (event.kind !== 'engine' || event.name === undefined) continue;
-      const name = GRAMMAR_ACTIONS.has(event.name) ? event.name : event.name.startsWith(PROJECT_TOOL_EVENT_PREFIX) ? 'tool' : 'other';
+      const fallback = event.name.startsWith(PROJECT_TOOL_EVENT_PREFIX) ? 'tool' : 'other';
+      const name = GRAMMAR_ACTIONS.has(event.name) ? event.name : fallback;
       counts.set(name, (counts.get(name) ?? 0) + 1);
     }
   }

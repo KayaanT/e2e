@@ -413,16 +413,24 @@ function helpText(pc: ReturnType<typeof picocolors.createColors>, full: boolean)
   return HELP_LINES.map(([key, meaning]) => `  ${press(key, meaning)}`).join('\n') + '\n';
 }
 
+/** Names the event that caused this run. */
+function triggerLabel(trigger: WatchTrigger): string {
+  switch (trigger.kind) {
+    case 'files':
+    case 'source':
+      return trigger.files.join(', ');
+    case 'config':
+      return 'config changed';
+    case 'key':
+      return { a: 'all tests', r: 'current pattern', f: 'failed tests', u: 'update snapshot' }[trigger.key];
+    case 'start':
+      return 'start';
+  }
+}
+
 /** The banner above a rerun: why it runs, and how many runs the session has made. */
 export function bannerText(pc: ReturnType<typeof picocolors.createColors>, trigger: WatchTrigger, filters: WatchFilters, count: number): string {
-  const why =
-    trigger.kind === 'files' || trigger.kind === 'source'
-      ? trigger.files.join(', ')
-      : trigger.kind === 'config'
-        ? 'config changed'
-        : trigger.kind === 'key'
-          ? { a: 'all tests', r: 'current pattern', f: 'failed tests', u: 'update snapshot' }[trigger.key]
-          : 'start';
+  const why = triggerLabel(trigger);
   const applied = [
     ...(filters.file === undefined ? [] : [`files: ${filters.file}`]),
     ...(filters.title === undefined ? [] : [`title: ${titlePatternText(filters.title)}`]),

@@ -360,10 +360,10 @@ describe('download redaction', () => {
   });
 
   it.each([
-    { withAppSecret: false, overLimit: false },
-    { withAppSecret: false, overLimit: true },
-    { withAppSecret: true, overLimit: true },
-  ])('bounds download scans (app secret: $withAppSecret, over limit: $overLimit)', async ({ withAppSecret, overLimit }) => {
+    { withAppSecret: false, overLimit: false, prefix: `key <secret:OPENAI_API_KEY>\nsecret ${SECRET}\n` },
+    { withAppSecret: false, overLimit: true, prefix: undefined },
+    { withAppSecret: true, overLimit: true, prefix: 'key <secret:OPENAI_API_KEY>\nsecret <secret:api-key>\n' },
+  ])('bounds download scans (app secret: $withAppSecret, over limit: $overLimit)', async ({ withAppSecret, overLimit, prefix }) => {
     const key = 'sk-proj-large-download-5a31b9b578f0';
     const beside = { revision: 1, values: () => [], providerKeys: () => [['OPENAI_API_KEY', key] as const] };
     const ledger = new SecretLedger(withAppSecret ? [['api-key', SECRET]] : [], beside);
@@ -376,9 +376,7 @@ describe('download redaction', () => {
     artifacts.sink.register('download', 'export.txt');
     await artifacts.settle();
     const text = readFileSync(file, 'utf8');
-    const expected = withAppSecret
-      ? 'key <secret:OPENAI_API_KEY>\nsecret <secret:api-key>\n'
-      : overLimit ? body : `key <secret:OPENAI_API_KEY>\nsecret ${SECRET}\n`;
+    const expected = prefix ?? body;
     expect(text.startsWith(expected)).toBe(true);
     expect(artifacts.records[0]).toMatchObject({
       redaction: withAppSecret ? 'complete' : 'incomplete',

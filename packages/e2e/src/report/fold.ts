@@ -252,12 +252,8 @@ export function foldLastRun(current: Report, lastRun: Report): Report {
   // The run that chose the tests decides the shard and merge provenance, so the rerun's own are dropped.
   const { shard: _rerunShard, merge: _rerunMerge, systemLoad: _rerunSystemLoad, ...currentRun } = current.run;
   // A quiet rerun does not hide the load that may have caused the first pass's failures.
-  const systemLoad =
-    current.run.systemLoad?.warning !== undefined
-      ? current.run.systemLoad
-      : lastRun.run.systemLoad?.warning !== undefined
-        ? lastRun.run.systemLoad
-        : (current.run.systemLoad ?? lastRun.run.systemLoad);
+  const loads = [current.run.systemLoad, lastRun.run.systemLoad];
+  const systemLoad = loads.find((load) => load?.warning !== undefined) ?? current.run.systemLoad ?? lastRun.run.systemLoad;
   return {
     ...current,
     run: {

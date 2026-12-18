@@ -1,78 +1,41 @@
 import { defineRule, type ESTree } from '@oxlint/plugins';
 
-const MIXED_LIMIT = 4;
-const SAME_OP_LIMIT = 6;
+const MAX_TERMS = 4;
 
-interface ConditionStats {
-  count: number;
-  hasAnd: boolean;
-  hasOr: boolean;
+/** Count the decisions in one condition, leaving calls and their callbacks independent. */
+function terms(node: ESTree.Expression): number {
+  switch (node.type) {
+    case 'ParenthesizedExpression':
+    case 'TSAsExpression':
+    case 'TSTypeAssertion':
+    case 'TSNonNullExpression':
+    case 'TSSatisfiesExpression':
+      return terms(node.expression);
+    case 'AwaitExpression':
+      return terms(node.argument);
+    case 'UnaryExpression':
+      return node.operator === '!' ? terms(node.argument) : 1;
+    case 'LogicalExpression':
+      return node.operator === '??' ? 1 : terms(node.left) + terms(node.right);
+    default:
+      return 1;
+  }
 }
 
-/** Counts `&&` and `||` operators directly participating in a boolean condition. */
-function analyzeCondition(node: ESTree.Expression): ConditionStats {
-  const stats: ConditionStats = { count: 0, hasAnd: false, hasOr: false };
-  const visit = (expr: ESTree.Expression): void => {
-    if (expr.type === 'ParenthesizedExpression') {
-      visit(expr.expression);
-      return;
-    }
-    if (expr.type === 'UnaryExpression' && expr.operator === '!') {
-      visit(expr.argument);
-      return;
-    }
-    if (expr.type === 'LogicalExpression' && (expr.operator === '&&' || expr.operator === '||')) {
-      stats.count += 1;
-      if (expr.operator === '&&') stats.hasAnd = true;
-      else stats.hasOr = true;
-      visit(expr.left);
-      visit(expr.right);
-    }
-  };
-  visit(node);
-  return stats;
-}
-
-/**
- * Rejects dense compound boolean conditions inside `if`, `while`, `do...while`,
- * and ternary tests, pushing authors to extract named predicates so branches
- * read cleanly at a glance.
- */
 export const noComplexCondition = defineRule({
   meta: {
     type: 'suggestion',
-    docs: { description: 'Disallow dense compound boolean conditions in control-flow tests.' },
+    docs: { description: 'Limit the number of terms joined by && or || in a branch or loop condition.' },
     messages: {
-      complex:
-        'Condition has {{count}} logical operators{{mixed}}. Extract named boolean variables or a helper predicate so the branch reads cleanly.',
+      complex: 'This condition has {{count}} terms (maximum {{max}}). Name a decision or use an early return.',
     },
   },
   createOnce(context) {
-    const check = (test: ESTree.Expression | null) => {
+    const check = ({ test }: ESTree.IfStatement | ESTree.ConditionalExpression | ESTree.ForStatement | ESTree.WhileStatement | ESTree.DoWhileStatement) => {
       if (test === null) return;
-      const stats = analyzeCondition(test);
-      const mixed = stats.hasAnd && stats.hasOr;
-      if ((mixed && stats.count >= MIXED_LIMIT) || stats.count >= SAME_OP_LIMIT) {
-        context.report({
-          node: test,
-          messageId: 'complex',
-          data: { count: String(stats.count), mixed: mixed ? ' mixing && and ||' : '' },
-        });
-      }
+      const count = terms(test);
+      if (count > MAX_TERMS) context.report({ node: test, messageId: 'complex', data: { count, max: MAX_TERMS } });
     };
-    return {
-      IfStatement(node) {
-        check(node.test);
-      },
-      WhileStatement(node) {
-        check(node.test);
-      },
-      DoWhileStatement(node) {
-        check(node.test);
-      },
-      ConditionalExpression(node) {
-        check(node.test);
-      },
-    };
+    return { IfStatement: check, ConditionalExpression: check, ForStatement: check, WhileStatement: check, DoWhileStatement: check };
   },
 });

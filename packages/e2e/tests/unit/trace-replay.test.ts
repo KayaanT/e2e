@@ -501,8 +501,11 @@ describe('replayTrace: the recorded control is gone and a twin is left', () => {
 
       const drops: unknown[] = [];
       const back = makeHost({ onAction: (name, detail) => void (name === 'drag' && drops.push(detail)) });
-      back.capture = async () =>
-        screen(back.looks.length === 1 ? [setUp('a', undefined, 'setup-primary')] : back.looks.length === 2 ? [...lookAlikes, email] : [...lookAlikes, setUp('a', undefined, 'setup-primary'), email]);
+      back.capture = async () => {
+        if (back.looks.length === 1) return screen([setUp('a', undefined, 'setup-primary')]);
+        if (back.looks.length === 2) return screen([...lookAlikes, email]);
+        return screen([...lookAlikes, setUp('a', undefined, 'setup-primary'), email]);
+      };
       expect(await replayTrace(back, trace([drag])), `${end} back`).toMatchObject({ completed: true, executed: 1 });
       expect(drops, `${end} back`).toEqual([end === 'source' ? { source: { id: 'a' }, destination: { id: 'n2' } } : { source: { id: 'n2' }, destination: { id: 'a' } }]);
     }
@@ -530,8 +533,11 @@ describe('replayTrace: the recorded control is gone and a twin is left', () => {
     const card = (id: string, text: string, testId?: string): SemanticNode => ({ ref: { id, revision: 'r1' }, role: 'button', text, ...(testId === undefined ? {} : { testId }) });
 
     const ambiguous = makeHost({});
-    ambiguous.capture = async () =>
-      screen(ambiguous.looks.length === 1 ? [card('other', 'Ready')] : ambiguous.looks.length === 2 ? [card('a', 'Loading', 'card'), card('b', 'Loading', 'card')] : [card('other', 'Ready'), email]);
+    ambiguous.capture = async () => {
+      if (ambiguous.looks.length === 1) return screen([card('other', 'Ready')]);
+      if (ambiguous.looks.length === 2) return screen([card('a', 'Loading', 'card'), card('b', 'Loading', 'card')]);
+      return screen([card('other', 'Ready'), email]);
+    };
     expect(await replayTrace(ambiguous, trace([drag]))).toMatchObject({ completed: false, executed: 0, stopReason: 'target-ambiguous' });
     expect(ambiguous.calls).toEqual([]);
 

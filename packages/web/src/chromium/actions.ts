@@ -12,7 +12,8 @@ import { statSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { CLOSED_SHADOW_ROOTS_KEY } from '../closed-shadow.ts';
-import { scrollExtent } from '../support.ts';
+import { scrollTimeout } from '../scroll-to.ts';
+import { scrollDelta, scrollExtent } from '../support.ts';
 import { mimeTypeForPath } from './mime.ts';
 import {
   CallBudget,
@@ -333,7 +334,8 @@ function chord(key: string, modifiers: readonly KeyModifier[]): string {
 // --- node actions ---
 
 async function tap(step: Step, action: ActionOf<'tap' | 'doubleTap' | 'secondaryTap' | 'multiTap'>): Promise<void> {
-  const clickCount = action.kind === 'doubleTap' ? 2 : action.kind === 'multiTap' ? action.count : 1;
+  const taps = action.kind === 'multiTap' ? action.count : 1;
+  const clickCount = action.kind === 'doubleTap' ? 2 : taps;
   const modifiers = action.modifiers ?? [];
   if (step.touchscreen && action.kind !== 'secondaryTap' && action.pointer !== 'mouse') return touchTapNode(step, clickCount, modifiers);
   await clickNode(step, await actionableTarget(step, true), { clickCount, button: action.kind === 'secondaryTap' ? 'right' : 'left', modifiers });
@@ -877,16 +879,7 @@ async function scrollTo(step: Step, action: ActionOf<'scrollTo'>, page: boolean)
   let firstExtent: number | undefined;
   let grew = false;
   const frame = (): Promise<void> => step.page.evaluateMainWorld<void>(step.frameId, nextFrame).catch(() => undefined);
-  // Three causes, three reasons: no jump fit the budget, the end kept moving, or the budget ended before a jump confirmed it.
-  const outOfBudget = (): EngineError => {
-    const done = `${jumps} ${jumps === 1 ? 'jump' : 'jumps'}`;
-    const reason = jumps === 0
-      ? `the budget ran out before the first jump toward the ${edge} edge`
-      : grew
-        ? `more content kept loading at the ${edge} edge after ${done}, until the budget ran out`
-        : `the budget ran out after ${done}, before a jump confirmed the ${edge} edge`;
-    return new EngineError('OPERATION_TIMEOUT', reason, { retryable: false });
-  };
+  const outOfBudget = (): EngineError => scrollTimeout(edge, jumps, grew);
   for (;;) {
     if (step.budget.deadline.remaining() < MIN_JUMP_MS) throw outOfBudget();
     step.call.signal.throwIfAborted();
@@ -1086,7 +1079,7 @@ async function swipeAt(page: CdpPage, budget: CallBudget, point: ViewportPoint, 
 async function wheel(page: CdpPage, budget: CallBudget, extent: number, action: { readonly direction: ScrollDirection; readonly distance: number }, point: ViewportPoint): Promise<void> {
   const { direction } = action;
   const distance = Math.max(1, Math.round(extent * action.distance));
-  const [deltaX, deltaY] = direction === 'down' ? [0, distance] : direction === 'up' ? [0, -distance] : direction === 'right' ? [distance, 0] : [-distance, 0];
+  const [deltaX, deltaY] = scrollDelta(direction, distance);
   await budget.send(() => page.mouse.wheelAt(point.x, point.y, deltaX, deltaY));
   // Chromium acknowledges the wheel before the compositor updates the document.
   await page.evaluateMainWorld<void>(page.mainFrame, nextFrame).catch(() => undefined);
@@ -1350,7 +1343,7 @@ async function zoomOf(page: CdpPage): Promise<number> {
 function touchSwipePath(start: Box | ViewportPoint, scroll: number, direction: ScrollDirection, viewport: { readonly width: number; readonly height: number }, zoom: number): SwipePath | undefined {
   const travel = Math.max(1, Math.round(scroll)) + TOUCH_SLOP_PX / zoom;
   // Content scrolls down as the finger moves up.
-  const [dx, dy] = direction === 'down' ? [0, -1] : direction === 'up' ? [0, 1] : direction === 'right' ? [-1, 0] : [1, 0];
+  const [dx, dy] = scrollDelta(direction, -1);
   const inside = (value: number, edge: number, size: number): number => Math.min(edge + size - 1, Math.max(edge + 1, value));
   const from = 'width' in start
     ? whole({ x: inside(start.x + start.width / 2 - (dx * travel) / 2, start.x, start.width), y: inside(start.y + start.height / 2 - (dy * travel) / 2, start.y, start.height) })

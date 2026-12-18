@@ -8,7 +8,7 @@ import { ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING } from '../../src/errors.ts';
 import { swipeDrags } from '../../src/support.ts';
 import { SETTINGS_NODES, SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
 import { harness, openHandle, operation, type Harness } from '../helpers/harness.ts';
-import { autoAdvanceTimers, observed, screenRootOf, sleep, walk } from '../helpers/engine.ts';
+import { autoAdvanceTimers, observed, screenRootOf, sleep, testIdQuery, walk } from '../helpers/engine.ts';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -250,6 +250,95 @@ describe('deterministic actions', () => {
   const test = (): EngineCall => ({ ...operation(), origin: 'test' });
 
   beforeEach(autoAdvanceTimers);
+
+  /** iOS can report the same stationary text field on either side of the keyboard transition. */
+  function composer(focused: boolean, ref = '@e7') {
+    return {
+      ...SETTINGS_SNAPSHOT,
+      nodes: SETTINGS_NODES.map(node => node.label === 'Search' ? { ...node, identifier: 'composer', focused, ref } : node),
+    };
+  }
+
+  it('keeps the iOS caret on refocus but still taps and switches fields without a second wait', async () => {
+    const h = harness({ transition: 120 });
+    await openHandle(h);
+    const form = composer(true);
+    h.fake.respond('capture.snapshot', () => ({
+      ...form,
+      nodes: [...form.nodes, { ref: '@e20', index: 20, type: 'text-field', label: 'Subject', rect: { x: 20, y: 185, width: 180, height: 30 } }],
+    }));
+    await vi.advanceTimersByTimeAsync(120);
+    const [field] = await h.handle.locate!(testIdQuery('composer'), test());
+    await h.handle.perform!(field!.ref, { kind: 'focus' }, test());
+    await h.handle.perform!(field!.ref, { kind: 'focus' }, test());
+    expect(h.fake.methods()).not.toContain('interactions.press');
+    await h.handle.perform!(field!.ref, { kind: 'tap' }, test());
+    expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e7' });
+
+    const subject = await observed(h, 'Subject');
+    const start = Date.now();
+    await h.handle.perform!(subject.ref, { kind: 'focus' }, test());
+    expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e20' });
+    expect(Date.now() - start).toBe(0);
+  });
+
+  it('preserves focus acquired after tapping a placeholder even if the first read is slow', async () => {
+    const h = harness({ transition: 120 });
+    await openHandle(h);
+    h.fake.respond('capture.snapshot', () => composer(false));
+    const placeholder = await observed(h, 'About');
+    await h.handle.perform!(placeholder.ref, { kind: 'tap' }, test());
+    h.fake.respond('capture.snapshot', async () => { await sleep(150); return composer(false); });
+    const field = await observed(h, 'Search');
+    h.fake.respond('capture.snapshot', () => composer(true));
+    await expect(h.handle.perform!(field.ref, { kind: 'focus' }, test())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
+    const current = await observed(h, 'Search');
+    await h.handle.perform!(current.ref, { kind: 'focus' }, test());
+    expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e4' });
+  });
+
+  it('refocuses an unmoved field that lost focus while the previous action settled', async () => {
+    const h = harness({ transition: 120 });
+    await openHandle(h);
+    h.fake.respond('capture.snapshot', () => composer(true));
+    const other = await observed(h, 'About');
+    await h.handle.perform!(other.ref, { kind: 'tap' }, test());
+    const field = await observed(h, 'Search');
+    h.fake.respond('capture.snapshot', () => composer(false, '@e42'));
+    await expect(h.handle.perform!(field.ref, { kind: 'focus' }, test())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
+    const current = await observed(h, 'Search');
+    await h.handle.perform!(current.ref, { kind: 'focus' }, test());
+    expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e42' });
+  });
+
+  it('lets the scoped locator find a second row when another identical field moves into its place', async () => {
+    const h = harness({ transition: 120 });
+    await openHandle(h);
+    const row = (index: number, y: number): RawNode[] => {
+      const rect = { x: 40, y, width: 160, height: 40 };
+      return [
+        { type: 'cell', identifier: `row-${index}`, index, parentIndex: 0, depth: 1, rect },
+        { type: 'text-field', label: 'Quantity', index: index + 1, parentIndex: index, depth: 2, rect, ref: `@e${index + 1}`, focused: index === 9 },
+      ];
+    };
+    let offset = 0;
+    h.fake.respond('capture.snapshot', () => ({
+      ...SETTINGS_SNAPSHOT,
+      nodes: [...SETTINGS_NODES.slice(0, 7), ...row(7, 220 + offset), ...row(9, 280 + offset)],
+    }));
+    const quantity = () => h.handle.locate!({
+      kind: 'query', scope: testIdQuery('row-9'),
+      query: { kind: 'role', value: { kind: 'string', value: 'textbox', exact: true } },
+    }, test());
+    const before = await observed(h, 'About');
+    await h.handle.perform!(before.ref, { kind: 'tap' }, test());
+    const [target] = await quantity();
+    offset = 60;
+    await expect(h.handle.perform!(target!.ref, { kind: 'focus' }, test())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
+    const [next] = await quantity();
+    await h.handle.perform!(next!.ref, { kind: 'focus' }, test());
+    expect(h.fake.methods().filter(method => method === 'interactions.press')).toHaveLength(1);
+  });
 
   it('reports mobile debug phases without device arguments, counting only actual waits and dispatches', async () => {
     const h = harness({ transition: 120 });

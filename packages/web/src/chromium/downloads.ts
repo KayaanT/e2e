@@ -7,6 +7,7 @@ import {
 } from '@e2e-dev/core/engine';
 import type { Protocol } from 'devtools-protocol';
 import type { DownloadedFile } from '../browser.ts';
+import { downloadTimeout } from '../downloads.ts';
 import { callTimedOut } from '../operation-budget.ts';
 import type { LeaseDownloads } from '../provider.ts';
 import { message, sanitizeFilename } from '../support.ts';
@@ -93,11 +94,7 @@ export class CdpDownloadManager {
     const off: (() => void)[] = [];
     let triggerMs: number | undefined;
     let triggerFailure: { cause: unknown } | undefined;
-    const timeout = () => new TestError('ACTION_FAILED', triggerMs === undefined
-      ? `${api} exceeded its timeout of ${waitMs}ms`
-      : started.size < count
-        ? `${count === 1 ? 'no download' : `${started.size} of ${count} downloads`} started within ${waitMs}ms; the trigger resolved after ${triggerMs}ms`
-        : `${count === 1 ? 'the download' : `${count} downloads`} did not finish within ${waitMs}ms`);
+    const timeout = () => downloadTimeout(api, waitMs, triggerMs, started.size, count);
     wait.timedOut = timeout;
     const check = () => {
       if (signal.aborted || deadline.expired()) throw timeout();

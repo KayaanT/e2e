@@ -16,7 +16,6 @@ import { parsePlistDict } from './plist.ts';
 import { attachTarget, type AttachedSession } from './attach.ts';
 import { bindConfiguredDevices, isDeviceList, listDevices } from './pool.ts';
 import type { MobileRuntime } from './worker.ts';
-import type { DeviceProvider } from './provider.ts';
 
 /** Checks that apply to the whole machine, reported once however many devices the target names. */
 const MACHINE_CHECKS = new Set(['agent-device', 'toolchain', 'ios-runner-cache']);
@@ -50,8 +49,10 @@ export interface DoctorInfo {
 export async function mobileDoctor(runtime: MobileRuntime, info: DoctorInfo): Promise<readonly EngineDoctorCheck[]> {
   const { options, createClient } = runtime;
   const { device } = options;
-  const devices = device === undefined ? [undefined] : typeof device === 'string' ? [device] : isDeviceList(device) ? device : undefined;
-  if (devices === undefined) return [{ id: 'device', status: 'skip', message: `devices and the build come from the "${(device as DeviceProvider).name}" provider` }];
+  if (device !== undefined && typeof device !== 'string' && !isDeviceList(device)) {
+    return [{ id: 'device', status: 'skip', message: `devices and the build come from the "${device.name}" provider` }];
+  }
+  const devices = isDeviceList(device) ? device : [device];
   let found: AttachedSession | undefined;
   try {
     found = await attachTarget(runtime, info.signal);

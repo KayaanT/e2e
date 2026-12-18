@@ -137,8 +137,9 @@ export function viewportIntersection(node: Node, chromiumMajor?: number): { read
     const parts: string[] = [];
     if (set(style.rotate)) {
       const rotation = style.rotate.split(' ');
-      const axis = rotation.length === 1 ? AXES['z'] : rotation.length === 2 ? AXES[rotation[0] ?? ''] : rotation.slice(0, 3).join(',');
-      parts.push(`rotate3d(${axis ?? '0,0,1'},${rotation.at(-1) ?? '0deg'})`);
+      const angle = rotation.pop() ?? '0deg';
+      const axis = rotation.length === 3 ? rotation.join(',') : AXES[rotation[0] ?? 'z'];
+      parts.push(`rotate3d(${axis ?? '0,0,1'},${angle})`);
     }
     if (set(style.scale)) {
       const [x = '1', y = x, z = '1'] = style.scale.split(' ');
@@ -175,16 +176,46 @@ export function viewportIntersection(node: Node, chromiumMajor?: number): { read
     !contained(rootStyle) &&
     !contained(bodyStyle);
 
+  const svgViewport = (parent: SVGSVGElement) => {
+    // A nested svg's viewport is its width and height at its x and y, drawn by its own transforms and those above it:
+    // Chromium gives a nested svg the box of its content, so its own box tells nothing about where it clips. Its
+    // screen matrix places its content, fitted to its viewBox: without that fit, it places the viewport.
+    const placed = parent.getScreenCTM();
+    const [width, height] = [parent.width.animVal.value, parent.height.animVal.value];
+    if (placed === null || width <= 0 || height <= 0) return undefined;
+
+    const viewBox = parent.viewBox.animVal;
+    const fitted = new DOMMatrix();
+    if (viewBox.width > 0 && viewBox.height > 0) {
+      const { align, meetOrSlice } = parent.preserveAspectRatio.animVal;
+      const stretched = align === SVGPreserveAspectRatio.SVG_PRESERVEASPECTRATIO_NONE;
+      const fit = (meetOrSlice === SVGPreserveAspectRatio.SVG_MEETORSLICE_SLICE ? Math.max : Math.min)(width / viewBox.width, height / viewBox.height);
+      const [scaleX, scaleY] = stretched ? [width / viewBox.width, height / viewBox.height] : [fit, fit];
+      // The alignments from xMinYMin to xMaxYMax step x through min, mid, and max within each of y's, each step
+      // half the room the fitted viewBox leaves.
+      const [column, row] = stretched ? [0, 0] : [(align - 2) % 3, Math.floor((align - 2) / 3)];
+      fitted.translateSelf((column / 2) * (width - viewBox.width * scaleX) - viewBox.x * scaleX, (row / 2) * (height - viewBox.height * scaleY) - viewBox.y * scaleY).scaleSelf(scaleX, scaleY);
+    }
+
+    const viewport = DOMMatrix.fromMatrix(placed).multiply(fitted.inverse());
+    const corners = [new DOMPoint(0, 0), new DOMPoint(width, 0), new DOMPoint(0, height), new DOMPoint(width, height)].map((corner) => corner.matrixTransform(viewport));
+    const xs = corners.map((corner) => corner.x);
+    const ys = corners.map((corner) => corner.y);
+    return { left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys) };
+  };
+
+  const containsBox = (parent: Element, style: CSSStyleDeclaration, position: string): boolean => {
+    if (parent instanceof SVGForeignObjectElement) return true;
+    if (position === 'fixed') return holdsFixed(parent, style);
+    if (position !== 'absolute' || style.position !== 'static') return true;
+    return willChangeTokens(style).includes('position') || holdsFixed(parent, style);
+  };
+
   let position = getComputedStyle(owner).position;
   for (const { parent, style } of chain) {
     // An svg viewport (a nested svg, a foreignObject) has a box of its own; another svg element has none.
     if (style.display === 'contents' || (parent instanceof SVGElement && !(parent instanceof SVGSVGElement) && !(parent instanceof SVGForeignObjectElement))) continue;
-    const contains =
-      parent instanceof SVGForeignObjectElement ||
-      (position === 'fixed'
-        ? holdsFixed(parent, style)
-        : position !== 'absolute' || style.position !== 'static' || willChangeTokens(style).includes('position') || holdsFixed(parent, style));
-    if (!contains) continue;
+    if (!containsBox(parent, style, position)) continue;
     position = style.position;
     if (TABLE_PARTS.has(style.display)) continue;
     if (parent === document.body && bodyPropagates) continue;
@@ -192,31 +223,9 @@ export function viewportIntersection(node: Node, chromiumMajor?: number): { read
     if (parent instanceof SVGSVGElement && parent.ownerSVGElement !== null) {
       if (!['hidden', 'scroll', 'clip'].includes(style.overflowX)) continue;
 
-      // A nested svg's viewport is its width and height at its x and y, drawn by its own transforms and those above it:
-      // Chromium gives a nested svg the box of its content, so its own box tells nothing about where it clips. Its
-      // screen matrix places its content, fitted to its viewBox: without that fit, it places the viewport.
-      const placed = parent.getScreenCTM();
-      const [width, height] = [parent.width.animVal.value, parent.height.animVal.value];
-      if (placed === null || width <= 0 || height <= 0) return { intersects: false, ratio: 0 };
-
-      const viewBox = parent.viewBox.animVal;
-      const fitted = new DOMMatrix();
-      if (viewBox.width > 0 && viewBox.height > 0) {
-        const { align, meetOrSlice } = parent.preserveAspectRatio.animVal;
-        const stretched = align === SVGPreserveAspectRatio.SVG_PRESERVEASPECTRATIO_NONE;
-        const fit = (meetOrSlice === SVGPreserveAspectRatio.SVG_MEETORSLICE_SLICE ? Math.max : Math.min)(width / viewBox.width, height / viewBox.height);
-        const [scaleX, scaleY] = stretched ? [width / viewBox.width, height / viewBox.height] : [fit, fit];
-        // The alignments from xMinYMin to xMaxYMax step x through min, mid, and max within each of y's, each step
-        // half the room the fitted viewBox leaves.
-        const [column, row] = stretched ? [0, 0] : [(align - 2) % 3, Math.floor((align - 2) / 3)];
-        fitted.translateSelf((column / 2) * (width - viewBox.width * scaleX) - viewBox.x * scaleX, (row / 2) * (height - viewBox.height * scaleY) - viewBox.y * scaleY).scaleSelf(scaleX, scaleY);
-      }
-
-      const viewport = DOMMatrix.fromMatrix(placed).multiply(fitted.inverse());
-      const corners = [new DOMPoint(0, 0), new DOMPoint(width, 0), new DOMPoint(0, height), new DOMPoint(width, height)].map((corner) => corner.matrixTransform(viewport));
-      const xs = corners.map((corner) => corner.x);
-      const ys = corners.map((corner) => corner.y);
-      clip({ left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys) }, true, true);
+      const viewport = svgViewport(parent);
+      if (viewport === undefined) return { intersects: false, ratio: 0 };
+      clip(viewport, true, true);
       continue;
     }
 
@@ -252,8 +261,12 @@ export function viewportIntersection(node: Node, chromiumMajor?: number): { read
     const margined =
       parent !== document.documentElement &&
       [style.overflowX, style.overflowY].every((value) => value === 'clip' || (painted && value === 'visible'));
-    const inset = (border: number, padding: number): number =>
-      outermost ? border + padding : !margined ? border : (marginBox === 'border-box' ? 0 : border) + (marginBox === 'content-box' ? padding : 0) - marginWidth;
+    const inset = (border: number, padding: number): number => {
+      if (outermost) return border + padding;
+      if (!margined) return border;
+      if (marginBox === 'border-box') return -marginWidth;
+      return border + (marginBox === 'content-box' ? padding : 0) - marginWidth;
+    };
     // In CSSOM View, clientWidth/clientHeight on the root element (and on body in quirks mode) report the viewport size, not the element's own box.
     const viewportClient = parent === document.documentElement || (parent === document.body && document.compatMode === 'BackCompat');
     const borders = {

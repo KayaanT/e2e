@@ -360,7 +360,8 @@ describe('replayTrace: bare-point drags', () => {
       let captures = 0;
       host.capture = async () => {
         captures += 1;
-        return screen(captures < 2 ? (waits === 'destination' ? [card(0)] : [lane]) : [card(300), lane]);
+        if (captures >= 2) return screen([card(300), lane]);
+        return screen(waits === 'destination' ? [card(0)] : [lane]);
       };
       expect(await replayTrace(host, trace([drag])), waits).toMatchObject({ completed: true, executed: 1 });
       expect(drags, waits).toEqual([{ from: { x: 100, y: 350 }, to: { x: 500, y: 200 } }]);

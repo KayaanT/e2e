@@ -197,26 +197,23 @@ describe('agent action on a stale node', () => {
   it('prevents semantic fallback when twins existed on an earlier look or appear on the fresh observation', async () => {
     const screens: ReadonlyArray<(gen: number, performs: number) => readonly SemanticNode[]> = [
       // Original twin evidence preserved across two stale retries.
-      (gen, performs) =>
-        performs === 0
-          ? [listRow(gen, 'alpha', 'Inbox', { testId: 'item-alpha' }), listRow(gen, 'beta', 'Archive', { testId: 'item-beta' })]
-          : performs === 1
-            ? [listRow(gen, 'alpha', 'Inbox', { testId: 'item-alpha' })]
-            : [listRow(gen, 'beta', 'Inbox', { testId: 'item-beta' }), listRow(gen, 'gamma', 'Archive', { testId: 'item-gamma' })],
+      (gen, performs) => {
+        if (performs === 0) return [listRow(gen, 'alpha', 'Inbox', { testId: 'item-alpha' }), listRow(gen, 'beta', 'Archive', { testId: 'item-beta' })];
+        if (performs === 1) return [listRow(gen, 'alpha', 'Inbox', { testId: 'item-alpha' })];
+        return [listRow(gen, 'beta', 'Inbox', { testId: 'item-beta' }), listRow(gen, 'gamma', 'Archive', { testId: 'item-gamma' })];
+      },
       // Twin evidence seen on an intermediate retry blocks later fallback.
-      (gen, performs) =>
-        performs === 0
-          ? [listRow(gen, 'alpha', 'Inbox', { testId: 'item-alpha' })]
-          : performs === 1
-            ? [listRow(gen, 'alpha', 'Inbox', { testId: 'item-alpha' }), listRow(gen, 'beta', 'Archive', { testId: 'item-beta' })]
-            : [listRow(gen, 'beta', 'Inbox', { testId: 'item-beta' })],
+      (gen, performs) => {
+        if (performs === 0) return [listRow(gen, 'alpha', 'Inbox', { testId: 'item-alpha' })];
+        if (performs === 1) return [listRow(gen, 'alpha', 'Inbox', { testId: 'item-alpha' }), listRow(gen, 'beta', 'Archive', { testId: 'item-beta' })];
+        return [listRow(gen, 'beta', 'Inbox', { testId: 'item-beta' })];
+      },
       // Newly appeared twins on the fresh observation block semantic fallback.
-      (gen, performs) =>
-        performs === 0
-          ? [listRow(gen, 'alpha', 'Inbox', { testId: 'item-alpha' })]
-          : performs === 1
-            ? [listRow(gen, 'alpha', 'Archive', { testId: 'item-alpha' })]
-            : [listRow(gen, 'beta', 'Inbox', { testId: 'item-beta' }), listRow(gen, 'alpha', 'Archive', { testId: 'item-alpha-v2' })],
+      (gen, performs) => {
+        if (performs === 0) return [listRow(gen, 'alpha', 'Inbox', { testId: 'item-alpha' })];
+        if (performs === 1) return [listRow(gen, 'alpha', 'Archive', { testId: 'item-alpha' })];
+        return [listRow(gen, 'beta', 'Inbox', { testId: 'item-beta' }), listRow(gen, 'alpha', 'Archive', { testId: 'item-alpha-v2' })];
+      },
     ];
     for (const observe of screens) {
       const result = await runStaleTap({ observe, targetId: (gen) => `btn-alpha-${gen}`, staleCount: 2 });
@@ -228,12 +225,11 @@ describe('agent action on a stale node', () => {
 
   it('preserves a unique testId acquired during an earlier stale retry when the control moves containers', async () => {
     const result = await runStaleTap({
-      observe: (gen, performs) =>
-        performs === 0
-          ? [listRow(gen, 'alpha', 'Inbox')]
-          : performs === 1
-            ? [listRow(gen, 'alpha', 'Inbox', { testId: 'item-alpha' })]
-            : [listRow(gen, 'beta', 'Inbox', { testId: 'item-beta' }), listRow(gen, 'alpha', 'Archive', { testId: 'item-alpha' })],
+      observe: (gen, performs) => {
+        if (performs === 0) return [listRow(gen, 'alpha', 'Inbox')];
+        if (performs === 1) return [listRow(gen, 'alpha', 'Inbox', { testId: 'item-alpha' })];
+        return [listRow(gen, 'beta', 'Inbox', { testId: 'item-beta' }), listRow(gen, 'alpha', 'Archive', { testId: 'item-alpha' })];
+      },
       targetId: (gen) => `btn-alpha-${gen}`,
       staleCount: 2,
     });
@@ -245,12 +241,11 @@ describe('agent action on a stale node', () => {
   it("remembers another control's testId across retries so it cannot authorize a cross-container match", async () => {
     // Shared testId remembered even when an intermediate retry shows only the target row.
     const shared = await runStaleTap({
-      observe: (gen, performs) =>
-        performs === 0
-          ? [listRow(gen, 'alpha', 'Inbox', { testId: 'open-btn' }), listRow(gen, 'beta', 'Archive', { testId: 'open-btn' })]
-          : performs === 1
-            ? [listRow(gen, 'alpha', 'Inbox', { testId: 'open-btn' })]
-            : [listRow(gen, 'beta', 'Archive', { testId: 'open-btn' })],
+      observe: (gen, performs) => {
+        if (performs === 0) return [listRow(gen, 'alpha', 'Inbox', { testId: 'open-btn' }), listRow(gen, 'beta', 'Archive', { testId: 'open-btn' })];
+        if (performs === 1) return [listRow(gen, 'alpha', 'Inbox', { testId: 'open-btn' })];
+        return [listRow(gen, 'beta', 'Archive', { testId: 'open-btn' })];
+      },
       targetId: (gen) => `btn-alpha-${gen}`,
       staleCount: 2,
     });
@@ -260,17 +255,16 @@ describe('agent action on a stale node', () => {
 
     // Newly acquired testId cannot cross containers when another control previously held it.
     const acquired = await runStaleTap({
-      observe: (gen, performs) =>
-        performs === 0
-          ? [
-              listRow(gen, 'alpha', 'Inbox'),
-              listRow(gen, 'beta', 'Archive', { testId: 'open-btn' }),
-              listRow(gen, 'charlie', 'Spam', { testId: 'open-btn' }),
-              listRow(gen, 'delta', 'Drafts', { testId: 'other' }),
-            ]
-          : performs === 1
-            ? [listRow(gen, 'alpha', 'Inbox', { testId: 'open-btn' }), listRow(gen, 'delta', 'Drafts', { testId: 'other' })]
-            : [listRow(gen, 'beta', 'Archive', { testId: 'open-btn' }), listRow(gen, 'delta', 'Drafts', { testId: 'other' })],
+      observe: (gen, performs) => {
+        if (performs === 0) return [
+          listRow(gen, 'alpha', 'Inbox'),
+          listRow(gen, 'beta', 'Archive', { testId: 'open-btn' }),
+          listRow(gen, 'charlie', 'Spam', { testId: 'open-btn' }),
+          listRow(gen, 'delta', 'Drafts', { testId: 'other' }),
+        ];
+        if (performs === 1) return [listRow(gen, 'alpha', 'Inbox', { testId: 'open-btn' }), listRow(gen, 'delta', 'Drafts', { testId: 'other' })];
+        return [listRow(gen, 'beta', 'Archive', { testId: 'open-btn' }), listRow(gen, 'delta', 'Drafts', { testId: 'other' })];
+      },
       targetId: (gen) => `btn-alpha-${gen}`,
       staleCount: 2,
     });
@@ -322,12 +316,11 @@ describe('agent action on a stale node', () => {
     expect(unique.performedIds).toEqual([unique.tappedId, `save-${unique.counts.observe}`]);
 
     const previouslyTwinned = await runStaleTap({
-      observe: (gen, performs) =>
-        performs === 0
-          ? [listRow(gen, 'alpha', 'Inbox'), listRow(gen, 'beta', 'Archive')]
-          : performs === 1
-            ? [listRow(gen, 'alpha', 'Inbox')]
-            : [listRow(gen, 'beta', 'Archive')],
+      observe: (gen, performs) => {
+        if (performs === 0) return [listRow(gen, 'alpha', 'Inbox'), listRow(gen, 'beta', 'Archive')];
+        if (performs === 1) return [listRow(gen, 'alpha', 'Inbox')];
+        return [listRow(gen, 'beta', 'Archive')];
+      },
       targetId: (gen) => `btn-alpha-${gen}`,
       staleCount: 2,
     });

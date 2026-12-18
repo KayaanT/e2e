@@ -191,7 +191,8 @@ describe('withFileLock', () => {
       const [mark, pid] = [line[0], line.slice(1)];
       if (mark === '+' && holder !== undefined) overlaps.push(`line ${index + 1}: ${pid} entered while ${holder} held the lock`);
       if (mark === '!') overlaps.push(`line ${index + 1}: ${pid} lost the lock while holding it`);
-      holder = mark === '+' ? pid : mark === '-' || mark === 'x' ? undefined : holder;
+      if (mark === '+') holder = pid;
+      if (mark === '-' || mark === 'x') holder = undefined;
     }
     expect(overlaps).toEqual([]);
     expect(workers.failed).toBeUndefined();

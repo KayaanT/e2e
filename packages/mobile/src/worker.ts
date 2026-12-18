@@ -13,6 +13,8 @@ import { deviceHolder } from './errors.ts';
 import { sessionHandle, type MobileHandle } from './handle.ts';
 import type { ClientFactory, MobileOptions, MobilePlatform } from './options.ts';
 import { isLocal, type DevicePool } from './pool.ts';
+import type { StateCommandRunner } from './state/index.ts';
+import { pruneDirtySlotLedger, receiptDirectory } from './state/lifecycle.ts';
 import { AgentDeviceSurface, type SurfaceSettings } from './surface.ts';
 
 /** What every worker of one `mobile()` engine shares: its options, client factory, pool, and the surfaces with a handle open. */
@@ -25,6 +27,8 @@ export interface MobileRuntime<Platform extends MobilePlatform = MobilePlatform>
   readonly open: Set<AgentDeviceSurface>;
   /** Starts this machine's agent-device daemon unless one is running: an agent-device client only attaches to a daemon. */
   readonly ensureDaemon: (signal: AbortSignal) => Promise<void>;
+  /** Host tools for local session storage, overridden by the unit test harness. */
+  readonly stateRunner?: StateCommandRunner | undefined;
 }
 
 /** How long giving back what a start or an open took may take once it failed or its worker went. */
@@ -39,6 +43,7 @@ interface FreeDeviceStart {
   readonly session: string;
   readonly runId: string;
   readonly targetName: string;
+  readonly receiptDir?: string | undefined;
   /** Whether this is the worker's own device, which follows `E2E_DEVICE`; see `DevicePool.acquire`. */
   readonly primary: boolean;
   readonly device?: string | undefined;
@@ -67,9 +72,10 @@ async function startOnFreeDevice(
     const skip = new Set([...excluded, ...reserved]);
     const binding = await runtime.pool.acquire(start.session, skip, signal, notice, { primary: start.primary, device: start.device, ...(reserve === undefined ? {} : { reserve }) });
     if (binding === undefined) return undefined;
-    const surface = new AgentDeviceSurface(runtime.options, runtime.createClient, runtime.pool, runtime.settings);
+    const surface = new AgentDeviceSurface(runtime.options, runtime.createClient, runtime.pool, runtime.settings, runtime.stateRunner);
     try {
-      await surface.start({ app: start.app, projectRoot: start.projectRoot, resource: { binding, session: start.session, runId: start.runId, targetName: start.targetName }, signal });
+      const { session, runId, targetName, receiptDir } = start;
+      await surface.start({ app: start.app, projectRoot: start.projectRoot, resource: { binding, session, runId, targetName, receiptDir }, signal });
       return surface;
     } catch (cause) {
       await surface.dispose({ signal: AbortSignal.timeout(CLEANUP_MS), timeoutMs: CLEANUP_MS }).catch(() => undefined);
@@ -92,7 +98,7 @@ export async function startWorker(runtime: MobileRuntime, options: EngineStartOp
   const { signal, projectRoot, getReservedResources } = options;
   const notice = (message: string): void => options.onEvent({ type: 'notice', message });
   let resource = options.resource;
-  let releaseClaim: (() => void) | undefined;
+  let releaseWorker: (() => void) | undefined;
   if (resource === undefined) {
     if (runtime.pool.drivesLocalDevices) {
       const reservedDevices = runtime.pool.reservations(await getReservedResources?.(signal));
@@ -100,8 +106,14 @@ export async function startWorker(runtime: MobileRuntime, options: EngineStartOp
       if (attached !== undefined) {
         const runId = randomUUID();
         notice(`running inside agent-device session "${attached.requested}" on ${attached.deviceName}, which stays open when this worker ends`);
-        releaseClaim = claimAttached(attached.address, `${runId}\0unprepared`, 'worker', attached.requested);
-        resource = attachedResource(attached, { runId });
+        const release = claimAttached(attached.address, `${runId}\0unprepared`, 'worker', attached.requested);
+        // A second context still runs on a device the worker owns.
+        const receiptDir = receiptDirectory();
+        resource = { ...attachedResource(attached, { runId }), receiptDir };
+        releaseWorker = () => {
+          release();
+          pruneDirtySlotLedger(receiptDir);
+        };
       } else {
         await runtime.ensureDaemon(signal);
       }
@@ -109,20 +121,20 @@ export async function startWorker(runtime: MobileRuntime, options: EngineStartOp
     if (resource === undefined) return startUnprepared(runtime, app, projectRoot, signal, notice, getReservedResources);
   } else if (resource.binding.attached === true) {
     // Join provision's claim (or claim fresh in a forked worker process) and hold until all in-flight commands settle.
-    releaseClaim = claimAttached(resource.session, `${resource.runId}\0${resource.targetName}`, 'worker', resource.session);
+    releaseWorker = claimAttached(resource.session, `${resource.runId}\0${resource.targetName}`, 'worker', resource.session);
   } else if (isLocal(resource.binding)) {
     // A provider's lease brings its own daemon; an attached session's daemon is the user's.
     await runtime.ensureDaemon(signal);
   }
-  const primary = new AgentDeviceSurface(runtime.options, runtime.createClient, runtime.pool, runtime.settings);
+  const primary = new AgentDeviceSurface(runtime.options, runtime.createClient, runtime.pool, runtime.settings, runtime.stateRunner);
   try {
     await primary.start({ app, projectRoot, resource, signal });
   } catch (cause) {
     await primary.dispose({ signal: AbortSignal.timeout(CLEANUP_MS) }).catch(() => undefined);
-    releaseClaim?.();
+    releaseWorker?.();
     throw cause;
   }
-  return new MobileWorkerScope(runtime, primary, resource, app, projectRoot, notice, getReservedResources, releaseClaim);
+  return new MobileWorkerScope(runtime, primary, resource, app, projectRoot, notice, getReservedResources, releaseWorker);
 }
 
 /**
@@ -132,7 +144,7 @@ export async function startWorker(runtime: MobileRuntime, options: EngineStartOp
  */
 async function startUnprepared(runtime: MobileRuntime, app: MobileAppDeclaration, projectRoot: string, signal: AbortSignal, notice: (line: string) => void, getReservedResources: ReadReservations): Promise<MobileWorkerScope> {
   const runId = randomUUID();
-  const own = { session: runtime.pool.sessionFor(runId, 0, 'unprepared'), runId, targetName: 'unprepared' };
+  const own = { session: runtime.pool.sessionFor(runId, 0, 'unprepared'), runId, targetName: 'unprepared', receiptDir: receiptDirectory() };
   const primary = await startOnFreeDevice(runtime, { ...own, app, projectRoot, primary: true, getReservedResources }, new Set(), signal, notice);
   if (primary === undefined) {
     const attach = runtime.pool.drivesLocalDevices ? '; to drive a device a session you opened holds, run inside it with `AGENT_DEVICE_SESSION=<name>`' : '';
@@ -142,7 +154,7 @@ async function startUnprepared(runtime: MobileRuntime, app: MobileAppDeclaration
       { retryable: false },
     );
   }
-  return new MobileWorkerScope(runtime, primary, { ...own, binding: {} }, app, projectRoot, notice, getReservedResources);
+  return new MobileWorkerScope(runtime, primary, { ...own, binding: {} }, app, projectRoot, notice, getReservedResources, () => pruneDirtySlotLedger(own.receiptDir));
 }
 
 export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
@@ -168,8 +180,8 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
     private readonly projectRoot: string,
     private readonly notice: (line: string) => void,
     private readonly getReservedResources: ReadReservations,
-    /** Drops this worker's in-process claim on an attached session, once its surface is disposed. */
-    private readonly releaseClaim?: () => void,
+    /** Release the worker's own receipts or attached session claim after its last command settles. */
+    private readonly releaseWorker?: () => void,
   ) {}
 
   async launch(options: EngineLaunchOptions): Promise<MobileHandle> {
@@ -206,7 +218,7 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
       await this.primary.open(options);
       // A dispose that ran while this opened ends the worker's device: nothing to hand out.
       if (this.disposed) {
-        await this.primary.close(AbortSignal.timeout(CLEANUP_MS)).catch(() => undefined);
+        await this.primary.close({ signal: AbortSignal.timeout(CLEANUP_MS), timeoutMs: CLEANUP_MS }).catch(() => undefined);
         throw disposedWorker();
       }
     } catch (cause) {
@@ -215,10 +227,10 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
     }
     this.runtime.open.add(this.primary);
     return sessionHandle(
-      revocableHandle(this.primary, async ({ signal }) => {
+      revocableHandle(this.primary, async (closeOptions) => {
         this.runtime.open.delete(this.primary);
         try {
-          await this.primary.close(signal);
+          await this.primary.close(closeOptions);
         } finally {
           this.primaryTaken = false;
         }
@@ -239,6 +251,7 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
       session: this.runtime.pool.contextSessionFor(this.own.session),
       runId: this.own.runId,
       targetName: this.own.targetName,
+      receiptDir: this.own.receiptDir,
       primary: false,
       getReservedResources: this.getReservedResources,
       device,
@@ -279,13 +292,13 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
     }
     this.runtime.open.add(surface);
     return sessionHandle(
-      revocableHandle(surface, async ({ signal }) => {
+      revocableHandle(surface, async (closeOptions) => {
         this.runtime.open.delete(surface);
         this.extra.delete(surface);
         try {
-          await surface.close(signal);
+          await surface.close(closeOptions);
         } finally {
-          await surface.dispose({ signal });
+          await surface.dispose(closeOptions);
         }
       }, 'mobile handle'),
     );
@@ -317,16 +330,14 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
     this.extra.clear();
     for (const surface of [this.primary, ...extra]) this.runtime.open.delete(surface);
     const budget = options.timeoutMs === undefined ? options.signal : AbortSignal.any([options.signal, AbortSignal.timeout(options.timeoutMs)]);
-    try {
-      await Promise.all([
-        raceAbort(Promise.allSettled(this.pending), budget, 'stopping an open under way').catch(() => undefined),
-        ...extra.map((surface) => surface.dispose({ signal: options.signal, ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }) }).catch(() => undefined)),
-        this.primary.dispose(options),
-      ]);
-    } finally {
-      const release = this.releaseClaim;
-      if (release !== undefined) this.primary.whenSettled(release);
-    }
+    const results = await Promise.allSettled([
+      raceAbort(Promise.allSettled(this.pending), budget, 'stopping an open under way').catch(() => undefined),
+      this.primary.dispose(options),
+      ...extra.map((surface) => surface.dispose({ signal: options.signal, ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }) })),
+    ]);
+    if (this.releaseWorker !== undefined) this.primary.whenSettled(this.releaseWorker);
+    const failed = results.find((result) => result.status === 'rejected');
+    if (failed) throw failed.reason;
   }
 }
 

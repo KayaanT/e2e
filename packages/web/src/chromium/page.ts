@@ -417,12 +417,12 @@ const browserPlatformInfo = new WeakMap<Connection, Promise<BrowserPlatformInfo>
 function browserInfoFor(connection: Connection): Promise<BrowserPlatformInfo> {
   let info = browserPlatformInfo.get(connection);
   if (info === undefined) {
-    info = connection.root.send('Browser.getVersion').then(({ userAgent }) => ({
-      fonts: userAgent.includes('HeadlessChrome')
-        ? PLATFORM_FONTS[userAgent.includes('Windows') ? 'win' : userAgent.includes('Macintosh') ? 'mac' : 'linux']
-        : undefined,
-      isMac: userAgent.includes('Macintosh'),
-    }), () => ({ fonts: undefined, isMac: process.platform === 'darwin' }));
+    info = connection.root.send('Browser.getVersion').then(({ userAgent }) => {
+      const isMac = userAgent.includes('Macintosh');
+      if (!userAgent.includes('HeadlessChrome')) return { fonts: undefined, isMac };
+      if (userAgent.includes('Windows')) return { fonts: PLATFORM_FONTS.win, isMac };
+      return { fonts: isMac ? PLATFORM_FONTS.mac : PLATFORM_FONTS.linux, isMac };
+    }, () => ({ fonts: undefined, isMac: process.platform === 'darwin' }));
     browserPlatformInfo.set(connection, info);
   }
   return info;
@@ -1351,7 +1351,8 @@ export class CdpPage {
     try {
       const result = await action();
       const epilogueLeft = deadline - Date.now();
-      if (!started && !stopped && !this.hasOpenDialog() && !this.closed && epilogueLeft > 0) {
+      const awaitingNavigation = !started && !stopped && !this.hasOpenDialog() && !this.closed;
+      if (awaitingNavigation && epilogueLeft > 0) {
         // Flush pending browser-side Page events so a navigation initiated by the input is observed before returning.
         // The page answers nothing while a dialog is open. If one is already open when the input finishes,
         // the engine skips the flush. If a dialog opens before the flush reaches the page and its handler
@@ -1650,12 +1651,11 @@ export class CdpPage {
   /** Applies one emulation setting on every session of the page and keeps it for the ones that attach later. */
   private async emulate(change: PageEmulation, key: keyof PageEmulation): Promise<void> {
     this.emulation = { ...this.emulation, ...change };
-    await Promise.all([...this.sessions.values()].flatMap(({ session, info }) =>
-      info.type === 'worker'
-        ? this.workerEmulationCommands(session, key)
-        : info.type === 'page' || info.type === 'iframe'
-          ? this.emulationCommands(session, session === this.session, key)
-          : []));
+    await Promise.all([...this.sessions.values()].flatMap(({ session, info }) => {
+      if (info.type === 'worker') return this.workerEmulationCommands(session, key);
+      if (info.type === 'page' || info.type === 'iframe') return this.emulationCommands(session, session === this.session, key);
+      return [];
+    }));
   }
 
   /** Sizes the viewport in CSS pixels, at `deviceScaleFactor` device pixels each (default 1); null clears the override. */

@@ -33,7 +33,15 @@ interface ClickOptions extends Gesture, ButtonOptions {
 
 /** Resolves the shortcut alias on the machine driving the browser. */
 function platformKey(key: string): string {
-  return key === 'ControlOrMeta' ? (IS_MAC ? 'Meta' : 'Control') : key;
+  if (key !== 'ControlOrMeta') return key;
+  return IS_MAC ? 'Meta' : 'Control';
+}
+
+/** A final plus is itself a key, including in a chord such as Control++. */
+function splitChord(key: string): string[] {
+  if (key === '+') return ['+'];
+  if (key.endsWith('++')) return [...key.slice(0, -2).split('+'), '+'];
+  return key.split('+');
 }
 
 /** Returns the logical modifier for either physical side of the key. */
@@ -188,9 +196,8 @@ export class Keyboard {
     if (failures.length > 0) throw failures[0];
   }
 
-  /** A final plus is itself a key, including in a chord such as Control++. */
   async press(key: string, options: Gesture = {}): Promise<void> {
-    const parts = key === '+' ? ['+'] : key.endsWith('++') ? [...key.slice(0, -2).split('+'), '+'] : key.split('+');
+    const parts = splitChord(key);
     const name = parts.pop()!;
     await this.withModifiers(parts, options, async () => {
       await this.down(name);

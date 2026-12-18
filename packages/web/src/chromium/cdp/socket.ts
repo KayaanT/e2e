@@ -85,7 +85,8 @@ function handshake(url: URL, headers: CdpTarget['headers'], signal: AbortSignal)
       const transport: Transport = {
         send: (message) => socket.send(message),
         onMessage: (handler) => socket.on('message', (data) => {
-          const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.isBuffer(data) ? data : Buffer.from(data);
+          const message = Array.isArray(data) ? Buffer.concat(data) : data;
+          const bytes = Buffer.isBuffer(message) ? message : Buffer.from(message);
           handler(bytes.toString('utf8'));
         }),
         onClose: (handler) => socket.once('close', handler),

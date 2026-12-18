@@ -1727,7 +1727,8 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       } catch (cause) {
         // The input went out and its own tab closed: closing was what it did. A check or uncheck decides that itself,
         // from whether its box reported the wanted state, since a click that went out can have changed nothing.
-        if (action.kind !== 'check' && action.kind !== 'uncheck' && cause instanceof EngineError && cause.code === 'ACTION_MAY_HAVE_COMMITTED' && tab.closed()) return;
+        if (action.kind === 'check' || action.kind === 'uncheck') throw cause;
+        if (cause instanceof EngineError && cause.code === 'ACTION_MAY_HAVE_COMMITTED' && tab.closed()) return;
         throw cause;
       }
     }));

@@ -28,6 +28,14 @@ vi.mock('node:timers/promises', () => ({
 
 type Operation = 'create' | 'state' | 'stop' | 'cancel';
 
+/** Match each mutation by its GraphQL field. All other calls poll the session. */
+function operationOf(query: string): Operation {
+  if (query.includes('createDeviceRunSession')) return 'create';
+  if (query.includes('ensureDeviceRunSessionStopped')) return 'stop';
+  if (query.includes('cancelJobRun')) return 'cancel';
+  return 'state';
+}
+
 interface Call {
   readonly operation: Operation;
   readonly authorization: string | undefined;
@@ -66,13 +74,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     expect(url).toBe('https://api.expo.dev/graphql');
     const { query, variables } = JSON.parse(init.body as string) as { query: string; variables: Record<string, unknown> };
-    const operation: Operation = query.includes('createDeviceRunSession')
-      ? 'create'
-      : query.includes('ensureDeviceRunSessionStopped')
-        ? 'stop'
-        : query.includes('cancelJobRun')
-          ? 'cancel'
-          : 'state';
+    const operation = operationOf(query);
     const headers = init.headers as Record<string, string>;
     eas.calls.push({ operation, authorization: headers['Authorization'], session: headers['expo-session'], variables });
     init.signal?.throwIfAborted();

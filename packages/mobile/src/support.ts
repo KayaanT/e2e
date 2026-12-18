@@ -315,14 +315,15 @@ export type RawScreenshotResult = Partial<Pick<CaptureScreenshotResult, 'path' |
 export function logicalScreenSize(
   result: RawScreenshotResult,
 ): ViewportSize | undefined {
-  const logical =
-    result.logicalWidth !== undefined && result.logicalHeight !== undefined
-      ? { width: result.logicalWidth, height: result.logicalHeight }
-      : result.width !== undefined && result.height !== undefined && result.pixelDensity !== undefined && result.pixelDensity > 0
-        ? { width: result.width / result.pixelDensity, height: result.height / result.pixelDensity }
-        : undefined;
-  if (logical === undefined || logical.width <= 0 || logical.height <= 0) return undefined;
-  return logical;
+  const { logicalWidth, logicalHeight, width, height, pixelDensity } = result;
+  if (logicalWidth !== undefined && logicalHeight !== undefined) return screenSize(logicalWidth, logicalHeight);
+  if (width === undefined || height === undefined || pixelDensity === undefined || !(pixelDensity > 0)) return undefined;
+  return screenSize(width / pixelDensity, height / pixelDensity);
+}
+
+/** A zero-sized screen cannot be used to place a point. */
+function screenSize(width: number, height: number): ViewportSize | undefined {
+  return width <= 0 || height <= 0 ? undefined : { width, height };
 }
 
 /**

@@ -26,6 +26,13 @@ function write(files: Readonly<Record<string, string>>): void {
 
 const url = (relative: string): string => pathToFileURL(path.join(project, relative)).href;
 
+/** Resolve an unmapped specifier the way the stand-in for Node would. */
+function specifierUrl(specifier: string, parentURL: string | undefined): string {
+  if (/^(?:node|data):/.test(specifier)) return specifier;
+  if (path.isAbsolute(specifier)) return pathToFileURL(specifier).href;
+  return new URL(specifier, parentURL ?? 'file:///').href;
+}
+
 /**
  * Resolves `specifier` from `parentURL` through the hook. The stand-in for
  * Node.js's own resolution records what it was asked, resolves relative
@@ -42,8 +49,7 @@ function resolveFrom(
   const context: ResolveHookContext = { conditions, importAttributes: {}, parentURL };
   const resolution = resolve(specifier, context, (next, nextContext) => {
     asked.push(next);
-    const target =
-      exports[next] ?? (/^(?:node|data):/.test(next) ? next : path.isAbsolute(next) ? pathToFileURL(next).href : new URL(next, nextContext?.parentURL ?? 'file:///').href);
+    const target = exports[next] ?? specifierUrl(next, nextContext?.parentURL);
     if (target.startsWith('file:') && !target.startsWith('file:///app/')) {
       const stat = statSync(fileURLToPath(target), { throwIfNoEntry: false });
       if (stat === undefined) throw Object.assign(new Error(`Cannot find module '${target}'`), { code: 'ERR_MODULE_NOT_FOUND', url: target });

@@ -1,4 +1,5 @@
 import type { EngineEvent } from '@e2e-dev/core/engine';
+import { pageLogSize } from '../app-log.ts';
 import type { Session } from './cdp/connection.ts';
 import { consoleText, exceptionEvent, levelOf, locationOf } from './console-text.ts';
 import type { CdpPage } from './page.ts';
@@ -126,10 +127,7 @@ export function installCdpAppLog(
     }
   };
   const reportFrom = (event: Extract<EngineEvent, { type: 'console' | 'pageError' }>): void => {
-    const kind = event.type === 'pageError' ? 'pageError' : event.level === 'error' || event.level === 'warning' ? 'errorOrWarning' : 'infoOrDebug';
-    const chars = event.type === 'pageError'
-      ? (event.text?.length ?? 0) + (event.error === undefined ? 0 : event.error.name.length + event.error.message.length + event.error.stack.length)
-      : event.text.length + (event.location?.url.length ?? 0);
+    const { kind, chars } = pageLogSize(event);
     tracker.withScreen(targetId, kind, chars, (screen) => report(
       screen === undefined ? event : { ...event, screenId: screen.id, ...(screen.first ? { firstScreen: true } : {}) },
     ));

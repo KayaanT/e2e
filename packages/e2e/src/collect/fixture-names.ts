@@ -54,11 +54,16 @@ function skipGroup(text: string, at: number): number {
     const char = text[index];
     if (char === undefined) break;
     if (char === closer) return index + 1;
-    if (QUOTES.has(char)) index = skipQuoted(text, index);
-    else if (char in CLOSERS) index = skipGroup(text, index);
-    else index += 1;
+    index = skipToken(text, index, char);
   }
   return index;
+}
+
+/** Steps past a quoted string, a bracket group or one unquoted character. */
+function skipToken(text: string, index: number, char: string): number {
+  if (QUOTES.has(char)) return skipQuoted(text, index);
+  if (char in CLOSERS) return skipGroup(text, index);
+  return index + 1;
 }
 
 /** `text` split at its top-level commas, comments dropped, each piece trimmed; empty pieces are left out. */
@@ -78,7 +83,7 @@ function splitTopLevel(text: string): string[] {
       index = next + 1;
       continue;
     }
-    const end = QUOTES.has(char) ? skipQuoted(text, next) : char in CLOSERS ? skipGroup(text, next) : next + 1;
+    const end = skipToken(text, next, char);
     piece += text.slice(next, end);
     index = end;
   }

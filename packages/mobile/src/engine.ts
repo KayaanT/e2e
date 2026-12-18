@@ -19,6 +19,7 @@ import { mobileDoctor } from './doctor.ts';
 import { prepareLeased } from './leased.ts';
 import type { ClientFactory, MobileOptions, MobilePlatform } from './options.ts';
 import { ambientDaemonIsLocal, DevicePool } from './pool.ts';
+import { pruneDirtySlotLedger, receiptDirectory } from './state/lifecycle.ts';
 import { surfaceSettings } from './surface.ts';
 import { startWorker, type MobileRuntime } from './worker.ts';
 
@@ -73,15 +74,33 @@ export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRunt
         log: (message: string) => options.onEvent({ type: 'notice', message }),
       };
       const { provider } = runtime.pool;
-      // A provider's lease brings its own daemon.
-      if (provider !== undefined) return prepareLeased(runtime, provider, info);
-      // With no devices requested, there is no daemon to start.
-      if (options.demand <= 0) return runtime.pool.prepareLocal(info);
-      // An open session the target attaches to is the user's, and so is the daemon that holds it.
-      const attached = await attachTarget(runtime, info.signal, info);
-      if (attached !== undefined) return prepareAttached(runtime, attached, info);
-      await runtime.ensureDaemon(options.signal);
-      return runtime.pool.prepareLocal(info);
+      let provisioned;
+      if (provider !== undefined) {
+        // A provider's lease brings its own daemon.
+        provisioned = await prepareLeased(runtime, provider, info);
+      } else {
+        if (options.demand <= 0) return runtime.pool.prepareLocal(info);
+        const attached = await attachTarget(runtime, info.signal, info);
+        if (attached !== undefined) {
+          provisioned = prepareAttached(runtime, attached, info);
+        } else {
+          await runtime.ensureDaemon(options.signal);
+          provisioned = await runtime.pool.prepareLocal(info);
+        }
+      }
+      if (!provisioned.resources?.length) return provisioned;
+      const receiptDir = receiptDirectory();
+      return {
+        ...provisioned,
+        resources: provisioned.resources.map((resource) => ({ ...resource, receiptDir })),
+        dispose: async (call) => {
+          try {
+            await provisioned.dispose?.(call);
+          } finally {
+            pruneDirtySlotLedger(receiptDir);
+          }
+        },
+      };
     },
     start: (options) => startWorker(runtime, options),
   });

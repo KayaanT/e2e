@@ -959,9 +959,13 @@ export class SecretLedger {
       }
       let end = index + 1;
       while (end < text.length && text[end] === ' ') end += 1;
+      if (index === 0) {
+        index = end;
+        continue;
+      }
       // A run that starts within an opener's length of the read's start may follow an opener the read cut off.
       const continues = index < CONTINUED_STRING_LENGTH || CONTINUED_STRING.test(text.slice(Math.max(0, index - CONTINUED_STRING_LENGTH), index));
-      const cost = index === 0 ? 0 : continues ? Math.min(end - index, INSPECT_INDENT_HELD) : end - index;
+      const cost = continues ? Math.min(end - index, INSPECT_INDENT_HELD) : end - index;
       if (cost > left) return index + left;
       index = end;
       left -= cost;

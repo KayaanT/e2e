@@ -558,7 +558,7 @@ export async function performPointSwipe(
   signal?.throwIfAborted();
   const { extent } = await page.evaluate(scrollExtent, { direction, at: point, closedRootsKey: CLOSED_SHADOW_ROOTS_KEY });
   signal?.throwIfAborted();
-  const [deltaX, deltaY] = wheelDelta(direction, Math.max(1, Math.round(extent * distance)));
+  const [deltaX, deltaY] = scrollDelta(direction, Math.max(1, Math.round(extent * distance)));
   onInputSent?.();
   await wheelRendered(page, deltaX, deltaY);
 }
@@ -628,7 +628,7 @@ export async function performElementSwipe(
     });
   }
   const extent = direction === 'up' || direction === 'down' ? box.height : box.width;
-  const [deltaX, deltaY] = wheelDelta(direction, Math.max(1, Math.round(extent * distance)));
+  const [deltaX, deltaY] = scrollDelta(direction, Math.max(1, Math.round(extent * distance)));
   const page = await targetPage(target);
   if (aimed.aim === 'centre') await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await wheelRendered(page, deltaX, deltaY);
@@ -767,7 +767,7 @@ export function scrollExtent({ direction, at, closedRootsKey, touch, page = fals
 
   const centre = hitAt(at);
   const container = page ? null : containerOf(centre);
-  const extent = container === null ? (vertical ? window.innerHeight : window.innerWidth) : vertical ? container.clientHeight : container.clientWidth;
+  const extent = vertical ? (container?.clientHeight ?? window.innerHeight) : (container?.clientWidth ?? window.innerWidth);
   let box: { x: number; y: number; width: number; height: number } | undefined;
   if (container !== null) {
     const rect = container.getBoundingClientRect();
@@ -794,9 +794,12 @@ export function scrollExtent({ direction, at, closedRootsKey, touch, page = fals
   // Content scrolls down as the finger moves up, so the finger starts on the far side of the area's centre.
   const area = box ?? { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight };
   const travel = Math.max(1, Math.round(extent * touch.share)) + touch.slop;
-  const [dx, dy] = direction === 'down' ? [0, -1] : direction === 'up' ? [0, 1] : direction === 'right' ? [-1, 0] : [1, 0];
+  const offset = (direction === 'down' || direction === 'right' ? travel : -travel) / 2;
   const inside = (value: number, start: number, size: number): number => Math.min(start + size - 1, Math.max(start + 1, value));
-  const ideal = { x: inside(area.x + area.width / 2 - (dx * travel) / 2, area.x, area.width), y: inside(area.y + area.height / 2 - (dy * travel) / 2, area.y, area.height) };
+  const ideal = {
+    x: inside(area.x + area.width / 2 + (vertical ? 0 : offset), area.x, area.width),
+    y: inside(area.y + area.height / 2 + (vertical ? offset : 0), area.y, area.height),
+  };
   // A frame takes the touch for its own document, which the container was not measured in: a start must be in the
   // frame `at` is in, or out of every frame as it is.
   const frameOf = (hit: Element | null): Element | null => (hit?.tagName === 'IFRAME' ? hit : null);
@@ -811,7 +814,8 @@ export function scrollExtent({ direction, at, closedRootsKey, touch, page = fals
   return { extent, ...(box === undefined ? {} : { box }), ...(page ? {} : { start: at }), ...inFrame };
 }
 
-function wheelDelta(direction: ScrollDirection, distance: number): [number, number] {
+/** A wheel follows the scroll direction, a finger moves the opposite way. */
+export function scrollDelta(direction: ScrollDirection, distance: number): [number, number] {
   switch (direction) {
     case 'down':
       return [0, distance];

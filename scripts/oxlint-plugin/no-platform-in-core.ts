@@ -5,6 +5,11 @@ const ENGINE_TERM = /\b(?:playwright|chromium|webkit|firefox|xcuitest|simctl|age
 const ENGINE_IDENT = /(?:playwright|chromium|webkit|firefox|xcuitest|simctl|agentdevice|swiftui|appkit|uikit)/iu;
 const PLATFORM_BRANCH_VALUES = new Set(['ios', 'android', 'web', 'electron', 'desktop', 'macos']);
 
+/** Only string literals can name a platform in an equality check. */
+function stringLiteral(node: ESTree.Expression | ESTree.PrivateIdentifier): string | undefined {
+  return node.type === 'Literal' && typeof node.value === 'string' ? node.value : undefined;
+}
+
 function isProcessPlatform(node: ESTree.Expression | ESTree.PrivateIdentifier): boolean {
   return (
     node.type === 'MemberExpression' &&
@@ -50,16 +55,9 @@ export const noPlatformInCore = defineRule({
       BinaryExpression(node) {
         if (node.operator !== '===' && node.operator !== '!==' && node.operator !== '==' && node.operator !== '!=') return;
         if (isProcessPlatform(node.left) || isProcessPlatform(node.right)) return;
-        const literal =
-          node.left.type === 'Literal' && typeof node.left.value === 'string'
-            ? node.left
-            : node.right.type === 'Literal' && typeof node.right.value === 'string'
-              ? node.right
-              : undefined;
-        if (literal === undefined) return;
-        const value = (literal.value as string).toLowerCase();
-        if (PLATFORM_BRANCH_VALUES.has(value)) {
-          context.report({ node, messageId: 'platformBranch', data: { platform: literal.value as string } });
+        const value = stringLiteral(node.left) ?? stringLiteral(node.right);
+        if (value !== undefined && PLATFORM_BRANCH_VALUES.has(value.toLowerCase())) {
+          context.report({ node, messageId: 'platformBranch', data: { platform: value } });
         }
       },
     };

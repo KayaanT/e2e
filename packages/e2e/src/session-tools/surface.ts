@@ -23,12 +23,10 @@ function buildHints(gateway: SessionGateway) {
     reopenHint: cli ? 'run e2e session open again' : 'open_session again',
     servedIn: cli ? 'in e2e session' : 'over MCP',
     callExample: (tool: string) => (cli ? `e2e session call ${tool}` : `call {tool: ${JSON.stringify(tool)}}`),
-    toolDetailExample: (tool?: string) =>
-      cli
-        ? `e2e session tools ${tool ?? '<tool>'}`
-        : tool === undefined
-          ? 'tools {tool}'
-          : `tools {tool: ${JSON.stringify(tool)}}`,
+    toolDetailExample: (tool?: string) => {
+      if (cli) return `e2e session tools ${tool ?? '<tool>'}`;
+      return tool === undefined ? 'tools {tool}' : `tools {tool: ${JSON.stringify(tool)}}`;
+    },
     callSyntax: cli ? 'e2e session call <tool> [args]' : 'call {tool, args}',
     passSession: (id: string) =>
       cli

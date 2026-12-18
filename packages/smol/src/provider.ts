@@ -204,7 +204,8 @@ const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** Refuses a port the machine cannot give the browser's `localhost`: out of range, or one the browser itself uses. */
 function checkPort(what: string, port: unknown): void {
-  if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65_535 || port === GUEST_PORT || port === CHROMIUM_CDP_PORT) {
+  const valid = typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65_535;
+  if (!valid || port === GUEST_PORT || port === CHROMIUM_CDP_PORT) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
       `smol: ${what} must be a port from 1 to 65535 other than ${GUEST_PORT} and ${CHROMIUM_CDP_PORT}, which the browser uses; got ${JSON.stringify(port)}`,

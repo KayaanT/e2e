@@ -52,7 +52,10 @@ class Line<T> extends Promise<T> {
  * nothing to catch, where an error it swallowed would spin the process.
  */
 const PARKED: unknown = new Proxy(() => undefined, {
-  get: (_, key) => (key === 'then' ? () => undefined : typeof key === 'symbol' ? undefined : PARKED),
+  get: (_, key) => {
+    if (key === 'then') return () => undefined;
+    return typeof key === 'symbol' ? undefined : PARKED;
+  },
   apply: () => PARKED,
 });
 
@@ -368,7 +371,10 @@ export class Recorder {
     // Unlike an omitted option, an undefined header sends the literal text "undefined".
     const entries = Object.entries(value).filter(([, item]) => kind === 'headers' || item !== undefined);
     // `__proto__: x`, quoted or not, sets the prototype of a literal; only a computed key makes it an own property.
-    const keyOf = (key: string): string => (key === '__proto__' ? "['__proto__']" : IDENTIFIER.test(key) ? key : JSON.stringify(key));
+    const keyOf = (key: string): string => {
+      if (key === '__proto__') return "['__proto__']";
+      return IDENTIFIER.test(key) ? key : JSON.stringify(key);
+    };
     const fields = entries.map(([key, item]) => {
       // Only request options give pairs this meaning. A JSON payload can have its own headers array.
       if (kind === 'request' && key === 'headers') return `headers: ${this.spellHeaders(item, depth + 1, byName)}`;
@@ -473,15 +479,9 @@ function isData(value: unknown, depth: number): boolean {
   if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') return true;
   if (typeof value !== 'object' || depth > MAX_DEPTH) return false;
   // Values with internal slots, which only their own object can answer for: wrapped, a buffer's bytes or a map's entries are out of reach.
-  const isStructuredBuiltin =
-    ArrayBuffer.isView(value) ||
-    value instanceof ArrayBuffer ||
-    value instanceof Map ||
-    value instanceof Set ||
-    value instanceof Date ||
-    value instanceof RegExp ||
-    value instanceof URL;
-  if (isStructuredBuiltin) return true;
+  if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return true;
+  if (value instanceof Map || value instanceof Set) return true;
+  if (value instanceof Date || value instanceof RegExp || value instanceof URL) return true;
   if (Array.isArray(value)) return value.every((item) => isData(item, depth + 1));
   if (!isPlainObject(value)) return false;
   return Object.values(value).every((item) => isData(item, depth + 1));

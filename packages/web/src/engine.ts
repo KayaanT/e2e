@@ -41,15 +41,8 @@ export interface PlaywrightLiveSurface {
 export function surfaceOf(context: unknown): PlaywrightLiveSurface | undefined {
   const surface = boundSurface(context);
   if (surface) return { page: () => surface.requirePage(), context: () => surface.requireContext() };
-  const isWebEngine =
-    isPlainObject(context) &&
-    'name' in context &&
-    context.name === 'web' &&
-    'platform' in context &&
-    context.platform === 'web' &&
-    'start' in context &&
-    typeof context.start === 'function';
-  if (isWebEngine) {
+  if (!isPlainObject(context) || !('name' in context) || context.name !== 'web') return undefined;
+  if ('platform' in context && context.platform === 'web' && 'start' in context && typeof context.start === 'function') {
     throw new ConfigurationError('INVALID_CONFIG', 'Use surfaceOf(context) instead of surfaceOf(engine). One web() engine can serve multiple contexts.');
   }
   return undefined;
@@ -271,8 +264,8 @@ function validateWebMcp(options: WebOptions, provider: BrowserProvider | undefin
     throw new ConfigurationError('INVALID_CONFIG', `web({ webMcp }) must be true or false, got ${JSON.stringify(options.webMcp)}`);
   }
   if (!options.webMcp) return;
-  const elsewhere = provider !== undefined ? `browser provider "${provider.name}"` : options.connect !== undefined ? 'connect' : undefined;
-  if (elsewhere !== undefined) {
+  if (provider !== undefined || options.connect !== undefined) {
+    const elsewhere = provider !== undefined ? `browser provider "${provider.name}"` : 'connect';
     throw new ConfigurationError(
       'INVALID_CONFIG',
       `web({ webMcp }) is a launch setting, and with ${elsewhere} the engine does not launch the browser; start that browser with --enable-features=WebMCP and remove webMcp`,

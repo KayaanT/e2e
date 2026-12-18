@@ -155,7 +155,11 @@ export interface NodeOps {
 
 /** Runs one of `NodeOps` on `node`. */
 export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Parameters<NodeOps[K]>): ReturnType<NodeOps[K]> {
-  const owner = node instanceof Document ? node.documentElement : node instanceof Element ? node : node.parentElement;
+  const elementOf = (target: Node): Element | null => {
+    if (target instanceof Document) return target.documentElement;
+    return target instanceof Element ? target : target.parentElement;
+  };
+  const owner = elementOf(node);
   /**
    * The size of the node's window, scrollbars aside, read from the scrolling
    * element: a page may redefine `innerWidth` and `innerHeight` in its own
@@ -217,7 +221,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const fileInput = (inDocument: boolean): HTMLInputElement => {
     if (inDocument) live();
     if (owner instanceof HTMLInputElement && owner.type === 'file') return owner;
-    throw new Error(`the input no longer takes files: it is ${owner instanceof HTMLInputElement ? `a ${owner.type} input` : owner === null ? 'no element' : `a <${owner.tagName.toLowerCase()}>`}`);
+    if (owner === null) throw new Error('the input no longer takes files: it is no element');
+    const description = owner instanceof HTMLInputElement ? `a ${owner.type} input` : `a <${owner.tagName.toLowerCase()}>`;
+    throw new Error(`the input no longer takes files: it is ${description}`);
   };
   // Native prototype method bypasses HTMLFormElement named-property shadowing (`<form><input name="matches">`).
   const rawMatches = Element.prototype.matches;
@@ -289,6 +295,11 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     return target;
   };
 
+  const descendantsOf = (root: Document | ShadowRoot): ArrayLike<Element> => {
+    if ('getElementsByTagName' in root && typeof root.getElementsByTagName === 'function') return root.getElementsByTagName('*');
+    return typeof root.querySelectorAll === 'function' ? root.querySelectorAll('*') : [];
+  };
+
   const openModalDialogsIn = (root: Document | ShadowRoot, found: Element[] = []): Element[] => {
     if (typeof root.querySelectorAll === 'function') {
       try {
@@ -299,7 +310,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         // A browser without `:modal` support leaves no modal dialog to block on.
       }
     }
-    const elements = typeof (root as Document).getElementsByTagName === 'function' ? (root as Document).getElementsByTagName('*') : typeof root.querySelectorAll === 'function' ? root.querySelectorAll('*') : [];
+    const elements = descendantsOf(root);
     for (let i = 0; i < elements.length; i += 1) {
       const el = elements[i]!;
       const shadow = shadowOf(el);
@@ -439,6 +450,15 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     const root = target.getRootNode();
     return (root instanceof Document || root instanceof ShadowRoot) && root.activeElement === target;
   };
+  /** Prefer an explicit index or value. A label match wins over a trimmed text match. */
+  const optionIndex = (options: readonly HTMLOptionElement[], wanted: WantedOption): number => {
+    if (wanted.index !== undefined) return wanted.index >= 0 && wanted.index < options.length ? wanted.index : -1;
+    if (wanted.value !== undefined) return options.findIndex((option) => option.value === wanted.value);
+    const byLabel = options.findIndex((option) => option.label === wanted.label);
+    if (byLabel >= 0) return byLabel;
+    return options.findIndex((option) => !option.hasAttribute('label') && option.text.trim() === wanted.label);
+  };
+
   /**
    * The index of the option `wanted` names, or a reason it cannot be chosen. A
    * label matches an option's label, which is its text unless it has a label
@@ -446,11 +466,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
    */
   const findOption = (select: HTMLSelectElement, wanted: WantedOption): { readonly index: number } | Readiness => {
     const options = [...select.options];
-    const byLabel = options.findIndex((option) => option.label === wanted.label);
-    let index: number;
-    if (wanted.index !== undefined) index = wanted.index >= 0 && wanted.index < options.length ? wanted.index : -1;
-    else if (wanted.value !== undefined) index = options.findIndex((option) => option.value === wanted.value);
-    else index = byLabel >= 0 ? byLabel : options.findIndex((option) => !option.hasAttribute('label') && option.text.trim() === wanted.label);
+    const index = optionIndex(options, wanted);
     const option = options[index];
     if (option === undefined) {
       const byValue = wanted.label !== undefined && options.some((each) => each.value === wanted.label) ? `; an option has the value ${JSON.stringify(wanted.label)}: pass { value: ${JSON.stringify(wanted.label)} }` : '';
@@ -1102,7 +1118,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const before = horizontal ? container.scrollLeft : container.scrollTop;
       container.scrollTo(horizontal ? { left: past, behavior: 'instant' } : { top: past, behavior: 'instant' });
       const now = horizontal ? container.scrollLeft : container.scrollTop;
-      const goal = toward < 0 ? (now < -1 ? -max : 0) : now > 1 ? max : 0;
+      const goal = toward * now > 1 ? toward * max : 0;
       return { atEdge: Math.abs(now - goal) <= 1, moved: Math.abs(now - before) > 1, extent: horizontal ? container.scrollWidth : container.scrollHeight };
     },
     takesText() {
@@ -1295,7 +1311,11 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   const tagOf = (el: Element): string => (rawTagName !== undefined ? rawTagName.call(el) : el.tagName);
   const nodeNameOf = (node: Node): string => (rawNodeName !== undefined ? rawNodeName.call(node) : node.nodeName);
   const rootNodeOf = (node: Node): Node => (typeof rawGetRootNode === 'function' ? rawGetRootNode.call(node) : node.getRootNode());
-  const ownerDocumentOf = (node: Node): Document => (node.nodeType === 9 ? (node as Document) : ((rawOwnerDocument !== undefined ? (rawOwnerDocument.call(node) as Document | null) : node.ownerDocument) ?? document));
+  const ownerDocumentOf = (node: Node): Document => {
+    if (node.nodeType === 9) return node as Document;
+    const owner = rawOwnerDocument !== undefined ? (rawOwnerDocument.call(node) as Document | null) : node.ownerDocument;
+    return owner ?? document;
+  };
   const domParentOf = (node: Node): Element | null => (rawParentElement !== undefined ? (rawParentElement.call(node) as Element | null) : node.parentElement);
   const elMatches = (el: Element, sel: string): boolean => rawMatches.call(el, sel);
   // Node kinds by number: the page may have replaced `Element` or `Node`, so no `instanceof` on its globals.
@@ -1603,6 +1623,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     textCache.set(root, full);
     return full;
   };
+  const escapes = new Map([['n', '\n'], ['r', '\r'], ['t', '\t']]);
   const unquote = (raw: string): string => {
     const body = raw.slice(1, -1);
     let out = '';
@@ -1610,7 +1631,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       const ch = body[i]!;
       if (ch === '\\' && i + 1 < body.length) {
         const next = body[i + 1]!;
-        out += next === 'n' ? '\n' : next === 'r' ? '\r' : next === 't' ? '\t' : next;
+        out += escapes.get(next) ?? next;
         i += 1;
       } else {
         out += ch;
@@ -1693,7 +1714,9 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     if (el.shadowRoot !== null && test(el.shadowRoot)) return true;
     return false;
   };
-  type LayoutKind = 'left-of' | 'right-of' | 'above' | 'below' | 'near';
+  const layoutKinds = ['left-of', 'right-of', 'above', 'below', 'near'] as const;
+  type LayoutKind = typeof layoutKinds[number];
+  const isLayoutKind = (kind: string): kind is LayoutKind => layoutKinds.some((value) => value === kind);
   const boxScore = (kind: LayoutKind, box1: DOMRect, box2: DOMRect, maxDistance: number | undefined): number | undefined => {
     if (kind === 'right-of') {
       const d = box1.left - box2.right;
@@ -1740,6 +1763,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     | { readonly kind: 'has' | 'not' | 'is' | 'light'; readonly arg: string }
     | { readonly kind: 'nth-match'; readonly arg: string; readonly index: number }
     | { readonly kind: LayoutKind; readonly arg: string; readonly maxDistance: number | undefined };
+  const isLayoutPseudo = (pseudo: PwPseudo): pseudo is Extract<PwPseudo, { kind: LayoutKind }> => isLayoutKind(pseudo.kind);
   const readBalancedParen = (source: string, openIndex: number): number => {
     let cursor = openIndex + 1;
     let innerDepth = 1;
@@ -1830,16 +1854,14 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
             index = end - 1;
             continue;
           }
-          if (kind === 'left-of' || kind === 'right-of' || kind === 'above' || kind === 'below' || kind === 'near') {
+          if (isLayoutKind(kind)) {
             const commaParts = split(arg, (at) => (arg[at] === ',' ? 1 : 0));
             let innerSelector = arg.trim();
             let maxDistance: number | undefined;
-            if (commaParts.length >= 2) {
-              const maybeDist = commaParts.at(-1)!.trim();
-              if (/^\d+(?:\.\d+)?$/.test(maybeDist)) {
-                maxDistance = Number(maybeDist);
-                innerSelector = commaParts.slice(0, -1).join(',').trim();
-              }
+            const maybeDist = commaParts.length >= 2 ? commaParts.at(-1)!.trim() : '';
+            if (/^\d+(?:\.\d+)?$/.test(maybeDist)) {
+              maxDistance = Number(maybeDist);
+              innerSelector = commaParts.slice(0, -1).join(',').trim();
             }
             if (innerSelector === '') throw new Error(`Invalid :${kind}() selector ${JSON.stringify(compound)}`);
             pseudos.push({ kind, arg: innerSelector, maxDistance });
@@ -1941,7 +1963,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         if (!matchesSelectorList(element, pseudo.arg, scope, limit, allowLimit, queryRoot, true)) return false;
       } else if (pseudo.kind === 'nth-match') {
         if (element !== nthMatchPick(queryRoot, pseudo.arg, pseudo.index, light)) return false;
-      } else if (pseudo.kind === 'left-of' || pseudo.kind === 'right-of' || pseudo.kind === 'above' || pseudo.kind === 'below' || pseudo.kind === 'near') {
+      } else if (isLayoutPseudo(pseudo)) {
         if (layoutScore(pseudo.kind, element, layoutAnchors(queryRoot, pseudo.arg, light), pseudo.maxDistance) === undefined) return false;
       }
     }
@@ -2114,7 +2136,9 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     }));
     const candidates: Element[] = [];
     if (scoped && isElementScope) candidates.push(scope as Element);
-    for (const el of light ? shallow(scope) : useDocOrder ? deepDocOrder(scope) : deep(scope)) candidates.push(el);
+    const deepTraversal = useDocOrder ? deepDocOrder : deep;
+    const traverse = light ? shallow : deepTraversal;
+    for (const el of traverse(scope)) candidates.push(el);
     const siblingCandidates = new Set<Element>();
     if (isElementScope && items.some((item) => item.leadingSibling)) {
       for (let sibling = (scope as Element).nextElementSibling; sibling !== null; sibling = sibling.nextElementSibling) {
@@ -2142,7 +2166,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       });
     });
     const layoutPseudos = items.length === 1
-      ? items[0]!.compounds.at(-1)!.pseudos.filter((p): p is Extract<PwPseudo, { readonly kind: LayoutKind }> => p.kind === 'left-of' || p.kind === 'right-of' || p.kind === 'above' || p.kind === 'below' || p.kind === 'near')
+      ? items[0]!.compounds.at(-1)!.pseudos.filter(isLayoutPseudo)
       : [];
     let ordered = matched;
     if (layoutPseudos.length > 0) {
@@ -2361,76 +2385,80 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     ]);
     const SECTIONING_TAGS = new Set(['article', 'aside', 'main', 'nav', 'section']);
     const SECTIONING_ROLES = new Set(['article', 'complementary', 'main', 'navigation', 'region']);
+    const focusableControls = new Set(['button', 'input', 'select', 'textarea', 'summary']);
+    const tableRoles = new Set(['rowgroup', 'row', 'cell', 'gridcell', 'columnheader', 'rowheader']);
     const hasGlobalAriaOrFocus = (el: Element): boolean => {
       if (el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby') || el.hasAttribute('aria-describedby') || el.hasAttribute('title')) return true;
       const tabindex = el.getAttribute('tabindex');
       if (tabindex !== null && tabindex.trim() !== '') return true;
       const tag = tagOf(el).toLowerCase();
-      if (tag === 'button' || tag === 'input' || tag === 'select' || tag === 'textarea' || tag === 'summary') return !el.hasAttribute('disabled');
+      if (focusableControls.has(tag)) return !el.hasAttribute('disabled');
       if ((tag === 'a' || tag === 'area') && el.hasAttribute('href')) return true;
       return false;
+    };
+    const nativeRoles = new Map([
+      ['button', 'button'], ['textarea', 'textbox'], ['option', 'option'],
+      ['fieldset', 'group'], ['details', 'group'], ['optgroup', 'group'],
+      ['figure', 'figure'], ['meter', 'meter'], ['svg', 'img'],
+      ['h1', 'heading'], ['h2', 'heading'], ['h3', 'heading'], ['h4', 'heading'], ['h5', 'heading'], ['h6', 'heading'],
+      ['ul', 'list'], ['ol', 'list'], ['menu', 'list'], ['li', 'listitem'],
+      ['nav', 'navigation'], ['main', 'main'], ['aside', 'complementary'], ['article', 'article'],
+      ['table', 'table'], ['thead', 'rowgroup'], ['tbody', 'rowgroup'], ['tfoot', 'rowgroup'], ['tr', 'row'],
+      ['dialog', 'dialog'], ['progress', 'progressbar'], ['hr', 'separator'], ['output', 'status'],
+      ['p', 'paragraph'], ['strong', 'strong'], ['em', 'emphasis'], ['code', 'code'], ['blockquote', 'blockquote'],
+      ['caption', 'caption'], ['datalist', 'listbox'], ['dd', 'definition'], ['del', 'deletion'], ['s', 'deletion'],
+      ['ins', 'insertion'], ['mark', 'mark'], ['math', 'math'], ['sub', 'subscript'], ['sup', 'superscript'],
+      ['dfn', 'term'], ['dt', 'term'], ['time', 'time'], ['search', 'search'],
+    ]);
+    /** A header cell's role depends on its scope and the neighboring cells. */
+    const tableHeaderRole = (el: Element): string | null => {
+      const scopeAttr = el.getAttribute('scope')?.toLowerCase();
+      if (scopeAttr === 'row' || scopeAttr === 'rowgroup') return 'rowheader';
+      if (scopeAttr === 'col' || scopeAttr === 'colgroup') return 'columnheader';
+      const previous = el.previousElementSibling;
+      const next = el.nextElementSibling;
+      if (previous === null && next === null) {
+        const tr = el.parentElement;
+        const table = tr !== null && tagOf(tr).toLowerCase() === 'tr' ? tr.closest('table') : null;
+        return table !== null && (table as HTMLTableElement).rows.length <= 1 ? null : 'columnheader';
+      }
+      if (previous !== null && tagOf(previous).toLowerCase() === 'th' && next !== null && tagOf(next).toLowerCase() === 'th') return 'columnheader';
+      const hasDataNeighbor = [previous, next].some((cell) =>
+        cell !== null && tagOf(cell).toLowerCase() === 'td' && ((cell.textContent ?? '').trim() !== '' || cell.children.length > 0));
+      return hasDataNeighbor ? 'rowheader' : 'columnheader';
+    };
+    /** A datalist can turn a text input into a combobox. */
+    const inputRole = (input: HTMLInputElement): string | null => {
+      const type = (input.type || 'text').toLowerCase();
+      if (input.list !== null && ['text', 'search', 'tel', 'url', 'email'].includes(type)) return 'combobox';
+      if (['button', 'submit', 'reset', 'image', 'file'].includes(type)) return 'button';
+      if (type === 'checkbox' || type === 'radio') return type;
+      if (type === 'range') return 'slider';
+      if (type === 'number') return 'spinbutton';
+      if (type === 'search') return 'searchbox';
+      return type === 'hidden' ? null : 'textbox';
+    };
+    /** Landmarks require an accessible name from ARIA. */
+    const hasLandmarkName = (el: Element): boolean => {
+      if (el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby')) return true;
+      const labelledBy = (el as Element & { ariaLabelledByElements?: readonly Element[] | null }).ariaLabelledByElements;
+      return (labelledBy?.length ?? 0) > 0;
     };
     const nativeRoleOf = (el: Element): string | null => {
       const tag = tagOf(el).toLowerCase();
       switch (tag) {
         case 'html':
           return el === el.ownerDocument.documentElement ? 'document' : null;
-        case 'button':
-          return 'button';
         case 'a':
         case 'area':
           return el.hasAttribute('href') ? 'link' : null;
-        case 'input': {
-          const input = el as HTMLInputElement;
-          const t = (input.type || 'text').toLowerCase();
-          const isListTextType = t === 'text' || t === 'search' || t === 'tel' || t === 'url' || t === 'email';
-          if (input.list !== null && isListTextType) return 'combobox';
-          if (t === 'button' || t === 'submit' || t === 'reset' || t === 'image') return 'button';
-          if (t === 'checkbox') return 'checkbox';
-          if (t === 'radio') return 'radio';
-          if (t === 'range') return 'slider';
-          if (t === 'number') return 'spinbutton';
-          if (t === 'search') return 'searchbox';
-          if (t === 'hidden') return null;
-          if (t === 'file') return 'button';
-          return 'textbox';
-        }
-        case 'textarea':
-          return 'textbox';
+        case 'input':
+          return inputRole(el as HTMLInputElement);
         case 'select':
           return el.hasAttribute('multiple') || (el as HTMLSelectElement).size > 1 ? 'listbox' : 'combobox';
-        case 'option':
-          return 'option';
-        case 'fieldset':
-        case 'details':
-        case 'optgroup':
-          return 'group';
-        case 'figure':
-          return 'figure';
-        case 'meter':
-          return 'meter';
-        case 'h1':
-        case 'h2':
-        case 'h3':
-        case 'h4':
-        case 'h5':
-        case 'h6':
-          return 'heading';
-        case 'ul':
-        case 'ol':
-        case 'menu':
-          return 'list';
-        case 'li':
-          return 'listitem';
         case 'img':
           if (el.getAttribute('alt') === '' && !hasGlobalAriaOrFocus(el)) return 'presentation';
           return 'img';
-        case 'svg':
-          return 'img';
-        case 'nav':
-          return 'navigation';
-        case 'main':
-          return 'main';
         case 'header':
         case 'footer': {
           for (let at = parentOf(el); at !== null; at = parentOf(at)) {
@@ -2440,89 +2468,19 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           }
           return tag === 'header' ? 'banner' : 'contentinfo';
         }
-        case 'aside':
-          return 'complementary';
         case 'form':
-          return el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby') || (((el as Element & { ariaLabelledByElements?: readonly Element[] | null }).ariaLabelledByElements?.length ?? 0) > 0) ? 'form' : null;
+          return hasLandmarkName(el) ? 'form' : null;
         case 'section':
-          return el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby') || (((el as Element & { ariaLabelledByElements?: readonly Element[] | null }).ariaLabelledByElements?.length ?? 0) > 0) ? 'region' : null;
-        case 'article':
-          return 'article';
-        case 'table':
-          return 'table';
-        case 'thead':
-        case 'tbody':
-        case 'tfoot':
-          return 'rowgroup';
-        case 'tr':
-          return 'row';
+          return hasLandmarkName(el) ? 'region' : null;
         case 'td': {
           const table = el.closest('table');
           const tableRole = table?.getAttribute('role')?.trim().split(/\s+/).find((tok) => VALID_ARIA_ROLES.has(tok.toLowerCase()))?.toLowerCase();
           return tableRole === 'grid' || tableRole === 'treegrid' ? 'gridcell' : 'cell';
         }
-        case 'th': {
-          const scopeAttr = el.getAttribute('scope')?.toLowerCase();
-          if (scopeAttr === 'row' || scopeAttr === 'rowgroup') return 'rowheader';
-          if (scopeAttr === 'col' || scopeAttr === 'colgroup') return 'columnheader';
-          const previous = el.previousElementSibling;
-          const next = el.nextElementSibling;
-          if (previous === null && next === null) {
-            const tr = el.parentElement;
-            const table = tr !== null && tagOf(tr).toLowerCase() === 'tr' ? tr.closest('table') : null;
-            return table !== null && (table as HTMLTableElement).rows.length <= 1 ? null : 'columnheader';
-          }
-          if (previous !== null && tagOf(previous).toLowerCase() === 'th' && next !== null && tagOf(next).toLowerCase() === 'th') return 'columnheader';
-          const hasDataNeighbor = [previous, next].some((cell) =>
-            cell !== null && tagOf(cell).toLowerCase() === 'td' && ((cell.textContent ?? '').trim() !== '' || cell.children.length > 0));
-          return hasDataNeighbor ? 'rowheader' : 'columnheader';
-        }
-        case 'dialog':
-          return 'dialog';
-        case 'progress':
-          return 'progressbar';
-        case 'hr':
-          return 'separator';
-        case 'output':
-          return 'status';
-        case 'p':
-          return 'paragraph';
-        case 'strong':
-          return 'strong';
-        case 'em':
-          return 'emphasis';
-        case 'code':
-          return 'code';
-        case 'blockquote':
-          return 'blockquote';
-        case 'caption':
-          return 'caption';
-        case 'datalist':
-          return 'listbox';
-        case 'dd':
-          return 'definition';
-        case 'del':
-        case 's':
-          return 'deletion';
-        case 'ins':
-          return 'insertion';
-        case 'mark':
-          return 'mark';
-        case 'math':
-          return 'math';
-        case 'sub':
-          return 'subscript';
-        case 'sup':
-          return 'superscript';
-        case 'dfn':
-        case 'dt':
-          return 'term';
-        case 'time':
-          return 'time';
-        case 'search':
-          return 'search';
+        case 'th':
+          return tableHeaderRole(el);
         default:
-          return null;
+          return nativeRoles.get(tag) ?? null;
       }
     };
     const explicitRoleOf = (el: Element): string | null => {
@@ -2556,7 +2514,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         }
         return parent !== null && tagOf(parent) === 'DL' && isPresentationalRole(explicitRoleOf(parent));
       }
-      if (nativeRole === 'rowgroup' || nativeRole === 'row' || nativeRole === 'cell' || nativeRole === 'gridcell' || nativeRole === 'columnheader' || nativeRole === 'rowheader') {
+      if (tableRoles.has(nativeRole)) {
         const table = el.closest('table');
         return table !== null && isPresentationalRole(explicitRoleOf(table));
       }
@@ -2630,7 +2588,8 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       }
       if (role === 'combobox' || role === 'listbox') {
         if (el instanceof HTMLSelectElement) {
-          const selected = el.selectedOptions.length > 0 ? Array.from(el.selectedOptions) : (el.options.length > 0 ? [el.options[0]!] : []);
+          const selected = Array.from(el.selectedOptions);
+          if (selected.length === 0 && el.options.length > 0) selected.push(el.options[0]!);
           return selected.map((opt) => rawAccTextOf(opt, visited, inReference, hiddenAllowed, true)).join(' ');
         }
         if (el instanceof HTMLInputElement) return el.value;
@@ -2653,6 +2612,16 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         .split(/\s+/)
         .map((id): Element | null => ('getElementById' in root ? root.getElementById(id) : ownerDocumentOf(el).getElementById(id)))
         .filter((node): node is Element => node !== null);
+    };
+    const namingTags = new Map([['fieldset', 'legend'], ['figure', 'figcaption'], ['table', 'caption']]);
+    /** Only the first direct caption of the corresponding kind names the element. */
+    const namingChild = (el: Element, tag: string): Element | undefined => {
+      const namingTag = namingTags.get(tag);
+      if (namingTag === undefined) return undefined;
+      for (let child = el.firstElementChild; child !== null; child = child.nextElementSibling) {
+        if (tagOf(child).toLowerCase() === namingTag) return child;
+      }
+      return undefined;
     };
     const rawAccTextOf = (el: Element, visited: Set<Element>, inReference = false, hiddenAllowed = false, embedded = false, fromContent = false): string => {
       if (skipForText(el) || visited.has(el)) return '';
@@ -2735,15 +2704,10 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
             if (childAriaLabel !== null && childAriaLabel.trim() !== '') childLabel = childAriaLabel;
           }
           if (childLabel === null) {
-            const namingTag = childTag === 'fieldset' ? 'legend' : childTag === 'figure' ? 'figcaption' : childTag === 'table' ? 'caption' : null;
-            if (namingTag !== null) {
-              for (let c = childEl.firstElementChild; c !== null; c = c.nextElementSibling) {
-                if (tagOf(c).toLowerCase() === namingTag) {
-                  const caption = normalizeText(rawAccTextOf(c, visited, inReference, hiddenAllowed || isAriaHidden(c), false, false));
-                  if (caption !== '') childLabel = caption;
-                  break;
-                }
-              }
+            const child = namingChild(childEl, childTag);
+            if (child !== undefined) {
+              const caption = normalizeText(rawAccTextOf(child, visited, inReference, hiddenAllowed || isAriaHidden(child), false, false));
+              if (caption !== '') childLabel = caption;
             }
           }
           if (childLabel === null && !(childTag === 'table' && addsContentToName(childRole))) {
@@ -2843,15 +2807,10 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       }
       if (el instanceof HTMLInputElement && el.type === 'file') return 'Choose File';
       const tag = tagOf(el).toLowerCase();
-      if (tag === 'fieldset' || tag === 'figure' || tag === 'table') {
-        const namingTag = tag === 'fieldset' ? 'legend' : tag === 'figure' ? 'figcaption' : 'caption';
-        for (let child = el.firstElementChild; child !== null; child = child.nextElementSibling) {
-          if (tagOf(child).toLowerCase() === namingTag) {
-            const caption = normalizeText(rawAccTextOf(child, new Set([el]), false, includeHidden || isAriaHidden(child), false));
-            if (caption !== '') return caption;
-            break;
-          }
-        }
+      const captionElement = namingChild(el, tag);
+      if (captionElement !== undefined) {
+        const caption = normalizeText(rawAccTextOf(captionElement, new Set([el]), false, includeHidden || isAriaHidden(captionElement), false));
+        if (caption !== '') return caption;
       }
       const alt = el.getAttribute('alt');
       if (alt !== null && alt.trim() !== '') return normalizeText(alt);
@@ -2935,6 +2894,21 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       const aria = Number(el.getAttribute('aria-level'));
       return Number.isInteger(aria) && aria >= 1 ? aria : 0;
     };
+    /** Native checkboxes and radios take precedence over ARIA. */
+    const checkedState = (el: Element): boolean | 'mixed' => {
+      if (el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')) {
+        return el.indeterminate ? 'mixed' : el.checked;
+      }
+      const aria = el.getAttribute('aria-checked')?.toLowerCase();
+      return aria === 'mixed' ? 'mixed' : aria === 'true';
+    };
+    /** Missing and invalid aria-expanded values have no state. */
+    const expandedState = (el: Element): boolean | undefined => {
+      if (tagOf(el).toLowerCase() === 'details') return (el as HTMLDetailsElement).open;
+      const aria = el.getAttribute('aria-expanded')?.toLowerCase();
+      if (aria === 'true' || aria === 'false') return aria === 'true';
+      return undefined;
+    };
     return deep(scope).filter((el) => {
       if (!includeHidden && isAriaHidden(el)) return false;
       const role = implicitRoleOf(el);
@@ -2942,14 +2916,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       if (nameTest !== undefined && !nameTest(nameOf(el, role))) return false;
       if (descTest !== undefined && !descTest(descriptionOf(el))) return false;
       if (wantedDisabled !== undefined && isDisabledEl(el) !== wantedDisabled) return false;
-      if (wantedChecked !== undefined) {
-        const state: boolean | 'mixed' = el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')
-          ? (el.indeterminate ? 'mixed' : el.checked)
-          : el.getAttribute('aria-checked')?.toLowerCase() === 'mixed'
-            ? 'mixed'
-            : el.getAttribute('aria-checked')?.toLowerCase() === 'true';
-        if (state !== wantedChecked) return false;
-      }
+      if (wantedChecked !== undefined && checkedState(el) !== wantedChecked) return false;
       if (wantedPressed !== undefined) {
         const aria = el.getAttribute('aria-pressed')?.toLowerCase();
         const state: boolean | 'mixed' = aria === 'mixed' ? 'mixed' : aria === 'true';
@@ -2959,16 +2926,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         const state = el instanceof HTMLOptionElement ? el.selected : el.getAttribute('aria-selected')?.toLowerCase() === 'true';
         if (state !== wantedSelected) return false;
       }
-      if (wantedExpanded !== undefined) {
-        const state = tagOf(el).toLowerCase() === 'details'
-          ? (el as HTMLDetailsElement).open
-          : el.getAttribute('aria-expanded')?.toLowerCase() === 'true'
-            ? true
-            : el.getAttribute('aria-expanded')?.toLowerCase() === 'false'
-              ? false
-              : undefined;
-        if (state !== wantedExpanded) return false;
-      }
+      if (wantedExpanded !== undefined && expandedState(el) !== wantedExpanded) return false;
       if (wantedLevel !== undefined && levelOfEl(el) !== wantedLevel) return false;
       return true;
     });
@@ -3029,12 +2987,13 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           index = bodyStart + 1;
           let inClass = false;
           while (index < len && (raw[index] !== '/' || inClass)) {
-            if (raw[index] === '\\') {index += 2;}
-            else {
-              if (raw[index] === '[') inClass = true;
-              else if (raw[index] === ']') inClass = false;
-              index += 1;
+            if (raw[index] === '\\') {
+              index += 2;
+              continue;
             }
+            if (raw[index] === '[') inClass = true;
+            else if (raw[index] === ']') inClass = false;
+            index += 1;
           }
           if (index < len) index += 1;
           while (index < len && !raw.startsWith('>>', index)) index += 1;

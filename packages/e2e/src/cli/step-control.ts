@@ -389,6 +389,33 @@ function attachmentConnection(client: net.Socket, options: AttachmentSocketOptio
   };
 }
 
+/** Reject incompatible clients before checking whether the held run still exists. */
+function attachmentError(
+  hello: z.infer<Wire['AttachHello']>,
+  options: CommandServerOptions,
+  runEnded: boolean,
+): Extract<AttachReply, { type: 'error' }> | undefined {
+  if (hello.protocol !== options.wire.ATTACH_PROTOCOL) {
+    return {
+      type: 'error',
+      category: 'configuration',
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: 'attachment protocol mismatch between ' +
+        `the session client (e2e ${hello.version}) and e2e run (e2e ${options.version}). ` +
+        'Run the same e2e version for both.',
+    };
+  }
+  if (runEnded) {
+    return {
+      type: 'error',
+      category: 'configuration',
+      code: 'NO_SESSION',
+      message: options.wire.NO_HELD_TEST,
+    };
+  }
+  return undefined;
+}
+
 /** Routes the first line to a step command or an attachment handshake. */
 function commandServer(options: CommandServerOptions) {
   const connections = new Map<net.Socket, ReturnType<typeof attachmentConnection>['closeWithReply']>();
@@ -406,26 +433,7 @@ function commandServer(options: CommandServerOptions) {
       const hello = parseLine(line, options.wire.AttachHello);
 
       if (hello !== undefined) {
-        let error: Extract<AttachReply, { type: 'error' }> | undefined;
-
-        if (hello.protocol !== options.wire.ATTACH_PROTOCOL) {
-          error = {
-            type: 'error',
-            category: 'configuration',
-            code: 'UNSUPPORTED_CAPABILITY',
-            message: 'attachment protocol mismatch between ' +
-              `the session client (e2e ${hello.version}) and e2e run (e2e ${options.version}). ` +
-              'Run the same e2e version for both.',
-          };
-        } else if (runEnded) {
-          error = {
-            type: 'error',
-            category: 'configuration',
-            code: 'NO_SESSION',
-            message: options.wire.NO_HELD_TEST,
-          };
-        }
-
+        const error = attachmentError(hello, options, runEnded);
         if (error !== undefined) {
           client.end(`${JSON.stringify(error)}\n`);
           client.destroySoon();

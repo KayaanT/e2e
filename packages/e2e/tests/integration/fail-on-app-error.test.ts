@@ -26,6 +26,10 @@ const { resolveConfig } = (await import(resolveModule)) as typeof import('../../
 
 const SECRET = 'tok-secret-4242';
 const LATE_KEY = 'sk-late-provider-key-0123456789';
+const errorsByPath = new Map([
+  ['/boom-secret', `leaked ${SECRET}`],
+  ['/boom-late', `leaked ${LATE_KEY}`],
+]);
 const HINT = '. Read them with app.errors of the context that threw them, or set failOnAppError: false on a test that expects them';
 const NO_ERRORS = 'reports no uncaught app errors: the handle it opened declares no errors, and';
 
@@ -153,7 +157,7 @@ function throwingEngine(options: { readonly errors?: boolean } = {}): Engine {
         return;
       }
 
-      const message = pathname === '/boom-secret' ? `leaked ${SECRET}` : pathname === '/boom-late' ? `leaked ${LATE_KEY}` : `failed ${pathname}`;
+      const message = errorsByPath.get(pathname) ?? `failed ${pathname}`;
       const count = pathname === '/boom-many' ? 600 : 1;
       for (let each = 0; each < count; each += 1) {
         thrown(onEvent, count === 1 ? message : `error ${each}`);

@@ -101,7 +101,9 @@ beforeEach(() => {
     .mockReset()
     .mockImplementation(async (prompt) => {
       const message = String(prompt.message);
-      return message.includes('MCP') ? answers.mcp : message.includes('Which engines') ? answers.engines : answers.skills;
+      if (message.includes('MCP')) return answers.mcp;
+      if (message.includes('Which engines')) return answers.engines;
+      return answers.skills;
     });
   vi.mocked(clack.isCancel).mockImplementation((value) => typeof value === 'symbol');
   vi.mocked(spawnSync).mockReset().mockReturnValue(spawnResult(0));

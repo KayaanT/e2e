@@ -389,7 +389,9 @@ describe('scrollTo on a node', () => {
     await scroll(edge, '#carousel');
     const carousel = await offsets('#carousel');
     // In right-to-left, the start is offset 0 at the right and the offsets run negative to the left.
-    const expected = dir === 'ltr' ? (edge === 'left' ? 0 : carousel.maxLeft) : edge === 'right' ? 0 : -carousel.maxLeft;
+    const start = dir === 'ltr' ? 'left' : 'right';
+    const endOffset = dir === 'ltr' ? carousel.maxLeft : -carousel.maxLeft;
+    const expected = edge === start ? 0 : endOffset;
     expect(Math.abs(carousel.left - expected)).toBeLessThanOrEqual(1);
   });
 

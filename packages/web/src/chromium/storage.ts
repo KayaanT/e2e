@@ -182,17 +182,12 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
           const ab = decode(tag.ta.buf);
           if (!(ab instanceof ArrayBuffer)) throw new Error('invalid typed array buffer');
           const offset = tag.ta.o === undefined ? 0 : tag.ta.o;
-          const byteLength = tag.ta.l === undefined ? ab.byteLength - (typeof offset === 'number' ? offset : 0) : tag.ta.l;
-          const validIntegers =
-            typeof offset === 'number' && typeof byteLength === 'number' && Number.isInteger(offset) && Number.isInteger(byteLength);
-          const validBounds =
-            validIntegers &&
-            offset >= 0 &&
-            byteLength >= 0 &&
-            offset + byteLength <= ab.byteLength &&
-            offset % bpe === 0 &&
-            byteLength % bpe === 0;
-          if (!validBounds) {
+          if (typeof offset !== 'number' || !Number.isInteger(offset)) throw new Error('invalid typed array bounds');
+          const byteLength = tag.ta.l === undefined ? ab.byteLength - offset : tag.ta.l;
+          if (typeof byteLength !== 'number' || !Number.isInteger(byteLength)) throw new Error('invalid typed array bounds');
+          const inBounds = offset >= 0 && byteLength >= 0 && offset + byteLength <= ab.byteLength;
+          const aligned = offset % bpe === 0 && byteLength % bpe === 0;
+          if (!inBounds || !aligned) {
             throw new Error('invalid typed array bounds');
           }
           view = new ArrayType(ab, offset, ArrayType.BYTES_PER_ELEMENT === undefined ? byteLength : byteLength / bpe);
@@ -250,8 +245,10 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
     req.addEventListener('success', () => resolve(req.result));
     req.addEventListener('error', () => reject(req.error));
   });
-  const key = (keyPath: string | string[] | null): KeyPath =>
-    keyPath === null ? {} : Array.isArray(keyPath) ? { keyPathArray: keyPath } : { keyPath };
+  const key = (keyPath: string | string[] | null): KeyPath => {
+    if (keyPath === null) return {};
+    return Array.isArray(keyPath) ? { keyPathArray: keyPath } : { keyPath };
+  };
   if (seed !== undefined) {
     localStorage.clear();
     for (const { name, value } of seed.localStorage) localStorage.setItem(name, value);

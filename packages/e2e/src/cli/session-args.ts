@@ -65,8 +65,10 @@ export function parseAppOptions(input: AppFlagInput, cwd?: string): Record<strin
     base ??= {};
     base['url'] = input.url;
   }
-  if (base !== undefined && cwd !== undefined && typeof base['appPath'] === 'string' && base['appPath'] !== '' && !path.isAbsolute(base['appPath'])) {
-    base['appPath'] = path.resolve(cwd, base['appPath']);
+  if (base === undefined || cwd === undefined) return base;
+  const appPath = base['appPath'];
+  if (typeof appPath === 'string' && appPath !== '' && !path.isAbsolute(appPath)) {
+    base['appPath'] = path.resolve(cwd, appPath);
   }
   return base;
 }
@@ -218,6 +220,12 @@ export function formatSavedImageLine(saved: SavedImage): string {
   return `Saved screenshot: ${saved.path} (${saved.mimeType}, ${formatBytes(saved.bytes)})`;
 }
 
+/** Attached sessions use the held test's window mode. */
+function sessionMode(session: ListedSession): string {
+  if (session.kind === 'attached') return 'attached';
+  return session.headed ? 'headed' : 'headless';
+}
+
 /** Formats live sessions into an aligned table for `e2e session list`; `scope` adds the daemon scope each session belongs to (`--all`). */
 export function formatSessionTable(
   sessions: readonly ListedSession[],
@@ -232,7 +240,7 @@ export function formatSessionTable(
     session.id,
     session.target,
     session.platform ?? '-',
-    session.kind === 'attached' ? 'attached' : session.headed ? 'headed' : 'headless',
+    sessionMode(session),
     String(session.actions),
     formatIdle(session.lastActivityAt, now),
     ...(showScope ? [session.scope] : []),

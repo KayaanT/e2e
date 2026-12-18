@@ -2,7 +2,7 @@
 
 import type { CaptureSnapshotResult } from 'agent-device';
 import { KEY_NAMES, parseKey, type SemanticNode, type ViewportSize } from '@e2e-dev/core/engine';
-import { keyboardOnScreen, SCREEN_KINDS, scrollBoxOf, type ProjectedSnapshot } from './nodes.ts';
+import { keyboardOnScreen, SCREEN_KINDS, scrollBoxOf, type ProjectedNode, type ProjectedSnapshot } from './nodes.ts';
 import type { AgentDeviceClient, MobilePlatform } from './options.ts';
 import { contains, unsupported, type Point, type Rect } from './support.ts';
 
@@ -57,6 +57,20 @@ const EDGE_SHARE = 0.1;
 /** How many candidate points the search lays across the screen's shorter side. */
 const GRID_STEPS = 40;
 
+/** Classify a visible frame before looking for drag points. Only a downward pan is safe on a row. */
+function dragRegion(entry: ProjectedNode, platform: MobilePlatform, oversized: boolean): 'scroll' | 'row' | 'control' | 'ignore' {
+  if (SCROLL_KINDS.has(entry.kind)) return 'scroll';
+  const { role, children } = entry.node;
+  if (platform === 'ios') {
+    // SwiftUI can report the entire NavigationStack as a bar. Its buttons still have their own frames.
+    if (oversized && (role === 'toolbar' || role === 'navigation')) return 'ignore';
+    if (role === 'listitem' && scrollBoxOf(entry.parent) !== undefined) return 'row';
+  }
+  if (role !== undefined && CONTROL_ROLES.has(role)) return 'control';
+  if (children !== undefined || oversized || STATIC_ROLES.has(role ?? '')) return 'ignore';
+  return 'control';
+}
+
 /**
  * Where a keyboard-dismissing drag starts: the point nearest the middle of
  * the screen that is above the keyboard and clear of every control. When the
@@ -82,24 +96,12 @@ export function keyboardDragStart(
   const scrollViews: Rect[] = [];
   const merged = viewport.width * viewport.height * MERGED_SHARE;
   for (const entry of projected.index) {
-    const { rect, role, children, states } = entry.node;
+    const { rect, states } = entry.node;
     if (rect === undefined || states?.hidden === true || SCREEN_KINDS.has(entry.kind)) continue;
-    if (SCROLL_KINDS.has(entry.kind)) {
-      scrollViews.push(rect);
-      continue;
-    }
-    const oversized = rect.width * rect.height > merged;
-    // SwiftUI can report the entire NavigationStack as a bar. Its buttons still have their own frames.
-    if (platform === 'ios' && oversized && (role === 'toolbar' || role === 'navigation')) continue;
-    if (platform === 'ios' && role === 'listitem' && scrollBoxOf(entry.parent) !== undefined) {
-      rows.push(grow(rect, CONTROL_CLEARANCE));
-      continue;
-    }
-    const isControlRole = role !== undefined && CONTROL_ROLES.has(role);
-    const isInteractiveLeaf = children === undefined && !STATIC_ROLES.has(role ?? '') && !oversized;
-    if (isControlRole || isInteractiveLeaf) {
-      controls.push(grow(rect, CONTROL_CLEARANCE));
-    }
+    const region = dragRegion(entry, platform, rect.width * rect.height > merged);
+    if (region === 'scroll') scrollViews.push(rect);
+    if (region === 'row') rows.push(grow(rect, CONTROL_CLEARANCE));
+    if (region === 'control') controls.push(grow(rect, CONTROL_CLEARANCE));
   }
   const left = viewport.width * EDGE_SHARE;
   const right = viewport.width * (1 - EDGE_SHARE);
@@ -116,7 +118,11 @@ export function keyboardDragStart(
       if (controls.some((control) => contains(control, point))) continue;
       const distance = Math.hypot(x - centre.x, y - centre.y);
       const onRow = rows.some((row) => contains(row, point));
-      if (best === undefined || (best.onRow !== onRow ? !onRow : distance < best.distance)) best = { point, distance, onRow };
+      if (best !== undefined) {
+        if (onRow && !best.onRow) continue;
+        if (onRow === best.onRow && distance >= best.distance) continue;
+      }
+      best = { point, distance, onRow };
     }
   }
   return best && { point: best.point, onRow: best.onRow, inScrollView: scrollViews.length > 0 };

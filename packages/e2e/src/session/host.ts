@@ -60,6 +60,12 @@ interface CallFailureRecord {
   readonly category: ErrorCategory;
 }
 
+/** A recorded failure takes precedence over a later cancellation. */
+function callFailure(recorded: CallFailureRecord | undefined, signal: AbortSignal): CallFailureRecord | undefined {
+  if (recorded !== undefined) return recorded;
+  return signal.aborted ? { code: 'CANCELLED', category: 'infrastructure' } : undefined;
+}
+
 interface LiveSession {
   readonly id: string;
   readonly kind: 'standalone';
@@ -387,13 +393,9 @@ export class SessionHost {
       extra.signal,
     ).then(
       (raw) => {
-        const result = isGrammarVerb(name)
-          ? (recordedFailure !== undefined ? { ...raw, isError: true } : actionResult(name, raw))
-          : raw;
+        const result = actionResult(name, raw, recordedFailure !== undefined);
         const failed = result.isError === true;
-        const errorInfo = failed
-          ? recordedFailure ?? (extra.signal.aborted ? { code: 'CANCELLED', category: 'infrastructure' as const } : undefined)
-          : undefined;
+        const errorInfo = failed ? callFailure(recordedFailure, extra.signal) : undefined;
         if (failed) live.usage.failed(errorInfo?.code);
         return {
           sessionId: live.id,

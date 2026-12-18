@@ -67,7 +67,7 @@ import type { BrowserLease, LeaseDownloads } from './provider.ts';
 import { installAppLog } from './app-log.ts';
 import { environmentFacts, TraceFeed } from './trace-feed.ts';
 import { DialogRouter } from './dialogs.ts';
-import { applyPostSteps, frameSelectors, projectExpression } from './locators.ts';
+import { applyPostSteps, frameSelectors, projectExpression, type ProjectedLocator } from './locators.ts';
 import { ROOT_NODE_ID } from './observation.ts';
 import { frameProbe } from './frame-probe.ts';
 import { probeMatches, withObservedFrame } from './observed-frame.ts';
@@ -134,6 +134,24 @@ interface MeasurableFrame {
 interface StoredRoute {
   readonly predicate: RoutePredicate;
   readonly handler: RouteHandler;
+}
+
+/** Keep the same elements for the semantic read and the later action when filtering or probing a frame. */
+async function readCandidates(reading: Locator, token: string, target: ElementHandle<Element> | undefined, pin: boolean) {
+  if (target === undefined && !pin) {
+    return { handles: null, taken: await reading.evaluateAll(takeReadsFunction, { token }) };
+  }
+  const handles = target === undefined ? await reading.elementHandles() as ElementHandle<Element>[] : await probeMatches(target, reading);
+  const first = handles[0];
+  const taken = first === undefined ? [] : await first.evaluate(takeReadsFunction, { token, elements: handles });
+  return { handles, taken };
+}
+
+/** An exact label can match any associated label, even when aria-label overrides the control's name. */
+function candidateFilter({ displayValue, name }: ProjectedLocator): ((raw: RawNodeData) => boolean) | null {
+  if (displayValue !== null) return (raw) => matchesText(raw.value ?? '', displayValue);
+  if (name !== null) return (raw) => raw.labels !== null && raw.labels.some((label) => matchesText(label, name));
+  return null;
 }
 
 /** One entry of a handle's document setup: an init script, or a clock call. */
@@ -641,12 +659,9 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       await (options.openPage === true ? this.targetOf(operation, options).then(run) : this.onTab(operation, run));
     } catch (cause) {
       if (isClassified(cause) || isPwTimeout(cause)) throw cause;
-      const reason = watch.url !== undefined
-        ? `a route aborted the request for ${watch.url}`
-        : this.session?.navigatedOffline() === true
-          ? "the browser is offline (context.setNetwork('offline'))"
-          : undefined;
-      if (reason !== undefined) throw new TestError('ACTION_FAILED', `navigation failed: ${reason}: ${message(cause)}`, { cause });
+      const failed = (reason: string) => new TestError('ACTION_FAILED', `navigation failed: ${reason}: ${message(cause)}`, { cause });
+      if (watch.url !== undefined) throw failed(`a route aborted the request for ${watch.url}`);
+      if (this.session?.navigatedOffline() === true) throw failed("the browser is offline (context.setNetwork('offline'))");
       if (options.openPage === true) {
         const unreachable = unreachableReason(cause);
         if (unreachable !== undefined) throw new EngineError('APP_UNREACHABLE', unreachable, { retryable: false, cause });
@@ -838,7 +853,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     const { refs, page } = tab;
     const frame = observed ?? await this.frameOf(page, expression);
     const projected = projectExpression(page, expression, { testIdAttribute: this.testIdAttribute, frameHidden: frame.hidden });
-    const { displayValue, name, steps } = projected;
+    const predicate = candidateFilter(projected);
     // Every match is read by the `e2e-read` selector engine in the task that finds it, so a
     // page that replaces it a frame later cannot detach it before the read. A
     // predicate-filtered match is one element among many candidates (every input with a
@@ -849,22 +864,11 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     // acted on are one set of elements by construction.
     const read = readSelector({ testIdAttribute: this.testIdAttribute, secureFieldSelector: SECURE_FIELD_SELECTOR });
     const reading = projected.locator.locator(read.selector);
-    const handles = observed !== undefined
-      ? await probeMatches(observed.target, reading)
-      : displayValue !== null || name !== null
-        ? ((await reading.elementHandles()) as ElementHandle<Element>[])
-        : null;
+    const { handles, taken } = await readCandidates(reading, read.token, observed?.target, predicate !== null);
     /** Disposes every handle this locate took, on the paths that hand none of them out. */
     const releaseHandles = (): void => {
       for (const handle of handles ?? []) void handle.dispose().catch(() => undefined);
     };
-    const first = handles?.[0];
-    const taken =
-      handles === null
-        ? await reading.evaluateAll(takeReadsFunction, { token: read.token })
-        : first === undefined
-          ? []
-          : await first.evaluate(takeReadsFunction, { token: read.token, elements: handles });
     const reads = taken
       .filter((raw) => raw !== null)
       .map((raw) => (frame.hidden ? { ...raw, states: { ...raw.states, hidden: true } } : raw));
@@ -876,22 +880,12 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       );
     }
     const candidates = reads.flatMap((raw, index) => (projected.visible && raw.states.hidden ? [] : [{ raw, index }]));
-    // An exact label query matches any of the control's labels as the engine's reader names
-    // them, so text a label marks aria-hidden (a required-field marker) never hides a field,
-    // and an aria-label override or a second label does not either.
-    const predicate =
-      displayValue !== null
-        ? (raw: RawNodeData) => matchesText(raw.value ?? '', displayValue)
-        : name !== null
-          ? (raw: RawNodeData) =>
-              raw.labels !== null && raw.labels.some((label) => matchesText(label, name))
-          : null;
     const matches =
       predicate === null
         ? candidates
         : await applyPostSteps(
             candidates.filter(({ raw }) => predicate(raw)),
-            steps,
+            projected.steps,
             // A filter after a position runs on that one element alone.
             async ({ index }, options) => {
               const filtered = projected.locator.nth(index).filter(options);
@@ -996,7 +990,8 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
         });
       } catch (cause) {
         // The input went out to an open tab and the tab closed: closing was what it did.
-        if (sent && !isClassified(cause) && !currentOperation.signal.aborted && await closedUnder(tab.page, cause, currentOperation.timeoutMs, currentOperation.signal) && tab.closed()) return;
+        if (!sent || isClassified(cause) || currentOperation.signal.aborted) throw cause;
+        if (await closedUnder(tab.page, cause, currentOperation.timeoutMs, currentOperation.signal) && tab.closed()) return;
         throw cause;
       }
     }), classifyInputError));
@@ -1063,10 +1058,8 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
               return !active.disabled && !active.readOnly && !['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image', 'range', 'color'].includes(active.type);
             }
             if (active instanceof HTMLTextAreaElement) return !active.disabled && !active.readOnly;
-            if (active instanceof HTMLSelectElement || active instanceof HTMLButtonElement || active instanceof HTMLAnchorElement ||
-                active instanceof HTMLIFrameElement || active instanceof HTMLFrameElement) {
-              return false;
-            }
+            if (active instanceof HTMLSelectElement || active instanceof HTMLButtonElement || active instanceof HTMLAnchorElement) return false;
+            if (active instanceof HTMLIFrameElement || active instanceof HTMLFrameElement) return false;
             return true;
           }, CLOSED_SHADOW_ROOTS_KEY)
           .catch(() => false),
