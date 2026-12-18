@@ -523,7 +523,7 @@ timeout; the next attempt waits for them to finish.
 | `validate` | Requires `app.bundleId` or `app.appPath` and refuses `app.url` for now, with a note on reaching this machine from the platform's device. |
 | `navigate`, `back`, `openApp`, `closeApp`, `reset` | `navigate` opens a link in the pinned app. `openApp` launches or foregrounds it. With `{ restart: true }`, it starts a fresh process. `closeApp` quits the app and keeps its storage. `reset` clears storage. |
 | `artifacts` | Redacted screenshots under `screenshots/NNN-<label>.png`; a screenshot that cannot be redacted fails instead of being written. Video, when the attempt's [video mode](/reference/config#video) records, as `video/video.mp4`, or a device provider's own recording. |
-| `location` | `<bundle id> / <screen title>`, the replay cache's anchor. iOS uses the navigation bar title. Without a navigation bar, iOS uses the first drawn heading only if it starts in the top third of the screen. The heading fallback is available from `@e2e-dev/mobile` 0.14.0. Earlier releases report no screen title when the navigation bar is absent. Android uses the toolbar title. |
+| `location` | `<bundle id> / <screen title>`, the replay cache's anchor. iOS uses the navigation bar title. Without a navigation bar, iOS uses the first drawn heading only if it starts in the top third of the screen. Android uses the toolbar title. |
 | `storage` | Not declared. `test.setup` and `session:` are unavailable. |
 
 </Fold>
@@ -1741,9 +1741,7 @@ The replay cache anchors on the [`location`](#capabilities) a device reports,
 again. Where a simulator's tree is read through the accessibility service, as
 on [Revyl](/integrations/revyl), it has no navigation bar, and the screen
 title is its first drawn heading, when that heading starts in the top third
-of the screen. Available from `@e2e-dev/mobile` 0.14.0. Earlier releases
-report no screen title when the navigation bar is absent, so the cache
-anchors on the bundle id alone there.
+of the screen.
 
 ```ts
 await screen.getByText('General').tap();
