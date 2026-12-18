@@ -41,7 +41,7 @@ test('void an invoice', async ({ app, screen }) => {
 
 #### `getByRole`
 
-[ロール](#types)でノードを検索し、必要に応じてアクセシブルな名前や状態で絞り込みます。
+ロールでノードを検索し、必要に応じてアクセシブルな名前や状態で絞り込みます。
 
 ```ts
 getByRole(role: Role | RoleAlias, options?: RoleOptions): Locator;
@@ -55,7 +55,7 @@ screen.getByRole('button', { name: 'Save', disabled: true }); // the object form
 screen.getByRole('heading', /welcome/i, { level: 1 });
 ```
 
-アクセシブルな名前は、第 2 引数に文字列または `RegExp` で渡し、その後にほかのオプションを指定します。オブジェクト形式の `{ name: 'Save' }` も同じクエリです。オプションは [`RoleOptions`](#types) で、`pressed` はトグルボタンの押下状態、`level` は 1〜6 の見出しレベル、またはリスト項目・行・ツリー項目の `aria-level` です。`expanded: false` は閉じたメニューボタンなど折りたたまれたノードに一致します。展開できない、あるいはプラットフォームが報告しない（モバイルエンジンの Android スピナーなど）ため展開状態を持たないノードは、`expanded: true` にも `expanded: false` にも一致しませんが、[`.not.toBeExpanded()`](/reference/expect#tobechecked-tobeselected-and-tobeexpanded) はパスします。`checked`、`disabled`、`selected`、`pressed` の状態がない場合は `false` として扱われます（Web エンジンでは、Playwright がそれらに対応しないロールでの `checked`、`selected`、`pressed` を拒否します）。ラベルのないリスト項目やステータス内の可視コンテンツには、たとえば `screen.getByRole('listitem').filter({ hasText: 'Invoice 42' })` のようにテキストで絞り込んでください。
+アクセシブルな名前は、第 2 引数に文字列または `RegExp` で渡し、その後にほかのオプションを指定します。オブジェクト形式の `{ name: 'Save' }` も同じクエリです。オプションは `RoleOptions` で、`pressed` はトグルボタンの押下状態、`level` は 1〜6 の見出しレベル、またはリスト項目・行・ツリー項目の `aria-level` です。`expanded: false` は閉じたメニューボタンなど折りたたまれたノードに一致します。展開できない、あるいはプラットフォームが報告しない（モバイルエンジンの Android スピナーなど）ため展開状態を持たないノードは、`expanded: true` にも `expanded: false` にも一致しませんが、[`.not.toBeExpanded()`](/reference/expect#tobechecked-tobeselected-and-tobeexpanded) はパスします。`checked`、`disabled`、`selected`、`pressed` の状態がない場合は `false` として扱われます（Web エンジンでは、Playwright がそれらに対応しないロールでの `checked`、`selected`、`pressed` を拒否します）。ラベルのないリスト項目やステータス内の可視コンテンツには、たとえば `screen.getByRole('listitem').filter({ hasText: 'Invoice 42' })` のようにテキストで絞り込んでください。
 
 <Note>
 ロールクエリは、描画されていないノードや `aria-hidden` の下にあるノードなど、アクセシビリティツリーから隠されたノードには一致しません。ほかのクエリの `visible: true` は、`toBeVisible()` と同じ判定で、描画されるノードだけを残します。そのため、`aria-hidden` でも描画されるノードは可視とみなします。[非表示の重複要素](#hidden-duplicates)を参照してください。デバイスやデスクトップアプリでは、ロールクエリはエンジンが非表示とマークしたノードをすべて除外します。これには画面外にスクロールされた要素も含まれる場合があります。各エンジンが何を非表示とみなすかは、[モバイル](/reference/mobile#visibility)と[デスクトップ](/reference/desktop#visibility)を参照してください。
@@ -63,7 +63,7 @@ screen.getByRole('heading', /welcome/i, { level: 1 });
 
 ##### `img` の別名
 
-`img` はロールではなく別名です（[`RoleAlias`](#types)）。`getByRole('img', { name })` は `getByRole('image', { name })` と同じクエリを作ります。Web の `image` は、代替テキストを持つ `<img>` と、`role="img"` を持つすべての要素を対象にします。`<img alt="">` は装飾なので一致しません。ただし、`title`、`tabindex`、グローバル ARIA 属性のいずれかがあれば `image` になります。
+`img` はロールではなく別名です（`RoleAlias`）。`getByRole('img', { name })` は `getByRole('image', { name })` と同じクエリを作ります。Web の `image` は、代替テキストを持つ `<img>` と、`role="img"` を持つすべての要素を対象にします。`<img alt="">` は装飾なので一致しません。ただし、`title`、`tabindex`、グローバル ARIA 属性のいずれかがあれば `image` になります。
 
 ##### Web のロール
 
@@ -577,8 +577,6 @@ Next: e2e run --step next to resume the test, or e2e run --step stop to end the 
 | [`screen.keyboard.press`](#screen-keyboard-press) | `Promise<void>` |
 | [`screen.keyboard.dismiss`](#screen-keyboard-dismiss) | `Promise<void>` |
 
-`e2e` 0.27.0 から利用できます。
-
 `screen.keyboard` は、この screen 上でフォーカスを持っている要素にキーを送信します。`type` と `press` はキーボードを持つすべてのエンジンで動作し、各呼び出しはステップとして記録されます。名前で指定できる要素がある場合は、[`locator.fill`](#fill) や [`locator.press`](#press) を優先してください。ロケーターには `keyboard` がありません。
 
 バックグラウンドのタブや Electron ウィンドウでは、その画面をアクティブにすることなくキーが届きます。デスクトップでは OS が最前面のウィンドウにキーを送るため、まずそのウィンドウが前面に出ます。
@@ -674,7 +672,7 @@ await row.click({ modifiers: ['Shift'] });
 await screen.getByText('Shipping address').tap({ count: 3 });
 ```
 
-`click` は `tap` の別名です。オプションは [`TapOptions`](#types) です。
+`click` は `tap` の別名です。オプションは `TapOptions` です。
 
 - `count`: 連続して行うタップの回数です。正の安全な整数（safe integer）で、既定値は 1 です。ブラウザではクリックが 1 回の複数クリックとして届くため、トリプルクリックで段落が選択されます。デバイスでは `doubleTap` と同じ間隔で `count` 回押します。`count: 2` は [`doubleTap()`](#doubletap) と同じアクションです。3 以上には `multiTap` アクションを列挙するエンジンが必要で、ブラウザエンジンとモバイルエンジンはどちらも対応しています。
 - `modifiers`: ポインターのクリック中に押し続けるキー（`Shift`、`Control`、`Alt`、`Meta`、`ControlOrMeta`（Windows と Linux では Control、macOS では Meta））。ブラウザエンジンが指定のキーを押したままにします。
@@ -1217,145 +1215,6 @@ await screen.getByTestId('spinner').waitFor({ state: 'hidden' }); // default sta
 | `isVisible()`, `isHidden()` | `false`, `true` | `LOCATOR_AMBIGUOUS` |
 | アサーション | タイムアウトまでポーリングし、`ASSERTION_FAILED` | `LOCATOR_AMBIGUOUS` |
 | ドキュメントにないフレーム内での上記操作 | `count()`、`all()`、`allTextContents()`、`isVisible()`、`isHidden()` は 0 件と同じ。アクションと読み取りはフレームをタイムアウトまで待ち、`LOCATOR_NOT_FOUND`。アサーションは同様に待ち、`ASSERTION_FAILED` | 複数のフレームが一致すれば `LOCATOR_AMBIGUOUS` |
-
-## 型
-
-```ts
-export type Role =
-  | 'button'
-  | 'link'
-  | 'textbox'
-  | 'searchbox'
-  | 'combobox'
-  | 'listbox'
-  | 'option'
-  | 'checkbox'
-  | 'radio'
-  | 'radiogroup'
-  | 'switch'
-  | 'slider'
-  | 'spinbutton'
-  | 'progressbar'
-  | 'meter'
-  | 'image'
-  | 'heading'
-  | 'tab'
-  | 'tablist'
-  | 'tabpanel'
-  | 'menu'
-  | 'menubar'
-  | 'menuitem'
-  | 'menuitemcheckbox'
-  | 'menuitemradio'
-  | 'toolbar'
-  | 'tooltip'
-  | 'tree'
-  | 'treeitem'
-  | 'list'
-  | 'listitem'
-  | 'table'
-  | 'grid'
-  | 'row'
-  | 'rowgroup'
-  | 'rowheader'
-  | 'cell'
-  | 'gridcell'
-  | 'columnheader'
-  | 'separator'
-  | 'group'
-  | 'article'
-  | 'figure'
-  | 'form'
-  | 'status'
-  | 'alert'
-  | 'dialog'
-  | 'alertdialog'
-  | 'main'
-  | 'navigation'
-  | 'banner'
-  | 'contentinfo'
-  | 'complementary'
-  | 'region';
-
-export type RoleAlias = 'img';
-
-export type TextMatch = string | RegExp;
-
-export interface TextMatchOptions {
-  exact?: boolean;
-  visible?: boolean;
-}
-
-export interface RoleOptions extends TextMatchOptions {
-  name?: TextMatch;
-  checked?: boolean;
-  disabled?: boolean;
-  selected?: boolean;
-  expanded?: boolean;
-  pressed?: boolean;
-  level?: number;
-}
-
-export interface ActionOptions {
-  timeout?: number;
-}
-
-export interface LongPressOptions extends ActionOptions {
-  duration?: number;
-}
-
-export interface PressSequentiallyOptions extends ActionOptions {
-  delay?: number;
-}
-
-export interface SwipeOptions {
-  direction: ScrollDirection;
-  momentum?: Momentum;
-  from?: never;
-  to?: never;
-  duration?: never;
-}
-
-export interface SwipePathOptions {
-  from: ScreenPoint;
-  to: ScreenPoint;
-  duration?: number;
-  direction?: never;
-  momentum?: never;
-}
-
-export type Point = ViewportPoint; // { x: number; y: number }
-
-export type ScreenCoordinate = number | `${number}%`;
-
-export interface ScreenPoint {
-  readonly x: ScreenCoordinate;
-  readonly y: ScreenCoordinate;
-}
-
-export interface ClickOptions extends ActionOptions {
-  modifiers?: readonly KeyModifier[];
-}
-
-export type KeyModifier = 'Shift' | 'Control' | 'Alt' | 'Meta' | 'ControlOrMeta';
-
-export interface TapOptions extends ClickOptions {
-  position?: Point;
-  count?: number;
-}
-
-export type SelectOption =
-  | string
-  | { label: string; value?: never; index?: never }
-  | { value: string; label?: never; index?: never }
-  | { index: number; label?: never; value?: never };
-
-export type ScrollDirection = 'up' | 'down' | 'left' | 'right';
-
-export type ScrollEdge = 'top' | 'bottom' | 'left' | 'right';
-
-export type Momentum = 'none' | 'slow' | 'fast';
-```
 
 ## 関連項目
 

@@ -18,6 +18,8 @@ export interface EasSessionParams {
   readonly applicationArchiveUrl?: string | undefined;
   /** An iOS device name or UDID, or an Android AVD hardware profile. */
   readonly deviceIdentifier?: string | undefined;
+  /** The Android system image package the emulator boots (`system-images;android-36;google_apis;x86_64`); Expo has no such field for iOS and rejects it there. */
+  readonly systemImagePackage?: string | undefined;
   readonly maxIdleTimeMinutes?: number | undefined;
   readonly maxRunTimeMinutes?: number | undefined;
   /** The agent-device version Expo starts the daemon at. */
@@ -110,12 +112,16 @@ export function easSessions(credentials: ExpoCredentials): EasSessions {
     return data;
   };
   return {
-    async create({ platform, deviceIdentifier, ...fields }, signal) {
+    async create({ platform, deviceIdentifier, systemImagePackage, ...fields }, signal) {
+      const device = {
+        ...(deviceIdentifier === undefined ? {} : { deviceIdentifier }),
+        ...(systemImagePackage === undefined ? {} : { systemImagePackage }),
+      };
       const input = {
         ...fields,
         platform: platform.toUpperCase(),
         type: 'AGENT_DEVICE',
-        ...(deviceIdentifier === undefined ? {} : { [platform]: { deviceIdentifier } }),
+        ...(Object.keys(device).length === 0 ? {} : { [platform]: device }),
       };
       const created = field(field(await graphql(CREATE, { input }, signal), 'deviceRunSession'), 'createDeviceRunSession');
       const id = field(created, 'id');
@@ -135,12 +141,12 @@ export function easSessions(credentials: ExpoCredentials): EasSessions {
       const daemonToken = field(config, 'agentDeviceRemoteSessionToken');
       const previewUrl = field(config, 'webPreviewUrl');
       const previewToken = field(config, 'webPreviewToken');
-      if (
-        typeof status !== 'string' ||
-        (jobRun != null && typeof job !== 'string') ||
-        (config != null && !isRecord(config)) ||
-        ![daemonUrl, daemonToken, previewUrl, previewToken].every((value) => value == null || typeof value === 'string')
-      ) {
+      const invalidJob = jobRun != null && typeof job !== 'string';
+      const invalidConfig = config != null && !isRecord(config);
+      const invalidStrings = ![daemonUrl, daemonToken, previewUrl, previewToken].every(
+        (value) => value == null || typeof value === 'string',
+      );
+      if (typeof status !== 'string' || invalidJob || invalidConfig || invalidStrings) {
         throw unexpected('deviceRunSessions.byId');
       }
       if (status === 'STOPPED' || status === 'ERRORED') return { phase: 'ended', status: status.toLowerCase() };

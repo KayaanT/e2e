@@ -144,12 +144,12 @@ export interface EngineHandle<
 | [`screens`](#screens) | `EngineScreens` |
 | [`fixtures`](#extensions) | 工厂 |
 | [`members`](#context-and-screen-members) | 工厂 |
-| [`sibling`](#open) | 方法 |
+| [`sibling`](#launch) | 方法 |
 | [`isolation`](#lifecycle) | `'attempt' \| 'worker'` |
 | [`state`](#storage) | `EngineStateCapability` |
 | [`artifacts`](#artifacts) | `EngineArtifacts` |
 | [`validateApp`](#app) | 方法 |
-| [`secrets`](#open) | `Secret[]` |
+| [`secrets`](#launch) | `Secret[]` |
 | [`session`](#navigation) | `EngineSession` |
 | [`prepare`、`finish`、`doctor`、`init`、`startAttempt`、`settleAttempt`、`endAttempt`、`dispose`](#lifecycle) | 钩子 |
 
@@ -252,7 +252,7 @@ export interface OperationContext {
 | `grantsAllPermissions: true` | - | - | `app.permissions: 'all'`，引擎以 `EngineAppInfo.allPermissions` 接收。未声明时，加载配置会拒绝 `'all'`。 |
 | `launchArgumentValues: true` | - | - | 对象形式的 `app.launchArguments`，位于 `EngineAppInfo.launchArgumentValues` 中。 |
 | `fileApps: true` | - | - | `app.url` 为 `file:` URL 的测试目标，从测试执行框架所在机器的磁盘读取。调用 `validateApp` 时会传入 `fileApp: true`。未声明时，加载配置会拒绝文件 `app.url`。 |
-| `fullPageScreenshots: true` | - | `artifacts` | `app.screenshot({ fullPage })` 和 `expect(screen).toHaveScreenshot({ fullPage })`，并遮蔽页面上的每个安全字段。视口的 `clip` 无需此标志：由测试执行框架自行裁剪。自 `e2e` 0.27.0 起可用。 |
+| `fullPageScreenshots: true` | - | `artifacts` | `app.screenshot({ fullPage })` 和 `expect(screen).toHaveScreenshot({ fullPage })`，并遮蔽页面上的每个安全字段。视口的 `clip` 无需此标志：由测试执行框架自行裁剪。 |
 | `performAt` + `pointerActions` | `pointer` | `observe` | 在视口坐标点上执行一次指针操作，无需对应节点。 |
 | `keyboard.{type,press,dismiss?}` | `keyboard` | `observe` | 向当前焦点所在位置输入。 |
 | `screens.{list,activate,close,open?}` | `screens` | `observe` | `context.screens()`、`context.waitForScreen()`、每个屏幕的窗口成员，以及带 `open` 时的 `context.newScreen()`。参阅[屏幕](#screens)。 |
@@ -304,7 +304,7 @@ export interface ViewportIntersection {
 | `close_tab` | `session.closeTab` |
 | `tap_at`、`hover_at` | `actions` 或 `pointerActions` 中的 `tap` 或 `hover` 种类 |
 | `drag_at` | `actions` 或 `pointerActions` 中的 `dragTo` 种类 |
-| `swipe_at` | `pointerActions` 中的 `swipeTo` 种类，且未在其中声明 `dragTo`。自 `e2e` 0.27.0 起可用 |
+| `swipe_at` | `pointerActions` 中的 `swipeTo` 种类，且未在其中声明 `dragTo` |
 | `type_at` | `fill` 或 `keyboard` |
 | `press_at` | `press` 或 `keyboard` |
 | `select_at` | `selectOption` |
@@ -333,8 +333,8 @@ export interface ViewportIntersection {
 | `test.setup` 会话、`session:` 选项 | `state` |
 | `app.screenshot()`、断言证据、失败截图 | `artifacts` |
 | `locator.screenshot()` | `artifacts`，以及 `observe` 和 `locate`；如果声明了 `scrollIntoView` 操作，也会使用它 |
-| `app.screenshot({ clip })` | `artifacts`，以及 `observe`。自 `e2e` 0.27.0 起可用 |
-| `app.screenshot({ fullPage })`、`toHaveScreenshot({ fullPage })` | `fullPageScreenshots: true`。自 `e2e` 0.27.0 起可用 |
+| `app.screenshot({ clip })` | `artifacts`，以及 `observe` |
+| `app.screenshot({ fullPage })`、`toHaveScreenshot({ fullPage })` | `fullPageScreenshots: true` |
 | 来自配置、测试目标、测试或 `--video` 的除 `off` 外的所有 [`video` 模式](/reference/config#recording) | `artifacts` |
 | `app.open()` | `session.open`；对于没有应用 URL 的测试目标，使用 `session.restart`；对于配置了 `app.linkBase` 的测试目标中的路径，使用 `session.openLink` |
 | `app.back()` | `session.back` |
@@ -394,11 +394,11 @@ export interface EngineKeyboard {
 
 | 钩子 | 运行时机 |
 | --- | --- |
-| [`prepare(info)`](#prepare) | 每个测试目标一次，在任何工作进程启动前 |
+| [`prepare(info)`](#provision) | 每个测试目标一次，在任何工作进程启动前 |
 | [`finish(info)`](#dispose) | 测试目标的最后一个工作进程退出后 |
 | [`doctor(info)`](#doctor) | `e2e doctor` 中每个测试目标一次，测试运行期间不调用 |
 | [`init(info)`](#start) | 每个工作进程一次，在其第一个步骤之前 |
-| [`startAttempt(context)`](#open) | 每次尝试之前 |
+| [`startAttempt(context)`](#launch) | 每次尝试之前 |
 | [`settleAttempt(context)`](#flush) | 测试体结束后，以及拆除阶段结束后 |
 | [`endAttempt(context)`](#dispose) | 每次尝试之后 |
 | [`dispose(context)`](#dispose) | 工作进程关闭时 |
@@ -567,7 +567,7 @@ export interface EngineInitInfo extends EngineHostIdentity {
 | `app` | 测试目标声明的应用；参阅 [`EngineAppInfo`](#engineapp)。 |
 | `env` | 当前工作进程的环境变量：运行环境加上该测试目标的 `prepare` 返回结果中的 `env`。请从这里读取 `prepare` 准备的资源，切勿读取 `process.env`：进程内工作进程与运行器及其他测试目标共享同一个进程。 |
 | `headed` | 运行是否要求显示可见界面（`--headed`）。 |
-| `liveSession` | 当工作进程为编码智能体驱动的实时会话（`e2e mcp`）提供服务时为 `true`，在测试运行（`e2e run`、`openHost`、`launch()` 宿主或先运行测试的 `open_session {test}`）中绝不为 `true`。引擎可以为实时会话提供测试中不允许的能力，例如驱动用户已经打开的应用。旧版测试执行框架会省略该字段：缺失时视为测试运行。自 `e2e` 0.27.0 起可用。 |
+| `liveSession` | 当工作进程为编码智能体驱动的实时会话（`e2e mcp`）提供服务时为 `true`，在测试运行（`e2e run`、`openHost`、`launch()` 宿主或先运行测试的 `open_session {test}`）中绝不为 `true`。引擎可以为实时会话提供测试中不允许的能力，例如驱动用户已经打开的应用。旧版测试执行框架会省略该字段：缺失时视为测试运行。 |
 | `workerSlot` | 当前工作进程在该测试目标所有工作进程中的 0 起始槽位编号：工作进程启动时可用的最小槽位，因此替代工作进程会接管已退出工作进程的槽位。拥有多个设备的引擎会为每个槽位分配各自独立的设备。`config.workers` 限制了测试目标可达到的槽位数。 |
 | `signal` | 收到中断或 `init` 超出启动超时时中止；`init` 必须及时停止。 |
 | `log` | 报告一行进度信息。运行器会将其作为 `notice` 运行事件流式发送到报告器和每个宿主输出端，并附带测试目标和工作进程槽位前缀。适合记录仅在工作进程启动后才产生的信息，例如托管浏览器的实时查看 URL。`init` 之后记录的日志在工作进程存活期间仍会送达，进程退出后会被丢弃。该行会原样显示，因此切勿在其中包含令牌或其他机密值。 |
@@ -734,7 +734,7 @@ export interface EngineObserveOptions {
 | `options.pixels` | 请求与语义树同一修订版本的视口遮罩像素，或在启用 `fullPage` 时请求整个页面的遮罩像素。 |
 | `options.pixelFallback` | 允许使用[像素回退](#pixel-fallback)。 |
 | `options.comparable` | 像素将与已保存的截图进行比对：在平台支持的情况下，将状态栏时钟和电量等系统界面元素固定为恒定状态。 |
-| `options.fullPage` | 配合 `pixels` 使用，捕获整个可滚动页面而不仅是视口。请遮蔽页面上的每个安全字段，并在 `maskedRegionCount` 中全部计入：测试执行框架会将该计数与树中的安全节点比对，因此只读到视口范围的树无法证明视口下方已遮罩。只有声明了 `fullPageScreenshots` 的引擎才会收到该选项。自 `e2e` 0.27.0 起可用。 |
+| `options.fullPage` | 配合 `pixels` 使用，捕获整个可滚动页面而不仅是视口。请遮蔽页面上的每个安全字段，并在 `maskedRegionCount` 中全部计入：测试执行框架会将该计数与树中的安全节点比对，因此只读到视口范围的树无法证明视口下方已遮罩。只有声明了 `fullPageScreenshots` 的引擎才会收到该选项。 |
 
 整页像素会将 `ObservationPixels.scroll` 设为页面已滚动的距离（CSS 像素），并将 `scale` 设为页面每个 CSS 像素对应的图像像素数。测试执行框架会按 `scroll` 偏移每个节点的矩形框，以便在页面上放置遮罩。
 
@@ -1141,8 +1141,6 @@ export interface EngineSession {
 
 ### 屏幕
 
-自 `e2e` 0.27.0 起可用。
-
 具有标签页或窗口的引擎可声明 `screens`，让测试可以通过其 [`context`](/reference/context) 分别操作各个屏幕。这些内容均为可选且增量式扩展：`spiVersion` 仍保持为 `1`。
 
 ```ts
@@ -1387,7 +1385,7 @@ async locate(expression) {
 - `filter` 的 `hasText` 读取 `name`、`text` 和 `value`，因此它会保留被 `text` 查询跳过的节点。
 - 当容器重复包含后代节点的文本时，`text` 和 `label` 返回最内层的匹配。
 - 使用 `textQuery: 'text'` 时，`text` 查询只匹配 `text`，与浏览器行为一致，适用于携带每个元素文本的语义树。此时限定作用域的文本查询在文本属于作用域元素自身时也会返回该作用域元素。
-- 使用 `offTree` 时，`role` 查询会排除该选项返回 `true` 的每个节点：即不在无障碍树中但仍渲染的节点，例如网页端 `aria-hidden` 下的节点。其他查询种类和 `visible` 仍会保留它。自 `e2e` 0.27.0 起可用。
+- 使用 `offTree` 时，`role` 查询会排除该选项返回 `true` 的每个节点：即不在无障碍树中但仍渲染的节点，例如网页端 `aria-hidden` 下的节点。其他查询种类和 `visible` 仍会保留它。
 - 语义树包含全部信息的引擎（设备、桌面应用）会调用它。浏览器引擎则用自身的查询引擎响应，其中 `text` 只读取文本内容，从不读取无障碍名称。
 - `selector` 表达式需要 `selector` 选项，该选项同步返回结果。带有 `scope` 时，该选项在一次调用中收到作用域匹配节点的后代。选择器语言为异步的引擎（例如 DevTools 查询、设备守护进程）应先查询 `expressionSelectors(expression)` 返回的每个选择器（包括作用域的），再基于这些结果回答。
 - `frame` 表达式会产生 `FRAME_NOT_FOUND`。
@@ -1673,7 +1671,7 @@ export interface EngineStateCapability {
 | [`startVideo(context)`](#videos) | `Promise<void>` |
 | [`stopVideo(context)`](#videos) | `Promise<readonly VideoSegment[]>` |
 
-`screenshot` 是必需的，返回其写入文件的路径。截图应已脱敏：在源头遮蔽安全字段。所有路径都相对于引擎在 `startAttempt` 中收到的尝试产物目录。自 `e2e` 0.27.0 起，只有声明了 `fullPageScreenshots` 的引擎才会收到 `options`：按视口截图相同的像素密度截取整个页面，并可按页面 CSS 像素中的 `clip` 裁剪。请遮蔽页面上的每个安全字段，而不仅是视口内的字段；如果 `clip` 完全不在页面上，请抛出 `TestError('INVALID_ARGUMENT')`。
+`screenshot` 是必需的，返回其写入文件的路径。截图应已脱敏：在源头遮蔽安全字段。所有路径都相对于引擎在 `startAttempt` 中收到的尝试产物目录。只有声明了 `fullPageScreenshots` 的引擎才会收到 `options`：按视口截图相同的像素密度截取整个页面，并可按页面 CSS 像素中的 `clip` 裁剪。请遮蔽页面上的每个安全字段，而不仅是视口内的字段；如果 `clip` 完全不在页面上，请抛出 `TestError('INVALID_ARGUMENT')`。
 
 ```ts
 artifacts: {
@@ -1843,7 +1841,7 @@ test('prints a receipt', { platforms: ['kiosk'] }, async ({ printer }) => {
 | `attachArtifact(kind, relativePath)` | 注册当前步骤在尝试产物目录下生成的文件。如果路径是绝对路径或超出了该目录，会抛出 `ENGINE_FAILURE`。 |
 | `attachViewport(viewport)` | 记录当前步骤设置的视口。 |
 | `locator(expression)` | 从原始表达式（例如平台选择器）创建公共定位器。 |
-| `expressionOf(api, locator)` | 读取测试定位器背后的表达式。自 `e2e` 0.27.0 起可用。 |
+| `expressionOf(api, locator)` | 读取测试定位器背后的表达式。 |
 | `screen(scope)` | 创建屏幕作用域，其每次查询都会被 `scope` 包装，例如嵌套文档。 |
 | [`expectable(target, factory)`](#expectations) | 让 `expect(fixture)` 返回匹配器。 |
 
@@ -1949,98 +1947,6 @@ const printer = context.expectable(surface, () =>
 );
 return context.fixture('printer', printer, { print: { kind: 'resource' } });
 ```
-
-## 类型
-
-### 导出的名称
-
-`EngineCleanupContext`、`EngineDisposeContext`、`OperationContext`、`TextPattern`、`SemanticQuery`、`LocatorExpression`、`NodeRef`、`SemanticNode`、`ViewportPoint`、`ViewportSize`、`ObservationPixels`、`LocatorAction`、`LocatorActionKind`、`PointerAction`、`PointerActionKind`、`ScrollDirection`、`ScrollEdge`、`Momentum`、`SelectOption`、`Key`、`KeyModifier`、`KeyName`、`ParsedKey`、`ENGINE_SPI_VERSION`、`FIRST_SCREEN`、`LOCATOR_ACTION_KINDS`、`KNOWN_LOCATOR_ACTION_KINDS`、`POINTER_ACTION_KINDS`、`KEY_MODIFIERS`、`KEY_NAMES`、`parseKey`、`ENGINE_ERROR_CODES`、`RETRYABLE_ENGINE_ERROR_CODES`、`Secret`、`isSecret`、`TextMatch`、`JsonValue`、`JsonValueRules`、`ResolveExpressionOptions`、`PollConditionOptions`、`WithoutUndefined`、`FixtureOperation`、`EngineIsolation`、`OBSERVED_NAME_LIMIT` 和 `OBSERVED_TEXT_LIMIT` 均从 `e2e/engine` 导出。[引擎协议](/reference/engine)的 `connectEngine`、`serveEngine`、`describeEngine`、`spawnTransport`、`socketTransport`、`loopbackTransport`、`ENGINE_METHODS`、`ENGINE_PROTOCOL_VERSION` 及其类型也从这里导出。
-
-### `SemanticNode`
-
-```ts
-export interface SemanticNode {
-  readonly ref: NodeRef;
-  readonly role?: string;
-  readonly name?: string;
-  readonly text?: string;
-  readonly value?: string;
-  readonly selection?: string;
-  readonly testId?: string;
-  readonly inputPurpose?: 'username' | 'password' | 'one-time-code' | 'generic-secret' | 'none';
-  readonly states?: Readonly<
-    Partial<
-      Record<
-        | 'checked'
-        | 'disabled'
-        | 'selected'
-        | 'expanded'
-        | 'pressed'
-        | 'focused'
-        | 'hidden'
-        | 'secure'
-        | 'readonly'
-        | 'empty',
-        boolean
-      >
-    >
-  >;
-  readonly level?: number;
-  readonly attributes?: Readonly<Record<string, string>>;
-  readonly rect?: {
-    readonly x: number;
-    readonly y: number;
-    readonly width: number;
-    readonly height: number;
-  };
-  readonly origin?: ViewportPoint;
-  readonly selector?: string;
-  readonly framePath?: readonly string[];
-  readonly children?: readonly SemanticNode[];
-}
-```
-
-| 字段 | 说明 |
-| --- | --- |
-| `ref` | 仅在其来源的观察结果中有效。 |
-| `value` | 当前输入值。绝不为安全字段报告。 |
-| `selection` | 节点内选中的文本，适用于平台会报告选区的聚焦字段或可编辑宿主。选区折叠时省略，且绝不为安全字段报告。 |
-| `testId` | 节点的测试 ID（当平台提供时）：文档平台上项目测试 ID 属性的值、iOS 上的无障碍标识符、Android 上的资源 ID、桌面端上的自动化 ID。`testId` 查询针对该字段解析。引擎也可以在不带平台命名空间的情况下匹配该 ID。 |
-| `inputPurpose` | 字段接收的内容类型，用于决定哪些机密值可以填入其中。 |
-| `states.pressed` | 切换按钮的按下状态。 |
-| `states.secure` | 标记其值永不被观察的字段。 |
-| `states.expanded` | 仅在平台报告展开状态时存在：缺失表示该节点无法展开或平台未提供该信息，绝不表示已折叠，因此角色查询的 `expanded: false` 会跳过它，与 Playwright 的角色选择器一致。移动端引擎仅从 React Native 的 iOS 无障碍值中读取它，因此 Android 下拉框或原生 iOS 展开控件没有该状态。 |
-| `states.readonly` | 仅存在于具有只读状态的节点上，且仅在平台知晓时提供（如 Android）：缺失表示没有可读取的只读状态，而不是 `false`。在网页端遵循 Playwright 的 `getReadonly` 规则：input、textarea 或 select 看 `readonly` 属性，ARIA 角色支持 `aria-readonly` 的元素看该属性，其他可编辑宿主为 `false`。 |
-| `states.empty` | 节点是否不包含任何内容。在网页端遵循 Playwright 的 `toBeEmpty` 规则：input 或 textarea 看原始值，其他元素看去除首尾空白后的文本内容。在设备上，文本字段看其值，其他节点看其子树中的文本和值。在 `locate` 返回的节点上报告它，绝不在观察结果中报告，也绝不在安全字段上报告：缺失表示引擎不作声明。 |
-| `level` | 标题节点的层级，文档平台上为 `1` 到 `6`。其他节点省略。 |
-| `attributes` | 平台属性：`getAttribute` 读取的内容。 |
-| `rect` | 节点在顶层视口 CSS 像素（`ViewportPoint` 空间）中的边界框，适用于每个节点。相对于自身视口测量子文档的引擎应在报告前按边界元素的坐标偏移这些边界框。 |
-| `origin` | 在 `rect` 空间中，测量节点内偏移量的基准点（当它不是 `rect` 左上角时）：文档元素的内边距框（边框内侧），或框架裁剪 `rect` 之前的原始边界框左上角。`tap({ position })` 会将偏移量加到此点上。 |
-| `selector` | 当平台支持时，在自身文档内寻址该节点的平台选择器。它是结构性的而非语义性的：在重命名节点的内容变更中仍然有效，运行器可以保存它以便在后续运行中重新找到该节点。它从不作为节点身份的一部分，因此在使用前仍会检查其解析结果。请将其锚定在命名该节点或其祖先的属性上。不要生成一路追溯到文档根的位置路径，宁可省略它，因为节点上方插入任何内容都会使这类路径发生偏移。 |
-| `framePath` | 外层嵌套文档链，按从外到内的顺序给出每个边界节点的选择器。主文档中的节点省略。 |
-
-### 观察字段的长度限制
-
-| 常量 | 值 | 截断的字段 |
-| --- | --- | --- |
-| `OBSERVED_NAME_LIMIT` | 256 | `name` |
-| `OBSERVED_TEXT_LIMIT` | 512 | `text`，以及引擎截断的任何 `value` 或 `selection` |
-
-- 引擎截断观察字段时，应恰好截到其长度上限。长度恰好达到上限的字段可能已被截断；更短的字段，或引擎完整保留的更长字段，都是完整的。
-- 保留开头，截去结尾。
-- 单节点读取不受长度限制，始终包含完整值。
-
-### 查询
-
-`selector` 表达式种类携带平台原生选择器字符串；`frame` 将查询限定在嵌套文档中。
-
-带有 `scope` 的 `selector` 会从作用域匹配的每个节点出发执行，就像平台将一个选择器链接在另一个选择器之后那样。`scope` 自 `e2e` 0.27.0 起可用。网页端引擎使用 Playwright 的 `scope.locator(selector)`，而 `resolveExpression` 则搜索作用域的后代节点。`browser.locator(selector, { within })` 通过 [`expressionOf`](#extensions) 构造此类表达式。自行解析表达式的引擎必须遵守 `scope`：忽略它会导致匹配整个屏幕。
-
-```ts
-export type QueryKind = 'role' | 'label' | 'placeholder' | 'text' | 'displayValue' | 'testId';
-```
-
-带有 `visible: true` 的 `SemanticQuery` 只能匹配 `states.hidden` 为 false 的节点。使用与引擎在 `SemanticNode` 上报告状态时相同的判断条件，确保 `getByText('x', { visible: true })` 和 `toBeVisible()` 的结果始终一致。无论查询在表达式中的什么位置，都应应用该判断，包括位于作用域、过滤器或索引之下的情况。
 
 ## 相关内容
 

@@ -256,9 +256,8 @@ boşlukta durur. e2e ondan sonrasını saklamaz ve yeniden oynatma adımı orada
 ajana devreder. Boşluk şunlardır:
 
 - durumu değiştiren bir [proje aracı](/tools), çağrısı yeniden oynatılamayan salt
-  okunur bir proje aracı ([Önbellekli çalıştırmalar](/tools#cached-runs),
-  `e2e` 0.27.0 sürümünden itibaren) ya da `e2e` 0.27.0 sürümünden itibaren
-  [özel bir executor](/executors#replay-cache) kendi aracını getiriyorsa o araç,
+  okunur bir proje aracı ([Önbellekli çalıştırmalar](/tools#cached-runs))
+  ya da [özel bir executor](/executors#replay-cache) kendi aracını getiriyorsa o araç,
 - ajanın ekrandan okuduğu (yeni üretilmiş tek kullanımlık bir kod ya da token
   gibi), güncel tarihten hesapladığı ya da bir ekran görüntüsünden okuduğu bir
   değeri yazmak.
@@ -381,8 +380,7 @@ Her iki hata da yeniden denemeden 2 çıkış koduyla biter ve katı mod önbell
 dosyalarını asla yazmaz ya da silmez. Değişen bir önbellek anahtarını yalnızca
 yerleşik dosya deposu ayırt edebilir: özel bir `cache.store` ile o adım eksik
 olarak başarısız olur. Önbellek kapalıyken `--strict-cache` kullanmak bir config
-hatasıdır. `REPLAY_MISSING`, `e2e` 0.27.0 sürümünden itibaren kullanılabilir: daha
-eski sürümler yeniden oynatılabilir kaydı olmayan bir adımı canlı çalıştırır.
+hatasıdır.
 
 Eksik bir adımı kaydetmek ya da eski bir kaydı yenilemek için:
 

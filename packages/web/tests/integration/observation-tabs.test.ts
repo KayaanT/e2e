@@ -9,14 +9,11 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { FIRST_SCREEN, type EngineCall, type EngineSessionHandle, type EngineWorker } from '@e2e-dev/core/engine';
+import { FIRST_SCREEN, type EngineCall, type EngineSessionHandle, type EngineRuntime } from '@e2e-dev/core/engine';
 import { createHandleSession } from '@e2e-dev/core/lib/engine/session';
 import type { TargetSession } from '@e2e-dev/core/lib/engine/surface';
-import { surfaceOf } from '../../src/index.ts';
-import type { PlaywrightSurface } from '../../src/surface.ts';
-import { appAt, call, startWorker } from '../helpers/harness.ts';
+import { testPage, appAt, call, startWorker, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 import type { WebEngine } from '../../src/engine.ts';
-import type { WebWorker } from '../../src/worker.ts';
 
 const PAGES: Readonly<Record<string, string>> = {
   '/home': '<!doctype html><title>Home</title><h1>Home</h1>',
@@ -29,7 +26,7 @@ const at = (screenId?: string): EngineCall => call({ timeoutMs: 10_000, ...(scre
 
 interface Opened {
   readonly session: TargetSession;
-  readonly handle: PlaywrightSurface;
+  readonly handle: AnySurface;
   /** How many times core listed the screens. */
   readonly listed: () => number;
   /** Runs once after each observation the engine answers, before core gets it. */
@@ -40,7 +37,7 @@ describe('observation tabs', () => {
   let server: Server;
   let url: string;
   let engine: WebEngine;
-  let worker: WebWorker;
+  let worker: AnyWorker;
 
   beforeAll(async () => {
     server = createServer((request, response) => {
@@ -62,17 +59,17 @@ describe('observation tabs', () => {
   async function withSession(body: (opened: Opened) => Promise<void>): Promise<void> {
     let listed = 0;
     let hook: (() => Promise<void>) | undefined;
-    let opened: PlaywrightSurface | undefined;
-    const watched: EngineWorker = {
-      open: async (options) => {
-        const handle = await worker.open(options);
+    let opened: AnySurface | undefined;
+    const watched: EngineRuntime = {
+      launch: async (options) => {
+        const handle = await worker.launch(options);
         opened = handle;
         const screens = handle.screens;
         return new Proxy(handle, {
           get(target, key) {
             if (key === 'observe') {
-              return async (...args: Parameters<PlaywrightSurface['observe']>) => {
-                const snapshot = await target.observe(...args);
+              return async (...args: Parameters<NonNullable<EngineSessionHandle['observe']>>) => {
+                const snapshot = await (target as EngineSessionHandle).observe!(...args);
                 await hook?.();
                 return snapshot;
               };
@@ -107,7 +104,7 @@ describe('observation tabs', () => {
       afterObserve(async () => {
         afterObserve(async () => undefined);
         // The engine dismisses the alert and latches its failure for the next call; evaluate returns once it is dismissed.
-        await surfaceOf(handle)!.page().evaluate(() => alert('nobody answers'));
+        await (await testPage(handle)).evaluate(() => alert('nobody answers'));
       });
       await session.observe(at());
       await expect(session.settle(at())).rejects.toThrow(/unhandled alert dialog: nobody answers/);

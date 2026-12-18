@@ -9,8 +9,12 @@ on:
   # Cuts a `nightly` snapshot of `main` now instead of waiting for the night.
   workflow_dispatch:
 
+# Separate groups for versioned releases (`push`) and nightlies
+# (`schedule` / `workflow_dispatch`): they publish different dist-tags and
+# touch no shared git refs, so a burst of merges to `main` never cancels a
+# queued nightly run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && 'release' || 'nightly' }}-${{ github.ref }}
   cancel-in-progress: false
 
 # The repository's own runs are not usage: the CLI sends no telemetry from CI here.
@@ -24,33 +28,45 @@ permissions:
   contents: read
 
 jobs:
-  # Whether a nightly is due: nothing merged since the last one means nothing to
-  # ship, which this tells before the driver is built. A hand dispatch always
-  # publishes. It runs on every event, a push included, where its check is
-  # skipped and it says nothing: a skipped job here would skip `release` too,
-  # since a job's implicit success() covers every job above it, not only the
-  # ones it names.
+  # Whether a nightly is due and which commit on `main` it should ship: picks
+  # the newest commit whose `spec.yml` push run passed (waiting briefly if HEAD
+  # is still running), skips a scheduled run when nothing newer passed since
+  # the last nightly, and fails before building the native drivers if every
+  # commit since the last nightly failed. A hand dispatch always publishes. It
+  # runs on every event, a push included, where its steps skip and it says
+  # nothing: a skipped job here would skip `release` too, since a job's
+  # implicit success() covers every job above it, not only the ones it names.
   nightly-due:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 25
     permissions:
+      contents: read
       actions: read
     outputs:
-      skip: ${{ steps.changed.outputs.skip }}
+      skip: ${{ steps.resolve.outputs.skip }}
+      sha: ${{ steps.resolve.outputs.sha }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - name: Skip when main has not moved
-        id: changed
-        if: ${{ github.event_name == 'schedule' }}
+      - name: Require main for nightly runs
+        if: ${{ github.event_name != 'push' && github.ref != 'refs/heads/main' }}
         run: |
-          last="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml --branch main --status success \
-            --limit 50 --json headSha,event \
-            --jq '[.[] | select(.event == "schedule" or .event == "workflow_dispatch")][0].headSha // empty')"
-          if [ "$last" = "$GITHUB_SHA" ]; then
-            echo "main is still at $GITHUB_SHA, already shipped as nightly"
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          fi
+          echo "::error::nightly releases only run on refs/heads/main (got $GITHUB_REF)"
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ github.event_name != 'push' }}
+        with:
+          fetch-depth: 100
+      - uses: ./.github/actions/node
+        if: ${{ github.event_name != 'push' }}
+        with:
+          node-version: 26
+      - name: Resolve nightly target commit
+        id: resolve
+        if: ${{ github.event_name != 'push' }}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: node scripts/nightly/target.ts
 
   # The desktop engine's native driver for both Mac architectures, which the
   # publishing job puts in `@e2e-dev/desktop-darwin-*` (`native-windows`
@@ -68,6 +84,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.nightly-due.outputs.sha || github.sha }}
       - uses: ./.github/actions/rust-toolchain
       # build-native.ts is TypeScript run directly, which needs a Node newer than a runner image may ship.
       - uses: ./.github/actions/node
@@ -110,6 +128,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.nightly-due.outputs.sha || github.sha }}
       - uses: ./.github/actions/rust-toolchain
       - uses: ./.github/actions/node
         with:
@@ -134,6 +154,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     outputs:
+      published: ${{ steps.changesets.outputs.published }}
       e2e-version: ${{ steps.published.outputs.e2e-version }}
     permissions:
       contents: write
@@ -234,6 +255,48 @@ jobs:
     secrets:
       CLAWHUB_TOKEN: ${{ secrets.CLAWHUB_TOKEN }}
 
+  # Resets the `docs-live` branch to this released commit on `main`, replacing
+  # any interim cherry-picked commits that are already on `main`, so e2e.com
+  # ships docs in lockstep with every npm release. If newer commits landed on
+  # `main` while this release was publishing, dispatches `docs-cherry-pick.yml`
+  # so release-independent docs fixes from that window are re-applied right away.
+  sync-docs:
+    needs: release
+    if: ${{ needs.release.outputs.published == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      pushed: ${{ steps.push.outputs.pushed }}
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Force-push docs-live branch to released main
+        id: push
+        run: |
+          git push --force origin HEAD:refs/heads/docs-live
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
+      - name: Reconcile newer main commits
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --depth=1 origin refs/heads/main:refs/remotes/origin/main
+          if [ "$(git rev-parse origin/main)" != "$(git rev-parse HEAD)" ]; then
+            gh workflow run docs-cherry-pick.yml --repo "$GITHUB_REPOSITORY" --ref main
+          fi
+
+  # Redeploys e2e.com after `sync-docs` updates the `docs-live` branch (a push
+  # with GITHUB_TOKEN does not trigger site.yml's `on: push`). Runs whenever the
+  # force-push succeeded even if the later reconciliation step fails.
+  site:
+    needs: sync-docs
+    if: ${{ !cancelled() && needs.sync-docs.outputs.pushed == 'true' }}
+    permissions: {}
+    uses: ./.github/workflows/site.yml
+    secrets:
+      VERCEL_DEPLOY_HOOK: ${{ secrets.VERCEL_DEPLOY_HOOK }}
+
   # A changesets snapshot of every public package, published to the `nightly`
   # dist-tag as `<next version>-nightly-<datetime>`. Same filename as the
   # versioned release on purpose: npm Trusted Publishing is granted per
@@ -246,27 +309,12 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-      actions: read
-      checks: read
       id-token: write
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.nightly-due.outputs.sha }}
           fetch-depth: 0
-
-      # `spec.yml` runs every job on a push to main; a nightly ships only a
-      # commit that run passed. A red, running, or missing run fails this one
-      # instead of skipping it, so a rerun of spec on the same commit lets the
-      # next night ship it. The run is asked for by event: the merge queue's
-      # run on the same commit is a subset that skips the older Node versions,
-      # and its `spec gate` passes while the push run may still be going.
-      - name: Require main's spec run to pass on this commit
-        run: |
-          conclusion="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/spec.yml/runs?head_sha=$GITHUB_SHA&event=push&per_page=1" \
-            --jq '.workflow_runs[0] | if . == null then "missing" elif .status != "completed" then .status else .conclusion end')"
-          [ "$conclusion" = "success" ] || { echo "::error::spec on the push of $GITHUB_SHA is $conclusion, not publishing"; exit 1; }
 
       - uses: pnpm/action-setup@9fd676a19091d4595eefd76e4bd31c97133911f1 # v4.2.0
       - uses: ./.github/actions/node
@@ -298,5 +346,7 @@ jobs:
       - name: Place the desktop driver
         run: node scripts/native/place-native.ts desktop "$RUNNER_TEMP/desktop-native"
 
-      - name: Publish to the nightly tag
+      # The step name records the shipped SHA so `scripts/nightly/target.ts`
+      # knows which commit went out even when nightly fell back from HEAD.
+      - name: Publish ${{ needs.nightly-due.outputs.sha }} to the nightly tag
         run: pnpm exec changeset publish --tag nightly --no-git-tag

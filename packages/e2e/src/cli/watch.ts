@@ -50,10 +50,10 @@ export const NO_FILTERS: WatchFilters = { file: undefined, title: undefined };
  * runs whole, inside every other filter of the command line, in place of
  * the positionals; the keys and a config change keep the positionals, or
  * the `p` filter over them, except `a`, which runs the command line's
- * selection whole, as `a` and enter do in vitest, and `f`, which runs what
- * the last report has failing wherever it is, since a saved file ran in
- * place of the positionals. A rerun that selects nothing passes empty: the
- * session goes on waiting, as vitest's does.
+ * selection whole, as `a` and enter do in vitest. Since a saved file can
+ * replace the positionals, `f` drops them and the `p` filter when retrying
+ * failures. It still respects the current JSON selection and other filters.
+ * A rerun that selects nothing passes empty and the session keeps waiting.
  * Each rerun reads the project's files afresh (`freshGraph`), so a saved
  * helper is what the next run collects.
  */

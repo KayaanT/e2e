@@ -12,7 +12,7 @@ import type { ExploreBudgets, ExploreProgress, OpenedStep } from '../explore/pro
 import type { SerializedError } from '@e2e-dev/core/lib/internal/errors';
 import { collapseText } from '@e2e-dev/core/lib/internal/text';
 import type { ReportExplore, ReportExploreFinding, ReportExploreStep } from '../report/build.ts';
-import type { ArtifactRecord } from '@e2e-dev/core/lib/run/records';
+import type { ArtifactRecord } from '../run/records.ts';
 import { ENDED_TEXT, orderFindings, SEVERITY_WORDS, stepCountParts } from './explore-text.ts';
 import type { StepEvent } from '@e2e-dev/core/lib/run/steps';
 import {
@@ -95,7 +95,7 @@ export class ExploreView {
   constructor(
     private readonly pc: Colors,
     started: { readonly goal: string; readonly budgets: ExploreBudgets },
-    private readonly now: () => number = Date.now,
+    now: () => number = Date.now,
   ) {
     this.goal = started.goal;
     this.budgets = started.budgets;
@@ -419,8 +419,8 @@ function wrap(text: string, width: number): string[] {
   for (const paragraph of text.split('\n')) {
     let line = '';
     for (const word of paragraph.split(/\s+/).filter((part) => part !== '')) {
-      if (line === '') line = word;
-      else if (visibleWidth(line) + 1 + visibleWidth(word) <= width) line = `${line} ${word}`;
+      if (line === '') {line = word;}
+      else if (visibleWidth(line) + 1 + visibleWidth(word) <= width) {line = `${line} ${word}`;}
       else {
         lines.push(line);
         line = word;

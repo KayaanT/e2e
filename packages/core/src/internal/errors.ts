@@ -214,6 +214,14 @@ function isEngineErrorCode(value: unknown): value is EngineErrorCode {
   return typeof value === 'string' && (ENGINE_ERROR_CODES as readonly string[]).includes(value);
 }
 
+/**
+ * Maximum retries after the engine reports a node as stale. The first retry
+ * covers a re-render between reading and acting, and the second covers another
+ * render tick right before the retry lands. A node that disappears faster than
+ * that is reported as gone.
+ */
+export const MAX_STALE_RELOCATIONS = 2;
+
 /** Every error category, for checking one read off the wire. */
 export const ERROR_CATEGORIES: ReadonlySet<unknown> = new Set<ErrorCategory>([
   'test',
@@ -338,7 +346,7 @@ export function translateEngineError(cause: unknown, suffix = ''): E2EError {
 }
 
 /**
- * Classifies a failure of an engine's `prepare` hook. Provisioning runs before
+ * Classifies a failure of an engine's `provision` hook. Provisioning runs before
  * any test exists, so nothing thrown there can be a test failure: a harness-
  * classified error keeps the category its author chose (a `ConfigurationError`
  * for an option the engine cannot honour), an engine cancellation stays a
@@ -348,7 +356,7 @@ export function translateEngineError(cause: unknown, suffix = ''): E2EError {
 export function translateProvisioningError(cause: unknown, suffix = ''): E2EError {
   if (isE2EError(cause)) return classifyError(cause);
   const engineError = asEngineError(cause);
-  // Its message, not `translateEngineError`'s generic one: an interrupted `prepare` names there the leases its rollback could not release.
+  // Its message, not `translateEngineError`'s generic one: an interrupted `provision` names there the leases its rollback could not release.
   if (engineError?.code === 'CANCELLED') return new InfrastructureError('CANCELLED', engineError.message || 'operation cancelled', { cause });
   return new InfrastructureError('ENGINE_FAILURE', `${errorMessage(cause)}${suffix}`, { cause });
 }
@@ -394,6 +402,10 @@ export function serializeError(
      * one, must not carry it into the report. Defaults to `setErrorRedactor`'s.
      */
     redact?: ((text: string) => string) | undefined;
+    /** The line a failed step already reported for this failure, reported as is so the step and the attempt agree. */
+    stepSource?: SourceLocation | undefined;
+    /** The line of the step call that failed, reported when neither stack names a project line. */
+    callSite?: SourceLocation | undefined;
   } = {},
 ): SerializedError {
   const redact = extras.redact ?? redactorSlot.get(globalThis) ?? ((text: string): string => text);
@@ -410,9 +422,14 @@ export function serializeError(
     const details = boundedDetails(error.details, redact);
     if (details !== undefined) serialized.details = details;
   }
-  const stack = (error.cause instanceof Error ? error.cause.stack : undefined) ?? error.stack;
+  const causeStack = error.cause instanceof Error ? error.cause.stack : undefined;
+  const stack = causeStack ?? error.stack;
   if (stack !== undefined) serialized.stack = recordedText(stack, redact, 65536);
-  const source = sourceLocation(stack, extras.projectRoot);
+  const root = extras.projectRoot;
+  // The line its failed step reported comes first, so the attempt and the step agree. Else the cause's stack, then the
+  // error's own: a cause the runner wrapped, such as the read an assertion's deadline cut off, unwinds through runner
+  // code alone. Node keeps ten frames, so either stack can end before the test line: the step's call stands in.
+  const source = root === undefined ? undefined : extras.stepSource ?? sourceLocation(causeStack, root) ?? sourceLocation(error.stack, root) ?? extras.callSite;
   if (source !== undefined) serialized.source = source;
   return serialized;
 }
@@ -445,14 +462,6 @@ function mapDetailText(details: ErrorDetails, rewrite: (text: string) => string)
     if (count !== undefined && Number.isFinite(count)) mapped[key] = count;
   }
   return mapped;
-}
-
-/** Replaces secret values in the text fields of the details `error` carries, for an error a program catches itself. */
-export function redactErrorDetails(error: Error & { details?: unknown }, redact: (text: string) => string): void {
-  if (error.details === undefined) return;
-  // Details of a shape this copy cannot read cannot be redacted either, so they do not stay.
-  if (isDetails(error.details)) error.details = mapDetailText(error.details, redact);
-  else delete error.details;
 }
 
 /** A serialized error with `redact` run over its message, details, and stack: what a record taken from another session's is put through. */

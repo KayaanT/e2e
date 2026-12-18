@@ -127,7 +127,6 @@ const header = await app.screenshot({ clip: { x: 0, y: 0, width: 1280, height: 8
 | `fullPage` | `boolean` | `false` |
 | `clip` | `{ x, y, width, height }` | - |
 
-- `fullPage` と `clip` は `e2e` 0.27.0 から利用できます。`fullPage` には `@e2e-dev/web` 0.18.0 または `@e2e-dev/electron` 0.2.0 も必要です。
 - `fullPage` はスクロール可能なページ全体を撮影します。[`fullPageScreenshots`](/reference/engine#capabilities) を宣言するエンジンが必要で、Web エンジンと Electron エンジンは対応していますが、モバイルエンジンとデスクトップエンジンは対応していません。
 - `clip` は、ビューポートの左上（`fullPage` 時はページの左上）を基準とした CSS ピクセル単位の矩形を切り出します。スクリーンショットの範囲外の部分は除外されます。ビューポートの切り出しにはフラグは不要で、観測に対応し PNG スクリーンショットを書き出すエンジンであれば、そのスクリーンショットの解像度で e2e が切り出します。
 
@@ -189,51 +188,6 @@ if ('path' in video) console.log(video.path);
 | --- | --- |
 | `INVALID_ARGUMENT` | 録画が実行されていない場合。 |
 | `ENGINE_FAILURE` | エンジンが動画を書き出さなかった場合。 |
-
-## 型
-
-```ts
-export interface App {
-  readonly baseUrl: string | undefined;
-  open(path?: string): Promise<void>;
-  restart(): Promise<void>;
-  clearState(): Promise<void>;
-  back(): Promise<void>;
-  screenshot(label?: string, options?: AppScreenshotOptions): Promise<string>;
-  screenshot(options: AppScreenshotOptions): Promise<string>;
-  startRecording(options?: RecordingOptions): Promise<void>;
-  stopRecording(): Promise<readonly [RecordedVideo, ...RecordedVideo[]]>;
-}
-
-export interface ScreenshotClip {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-export interface AppScreenshotOptions {
-  fullPage?: boolean;
-  clip?: ScreenshotClip;
-}
-
-export interface RecordingOptions {
-  readonly name?: string;
-}
-
-export type RecordedVideo = RecordedVideoFile | RecordedVideoLink;
-
-export interface RecordedVideoFile {
-  readonly path: string;
-  readonly startedAt: string;
-}
-
-export interface RecordedVideoLink {
-  readonly url: string;
-  readonly mediaType: string;
-  readonly startedAt: string;
-}
-```
 
 ## 関連項目
 

@@ -17,14 +17,10 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { EventEmitter } from 'node:events';
-import type { Download, Page } from 'playwright-core';
 import { EngineError, TestError, type EngineStepFactory } from '@e2e-dev/core/engine';
-import type { PlaywrightSurface } from '../../src/surface.ts';
-import { createBrowser, type Browser, type WebRoute } from '../../src/browser.ts';
+import type { WebRoute } from '../../src/browser.ts';
 import { urlResolver } from '../../src/page-members.ts';
-import { appAt, browserOf, call, openHandle, startWorker, testStep, type OpenedHandle, type RecordedStep } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { drive, appAt, driverOf, call, openHandle, chromiumOf, startWorker, testPage, testStep, type OpenedHandle, type RecordedStep, type Driver, type AnySurface, type AnyWorker, type TestPage } from '../helpers/harness.ts';
 
 interface Echo {
   readonly path: string;
@@ -86,8 +82,8 @@ function startCountingServer(hits: Map<string, number>): Promise<{ server: Serve
 }
 
 describe('browser route and waitForResponse decisions', () => {
-  let surface: PlaywrightSurface;
-  let worker: WebWorker;
+  let surface: AnySurface;
+  let worker: AnyWorker;
   let opened: OpenedHandle;
   const projectRoot = mkdtempSync(path.join(tmpdir(), 'e2e-routes-'));
   const hits = new Map<string, number>();
@@ -102,8 +98,9 @@ describe('browser route and waitForResponse decisions', () => {
   let unlistedOrigin: string;
   /** A third port on the app's host, in `credentialOrigins`. */
   let listedOrigin: string;
-  let page: Page;
-  let browser: Browser;
+  let page: TestPage;
+  const root = () => chromiumOf(surface).cookieJar().root;
+  let browser: Driver;
 
   beforeAll(async () => {
     const [started, unlisted, listed] = await Promise.all([startCountingServer(hits), startCountingServer(hits), startCountingServer(hits)]);
@@ -123,9 +120,9 @@ describe('browser route and waitForResponse decisions', () => {
     steps.length = 0;
     opened = await openHandle(worker);
     surface = opened.handle;
-    page = await surface.ensurePage();
+    page = await testPage(surface);
     await page.goto(`${origin}/`);
-    browser = browserOf(surface, steps);
+    browser = driverOf(surface, steps);
   });
 
   afterEach(async () => {
@@ -175,6 +172,7 @@ describe('browser route and waitForResponse decisions', () => {
     await browser.route('**/echo', async route => {
       const upstream = await route.fetch();
       expect(upstream.status).toBe(200);
+      expect([upstream.ok, upstream.statusText]).toEqual([true, 'OK']);
       expect(upstream.url).toBe(`${origin}/echo`);
       expect(upstream.headers['content-type']).toContain('application/json');
       const echo = await upstream.json<Echo>();
@@ -187,17 +185,12 @@ describe('browser route and waitForResponse decisions', () => {
   });
 
   it('keeps upstream metadata when the native API response body is unavailable', async () => {
-    const context = page.context();
-    const register = context.route.bind(context);
-    const spy = vi.spyOn(context, 'route').mockImplementation((url, handler, options) => register(url, async (route, request) => {
-      const fetch = route.fetch.bind(route);
-      route.fetch = async (...args) => {
-        const response = await fetch(...args);
-        await response.dispose();
-        return response;
-      };
-      await handler(route, request);
-    }, options));
+    const fetch = globalThis.fetch;
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (...args) => {
+      const response = await fetch(...args);
+      await response.body?.cancel();
+      return response;
+    });
     try {
       await browser.route('**/echo', async route => {
         const upstream = await route.fetch();
@@ -219,6 +212,7 @@ describe('browser route and waitForResponse decisions', () => {
     await browser.route('**/redirect', async route => {
       const upstream = await route.fetch();
       expect(upstream.status).toBe(302);
+      expect([upstream.ok, upstream.statusText]).toEqual([false, 'Found']);
       expect(upstream.headers['location']).toBe('/echo');
       await route.fulfill({ body: 'inspected redirect' });
     });
@@ -229,13 +223,13 @@ describe('browser route and waitForResponse decisions', () => {
 
   it('hands timeout 0 to the operation as a budget only the test deadline caps, and refuses a negative one', async () => {
     const asked: RecordedStep[] = [];
-    const recording = createBrowser(surface, testStep(asked), urlResolver(surface.worker.app)).browser;
-    await recording.goto(`${origin}/`, { timeout: 0 });
-    await recording.waitForURL(`${origin}/`, { timeout: 0 });
+    const recording = drive(surface, testStep(asked), urlResolver(surface.worker.app));
+    await recording.shown.navigate(`${origin}/`, { timeout: 0 });
+    await recording.shown.waitForURL(`${origin}/`, { timeout: 0 });
     expect(asked.slice(0, 2).map((step) => step.timeoutMs)).toEqual([Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY]);
     for (const attempt of [
-      async () => recording.goto(`${origin}/`, { timeout: -1 }),
-      async () => recording.waitForURL(`${origin}/`, { timeout: Number.NaN }),
+      async () => recording.shown.navigate(`${origin}/`, { timeout: -1 }),
+      async () => recording.shown.waitForURL(`${origin}/`, { timeout: Number.NaN }),
       async () => recording.waitForDownload(async () => undefined, { timeout: Number.POSITIVE_INFINITY }),
     ]) {
       await expect(attempt()).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
@@ -249,11 +243,11 @@ describe('browser route and waitForResponse decisions', () => {
   });
 
   it('removes a multi-download listener after an incomplete trigger times out', async () => {
-    const listeners = (page as unknown as EventEmitter).listenerCount('download');
+    using off = vi.spyOn(root(), 'off');
     await expect(browser.waitForDownloads(async () => undefined, { count: 2, timeout: 30 })).rejects.toMatchObject({
       code: 'ACTION_FAILED', message: expect.stringContaining('0 of 2 downloads'),
     });
-    expect((page as unknown as EventEmitter).listenerCount('download')).toBe(listeners);
+    expect(off).toHaveBeenCalledWith('Browser.downloadWillBegin', expect.any(Function));
   });
 
   it('reports the downloads it waited for when the call budget runs out before the wait does', async () => {
@@ -261,7 +255,7 @@ describe('browser route and waitForResponse decisions', () => {
     const budget = new AbortController();
     const step: EngineStepFactory = (_options, run) => (...args) =>
       run({ signal: budget.signal, timeoutMs: 5_000, origin: 'test' }, ...args);
-    const timing = createBrowser(surface, step, urlResolver(surface.worker.app)).browser;
+    const timing = drive(surface, step, urlResolver(surface.worker.app));
     const trigger = async (): Promise<void> => {
       budget.abort(new EngineError('OPERATION_TIMEOUT', 'the operation exceeded its 5000ms budget', { retryable: false }));
     };
@@ -277,9 +271,10 @@ describe('browser route and waitForResponse decisions', () => {
       link.textContent = 'Stream';
       document.body.append(link);
     });
-    const baseline = (page as unknown as EventEmitter).listenerCount('download');
-    let download: Download | undefined;
-    page.once('download', (value) => { download = value; });
+    using off = vi.spyOn(root(), 'off');
+    let guid: string | undefined;
+    const unsubscribe = root().on('Browser.downloadWillBegin', (value) => { guid = value.guid; });
+    using sent = vi.spyOn(root(), 'send');
     const trigger = () => page.evaluate(() => document.querySelector<HTMLAnchorElement>('a')!.click());
     const work = method === 'waitForDownload'
       ? browser.waitForDownload(trigger, { timeout: 500 })
@@ -290,13 +285,14 @@ describe('browser route and waitForResponse decisions', () => {
         work.then(() => 'completed', (cause: unknown) => cause),
         new Promise((resolve) => { timer = setTimeout(() => resolve('still pending'), 1500); }),
       ]);
-      expect(download).toBeDefined();
+      expect(guid).toBeDefined();
+      expect(sent).toHaveBeenCalledWith('Browser.cancelDownload', expect.objectContaining({ guid }));
       expect(result).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('did not finish') });
-      expect((page as unknown as EventEmitter).listenerCount('download')).toBe(baseline);
+      expect(off).toHaveBeenCalledWith('Browser.downloadWillBegin', expect.any(Function));
     } finally {
       clearTimeout(timer);
       server.closeAllConnections();
-      await download?.cancel();
+      unsubscribe();
       await work.catch(() => undefined);
     }
   });
@@ -308,9 +304,10 @@ describe('browser route and waitForResponse decisions', () => {
       link.textContent = 'Pending';
       document.body.append(link);
     });
-    const listeners = (page as unknown as EventEmitter).listenerCount('download');
-    let download: Download | undefined;
-    page.once('download', (value) => { download = value; });
+    using off = vi.spyOn(root(), 'off');
+    let guid: string | undefined;
+    const unsubscribe = root().on('Browser.downloadWillBegin', (value) => { guid = value.guid; });
+    using sent = vi.spyOn(root(), 'send');
     let release!: () => void;
     const pending = new Promise<void>((resolve) => { release = resolve; });
     const trigger = async (): Promise<void> => {
@@ -327,9 +324,9 @@ describe('browser route and waitForResponse decisions', () => {
         new Promise((resolve) => { timer = setTimeout(() => resolve('still pending'), 1500); }),
       ]);
       expect(result).toMatchObject({ code: 'ACTION_FAILED' });
-      expect(download).toBeDefined();
-      expect((page as unknown as EventEmitter).listenerCount('download')).toBe(listeners);
-      expect(await download!.failure()).toMatch(/cancel/);
+      expect(guid).toBeDefined();
+      expect(sent).toHaveBeenCalledWith('Browser.cancelDownload', expect.objectContaining({ guid }));
+      expect(off).toHaveBeenCalledWith('Browser.downloadWillBegin', expect.any(Function));
       release();
       await work.catch(() => undefined);
       expect(opened.events.filter((event) => event.type === 'download')).toEqual([]);
@@ -337,7 +334,7 @@ describe('browser route and waitForResponse decisions', () => {
       clearTimeout(timer);
       release();
       server.closeAllConnections();
-      await download?.cancel();
+      unsubscribe();
       await work.catch(() => undefined);
     }
   });
@@ -355,14 +352,12 @@ describe('browser route and waitForResponse decisions', () => {
       }
     }, hostile.length);
     // Browsers clean a name up themselves; this stands in for one that reports the server's as it was sent.
-    const reportRaw = (download: Download): void => {
-      const name = hostile[Number(/\d+/.exec(download.suggestedFilename())![0])]!;
-      download.suggestedFilename = () => name;
-    };
-    page.on('download', reportRaw);
+    const reportRaw = root().on('Browser.downloadWillBegin', (download) => {
+      download.suggestedFilename = hostile[Number(/\d+/.exec(download.suggestedFilename)![0])]!;
+    });
     try {
       const files = await browser.waitForDownloads(async () => {
-        for (const index of hostile.keys()) await page.locator(`#download-${index}`).click();
+        for (const index of hostile.keys()) await page.evaluate((id) => document.getElementById(id)!.click(), `download-${index}`);
       }, { count: hostile.length });
       expect(files.map((file) => file.suggestedFilename)).toEqual(hostile);
       const folder = path.dirname(files[0]!.path);
@@ -380,15 +375,15 @@ describe('browser route and waitForResponse decisions', () => {
         expect(await event.data.text(), event.suggestedFilename).toBe(`body ${index}`);
       }
     } finally {
-      page.off('download', reportRaw);
+      reportRaw();
     }
   });
 
   it('keeps a trigger error and removes the multi-download listener immediately', async () => {
-    const listeners = (page as unknown as EventEmitter).listenerCount('download');
+    using off = vi.spyOn(root(), 'off');
     const failure = new TestError('ASSERTION_FAILED', 'trigger assertion');
     await expect(browser.waitForDownloads(async () => { throw failure; }, { count: 2, timeout: 30 })).rejects.toBe(failure);
-    expect((page as unknown as EventEmitter).listenerCount('download')).toBe(listeners);
+    expect(off).toHaveBeenCalledWith('Browser.downloadWillBegin', expect.any(Function));
   });
 
   it('clears every test route, keeps configured headers, and can register again', async () => {
@@ -413,13 +408,127 @@ describe('browser route and waitForResponse decisions', () => {
       else if (dialog.type === 'confirm') await dialog.dismiss();
       else await dialog.accept();
     });
-    const answers = await browser.evaluate(() => {
+    const answers = await browser.shown.evaluate(() => {
       window.alert('same message');
       return { confirmed: window.confirm('same message'), prompt: window.prompt('same message') };
     });
     expect(kinds).toEqual(['alert', 'confirm', 'prompt']);
     expect(answers).toEqual({ confirmed: false, prompt: 'typed answer' });
     await off();
+  });
+
+  it('completes a click when a beforeunload dialog is dismissed', async () => {
+    await browser.route('/draft', (route) => route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html>
+        <title>Draft</title>
+        <input id="note" type="text">
+        <a id="leave" href="${origin}/other">Leave</a>
+        <script>
+          window.addEventListener('beforeunload', (event) => {
+            event.preventDefault();
+            event.returnValue = '';
+          });
+        </script>`,
+    }));
+    await browser.shown.navigate('/draft');
+    const seen: string[] = [];
+    const off = await browser.onDialog(async (dialog) => {
+      seen.push(dialog.type);
+      await dialog.dismiss();
+    });
+    try {
+      const [input] = await surface.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'textbox', exact: true } } }, call({ timeoutMs: 5_000 }));
+      await surface.perform(input!.ref, { kind: 'fill', value: 'unsaved', sensitive: false }, call({ timeoutMs: 5_000 }));
+      const [link] = await surface.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'link', exact: true } } }, call({ timeoutMs: 5_000 }));
+      await surface.perform(link!.ref, { kind: 'tap' }, call({ timeoutMs: 5_000 }));
+      expect(seen).toEqual(['beforeunload']);
+      expect(await browser.shown.url()).toBe(`${origin}/draft`);
+      expect(await browser.shown.title()).toBe('Draft');
+    } finally {
+      await off();
+    }
+  });
+
+  it('finishes an action when the page opens a dialog right after it and the handler answers later', async () => {
+    let answer = (): void => undefined;
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const seen: string[] = [];
+    const off = await browser.onDialog(async (dialog) => {
+      seen.push(dialog.message);
+      await answered;
+      await dialog.accept();
+    });
+    const tab = chromiumOf(surface).target(undefined).page;
+    let gateReached = (): void => undefined;
+    const gated = new Promise<void>((resolve) => {
+      gateReached = resolve;
+    });
+    using send = vi.spyOn(tab.session, 'send');
+    // The page blocks in a synchronous request until the engine has sent its check for a navigation,
+    // then opens the alert in the same task, so the page cannot answer the check before the alert opens.
+    // A real tap cannot hold the page in the request until the check is sent, so the test drives `afterAction` directly.
+    await browser.route('**/gate', async (route) => {
+      const sentBefore = send.mock.calls.length;
+      gateReached();
+      await expect.poll(() => send.mock.calls.slice(sentBefore).some(([method]) => method === 'Page.enable'), { timeout: 5_000 }).toBe(true);
+      await route.fulfill({ body: 'saved' });
+    });
+    try {
+      await tab.afterAction(async () => {
+        await page.evaluate(() => {
+          setTimeout(() => {
+            const request = new XMLHttpRequest();
+            request.open('GET', '/gate', false);
+            request.send();
+            alert(request.responseText);
+          }, 0);
+        });
+        await gated;
+      }, 2_000, new AbortController().signal);
+      expect(seen).toEqual(['saved']);
+      expect(tab.hasOpenDialog()).toBe(true);
+    } finally {
+      answer();
+      await off();
+    }
+    await expect.poll(() => tab.hasOpenDialog(), { timeout: 5_000 }).toBe(false);
+  });
+
+  it('finishes an action on the new page when the handler accepts a dialog at once and the page navigates', async () => {
+    const off = await browser.onDialog('accept');
+    const tab = chromiumOf(surface).target(undefined).page;
+    let gateReached = (): void => undefined;
+    const gated = new Promise<void>((resolve) => {
+      gateReached = resolve;
+    });
+    using send = vi.spyOn(tab.session, 'send');
+    // The page opens the confirm right after the engine sent its check for a navigation, as in the test above.
+    await browser.route('**/gate', async (route) => {
+      const sentBefore = send.mock.calls.length;
+      gateReached();
+      await expect.poll(() => send.mock.calls.slice(sentBefore).some(([method]) => method === 'Page.enable'), { timeout: 5_000 }).toBe(true);
+      await route.fulfill({ body: 'go?' });
+    });
+    try {
+      await tab.afterAction(async () => {
+        await page.evaluate(() => {
+          setTimeout(() => {
+            const request = new XMLHttpRequest();
+            request.open('GET', '/gate', false);
+            request.send();
+            if (confirm(request.responseText)) location.href = '/next';
+          }, 0);
+        });
+        await gated;
+      }, 2_000, new AbortController().signal);
+      expect(tab.hasOpenDialog()).toBe(false);
+      expect(await browser.shown.url()).toBe(`${origin}/next`);
+    } finally {
+      await off();
+    }
   });
 
   it('answers with the route registered last when two fulfill', async () => {
@@ -459,8 +568,8 @@ describe('browser route and waitForResponse decisions', () => {
   };
 
   it.each(SHARED_PATTERNS)('reads %s against %s the same through route and URL, request, and response waits', async (pattern, pathname, expected) => {
-    await browser.goto(pathname);
-    const waited = await browser.waitForURL(pattern, { timeout: 200 }).then(() => true, missed('ASSERTION_FAILED'));
+    await browser.shown.navigate(pathname);
+    const waited = await browser.shown.waitForURL(pattern, { timeout: 200 }).then(() => true, missed('ASSERTION_FAILED'));
     expect(waited, 'waitForURL').toBe(expected);
     await browser.route(pattern, (route) => route.fulfill({ body: 'routed' }));
     expect((await fetchText(`${origin}${pathname}`)) === 'routed', 'route').toBe(expected);
@@ -475,8 +584,8 @@ describe('browser route and waitForResponse decisions', () => {
     expect(body, 'unroute').toBe(`network:${new URL(pathname, origin).pathname}`);
   });
 
-  /** The `browser` fixture on a target with no `app.url`, whose base URL throws as the harness's does. */
-  const noAppUrlBrowser = () => createBrowser(surface, testStep(), urlResolver(appAt(undefined, { site: '127.0.0.1' }))).browser;
+  /** The context on a target with no `app.url`, whose base URL throws as the harness's does. */
+  const noAppUrlBrowser = () => drive(surface, testStep(), urlResolver(appAt(undefined, { site: '127.0.0.1' })));
 
   it.each([
     ['an absolute URL', (): string | RegExp => `${origin}/api/quote`],
@@ -491,7 +600,7 @@ describe('browser route and waitForResponse decisions', () => {
     expect(response.url).toBe(`${origin}/api/quote`);
     await noAppUrl.unrouteAll();
     await page.goto(`${origin}/api/quote`);
-    await noAppUrl.waitForURL(pattern, { timeout: 1_000 });
+    await noAppUrl.shown.waitForURL(pattern, { timeout: 1_000 });
   });
 
   it('refuses a bad { that resolving would drop, and registers no route', async () => {
@@ -502,7 +611,7 @@ describe('browser route and waitForResponse decisions', () => {
   it('refuses a relative pattern on a target with no app URL', async () => {
     const noAppUrl = noAppUrlBrowser();
     await expect(noAppUrl.route('/api/quote', (route) => route.continue())).rejects.toMatchObject({ code: 'APP_URL_REQUIRED' });
-    await expect((async () => noAppUrl.waitForURL('/api/quote', { timeout: 200 }))()).rejects.toMatchObject({ code: 'APP_URL_REQUIRED' });
+    await expect((async () => noAppUrl.shown.waitForURL('/api/quote', { timeout: 200 }))()).rejects.toMatchObject({ code: 'APP_URL_REQUIRED' });
   });
 
   it('matches one method and lets another reach the network', async () => {
@@ -572,7 +681,7 @@ describe('browser route and waitForResponse decisions', () => {
   it('keeps a method-narrowed route across a restart', async () => {
     await browser.route({ method: 'POST', url: '**/api/orders' }, (route) => route.fulfill({ body: 'post' }));
     await surface.openApp({ restart: true }, call());
-    page = await surface.ensurePage();
+    page = await testPage(surface);
     await page.goto(`${origin}/`);
     const posted = await page.evaluate(async (url) => (await fetch(url, { method: 'POST' })).text(), `${origin}/api/orders`);
     expect(posted).toBe('post');
@@ -852,7 +961,7 @@ describe('browser route and waitForResponse decisions', () => {
 
   it('fails a navigation its route aborted as an action failure, not an engine fault', async () => {
     await browser.route('**/aborted', (route) => route.abort());
-    await expect(browser.goto(`${origin}/aborted`)).rejects.toMatchObject({
+    await expect(browser.shown.navigate(`${origin}/aborted`)).rejects.toMatchObject({
       code: 'ACTION_FAILED',
       message: expect.stringContaining(`navigation failed: a route aborted the request for ${origin}/aborted`),
     });
@@ -860,18 +969,18 @@ describe('browser route and waitForResponse decisions', () => {
 
   it('fails a navigation its route refused, and reports the route error that aborted it', async () => {
     await browser.route('**/refused', (route) => route.fulfill({ headers: { 'bad name': 'x' } }));
-    await expect(browser.goto(`${origin}/refused`)).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    await expect(browser.shown.navigate(`${origin}/refused`)).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     expect(await reportedFailure()).toMatchObject({
       code: 'INVALID_ARGUMENT',
       message: expect.stringContaining('invalid header name: "bad name"'),
     });
-    await expect(browser.url()).resolves.toBe(`${origin}/`);
+    await expect(browser.shown.url()).resolves.toBe(`${origin}/`);
   });
 
   it('takes the decision the moment fulfill is called, awaited or not', async () => {
     await browser.route('**/api/quote', (route) => { void route.fulfill({ path: 'quote.json' }); });
     expect(await fetchText(`${origin}/api/quote`)).toBe('{"cents":4200}\n');
-    await expect(browser.url()).resolves.toBe(`${origin}/`);
+    await expect(browser.shown.url()).resolves.toBe(`${origin}/`);
   });
 
   it('sets a cookie with a relative url on the base URL', async () => {

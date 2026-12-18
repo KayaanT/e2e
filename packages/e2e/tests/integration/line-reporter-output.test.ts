@@ -127,8 +127,8 @@ test('later', () => {
       {
         'e2e.config.ts': `import { defineEngine } from 'e2e/engine';
 const engine = defineEngine({
-  name: 'fake', version: '1.0.0', start: async () => ({ open: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }), platform: 'fake',
-  async prepare() { throw new Error('fixture preparation failed'); },
+  name: 'fake', version: '1.0.0', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }), platform: 'fake',
+  async provision() { throw new Error('fixture preparation failed'); },
 });
 export default { targets: [{ name: 'fake', engine }] };
 `,
@@ -169,8 +169,16 @@ test('scheduled', () => {});
     const { exitCode, stdout, stderr } = cli(
       {
         'e2e.config.ts': fakeConfig(
-          "\n  agents: { default: { model: installFakeModel(() => extracted({ decision: 'finish', title: '', instruction: '', summary: 'Finished' })) } },",
-          "import { extracted, installFakeModel } from '../../helpers/fake-model.ts';",
+          `
+  agents: { default: {
+    model: installFakeLoopModel(() => [{ toolName: 'complete_step', input: { status: 'passed', summary: 'Checked the app.' } }]),
+    judge: installFakeModel(() => ++plans === 1
+      ? { decision: 'step', title: 'Home', instruction: 'Check the home screen', summary: '' }
+      : { decision: 'finish', title: '', instruction: '', summary: 'Checked the home screen.' }),
+  } },`,
+          `import { installFakeModel } from '../../helpers/fake-model.ts';
+import { installFakeLoopModel } from '../../helpers/fake-loop-model.ts';
+let plans = 0;`,
         ),
       },
       ['explore', 'Check the app', '--config', 'e2e.config.ts', '--reporter', 'line'],

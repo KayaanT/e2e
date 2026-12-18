@@ -3,16 +3,16 @@
 import { staticSecretLedger } from '@e2e-dev/core/lib/run/secrecy';
 import { ConfigurationError, CollectionError, recordedText, truncateUtf8 } from '@e2e-dev/core/lib/internal/errors';
 import { resultId } from '@e2e-dev/core/lib/internal/ids';
-import { expectedFailureOption } from '@e2e-dev/core/lib/internal/expected-failure';
+import { expectedFailureOption } from '../internal/expected-failure.ts';
 import { didYouMean, suggestionNote } from '@e2e-dev/core/lib/internal/suggest';
-import type { ResolvedConfig, ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
-import { attemptKeep, attemptVideo, pairRecording, type AttemptRecordings } from '@e2e-dev/core/lib/internal/recording-modes';
-import type { RecordingMode } from '@e2e-dev/core/lib/types';
+import type { ResolvedConfig, ResolvedTarget } from '../config/project.ts';
+import { attemptKeep, attemptVideo, pairRecording, type AttemptRecordings } from '../run/recording-modes.ts';
+import type { RecordingMode } from '../types/project.ts';
 import type { TestOptions } from '../types/test.ts';
 import { excludingEntry, type Collection, type CollectedTest, type UncollectedFile } from './collect.ts';
 import { assertFixtureUse } from './fixture-use.ts';
 import { groupChain, type ModuleRegistration } from './registry.ts';
-import { isOffTarget, type SkipInfo } from '@e2e-dev/core/lib/run/records';
+import { isOffTarget, type SkipInfo } from '../run/records.ts';
 
 export interface ResolvedTestOptions {
   readonly timeout: number;
@@ -21,7 +21,7 @@ export interface ResolvedTestOptions {
   /** The config's targets the test names (its or a group's `targets` option); undefined runs it on every target. */
   readonly targets: readonly string[] | undefined;
   readonly session: string | undefined;
-  /** The saved sessions the test starts more contexts from (`context.create({ session })`), innermost layer's list; `[]` when it names none. */
+  /** The saved sessions the test starts more contexts from (`launch({ session })`), innermost layer's list; `[]` when it names none. */
   readonly sessions: readonly string[];
   readonly agentContext: string | undefined;
   /**
@@ -43,6 +43,12 @@ export interface ResolvedTestOptions {
   readonly trace: RecordingMode | undefined;
   /** The test's own `video`, on the same terms as `trace`. */
   readonly video: RecordingMode | undefined;
+  /**
+   * The test's own `failOnAppError`, the innermost layer that sets it wins;
+   * undefined leaves it to the target. Unlike `trace`, a serial group member
+   * keeps its own.
+   */
+  readonly failOnAppError: boolean | undefined;
 }
 
 export interface TestTargetPair {
@@ -125,6 +131,7 @@ export interface SelectionFilters {
  */
 const FILTERED_REASON = {
   file: 'file not selected by a positional argument',
+  selection: 'file not in selection.include',
   line: 'not declared at a line a positional named',
   focus: 'not focused by .only',
   tags: 'tag filter did not match',
@@ -151,6 +158,7 @@ export function resolveOptions(test: CollectedTest, config: ResolvedConfig): Res
   let fail: TestOptions['fail'];
   let trace: TestOptions['trace'];
   let video: TestOptions['video'];
+  let failOnAppError: TestOptions['failOnAppError'];
   const agentContextParts: string[] = [];
 
   for (const layer of layers) {
@@ -158,13 +166,14 @@ export function resolveOptions(test: CollectedTest, config: ResolvedConfig): Res
     if (layer.retries !== undefined) retries = layer.retries;
     if (layer.trace !== undefined) trace = layer.trace;
     if (layer.video !== undefined) video = layer.video;
+    if (layer.failOnAppError !== undefined) failOnAppError = layer.failOnAppError;
     if (layer.platforms !== undefined) platforms = layer.platforms;
     if (layer.targets !== undefined) targets = layer.targets;
     if (layer.session !== undefined) session = layer.session;
     if (layer.sessions !== undefined) sessions = layer.sessions;
     if (layer.agent !== undefined) pin = typeof layer.agent === 'string' ? [layer.agent] : layer.agent;
     if (layer.agentContext !== undefined) agentContextParts.push(layer.agentContext);
-    if (layer.skip !== undefined && layer.skip !== false) {
+    if (layer.skip) {
       skipReason = typeof layer.skip === 'string' ? layer.skip : 'skipped';
     }
     // A mark without a reason (`true` or a blank string) keeps an outer layer's reason.
@@ -223,6 +232,7 @@ export function resolveOptions(test: CollectedTest, config: ResolvedConfig): Res
     serial: serialRoot !== undefined,
     trace,
     video,
+    failOnAppError,
   };
 }
 
@@ -360,8 +370,7 @@ export function select(
   const tagMode = filters.tagMode ?? 'any';
   const targets = selectTargets(config.targets, filters.targetIds);
 
-  // Focus is decided among the tests positionals selected: a `.only` left in
-  // a file the run did not name neither runs nor silences the named files.
+  // A `.only` outside the selected files and lines must not silence the selected tests.
   const focused = collection.tests.filter((test) => test.focused && test.selected);
   if (focused.length > 0 && config.ci) {
     throw new ConfigurationError(
@@ -374,7 +383,10 @@ export function select(
   for (const test of collection.tests) {
     optionsByTest.set(test.id, resolveOptions(test, config));
   }
-  const selectedFiles = new Set(collection.files.filter((file) => file.selected).map((file) => file.file));
+  const excludedFiles = new Map<string, string>();
+  for (const { file, selected } of collection.files) {
+    if (!selected) excludedFiles.set(file, collection.includedFiles?.has(file) === false ? FILTERED_REASON.selection : FILTERED_REASON.file);
+  }
 
   assertSerialAgentsAgree(collection.tests, optionsByTest);
   const sessionProducers = collectSessionProducers(collection.tests);
@@ -390,7 +402,7 @@ export function select(
     for (const test of collection.tests) {
       const options = optionsByTest.get(test.id)!;
       for (const agent of options.agents) {
-        pairs.push(classifyPair(test, target, agent, options, focused, selectedFiles, pairFilters, tagMode));
+        pairs.push(classifyPair(test, target, agent, options, focused, excludedFiles, pairFilters, tagMode));
       }
     }
   }
@@ -667,21 +679,20 @@ function classifyPair(
   agent: string,
   options: ResolvedTestOptions,
   focused: readonly CollectedTest[],
-  selectedFiles: ReadonlySet<string>,
+  excludedFiles: ReadonlyMap<string, string>,
   filters: SelectionFilters,
   tagMode: TagMode,
 ): TestTargetPair {
   const base = { test, target, agent, repeat: 0, options };
 
   if (test.kind === 'test') {
-    // A file no positional named is collected for its setup tests only; its
-    // ordinary tests are unselected, exactly as a tag filter leaves them. In
-    // a file named as `file:line`, so are the tests at other lines.
+    // An unselected file is collected for its setup tests only. Within a
+    // selected file, only a file:line argument can leave a test out here.
     if (!test.selected) {
       return {
         ...base,
         disposition: 'filtered',
-        skip: { cause: 'filtered', reason: selectedFiles.has(test.file) ? FILTERED_REASON.line : FILTERED_REASON.file },
+        skip: { cause: 'filtered', reason: excludedFiles.get(test.file) ?? FILTERED_REASON.line },
       };
     }
     if (focused.length > 0 && !test.focused) {

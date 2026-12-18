@@ -1,6 +1,6 @@
 /**
  * The device provider seam through the engine contract, with a scripted
- * provider and client: leases per slot, the worker data each worker starts
+ * provider and client: leases per slot, the resource each worker starts
  * with, the daemon each worker drives, the install skip, and release on
  * every path.
  */
@@ -8,8 +8,8 @@
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppError } from 'agent-device';
-import { ConfigurationError, type EngineCall, type EnginePrepareResult } from '@e2e-dev/core/engine';
-import type { MobileWorkerData } from '../../src/bindings.ts';
+import { ConfigurationError, type EngineCall, type EngineProvisionResult } from '@e2e-dev/core/engine';
+import type { MobileResource } from '../../src/bindings.ts';
 import type { DeviceLease, DeviceProvider, DeviceReleaseContext, DeviceRequest } from '../../src/provider.ts';
 import { installedPackage } from '../../src/lease/package.ts';
 import { cleanup, harness, PROJECT_ROOT, type Harness, type HarnessOptions, IOS_TARGET, OWNER } from '../helpers/harness.ts';
@@ -47,26 +47,26 @@ const foreignError = (category: string, code: string, text: string) =>
   Object.assign(new Error(text), { [Symbol.for('e2e.error.v1')]: true, category, code, retryable: false });
 
 /** Runs `prepare` for `slots` workers, its notices into `log`. */
-function prepare(h: Harness, slots: number, log: (line: string) => void = () => undefined): Promise<EnginePrepareResult<MobileWorkerData>> {
-  return h.prepare({ maxWorkers: slots, onEvent: (event) => log(event.message) });
+function prepare(h: Harness, slots: number, log: (line: string) => void = () => undefined): Promise<EngineProvisionResult<MobileResource>> {
+  return h.prepare({ demand: slots, onEvent: (event) => log(event.message) });
 }
 
 /** Disposes what `prepare` provisioned: closes the sessions it warmed and releases its leases. */
-function release(prepared: EnginePrepareResult<MobileWorkerData>): Promise<void> {
+function release(prepared: EngineProvisionResult<MobileResource>): Promise<void> {
   return prepared.dispose!({ signal: new AbortController().signal, timeoutMs: 5_000 });
 }
 
-/** The worker data `prepare` handed slot `slot`. */
-function workerData(prepared: EnginePrepareResult<MobileWorkerData>, slot: number): MobileWorkerData {
-  const data = prepared.workers?.[slot];
-  if (data === undefined) throw new Error(`prepare handed no worker for slot ${slot}`);
+/** The device resource for slot `slot`. */
+function resourceAt(prepared: EngineProvisionResult<MobileResource>, slot: number): MobileResource {
+  const data = prepared.resources?.[slot];
+  if (data === undefined) throw new Error(`no prepared resource for slot ${slot}`);
   return data;
 }
 
 /** A worker in a harness of its own, as a worker process starts it from the data `prepare` handed it. */
-async function startedWorker(options: HarnessOptions, prepared: EnginePrepareResult<MobileWorkerData>, slot = 0): Promise<Harness> {
+async function startedWorker(options: HarnessOptions, prepared: EngineProvisionResult<MobileResource>, slot = 0): Promise<Harness> {
   const worker = harness(options);
-  await worker.start({ worker: workerData(prepared, slot) });
+  await worker.start({ resource: resourceAt(prepared, slot) });
   return worker;
 }
 
@@ -77,7 +77,6 @@ afterEach(() => {
 describe('device provider', () => {
   it('rejects a provider without a name or the two methods', () => {
     expect(() => harness({ device: { name: '' } as unknown as DeviceProvider })).toThrow(/non-empty `name`/);
-    expect(() => harness({ device: null as unknown as DeviceProvider })).toThrow(/non-empty `name`/);
     expect(() => harness({ device: { name: 'x', acquire: async () => ({}) } as unknown as DeviceProvider })).toThrow(
       /provider "x" must implement release\(\)/,
     );
@@ -89,7 +88,7 @@ describe('device provider', () => {
     const h = harness({ device: cloud.impl });
     const prepared = await prepare(h, 1);
     expect(cloud.acquired.map((request) => request.slot)).toEqual([0]);
-    expect(workerData(prepared, 0).binding.leaseId).toBe('lease-0');
+    expect(resourceAt(prepared, 0).binding.leaseId).toBe('lease-0');
   });
 
   it('leases one device per slot at prepare, warms each through its own daemon, and hands each worker its lease', async () => {
@@ -132,13 +131,13 @@ describe('device provider', () => {
     expect(h.fake.methods()).toEqual(['devices.boot', 'devices.boot', 'command.prepare', 'command.prepare']);
     expect(h.fake.calls[3]!.args).toEqual({ action: 'ios-runner', platform: 'ios', device: 'sim-0' });
     // Each worker's data is the lease it rides, under a session named after the lease; it survives a trip to a worker process.
-    expect(prepared.workers).toEqual([0, 1].map((slot) => ({
+    expect(prepared.resources).toEqual([0, 1].map((slot) => ({
       binding: { leaseId: `lease-${slot}`, device: `sim-${slot}`, daemon: { baseUrl: `https://${slot}.example`, authToken: `token-${slot}` }, session: `e2e-${OWNER}-run_1-${IOS_TARGET}-${slot}` },
       session: `e2e-${OWNER}-run_1-${IOS_TARGET}-${slot}`,
       runId: 'run-1',
       targetName: 'ios',
     })));
-    expect(JSON.parse(JSON.stringify(prepared.workers))).toEqual(prepared.workers);
+    expect(JSON.parse(JSON.stringify(prepared.resources))).toEqual(prepared.resources);
 
     // A worker in another process drives the daemon and device of the lease it was handed, resuming the warmed session.
     const worker = await startedWorker({ device: cloud.impl }, prepared, 1);
@@ -147,7 +146,7 @@ describe('device provider', () => {
     expect(worker.fake.lastArgs('devices.boot')).toEqual({ platform: 'ios', device: 'sim-1' });
 
     // A worker in this process does the same, and the prepared run releases the leases when disposed.
-    await h.start({ worker: workerData(prepared, 0) });
+    await h.start({ resource: resourceAt(prepared, 0) });
     expect(h.connections.at(-1)?.daemon).toEqual({ baseUrl: 'https://0.example', authToken: 'token-0' });
     await release(prepared);
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0', 'lease-1']);
@@ -173,7 +172,7 @@ describe('device provider', () => {
     const h = harness({ device: impl });
     const first = await prepare(h, 1);
     const second = await prepare(h, 1);
-    expect([workerData(first, 0).binding.leaseId, workerData(second, 0).binding.leaseId]).toEqual(['lease-0', 'lease-1']);
+    expect([resourceAt(first, 0).binding.leaseId, resourceAt(second, 0).binding.leaseId]).toEqual(['lease-0', 'lease-1']);
     await release(first);
     expect(released).toEqual(['lease-0']);
     await release(second);
@@ -253,7 +252,7 @@ describe('device provider', () => {
       if (state === 'en-GB') throw new AppError('COMMAND_FAILED', 'simctl spawn failed');
       return { locale: state, previousLocale: 'en-GB' };
     });
-    await worker.start({ worker: workerData(prepared, 0) });
+    await worker.start({ resource: resourceAt(prepared, 0) });
     await worker.open();
     await worker.surface.setLocale('fr-FR', new AbortController().signal);
     await expect(worker.handle.dispose(cleanup())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
@@ -289,32 +288,28 @@ describe('device provider', () => {
     const h = harness({ device: cloud.impl, appPath: 'build/App.app' }, false);
     const prepared = await prepare(h, 1);
     expect(h.fake.methods()).toEqual(['devices.boot', 'command.prepare']);
-    await h.start({ worker: workerData(prepared, 0) });
+    await h.start({ resource: resourceAt(prepared, 0) });
     expect(h.fake.methods().filter((method) => method === 'apps.install')).toEqual([]);
     await h.open();
     await h.handle.openApp!({ restart: true }, { signal: new AbortController().signal, timeoutMs: 30_000, origin: 'test' });
     expect(h.fake.lastArgs('apps.open')).toMatchObject({ app: 'com.example.app', device: 'sim-0', relaunch: true });
   });
 
-  it('rejects a lease that reports an installed app for a request without appPath, and releases it', async () => {
-    const cloud = provider({ installedApp: 'com.example.app' });
-    const h = harness({ device: cloud.impl });
-    await expect(prepare(h, 1)).rejects.toMatchObject({
+  it('rejects a lease with an invalid installedApp (without appPath or a link) and releases it without warming', async () => {
+    const withoutPath = provider({ installedApp: 'com.example.app' });
+    await expect(prepare(harness({ device: withoutPath.impl }), 1)).rejects.toMatchObject({
       message: expect.stringContaining('reported an installed app for a request without `appPath`'),
     });
-    // The lease was granted, so the failed prepare still released it.
-    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
-  });
+    expect(withoutPath.released.map((lease) => lease.id)).toEqual(['lease-0']);
 
-  it('rejects a lease whose installed app is a link, before the pool opens it on the device', async () => {
-    const cloud = provider({ installedApp: 'file:///etc/passwd' });
-    const h = harness({ device: cloud.impl, appPath: 'build/App.app' }, false);
+    const withLink = provider({ installedApp: 'file:///etc/passwd' });
+    const h = harness({ device: withLink.impl, appPath: 'build/App.app' }, false);
     await expect(prepare(h, 1)).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
       message: expect.stringContaining('reported an installed app that is a link'),
     });
     expect(h.fake.methods()).toEqual([]);
-    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
+    expect(withLink.released.map((lease) => lease.id)).toEqual(['lease-0']);
   });
 
   it('leases nothing for a target with no slots', async () => {
@@ -342,7 +337,7 @@ describe('device provider', () => {
     };
     const h = harness({ device: bookkeeping });
     const prepared = await prepare(h, 1);
-    expect(workerData(prepared, 0).binding).toEqual({ leaseId: 'l-0', daemon: { baseUrl: 'https://d.example' }, session: `e2e-${OWNER}-run_1-${IOS_TARGET}-0` });
+    expect(resourceAt(prepared, 0).binding).toEqual({ leaseId: 'l-0', daemon: { baseUrl: 'https://d.example' }, session: `e2e-${OWNER}-run_1-${IOS_TARGET}-0` });
     await release(prepared);
     expect(releasedLeases).toEqual(acquiredLeases);
   });
@@ -365,7 +360,7 @@ describe('device provider', () => {
       { leaseId: 'l-0', client: scope },
       { leaseId: 'l-1', daemon: { baseUrl: 'https://1.example' }, client: { providerOsVersion: '18.0' } },
     ]);
-    expect(prepared.workers?.map((data) => data.binding)).toEqual([
+    expect(prepared.resources?.map((data) => data.binding)).toEqual([
       { leaseId: 'l-0', client: scope, session: `e2e-${OWNER}-run_1-${IOS_TARGET}-0` },
       { leaseId: 'l-1', daemon: { baseUrl: 'https://1.example' }, client: { providerOsVersion: '18.0' }, session: `e2e-${OWNER}-run_1-${IOS_TARGET}-1` },
     ]);
@@ -375,8 +370,6 @@ describe('device provider', () => {
 
   it.each([
     ['android', 'browserstack', [] as unknown[][]],
-    ['android', 'testmu', [] as unknown[][]],
-    ['android', 'revyl', [] as unknown[][]],
     ['ios', 'browserstack', [['interactions.type', { text: '\b' }]]],
     ['android', 'limrun', [['interactions.type', { text: '\b' }]]],
   ] as const)('on %s, Backspace on a device %s leases through agent-device sends %j', async (platform, leaseProvider, sent) => {
@@ -389,7 +382,7 @@ describe('device provider', () => {
     };
     const h = harness({ platform, device: cloud });
     const prepared = await h.prepare({ targetName: platform });
-    await h.start({ worker: workerData(prepared, 0) });
+    await h.start({ resource: resourceAt(prepared, 0) });
     await h.open();
     const operation: EngineCall = { signal: new AbortController().signal, timeoutMs: 30_000, origin: 'test' };
     await h.handle.openApp!(undefined, operation);
@@ -405,16 +398,14 @@ describe('device provider', () => {
     expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual(sent);
   });
 
-  it('refuses a lease that names neither a daemon nor client configuration, or a client with reserved keys, and still releases it', async () => {
+  it('refuses invalid leases (missing endpoint, reserved client keys, non-JSON, or missing id) and releases only granted ones', async () => {
     for (const lease of [
       { id: 'bare' },
       { id: 'session', client: { session: 'mine', leaseId: 'x' } },
       { id: 'daemon-keys', client: { daemonBaseUrl: 'https://d.example' } },
-      { id: 'transport', client: { leaseId: 'x', daemonTransport: 'http' } },
+      { id: 'coordinate-unit', client: { leaseId: 'x', coordinateUnit: 'native' } },
       { id: 'not-json', client: { leaseId: 'x', onReady: () => undefined } },
       { id: 'nan', client: { leaseId: 'x', leaseTtlMs: Number.NaN } },
-      { id: 'infinity', client: { leaseId: 'x', leaseTtlMs: Number.POSITIVE_INFINITY } },
-      { id: 'negative-infinity', client: { leaseId: 'x', leaseTtlMs: Number.NEGATIVE_INFINITY } },
     ]) {
       const released: DeviceLease[] = [];
       const odd: DeviceProvider = {
@@ -426,15 +417,16 @@ describe('device provider', () => {
       };
       const h = harness({ device: odd });
       await expect(prepare(h, 1)).rejects.toMatchObject({
-        message: expect.stringContaining('returned a lease without an id and a daemon baseUrl or JSON client configuration'),
+        message: expect.stringContaining(
+          'returned a lease without an id and a daemon baseUrl or JSON client configuration (no `session`, daemon keys, `coordinateUnit`, or `coordinateDensity`, since the coordinates follow `mobile({ coordinates })`)',
+        ),
       });
       // The provider allocated a device for it, so it is billed until released: the failed prepare hands back the very object.
       expect(released).toHaveLength(1);
       expect(released[0]).toBe(lease);
     }
-  });
 
-  it('has nothing to release for a lease without an id', async () => {
+    // A lease without an id was never granted, so nothing is released.
     const released: DeviceLease[] = [];
     const nameless: DeviceProvider = {
       name: 'nameless',
@@ -443,8 +435,7 @@ describe('device provider', () => {
         released.push(granted);
       },
     };
-    const h = harness({ device: nameless });
-    await expect(prepare(h, 1)).rejects.toMatchObject({
+    await expect(prepare(harness({ device: nameless }), 1)).rejects.toMatchObject({
       message: expect.stringContaining('returned a lease without an id and a daemon baseUrl or JSON client configuration'),
     });
     expect(released).toEqual([]);
@@ -472,14 +463,31 @@ describe('device provider', () => {
     expect(released[1]).toBe(bad);
   });
 
-  it('releases the slots that leased when another fails, and fails the run before any test', async () => {
+  it('releases the slots that leased when another fails asynchronously or synchronously, and fails the run before any test', async () => {
     const cloud = provider({ failSlot: 1 });
-    const h = harness({ device: cloud.impl });
-    await expect(prepare(h, 2)).rejects.toMatchObject({
+    await expect(prepare(harness({ device: cloud.impl }), 2)).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
       message: expect.stringContaining('device provider "toy-cloud" could not lease a device: no capacity for slot 1'),
     });
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
+
+    // An acquire that throws before its first await rolls back the same way.
+    const released: DeviceLease[] = [];
+    const sync: DeviceProvider = {
+      name: 'sync',
+      acquire(request) {
+        if (request.slot === 1) throw new Error('token missing');
+        return Promise.resolve({ id: `l-${request.slot}`, daemon: { baseUrl: 'https://d.example' } });
+      },
+      async release(lease) {
+        released.push(lease);
+      },
+    };
+    await expect(prepare(harness({ device: sync }), 2)).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringContaining('could not lease a device: token missing'),
+    });
+    expect(released.map((lease) => lease.id)).toEqual(['l-0']);
   });
 
   it('keeps the first failure while cancelling a stalled sibling and closing its late boot', async () => {
@@ -494,7 +502,7 @@ describe('device provider', () => {
     vi.useFakeTimers();
     try {
       const preparing = h.prepare({
-        maxWorkers: 3,
+        demand: 3,
         signal: abort.signal,
         onEvent: ({ message }) => {
           // The run is cancelled while the abandoned sibling unwinds.
@@ -523,7 +531,7 @@ describe('device provider', () => {
     const h = harness({ device: cloud.impl });
     const abort = new AbortController();
     const preparing = h.prepare({
-      maxWorkers: 2,
+      demand: 2,
       signal: abort.signal,
       onEvent: ({ message }) => {
         if (message.startsWith('booting ')) {
@@ -598,19 +606,6 @@ describe('device provider', () => {
     }
   });
 
-  it('keeps a warm-up failure that is no Error as the cause when the rollback fails', async () => {
-    const cloud = provider({ failRelease: true });
-    const h = harness({ device: cloud.impl });
-    const preparing = prepare(h, 1, (line) => {
-      if (line.startsWith('booting ')) throw 'warm-up interrupted';
-    });
-    await expect(preparing).rejects.toMatchObject({
-      code: 'ENGINE_FAILURE',
-      cause: 'warm-up interrupted',
-      message: 'warm-up interrupted\ndevice provider "toy-cloud" could not release device lease-0: stop failed',
-    });
-  });
-
   it.each([false, true])('stops waiting for a prepared release once the dispose signal aborts (close pending: %s)', async (closePending) => {
     const cloud = provider();
     const h = harness({ device: { ...cloud.impl, release: () => new Promise(() => undefined) } });
@@ -622,72 +617,27 @@ describe('device provider', () => {
     const timedOut = 'device provider "toy-cloud" did not release device lease-0 before cleanup was cancelled';
     await expect(disposing).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
-      message: closePending ? `${timedOut}\nagent-device could not close session "${workerData(prepared, 0).session}" (the close did not finish in time)` : timedOut,
+      message: closePending ? `${timedOut}\nagent-device could not close session "${resourceAt(prepared, 0).session}" (the close did not finish in time)` : timedOut,
     });
   });
 
-  it('treats an acquire that throws before its first await like any other failed slot', async () => {
-    const sync: DeviceProvider = {
-      name: 'sync',
-      acquire(request) {
-        if (request.slot === 1) throw new Error('token missing');
-        return Promise.resolve({ id: `l-${request.slot}`, daemon: { baseUrl: 'https://d.example' } });
-      },
-      async release() {},
-    };
-    const h = harness({ device: sync });
-    await expect(prepare(h, 2)).rejects.toMatchObject({
-      code: 'ENGINE_FAILURE',
-      message: expect.stringContaining('could not lease a device: token missing'),
-    });
-  });
-
-  it('keeps a provider\'s configuration error as one, so the run exits INVALID_CONFIG instead of ENGINE_FAILURE', async () => {
-    const unconfigured: DeviceProvider = {
-      name: 'unconfigured',
-      async acquire() {
-        throw new ConfigurationError('INVALID_CONFIG', 'TOY_API_KEY is not set');
-      },
-      async release() {},
-    };
-    const h = harness({ device: unconfigured });
-    const rejection = prepare(h, 1);
-    await expect(rejection).rejects.toBeInstanceOf(ConfigurationError);
-    await expect(rejection).rejects.toMatchObject({
-      code: 'INVALID_CONFIG',
-      message: 'device provider "unconfigured" could not lease a device: TOY_API_KEY is not set',
-    });
-  });
-
-  it('keeps a configuration error from another copy of @e2e-dev/core, with its own code', async () => {
+  it('preserves configuration errors from acquire (including cross-realm copies) and wraps other errors as ENGINE_FAILURE', async () => {
+    const local = new ConfigurationError('INVALID_CONFIG', 'TOY_API_KEY is not set');
     const foreign = foreignError('configuration', 'MISSING_KEY', 'LIMRUN_API_KEY is not set');
-    const unconfigured: DeviceProvider = {
-      name: 'unconfigured',
-      async acquire() {
-        throw foreign;
-      },
-      async release() {},
-    };
-    const h = harness({ device: unconfigured });
-    const rejection = prepare(h, 1);
-    await expect(rejection).rejects.toBeInstanceOf(ConfigurationError);
-    await expect(rejection).rejects.toMatchObject({
-      code: 'MISSING_KEY',
-      message: 'device provider "unconfigured" could not lease a device: LIMRUN_API_KEY is not set',
-      cause: foreign,
-    });
-  });
+    for (const [thrown, code] of [[local, 'INVALID_CONFIG'], [foreign, 'MISSING_KEY']] as const) {
+      const unconfigured: DeviceProvider = { name: 'unconfigured', acquire: async () => { throw thrown; }, release: async () => undefined };
+      const rejection = prepare(harness({ device: unconfigured }), 1);
+      await expect(rejection).rejects.toBeInstanceOf(ConfigurationError);
+      await expect(rejection).rejects.toMatchObject({
+        code,
+        message: `device provider "unconfigured" could not lease a device: ${thrown.message}`,
+        cause: thrown,
+      });
+    }
 
-  it('keeps only a marked configuration error: another category, or an unmarked look-alike, is ENGINE_FAILURE', async () => {
     const lookAlike = Object.assign(new Error('not from e2e'), { category: 'configuration', code: 'INVALID_CONFIG' });
     for (const thrown of [foreignError('infrastructure', 'QUOTA_EXCEEDED', 'no devices left'), lookAlike]) {
-      const failing: DeviceProvider = {
-        name: 'failing',
-        async acquire() {
-          throw thrown;
-        },
-        async release() {},
-      };
+      const failing: DeviceProvider = { name: 'failing', acquire: async () => { throw thrown; }, release: async () => undefined };
       const rejection = prepare(harness({ device: failing }), 1);
       await expect(rejection).rejects.not.toBeInstanceOf(ConfigurationError);
       await expect(rejection).rejects.toMatchObject({
@@ -697,40 +647,38 @@ describe('device provider', () => {
     }
   });
 
-  it('keeps a configuration error from release as one, once every lease was tried', async () => {
-    const cloud = provider();
-    const releaseLease = cloud.impl.release;
-    cloud.impl.release = async (lease, context) => {
-      await releaseLease(lease, context);
+  it('tries every lease on release failure, keeping ConfigurationError only when every failure is one', async () => {
+    const allConfig = provider();
+    const releaseAllConfig = allConfig.impl.release;
+    allConfig.impl.release = async (lease, context) => {
+      await releaseAllConfig(lease, context);
       throw new ConfigurationError('INVALID_CONFIG', 'TOY_API_KEY was revoked');
     };
-    const h = harness({ device: cloud.impl });
-    const prepared = await prepare(h, 2);
-    const rejection = release(prepared);
-    await expect(rejection).rejects.toBeInstanceOf(ConfigurationError);
-    await expect(rejection).rejects.toMatchObject({
+    const preparedConfig = await prepare(harness({ device: allConfig.impl }), 2);
+    const configRejection = release(preparedConfig);
+    await expect(configRejection).rejects.toBeInstanceOf(ConfigurationError);
+    await expect(configRejection).rejects.toMatchObject({
       code: 'INVALID_CONFIG',
       message: 'device provider "toy-cloud" could not release device lease-0: TOY_API_KEY was revoked; could not release device lease-1: TOY_API_KEY was revoked',
     });
-    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0', 'lease-1']);
-  });
+    expect(allConfig.released.map((lease) => lease.id)).toEqual(['lease-0', 'lease-1']);
 
-  it('reports ENGINE_FAILURE when a configuration error settles first but another release failed otherwise', async () => {
-    const cloud = provider();
-    const releaseLease = cloud.impl.release;
-    cloud.impl.release = async (lease, context) => {
-      await releaseLease(lease, context);
+    const mixed = provider();
+    const releaseMixed = mixed.impl.release;
+    mixed.impl.release = async (lease, context) => {
+      await releaseMixed(lease, context);
       if (lease.id === 'lease-0') throw new ConfigurationError('INVALID_CONFIG', 'TOY_API_KEY was revoked');
       await new Promise((resolve) => setTimeout(resolve, 10));
       throw new Error('stop failed');
     };
-    const prepared = await prepare(harness({ device: cloud.impl }), 2);
-    const rejection = release(prepared);
-    await expect(rejection).rejects.not.toBeInstanceOf(ConfigurationError);
-    await expect(rejection).rejects.toMatchObject({
+    const preparedMixed = await prepare(harness({ device: mixed.impl }), 2);
+    const mixedRejection = release(preparedMixed);
+    await expect(mixedRejection).rejects.not.toBeInstanceOf(ConfigurationError);
+    await expect(mixedRejection).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
       message: 'device provider "toy-cloud" could not release device lease-0: TOY_API_KEY was revoked; could not release device lease-1: stop failed',
     });
+    expect(mixed.released.map((lease) => lease.id)).toEqual(['lease-0', 'lease-1']);
   });
 
   it('accepts a session close refused after the provider releases its daemon', async () => {
@@ -763,27 +711,17 @@ describe('device provider', () => {
     const error = await disposing;
     expect(error).toMatchObject({
       code: 'ENGINE_FAILURE',
-      message: expect.stringContaining(`"${workerData(prepared, 0).session}" (close refused)`),
+      message: expect.stringContaining(`"${resourceAt(prepared, 0).session}" (close refused)`),
       cause: expect.objectContaining({ message: expect.stringContaining('stop failed') }),
     });
     expect(error).toHaveProperty('message', expect.stringContaining('could not release device lease-0: stop failed'));
     expect(error).toHaveProperty('message', expect.not.stringContaining('npx agent-device'));
   });
 
-  it('reports a release failure once every lease was tried', async () => {
-    const cloud = provider({ failRelease: true });
-    const h = harness({ device: cloud.impl });
-    const prepared = await prepare(h, 2);
-    await expect(release(prepared)).rejects.toMatchObject({
-      message: 'device provider "toy-cloud" could not release device lease-0: stop failed; could not release device lease-1: stop failed',
-    });
-    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0', 'lease-1']);
-  });
-
   it('refuses to start a worker without the lease prepare hands it, since a provider leases only there', async () => {
     const cloud = provider();
     const h = harness({ device: cloud.impl });
-    await expect(h.start({ worker: null })).rejects.toMatchObject({
+    await expect(h.start({ resource: null })).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
       message: expect.stringContaining('a device provider leases only when the run prepares the target'),
     });

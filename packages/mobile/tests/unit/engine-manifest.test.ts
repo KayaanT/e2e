@@ -11,8 +11,9 @@ describe('manifest', () => {
     const h = harness();
     expect(h.engine.name).toBe('mobile');
     expect(h.engine.version).not.toBe('unknown');
+    expect(h.engine.replayProfile!({ device: 'local-udid' })).toBeUndefined();
     expect(h.engine.doctor).toBeTypeOf('function');
-    expect(h.engine.prepare).toBeTypeOf('function');
+    expect(h.engine.provision).toBeTypeOf('function');
     await h.start();
     const handle = await h.open();
     expect(Object.keys(handle).toSorted()).toEqual([
@@ -22,7 +23,7 @@ describe('manifest', () => {
     expect(Object.keys(handle.keyboard!).toSorted()).toEqual(['dismiss', 'press', 'type']);
     expect(Object.keys(handle.artifacts!).toSorted()).toEqual(['screenshot', 'startVideo', 'stopVideo']);
     // No select verb: the touch surface has no option lists to pick from.
-    expect(handle.actions!.kinds).toEqual(['tap', 'doubleTap', 'multiTap', 'longPress', 'fill', 'clear', 'press', 'check', 'uncheck', 'focus', 'hover', 'dragTo', 'swipe', 'scrollTo']);
+    expect(handle.actions!.kinds).toEqual(['tap', 'doubleTap', 'multiTap', 'longPress', 'fill', 'clear', 'press', 'check', 'uncheck', 'focus', 'hover', 'dragTo', 'swipe', 'scrollTo', 'scrollIntoView']);
     expect(handle.pointerActions).toEqual({ kinds: ['tap', 'doubleTap', 'longPress', 'swipeTo'] });
   });
 

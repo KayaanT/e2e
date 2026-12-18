@@ -168,7 +168,7 @@ test('signing up sends one welcome email', async ({ app, screen, services }) => 
 ## एजेंट टूल में सर्विस इस्तेमाल करें
 
 एजेंट टूल भी किसी सर्विस को कॉल कर सकता है। `tools` की एंट्री को ऐसा फ़ंक्शन बना दें
-जो `{ services }` लेता हो (`e2e` 0.27.0 से उपलब्ध), जैसा
+जो `{ services }` लेता हो, जैसा
 [टूल से सर्विस इस्तेमाल करें](/tools#use-a-service-from-a-tool) में दिखाया गया है।
 
 ## सर्विस क्या yield कर सकती है
@@ -217,7 +217,7 @@ yield किए गए फ़ंक्शन के चलते समय `this
 
 जब स्टार्टअप कैंसल होता है या कोई टाइमआउट खत्म हो जाता है, तो `start` को पास किया गया
 `signal` अबॉर्ट हो जाता है। पूरी लिस्ट के लिए
-[`ServiceStartContext`](/reference/config#service) देखें।
+[`ServiceStartContext`](/reference/config#services) देखें।
 
 ## जब कोई सर्विस फ़ेल हो जाए
 

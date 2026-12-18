@@ -1,10 +1,10 @@
 /**
- * One open handle of the web engine: a browser context of its own, on the
- * worker's shared browser or a persistent remote context, its tabs, and the
+ * One open handle of the web engine: its browser context, tabs, and the
  * page every engine operation and extension member delegates to. Action
  * dispatch lives in `actions.ts` and tree capture in `observation.ts`.
  * `AttemptSession` owns the handle's live binding, recovery, references, and
- * recordings; `WebWorker` owns the browser and the provider's leases.
+ * recordings. The handle owns a dedicated browser or an attempt lease.
+ * `WebWorker` owns the shared browser and worker leases.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -19,6 +19,7 @@ import {
   FIRST_SCREEN,
   OperationQueue,
   matchesText,
+  raceAbort,
   rejectUnknownOptions,
   LOCATOR_ACTION_KINDS,
   POINTER_ACTION_KINDS,
@@ -31,7 +32,7 @@ import {
   type EngineKeyboard,
   type EngineNavigateOptions,
   type EngineObserveOptions,
-  type EngineOpenOptions,
+  type EngineLaunchOptions,
   type EnginePointerActions,
   type EnginePressOptions,
   type EngineScreens,
@@ -52,14 +53,14 @@ import {
 } from '@e2e-dev/core/engine';
 import type { AppOpenOptions } from '@e2e-dev/core';
 import { unreachableReason } from '@e2e-dev/dom';
-import { classifyActionError, classifyInputError, dispatchLocatorAction, dispatchPointerAction } from './actions.ts';
-import { isBrowserName, type BrowserName } from './browser-connection.ts';
+import { classifyActionError, classifyInputError, closedUnder, dispatchLocatorAction, dispatchPointerAction } from './actions.ts';
+import { BrowserConnection, isBrowserName, type BrowserName } from './browser-connection.ts';
 import { grantedPermissions, grantPermissions } from './permissions.ts';
 import { pressCharacter, pressCharacterOn, requireCharacterPress } from './press-character.ts';
 import { AttemptSession, type AttemptTab, type StorageState } from './attempt-session.ts';
 import { createBrowser } from './browser.ts';
 import type { WebExtension } from './fixtures.ts';
-import { screenHooks, urlResolver, type NavigationEvent } from './page-members.ts';
+import { navigationEvent, screenHooks, urlResolver } from './page-members.ts';
 import { screensOf } from './screens.ts';
 import { storageOf } from './storage-state.ts';
 import type { BrowserLease, LeaseDownloads } from './provider.ts';
@@ -68,10 +69,13 @@ import { environmentFacts, TraceFeed } from './trace-feed.ts';
 import { DialogRouter } from './dialogs.ts';
 import { applyPostSteps, frameSelectors, projectExpression } from './locators.ts';
 import { ROOT_NODE_ID } from './observation.ts';
+import { frameProbe } from './frame-probe.ts';
+import { probeMatches, withObservedFrame } from './observed-frame.ts';
 import { captureObservation } from './observation-capture.ts';
 import { maskOptions, secureFieldMasks } from './observe.ts';
 import { clipOutsidePage, regionOptions } from './screenshot-region.ts';
 import { SHOWN_SELECTOR } from './shown-selector.ts';
+import { readFrame, scaleRect, type FrameRead, type FrameScale } from './frame-transform.ts';
 import { withHiddenCaret } from './screenshot-caret.ts';
 import { readThroughNavigation } from './navigation-reads.ts';
 import { measureViewportIntersection } from './viewport-measure.ts';
@@ -86,9 +90,10 @@ import { readSelector, takeReadsFunction } from './read-selector.ts';
 import { httpCredentials, installConfiguredHeaders, configuredHeadersFor } from './protected-app.ts';
 import { RefRegistry } from './refs.ts';
 import { NO_PAGE_OPEN, type OpenPage, type TabTarget } from './tab-target.ts';
-import { isPersistent, persistentContextLimit } from './options.ts';
+import { contextSettings, isPersistent, persistentContextLimit, type WebLaunchOptions } from './options.ts';
 import type { WebWorker } from './worker.ts';
 import {
+  currentViewport,
   dispatchedInput,
   BackgroundHandlers,
   invalidState,
@@ -96,7 +101,7 @@ import {
   isPwTimeout,
   message,
   navigationStaleOr,
-  performViewportSwipe,
+  performPointSwipe,
   pageScriptFailure,
   staleOr,
   translatePwError,
@@ -118,6 +123,14 @@ interface NavigationWatch {
 type RoutePredicate = (url: URL) => boolean;
 type RouteHandler = (route: Route) => Promise<void>;
 
+/** A frame element's border box in the top-level viewport, and where its content box sits inside it. */
+type FrameBox = NonNullable<LocatedFrame>['ancestors'][number];
+
+/** The read common to a live frame locator and a pinned frame element. */
+interface MeasurableFrame {
+  evaluate(read: (element: Element) => FrameRead): Promise<FrameRead>;
+}
+
 interface StoredRoute {
   readonly predicate: RoutePredicate;
   readonly handler: RouteHandler;
@@ -132,6 +145,9 @@ const WEB_ACTIONS: EngineActions = { kinds: [...LOCATOR_ACTION_KINDS, 'blur', 's
 /** A page takes every pointer action of the contract at a bare point too. */
 const WEB_POINTER_ACTIONS: EnginePointerActions = { kinds: POINTER_ACTION_KINDS };
 
+/** Internal symbol binding a constructed `WebContext` or test context directly to its `PlaywrightSurface`. */
+export const PLAYWRIGHT_SURFACE = Symbol('e2e.web.surface');
+
 /**
  * The handle `WebWorker.open` returns: every operation of the contract is a
  * member, and the members `extend` adds read the same live state.
@@ -139,6 +155,7 @@ const WEB_POINTER_ACTIONS: EnginePointerActions = { kinds: POINTER_ACTION_KINDS 
 export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   readonly actions = WEB_ACTIONS;
   readonly pointerActions = WEB_POINTER_ACTIONS;
+  readonly domClasses = true;
   /** `app-log.ts` reports each console message and uncaught error with the tab it came from. */
   readonly logs = true;
   readonly errors = true;
@@ -147,7 +164,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     press: (options, call) => this.pressKey(options, call),
   };
   /** A tab is a screen: a call that names one reads or acts on it in the background. */
-  readonly screens: EngineScreens = screensOf(this);
+  readonly screens: Required<EngineScreens> = screensOf(this);
   /** Absent on a persistent context, which keeps the storage of the browser it rides. */
   readonly storage?: EngineStorage;
   readonly artifacts: EngineArtifacts = {
@@ -170,6 +187,8 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   private session: AttemptSession | undefined;
   /** The browser a provider leased for this handle alone, released when it closes. */
   private lease: BrowserLease | undefined;
+  private dedicated: BrowserConnection | undefined;
+  private readonly leaseLog: ((line: string) => void) | undefined;
   private disposed = false;
   /**
    * What every document of the handle runs before the page's own scripts,
@@ -196,13 +215,15 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   private readonly routes: StoredRoute[] = [];
   /** Reports one event to the harness; a listener that throws is ignored. */
   readonly emit: (event: EngineEvent) => void;
+  /** Effective context DPR for full-page `scale: 'device'` capture, or `undefined` when the launch viewport is `null`. */
+  private captureDeviceScaleFactor: number | undefined;
 
   /** `dir` is the handle's own directory for its video segments and downloads, removed when it closes. */
-  private constructor(readonly worker: WebWorker, options: EngineOpenOptions, readonly dir: string) {
+  private constructor(readonly worker: WebWorker, options: EngineLaunchOptions<WebLaunchOptions>, readonly dir: string) {
     const { settings } = worker;
     this.browserName = settings.browserName;
     this.testIdAttribute = settings.testIdAttribute;
-    this.attemptId = options.attemptId ?? randomUUID();
+    this.attemptId = options.id ?? randomUUID();
     this.handlers = new BackgroundHandlers((error) => this.emit({ type: 'error', error }));
     this.dialogs = new DialogRouter(this.handlers);
     this.documentSetup = worker.configuredInitScripts().map((script) => ({ script }));
@@ -214,6 +235,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
         // A listener that throws must not fail the page event that fed it.
       }
     };
+    this.leaseLog = onEvent === undefined ? undefined : (line) => this.emit({ type: 'notice', message: line });
     if (!isPersistent(settings)) this.storage = storageOf(this);
     this.trace = options.traced === true
       ? new TraceFeed((snapshot) => this.emit({ type: 'snapshot', snapshot }), (screen) => this.openTarget(screen), { testIdAttribute: this.testIdAttribute, site: worker.app.site, base64Transfer: prefersBase64Transfer(this.browserName) })
@@ -221,7 +243,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   }
 
   /** Opens one handle on `worker`; a handle that fails to open closes what it opened before the failure is thrown. */
-  static async open(worker: WebWorker, options: EngineOpenOptions): Promise<PlaywrightSurface> {
+  static async open(worker: WebWorker, options: EngineLaunchOptions<WebLaunchOptions>): Promise<PlaywrightSurface> {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'e2e-web-'));
     const handle = new PlaywrightSurface(worker, options, dir);
     try {
@@ -234,11 +256,14 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     return handle;
   }
 
-  private async start(options: EngineOpenOptions): Promise<void> {
+  private async start(options: EngineLaunchOptions<WebLaunchOptions>): Promise<void> {
     const { worker } = this;
-    const { settings, app } = worker;
+    const { app } = worker;
+    const settings = contextSettings(worker.settings, options.overrides);
+    this.captureDeviceScaleFactor = settings.viewport === null ? undefined : (settings.deviceScaleFactor ?? 1);
+    if (settings.dedicatedProcess) this.dedicated = new BrowserConnection();
     const credentials = options.basicAuth === undefined ? undefined : httpCredentials(options.basicAuth, worker.credentialScope, this.browserName);
-    const persistent = await worker.persistentBinding(this.attemptId, options.signal);
+    const persistent = await worker.persistentBinding(this.attemptId, options.signal, this.leaseLog);
     this.lease = persistent?.lease;
     // `validate` admitted only grants.
     const permissions = app.declared['permissions'];
@@ -249,7 +274,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       viewport: settings.viewport,
       screencast: settings.screencast,
       media: settings.media,
-      acquire: (signal) => worker.acquireBrowser(signal),
+      acquire: (signal) => worker.acquireBrowser(signal, this.dedicated),
       contextOptions: {
         viewport: settings.viewport,
         ...(settings.deviceScaleFactor === undefined ? {} : { deviceScaleFactor: settings.deviceScaleFactor }),
@@ -311,7 +336,8 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       if (session !== undefined) await session.close(options.signal);
     } finally {
       try {
-        if (lease !== undefined) await this.worker.leases?.releaseLease(lease, options.signal);
+        if (this.dedicated) await raceAbort(this.dedicated.dispose(), options.signal, 'closing the dedicated browser');
+        if (lease !== undefined) await this.worker.leases?.releaseLease(lease, options.signal, this.leaseLog);
       } finally {
         this.worker.forget(this);
         await rm(this.dir, { recursive: true, force: true }).catch(() => undefined);
@@ -335,15 +361,15 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     return environmentFacts(identity, this.openPage(), call.signal);
   }
 
-  /** What the browser does, flat on `context`, its metadata, `app.baseUrl`, the deprecated `browser`, and each screen's navigation, page calls, and selector queries, all over this handle. */
+  /** What the browser does, flat on `context`, its metadata, `app.baseUrl`, and each screen's navigation, page calls, and selector queries, all over this handle. */
   extend(step: EngineStepFactory): WebExtension {
     const resolveUrl = urlResolver(this.worker.app);
-    const { members, metadata, browser } = createBrowser(this, step, resolveUrl);
+    const { members, metadata } = createBrowser(this, step, resolveUrl);
+    Object.defineProperty(members, PLAYWRIGHT_SURFACE, { value: this });
     return {
       context: members,
       metadata,
       app: { get baseUrl() { return resolveUrl('').replace(/\/$/, ''); } },
-      aliases: { browser },
       ...screenHooks(this, resolveUrl),
     };
   }
@@ -395,8 +421,6 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     return read.length === 0 ? undefined : Math.max(...read);
   }
 
-  // --- network routes shared with the browser fixture ---
-
   /** Registers one attempt-scoped route on the current context. */
   async route(predicate: RoutePredicate, handler: RouteHandler): Promise<void> {
     const context = this.requireContext();
@@ -423,8 +447,6 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     if (index !== -1) this.routes.splice(index, 1);
     await context.unroute(predicate, handler);
   }
-
-  // --- page access shared with the browser fixture ---
 
   /** The attempt's open page, or undefined, for a reader beside the test (the trace): unlike `requirePage`, it never throws. */
   private openPage(): Page | undefined {
@@ -541,19 +563,17 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   // --- steering: the session hooks ---
 
   /**
-   * Opens `url` resolved against the app's (`resolveNavigationUrl`), so
-   * every caller (`app.open`, the agent's `navigate`) meets the scheme rule
-   * `goto` does; the handle's page is created on first use. Waits for
-   * `domcontentloaded` unless `waitUntil` names another event (`browser.goto`).
+   * Resolve every caller's URL against the app and wait for
+   * `domcontentloaded` unless `waitUntil` names another event on `screen.navigate`.
    */
-  navigate(options: EngineNavigateOptions, operation: EngineCall, waitUntil: NavigationEvent = 'domcontentloaded'): Promise<void> {
-    const run = (current: EngineCall) => this.navigateTab(options, current, waitUntil);
+  navigate(options: EngineNavigateOptions, operation: EngineCall): Promise<void> {
+    const run = (current: EngineCall) => this.navigateTab(options, current);
     return operation.screenId === undefined || operation.screenId === FIRST_SCREEN ? this.mutate(operation, 'navigation', run) : run(operation);
   }
 
   /** Navigate inside the lifecycle queue when this call can open the first tab. */
-  private async navigateTab({ url, options }: EngineNavigateOptions, operation: EngineCall, waitUntil: NavigationEvent = 'domcontentloaded'): Promise<void> {
-    rejectUnknownOptions('screen.navigate', options as object | undefined, ['timeout']);
+  private async navigateTab({ url, options }: EngineNavigateOptions, operation: EngineCall): Promise<void> {
+    const waitUntil = navigationEvent(options);
     const resolved = urlResolver(this.worker.app)(url);
     await this.acted(operation, this.guard(operation, 'navigation', (currentOperation) =>
       this.navigating(currentOperation, (page) => page.goto(resolved, { waitUntil, timeout: currentOperation.timeoutMs }), { openPage: true }),
@@ -565,8 +585,6 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       this.navigating(currentOperation, (page) => traverseHistory(page, 'back', this.browserName, currentOperation)),
     ));
   }
-
-  // --- identity shared with the browser fixture ---
 
   /**
    * Reads the engine and version of the browser the handle is connected to,
@@ -580,38 +598,6 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       throw new EngineError('ENGINE_FAILURE', `the driver reported an unknown browser "${name}"`, { retryable: false });
     }
     return { name, version: browser.version() };
-  }
-
-  // --- tabs shared with the browser fixture ---
-
-  /** The attempt's open tabs, in the order they opened. */
-  tabs(): readonly AttemptTab[] {
-    return this.requireSession().openTabs();
-  }
-
-  /** The tab the attempt shows, if one is open. */
-  shownTab(): AttemptTab | undefined {
-    return this.session?.shownTab();
-  }
-
-  /** Shows one of the attempt's tabs (`BrowserTab.activate`). */
-  showTab(tab: AttemptTab, operation: EngineCall): Promise<void> {
-    return this.guard(operation, 'tab', () => this.requireSession().showTab(tab));
-  }
-
-  /** Opens a blank tab in the attempt's context and shows it (`browser.newTab`). */
-  newTab(operation: EngineCall): Promise<AttemptTab> {
-    return this.guard(operation, 'tab', (current) => this.requireSession().newTab('attempt', current.signal));
-  }
-
-  /** Closes one of the attempt's tabs (`BrowserTab.close`); the tab shown next is shown before it resolves. */
-  closeTab(tab: AttemptTab, operation: EngineCall): Promise<void> {
-    return this.guard(operation, 'tab', () => this.requireSession().closeTab(tab));
-  }
-
-  /** Waits for the next tab the app opens and shows it (`browser.waitForPopup`). */
-  nextPopup(signal: AbortSignal): ReturnType<AttemptSession['nextPopup']> {
-    return this.requireSession().nextPopup(signal);
   }
 
   /**
@@ -715,14 +701,14 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       const session = this.requireSession();
       const first = session.openTabs().find((tab) => session.isFirst(tab) && session.isOpen(tab));
       if (!options?.restart && first !== undefined && !first.needsNavigation) {
-        if (first !== session.shownTab()) await this.showTab(first, current);
+        if (first !== session.shownTab()) await this.guard(current, 'tab', () => session.showTab(first));
         return;
       }
       const url = this.worker.app.base?.href ?? urlResolver(this.worker.app)('');
       const deadline = new Deadline(current.timeoutMs);
       if (options?.restart) await this.closeTabs(current);
       // Chromium can still be committing its error document after goto rejects.
-      else if (first?.needsNavigation) await this.closeTab(first, current);
+      else if (first?.needsNavigation) await this.guard(current, 'tab', () => session.closeTab(first));
       await this.navigateTab({ url }, { ...current, screenId: FIRST_SCREEN, timeoutMs: deadline.remaining() });
     });
   }
@@ -803,6 +789,18 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       operation,
       'locate',
       (currentOperation) => this.readingTab(currentOperation, async (tab) => {
+        const probe = frameProbe(expression);
+        if (probe !== undefined) {
+          if (probe.path.some((selector) => selector.includes(' >>> '))) return [];
+          return await withObservedFrame(tab, this.worker.app.site, probe.id, probe.selectors, async (target, frames) => {
+            const hidden = await Promise.all(frames.map((frame) => frame.evaluate(readSemanticsFunction<{ kind: 'hidden' }>, {
+              testIdAttribute: this.testIdAttribute, secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'hidden' as const },
+            })));
+            const geometry = await this.frameGeometry(frames, hidden.some(Boolean));
+            const matches = await this.locateNow(tab, probe.source, currentOperation, { target, ...geometry });
+            return matches.map((node) => ({ ...node, framePath: probe.path }));
+          }) ?? [];
+        }
         try {
           return await this.locateNow(tab, expression, currentOperation);
         } catch (cause) {
@@ -831,9 +829,14 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   }
 
   /** The body of `locate`, inside its guard. */
-  private async locateNow(tab: TabTarget, expression: LocatorExpression, currentOperation: EngineCall): Promise<readonly SemanticNode[]> {
+  private async locateNow(
+    tab: TabTarget,
+    expression: LocatorExpression,
+    currentOperation: EngineCall,
+    observed?: { target: ElementHandle<Element>; box: LocatedFrame; scale?: FrameScale; hidden: boolean },
+  ): Promise<readonly SemanticNode[]> {
     const { refs, page } = tab;
-    const frame = await this.frameOf(page, expression);
+    const frame = observed ?? await this.frameOf(page, expression);
     const projected = projectExpression(page, expression, { testIdAttribute: this.testIdAttribute, frameHidden: frame.hidden });
     const { displayValue, name, steps } = projected;
     // Every match is read by the `e2e-read` selector engine in the task that finds it, so a
@@ -846,8 +849,9 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     // acted on are one set of elements by construction.
     const read = readSelector({ testIdAttribute: this.testIdAttribute, secureFieldSelector: SECURE_FIELD_SELECTOR });
     const reading = projected.locator.locator(read.selector);
-    const handles =
-      displayValue !== null || name !== null
+    const handles = observed !== undefined
+      ? await probeMatches(observed.target, reading)
+      : displayValue !== null || name !== null
         ? ((await reading.elementHandles()) as ElementHandle<Element>[])
         : null;
     /** Disposes every handle this locate took, on the paths that hand none of them out. */
@@ -889,9 +893,28 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
             candidates.filter(({ raw }) => predicate(raw)),
             steps,
             // A filter after a position runs on that one element alone.
-            async ({ index }, options) =>
-              (await projected.locator.nth(index).filter(options).count()) > 0,
+            async ({ index }, options) => {
+              const filtered = projected.locator.nth(index).filter(options);
+              if (observed === undefined) return (await filtered.count()) > 0;
+              const hits = await probeMatches(observed.target, filtered);
+              try {
+                return hits.length === 1 && await hits[0]!.evaluate((hit, selected) => hit === selected, handles![index]!);
+              } finally {
+                for (const hit of hits) void hit.dispose().catch(() => undefined);
+              }
+            },
           );
+    if (observed !== undefined && handles !== null && matches.length > 0) {
+      const elements = matches.map(({ index }) => handles[index]!);
+      const found = await observed.target.evaluate((target, hits) => hits.includes(target), elements).catch((cause: unknown) => {
+        releaseHandles();
+        throw cause;
+      });
+      if (!found) {
+        releaseHandles();
+        return [];
+      }
+    }
     if (currentOperation.signal.aborted) {
       releaseHandles();
       throw callAborted(currentOperation.signal, 'locate');
@@ -916,16 +939,19 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       const id = refs.storeLocated(
         pinned === undefined ? { kind: 'locator', locator } : { kind: 'element', element: pinned },
       );
-      return locatedNode({ id, revision: '' }, raw, frame.box);
+      const { scale } = frame;
+      const drawn = scale === undefined ? raw : { ...raw, rect: raw.rect === null ? null : scaleRect(raw.rect, scale), origin: raw.origin === null ? null : { x: raw.origin.x * scale.x, y: raw.origin.y * scale.y } };
+      return locatedNode({ id, revision: '' }, drawn, frame.box);
     });
   }
 
   /**
    * One action on a located or observed node. A `swipe` on the observation
-   * root is the viewport swipe: a wheel gesture sized by the viewport, with no
-   * element resolved behind it, so it needs only the page; so is a `scrollTo`
-   * on the root, which scrolls the page, else the container under the viewport's center. Every other action
-   * on the root acts on the document element the root stands for.
+   * root sends a wheel event at the viewport's center sized by the scroll
+   * container under it, needing only the page. `scrollTo` on the root also
+   * needs only the page, scrolling the page or the container under the
+   * viewport's center. Every other action on the root acts on the document
+   * element the root stands for.
    */
   perform(ref: NodeRef, action: LocatorAction, operation: EngineCall): Promise<void> {
     return this.acted(operation, this.guard(
@@ -935,7 +961,8 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
         const { refs, page } = tab;
         if (action.kind === 'swipe' && ref.id === ROOT_NODE_ID) {
           tab.requireObservation();
-          return performViewportSwipe(page, action.direction, action.momentum ?? 'none');
+          const viewport = await currentViewport(page);
+          return performPointSwipe(page, { x: viewport.width / 2, y: viewport.height / 2 }, action.direction, action.distance, currentOperation.signal);
         }
         if (action.kind === 'scrollTo' && ref.id === ROOT_NODE_ID) {
           tab.requireObservation();
@@ -948,8 +975,9 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
           if (character === undefined) await dispatchLocatorAction(target, action, currentOperation, (other) => refs.lookup(other));
           else await pressCharacterOn(target, page, character, currentOperation, tab.checkpoint(currentOperation.signal, action.kind));
         } catch (cause) {
-          // The input went out and its own tab closed: closing was what it did.
-          if (dispatchedInput(cause) && tab.closed()) return;
+          // The input went out and its own tab closed: closing was what it did. A check or uncheck decides that
+          // itself, since a click its log names performed can have changed nothing.
+          if (action.kind !== 'check' && action.kind !== 'uncheck' && dispatchedInput(cause) && tab.closed()) return;
           throw cause;
         }
       }),
@@ -961,7 +989,16 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   performAt(point: ViewportPoint, action: PointerAction, operation: EngineCall): Promise<void> {
     return this.acted(operation, this.guard(operation, `${action.kind} at point`, (currentOperation) => this.onTab(currentOperation, async (tab) => {
       tab.requireObservation();
-      return dispatchPointerAction(tab.page, point, action, currentOperation.signal);
+      let sent = false;
+      try {
+        await dispatchPointerAction(tab.page, point, action, currentOperation.signal, () => {
+          sent = !tab.page.isClosed();
+        });
+      } catch (cause) {
+        // The input went out to an open tab and the tab closed: closing was what it did.
+        if (sent && !isClassified(cause) && !currentOperation.signal.aborted && await closedUnder(tab.page, cause, currentOperation.timeoutMs, currentOperation.signal) && tab.closed()) return;
+        throw cause;
+      }
     }), classifyInputError));
   }
 
@@ -1050,15 +1087,18 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
    * the same chain; a frame-scoped `count` is 0 until that frame's document
    * has loaded, which is what makes `FRAME_NOT_FOUND` worth retrying. Returns
    * the innermost frame's content box in the top-level viewport, where its
-   * document's viewport starts (undefined for an expression in the main
-   * document, null for a frame with no box), and
+   * document's viewport starts, with the box of every frame around it, each
+   * of which clips what shows of the ones inside (undefined for an expression
+   * in the main document, null for a frame with no box, or one a transform on
+   * a frame of the chain turns or mirrors, which draws it elsewhere), the
+   * scale the frames of the chain draw its document at, and
    * whether a frame along the chain is hidden: a frame element's own `hidden`
    * state, read in the document around it, so a cross-origin frame reads too.
    * Every node in a hidden frame is hidden, and so are the frames under it.
    */
-  private async frameOf(page: Page, expression: LocatorExpression): Promise<{ box: LocatedFrame; hidden: boolean }> {
+  private async frameOf(page: Page, expression: LocatorExpression): Promise<{ box: LocatedFrame; scale?: FrameScale; hidden: boolean }> {
     let scope: Page | FrameLocator = page;
-    let element: Locator | undefined;
+    const elements: Locator[] = [];
     let hidden = false;
     for (const selector of frameSelectors(expression)) {
       let count: number;
@@ -1078,19 +1118,47 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
           retryable: false,
         });
       }
-      element = scope.locator(selector);
+      elements.push(scope.locator(selector));
       scope = scope.frameLocator(selector);
     }
-    if (element === undefined) return { box: undefined, hidden };
+    return this.frameGeometry(elements, hidden);
+  }
+
+  /**
+   * Clip the inner viewport to each enclosing frame, including pinned probe
+   * frames. Each frame is read in its own document and carried into the
+   * top-level viewport by the frames around it: its border box, which its own
+   * transform already draws, is scaled by the product of their scales and
+   * shifted to the content box of the frame around it, and its content box's
+   * inset is scaled by that product and its own scale. Playwright adds an
+   * out-of-process frame's position to the boxes in it unscaled, so a frame a
+   * scaled frame of another site holds would land as if that frame were
+   * drawn at its laid-out size.
+   */
+  private async frameGeometry(elements: readonly MeasurableFrame[], hidden: boolean): Promise<{ box: LocatedFrame; scale?: FrameScale; hidden: boolean }> {
     try {
-      const border = await element.boundingBox();
-      if (border === null) return { box: null, hidden };
-      const inset = await element.evaluate(readSemanticsFunction<{ kind: 'frameInset' }>, {
-        testIdAttribute: this.testIdAttribute,
-        secureFieldSelector: SECURE_FIELD_SELECTOR,
-        mode: { kind: 'frameInset' as const },
-      });
-      return { box: { border, inset }, hidden };
+      const frames = await Promise.all(elements.map((element) => element.evaluate(readFrame)));
+      let scale: FrameScale = { x: 1, y: 1 };
+      let origin = { x: 0, y: 0 };
+      const boxes: FrameBox[] = [];
+      for (const frame of frames) {
+        // A frame with no box shows nothing of the frames inside it, and one only the browser's drawing places shows them where no box says.
+        if (frame.box === null || frame.scale === null) return { box: null, hidden };
+        const border = {
+          x: origin.x + frame.box.x * scale.x,
+          y: origin.y + frame.box.y * scale.y,
+          width: frame.box.width * scale.x,
+          height: frame.box.height * scale.y,
+        };
+        scale = { x: scale.x * frame.scale.x, y: scale.y * frame.scale.y };
+        const inset = scaleRect(frame.inset, scale);
+        origin = { x: border.x + inset.x, y: border.y + inset.y };
+        boxes.push({ border, inset });
+      }
+      const innermost = boxes.at(-1);
+      // An expression in the main document has no frame around it.
+      if (innermost === undefined) return { box: undefined, hidden };
+      return { box: { ...innermost, ancestors: boxes.slice(0, -1) }, scale, hidden };
     } catch (cause) {
       throw translatePwError(cause, 'frame resolution');
     }
@@ -1155,7 +1223,10 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     const { refs, page } = tab;
     const capture = refs.beginCapture();
     const captured = await captureObservation(page, refs, {
-      testIdAttribute: this.testIdAttribute, site: this.worker.app.site, base64Transfer: prefersBase64Transfer(this.browserName),
+      testIdAttribute: this.testIdAttribute,
+      site: this.worker.app.site,
+      base64Transfer: prefersBase64Transfer(this.browserName),
+      deviceScaleFactor: this.captureDeviceScaleFactor,
     }, operation, options);
     const { snapshot, generation } = captured;
     try {

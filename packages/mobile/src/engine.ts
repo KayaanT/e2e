@@ -9,12 +9,12 @@
 
 import { createRequire } from 'node:module';
 import { createAgentDeviceClient, ensureDaemon } from 'agent-device';
-import { ConfigurationError, defineEngine, raceAbort, type Engine, type EngineExtension } from '@e2e-dev/core/engine';
+import { ConfigurationError, defineEngine, raceAbort, type Engine, type EngineExtensionOf } from '@e2e-dev/core/engine';
 import { obj } from './objects.ts';
 import { mobileApp, validateApp } from './app.ts';
-import type { MobileWorkerData } from './bindings.ts';
-import type { Device, DeviceAppMember, DeviceScreenMember, MobileMetadata } from './device.ts';
-import type { MobileApp, MobileScreenMembers } from './fixtures.ts';
+import { attachTarget, prepareAttached } from './attach.ts';
+import type { MobileResource } from './bindings.ts';
+import type { MobileContext } from './fixtures.ts';
 import { mobileDoctor } from './doctor.ts';
 import { prepareLeased } from './leased.ts';
 import type { ClientFactory, MobileOptions, MobilePlatform } from './options.ts';
@@ -22,33 +22,20 @@ import { ambientDaemonIsLocal, DevicePool } from './pool.ts';
 import { surfaceSettings } from './surface.ts';
 import { startWorker, type MobileRuntime } from './worker.ts';
 
-/**
- * What a `mobile()` target adds to a test's `context`, flat: deterministic
- * device management on the context's device. Its locator, keyboard,
- * `navigate`, and `back` are on `screen`; opening, closing, and installing
- * the app are on `app`.
- */
-export type MobileContextMembers = Omit<Device, DeviceScreenMember | DeviceAppMember>;
-
 /** What a mobile handle's `extend` returns, as the `mobile()` engine's type carries it. */
-export type MobileExtension = EngineExtension<
-  MobileContextMembers,
-  MobileMetadata,
-  {
-    /** @deprecated Use `context.<method>()` instead, such as `context.setLocale()`. */
-    readonly device: Device;
-  },
-  MobileScreenMembers,
-  false,
-  MobileApp
->;
+export type MobileExtension = EngineExtensionOf<MobileContext>;
+
+/** Select one local device by name, simulator UDID or Android serial for this launch. */
+export interface MobileLaunchOptions {
+  readonly device: string;
+}
 
 /**
  * The handle `mobile()` returns. Declared here so a config's inferred type
  * names this package: a project sees `@e2e-dev/core` only through its
  * dependencies, and TypeScript cannot write that path in a declaration.
  */
-export interface MobileEngine<Platform extends string = string> extends Engine<MobileWorkerData, Platform, MobileExtension> {}
+export interface MobileEngine<Platform extends string = string> extends Engine<MobileResource, Platform, MobileExtension, MobileLaunchOptions> {}
 
 /** The runtime behind each engine this package created, for `@e2e-dev/mobile/tools`. */
 const runtimes = new WeakMap<Engine, MobileRuntime>();
@@ -56,28 +43,31 @@ const runtimes = new WeakMap<Engine, MobileRuntime>();
 /** Assembles the engine for one runtime. Exported for tests that script the client. */
 export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRuntime<Platform>): MobileEngine<Platform> {
   const { platform } = runtime.options;
-  const engine = defineEngine<MobileWorkerData, Platform, MobileExtension>({
+  const engine = defineEngine<MobileResource, Platform, MobileExtension, MobileLaunchOptions>({
     name: 'mobile',
     version: ownVersion(),
+    // The only override selects a local device. Its identifier is machine-specific.
+    replayProfile: () => undefined,
     platform,
-    validate: (app, options) => validateApp(app, options.fileApp === true, platform),
-    // Under the `session` option or a session of its own: the checks bind no worker's device.
-    doctor: async (options) => {
-      if (runtime.pool.drivesLocalDevices) await runtime.ensureDaemon(options.signal);
-      return mobileDoctor(runtime.options, runtime.createClient, runtime.options.session ?? 'e2e-doctor', {
-        app: mobileApp(options.app.declared),
-        projectRoot: options.projectRoot,
-        signal: options.signal,
-        log: (message) => options.onEvent({ type: 'notice', message }),
-      });
+    validate: (app, options) => {
+      runtime.pool.launchDevice(options.overrides);
+      return validateApp(app, options.fileApp === true, platform);
     },
-    prepare: async (options) => {
+    doctor: async (options) => mobileDoctor(runtime, {
+      app: mobileApp(options.app.declared),
+      projectRoot: options.projectRoot,
+      signal: options.signal,
+      log: (message) => options.onEvent({ type: 'notice', message }),
+    }),
+    provision: async (options) => {
       const info = {
         runId: options.runId,
         targetName: options.targetName,
         app: mobileApp(options.app.declared),
         projectRoot: options.projectRoot,
-        slots: options.maxWorkers,
+        slots: options.demand,
+        device: runtime.pool.launchDevice(options.overrides),
+        reservedDevices: runtime.pool.reservations(options.reservedResources),
         env: process.env,
         signal: options.signal,
         log: (message: string) => options.onEvent({ type: 'notice', message }),
@@ -85,8 +75,12 @@ export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRunt
       const { provider } = runtime.pool;
       // A provider's lease brings its own daemon.
       if (provider !== undefined) return prepareLeased(runtime, provider, info);
-      // A target with no runnable unit gets no workers, and needs no daemon.
-      if (options.maxWorkers > 0) await runtime.ensureDaemon(options.signal);
+      // With no devices requested, there is no daemon to start.
+      if (options.demand <= 0) return runtime.pool.prepareLocal(info);
+      // An open session the target attaches to is the user's, and so is the daemon that holds it.
+      const attached = await attachTarget(runtime, info.signal, info);
+      if (attached !== undefined) return prepareAttached(runtime, attached, info);
+      await runtime.ensureDaemon(options.signal);
       return runtime.pool.prepareLocal(info);
     },
     start: (options) => startWorker(runtime, options),
@@ -112,6 +106,11 @@ export function mobile<Platform extends MobilePlatform>(options: MobileOptions<P
         daemonBaseUrl: local ? '' : connection?.daemon?.baseUrl,
         daemonAuthToken: local ? '' : connection?.daemon?.authToken,
         daemonTransport: local ? 'auto' as const : undefined,
+        // Only Android asks for dp: iOS points need no conversion, and the
+        // client refuses dp before sending to a daemon older than 0.21.47.
+        // `coordinates: 'px'` leaves the unit unset, so agent-device keeps
+        // physical pixels.
+        coordinateUnit: platform === 'android' && options.coordinates !== 'px' ? 'dp' as const : undefined,
       }),
     );
   };

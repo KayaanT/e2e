@@ -235,6 +235,7 @@ jobs:
       # overruns its watchdog), and the same tests pass on a Mac every time.
       - name: Run the suite
         env:
+          E2E_API_KEY: ${{ secrets.E2E_API_KEY }}
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
           GITHUB_TOKEN: ${{ inputs.agent-device-version == '' && github.token || '' }}
           E2E_MOBILE_BENCHMARK_IOS_APP: ${{ steps.app.outputs.app-path }}
@@ -345,6 +346,7 @@ jobs:
             $E2E_RUN $E2E_SHARD || $E2E_RUN --last-failed
             E2E_MOBILE_BENCHMARK_COMMENT="android agent live" $E2E_LIVE_RUN || E2E_MOBILE_BENCHMARK_COMMENT="android agent live" $E2E_LIVE_RUN --last-failed
         env:
+          E2E_API_KEY: ${{ secrets.E2E_API_KEY }}
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
           GITHUB_TOKEN: ${{ inputs.agent-device-version == '' && github.token || '' }}
           E2E_MOBILE_BENCHMARK_ANDROID_APP: ${{ steps.app.outputs.app-path }}

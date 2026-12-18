@@ -16,7 +16,7 @@ import type { LocatorExpression, SemanticNode } from '@e2e-dev/core/lib/engine/s
 import { TestError } from '@e2e-dev/core/lib/internal/errors';
 import { describeExpression } from '@e2e-dev/core/lib/locator/expression';
 import { locateQuery } from '../../src/session-tools/catalog.ts';
-import { navigationLine, nodeQueries, SessionTestLines } from '../../src/session-tools/test-lines.ts';
+import { navigationLine, nodeQueries, SessionTestLines, type TestLineOptions } from '../../src/session-tools/test-lines.ts';
 import { invokeTool } from '../../src/session-tools/tools.ts';
 import { fakeExecutorContext, wholeVocabularyContexts } from '../helpers/fake-executor-context.ts';
 
@@ -33,10 +33,12 @@ interface Fake {
   /** Top edge; every node is 100 by 20 at x 0, so no two boxes overlap. */
   readonly y: number;
   readonly children?: readonly Fake[];
+  readonly framePath?: readonly string[];
 }
 
 const listed = (node: Fake): ExecutorNode => ({
   id: node.id,
+  ...(node.framePath === undefined ? {} : { framePath: node.framePath }),
   ...(node.role === undefined ? {} : { role: node.role }),
   ...(node.name === undefined ? {} : { name: node.name }),
   ...(node.text === undefined ? {} : { text: node.text }),
@@ -48,6 +50,7 @@ const listed = (node: Fake): ExecutorNode => ({
 
 const read = (node: Fake): SemanticNode => ({
   ref: { id: `located-${node.id}`, revision: 'l1' },
+  ...(node.framePath === undefined ? {} : { framePath: node.framePath }),
   ...(node.role === undefined ? {} : { role: node.role }),
   ...(node.name === undefined ? {} : { name: node.name }),
   ...(node.text === undefined ? {} : { text: node.text }),
@@ -77,6 +80,7 @@ async function harness(options: {
   readonly matches: Readonly<Record<string, readonly Fake[]>>;
   readonly actions?: Partial<ExecutorActions>;
   readonly tree?: boolean;
+  readonly resolve?: TestLineOptions['resolve'];
   readonly hasAgent?: boolean;
   /** The open tabs each observation reports, read anew for each. */
   readonly tabs?: () => ExecutorObservation['tabs'];
@@ -115,6 +119,7 @@ async function harness(options: {
     query: locateQuery,
     resolve: async (expression: LocatorExpression): Promise<readonly SemanticNode[]> => {
       resolves += 1;
+      if (options.resolve !== undefined) return options.resolve(expression);
       return (options.matches[describeExpression(expression)] ?? []).map(read);
     },
     redact: (text) => text.replaceAll('sk-live-0000', '<secret:apiKey>'),
@@ -198,6 +203,79 @@ describe('SessionTestLines', () => {
 
   const save: Fake = { id: 'n2', role: 'button', name: 'Save', y: 40 };
 
+  it('scopes the probe and the narrowed line to the same nested document', async () => {
+    const framePath = ['#outer', 'iframe:nth-child(2)'];
+    const first = { ...save, framePath };
+    const second = { ...first, id: 'n3', y: 80 };
+    const probes: LocatorExpression[] = [];
+    const session = await harness({
+      screen: [{ ...save, id: 'n1' }, { id: 'doc', y: 0, framePath, children: [first, second] }],
+      matches: {},
+      resolve: async (expression) => {
+        probes.push(expression);
+        if (expression.kind !== 'custom' || expression.source === undefined) return [];
+        if (expression.source.kind === 'index') return [read(second)];
+        return describeExpression(expression.source) === 'getByRole("button", name: "Save")' ? [read(first), read(second)] : [];
+      },
+    });
+    const line = 'await screen.frameLocator("css:light=#outer").frameLocator("css:light=iframe:nth-child(2)").getByRole("button", "Save").nth(1).tap();';
+    expect(noteOf(await session.run('tap', { target: second.id }))).toContain(`Test line: ${line} // frame selected by position; 2 of 2 matches`);
+    for (const probe of probes) expect(probe).toMatchObject({ kind: 'custom', type: 'observedTarget', value: [second.id, ...framePath] });
+    expect(probes.at(-1)).toMatchObject({ source: { kind: 'index', index: 1 } });
+    expect(session.lines.draft()).toContain(line);
+    expect(session.lines.draft()).toContain('import test from your web engine package');
+  });
+
+  it('describes an unnamed control as unique only in its frame', async () => {
+    const button = { id: 'n3', role: 'button', y: 80, framePath: ['[name="panel:nth-child(1)"]'] };
+    const session = await harness({ screen: [save, button], matches: {}, resolve: async () => [read(button)] });
+    expect(noteOf(await session.run('tap', { target: button.id }))).toContain('.getByRole("button").tap(); // the only button in this frame');
+  });
+
+  it('skips the line when a sibling takes the frame position during the probe', async () => {
+    const button = { ...save, framePath: ['iframe:nth-child(1)'] };
+    let moved = false;
+    const session = await harness({
+      screen: [button],
+      matches: {},
+      resolve: async () => {
+        if (moved) return [];
+        moved = true;
+        return [read(button)];
+      },
+    });
+    const tapped = await session.run('tap', { target: save.id });
+    expect(tapped).toContain('Tapped #n2.');
+    expect(tapped).toContain('No test line: the frame path or locator changed');
+    expect(session.lines.draft()).not.toContain('.tap()');
+  });
+
+  it.each(['rejects', 'ignores'])('keeps the tap but omits its line when the engine %s the document scope', async (behavior) => {
+    const session = await harness({
+      screen: [{ ...save, framePath: ['#frame'] }],
+      matches: {},
+      resolve: async (expression) => {
+        if (behavior === 'rejects' && expression.kind === 'custom') throw new Error('unsupported locator');
+        return [read(save)];
+      },
+    });
+    const tapped = await session.run('tap', { target: save.id });
+    expect(tapped).toContain('Tapped #n2.');
+    expect(tapped).toContain('No test line:');
+    expect(session.resolves()).toBeGreaterThan(0);
+    expect(session.lines.draft()).not.toContain('.tap()');
+  });
+
+  it.each(['<secret:apiKey>', 'sk-live-0000'])('declines a sensitive frame selector (%s) before probing', async (secret) => {
+    const session = await harness({
+      screen: [{ ...save, framePath: ['#parent', `[name="${secret}"]`] }],
+      matches: {},
+    });
+    expect(await session.run('tap', { target: save.id })).toContain('No test line: a frame selector contains a secret');
+    expect(session.lines.draft()).not.toContain(secret);
+    expect(session.resolves()).toBe(0);
+  });
+
   it('answers an action with its line after the lead, and test_lines collects it', async () => {
     const session = await harness({ screen: [save], matches: { 'getByRole("button", name: "Save")': [save] } });
     const text = await session.run('tap', { target: 'n2' });
@@ -218,12 +296,10 @@ describe('SessionTestLines', () => {
     expect(await session.run('tap', { target: 'n2' })).toContain('Test line: await screen.getByRole("button", "Save").tap();');
   });
 
-  it('falls back to the label, the placeholder, and the text in that order', async () => {
+  it('falls back to the next query when the role and name match nothing live', async () => {
     const email: Fake = { id: 'n3', role: 'textbox', name: 'Email', placeholder: 'you@example.test', y: 40 };
     const labelled = await harness({ screen: [email], matches: { 'getByLabel("Email")': [email] } });
     expect(noteOf(await labelled.run('type', { target: 'n3', value: 'Grace' }))).toBe('Test line: await screen.getByLabel("Email").fill("Grace");');
-    const placeheld = await harness({ screen: [email], matches: { 'getByPlaceholder("you@example.test")': [email] } });
-    expect(noteOf(await placeheld.run('type', { target: 'n3', value: 'Grace' }))).toBe('Test line: await screen.getByPlaceholder("you@example.test").fill("Grace");');
   });
 
   it('reads the test id off the live node for a control with nothing else to name it', async () => {
@@ -232,29 +308,11 @@ describe('SessionTestLines', () => {
     expect(noteOf(await session.run('tap', { target: 'n4' }))).toBe('Test line: await screen.getByTestId("star").tap();');
   });
 
-  it('finds a control nothing names by its role: alone, under its row, or by position', async () => {
+  it('finds a control nothing names by its role alone, and says when a node has nothing to find it by', async () => {
     const quantity: Fake = { id: 'n40', role: 'spinbutton', y: 80 };
     const only = await harness({ screen: [quantity, save], matches: { 'getByRole("spinbutton")': [quantity] } });
     expect(noteOf(await only.run('type', { target: 'n40', value: '10' }))).toBe(
       'Test line: await screen.getByRole("spinbutton").fill("10"); // the only spinbutton on the screen, found by its role alone; a name or test id holds up better',
-    );
-
-    const other: Fake = { id: 'n41', role: 'spinbutton', y: 120 };
-    const rows: Fake[] = [
-      { id: 'n42', role: 'row', y: 80, children: [{ id: 'n43', text: 'Boxes', y: 80 }, quantity] },
-      { id: 'n44', role: 'row', y: 120, children: [{ id: 'n45', text: 'Crates', y: 120 }, other] },
-    ];
-    const scoped = await harness({
-      screen: rows,
-      matches: { 'getByRole("spinbutton")': [quantity, other], 'getByRole("row").filter({ hasText: "Crates" }) >> getByRole("spinbutton")': [other] },
-    });
-    expect(noteOf(await scoped.run('type', { target: 'n41', value: '3' }))).toBe(
-      'Test line: await screen.getByRole("row").filter({ hasText: "Crates" }).getByRole("spinbutton").fill("3");',
-    );
-
-    const placed = await harness({ screen: [quantity, other], matches: { 'getByRole("spinbutton")': [quantity, other] } });
-    expect(noteOf(await placed.run('type', { target: 'n41', value: '3' }))).toBe(
-      'Test line: await screen.getByRole("spinbutton").nth(1).fill("3"); // 2 of 2 matches, by position; a unique name or test id holds up better',
     );
     // A node with no role getByRole takes still has nothing to find it by.
     const bare = await harness({ screen: [{ id: 'n46', y: 200 }], matches: {} });
@@ -361,6 +419,33 @@ describe('SessionTestLines', () => {
     const session = await harness({ screen: [region], matches: { 'getByRole("button", name: "Open")': cards } });
     expect(noteOf(await session.run('tap', { target: 'n71' }))).toMatch(/^Test line: await screen\.getByRole\("button", "Open"\)\.nth\(1\)\.tap\(\); \/\/ 2 of 3 matches/);
     expect(session.resolves()).toBe(10);
+  });
+
+  it('omits multi-file uploads in nested frames before probing', async () => {
+    const field = { id: 'n42', role: 'button', name: 'Attach', y: 80, framePath: ['#outer', '#attachments'] };
+    const session = await harness({
+      screen: [field],
+      matches: {},
+    });
+    const result = await session.run('upload', { target: field.id, files: ['a.png', 'b.png'] });
+    expect(result).toContain('Uploaded "a.png", "b.png"');
+    expect(result).toContain('No test line: replay cannot verify the destination of an upload inside a frame');
+    expect(session.lines.draft()).toContain('// upload: no test line');
+    expect(session.lines.draft()).not.toContain('setInputFiles');
+  });
+
+  it('omits a nested frame secret fill before probing', async () => {
+    const name = 'apiKey';
+    const field = { id: 'n41', role: 'textbox', name: 'Password', y: 80, framePath: ['#outer', '#login'] };
+    const session = await harness({
+      screen: [field],
+      matches: {},
+    });
+    const result = await session.run('type_secret', { target: field.id, name });
+    expect(result).toContain(`Filled secret "${name}"`);
+    expect(result).toContain('No test line: replay cannot verify the destination of a secret inside a frame');
+    expect(session.lines.draft()).toContain('// type_secret: no test line');
+    expect(session.lines.draft()).not.toContain('.fill(');
   });
 
   it('writes credentials and secrets by name, never by value', async () => {
@@ -524,6 +609,25 @@ describe('SessionTestLines', () => {
     // Every verb but the bare-point ones: the point tools act on the listed control under the point by id.
     const byId = (Object.keys(fakeExecutorContext().context.actions) as ExecutorVerb[]).filter((verb) => verb !== 'tapAt' && verb !== 'hoverAt' && verb !== 'dragAt' && verb !== 'swipeAt');
 
+    it.each(['type', 'type_at'])('records ordinary text but omits credential usernames in nested frames with %s', async (tool) => {
+      const field = { ...notes, framePath: ['#outer', '#login'] };
+      const session = await harness({
+        screen: [field], actions: pointActions, verbs: byId,
+        matches: {},
+        resolve: async () => [read(field)],
+      });
+      const target = tool === 'type' ? { target: field.id } : { x: 20, y: 220 };
+      await session.run('screenshot', {});
+      const result = await session.run(tool, { ...target, value: 'ada@example.test' });
+      expect(result).toContain('No test line: replay cannot verify the destination of a credential username inside a frame');
+      expect(session.resolves()).toBe(0);
+      expect(session.lines.draft()).toContain(`// ${tool}: no test line`);
+      expect(session.lines.draft()).not.toContain('ada@example.test');
+      expect(session.lines.draft()).not.toContain('credentials.user');
+      await session.run('screenshot', {});
+      expect(noteOf(await session.run(tool, { ...target, value: 'Hello' }))).toContain('getByRole("textbox", "Notes").fill("Hello");');
+    });
+
     it('prints nothing for a point tool before the first screenshot, which does not act', async () => {
       const session = await harness({ screen: [save], matches, actions: pointActions });
       expect(await session.run('tap_at', { x: 20, y: 100 })).toMatch(/^No screenshot has been taken/);
@@ -572,20 +676,6 @@ describe('SessionTestLines', () => {
       const draft = await session.run('test_lines', {});
       expect(draft).toContain('\n// press_at: no test line: no listed control is at the point: it was tapped');
     });
-  });
-
-  it('keeps likely fixtures in a draft with duplicate declarations or incomplete syntax', async () => {
-    for (const last of ['const row = context.screen;', 'const row = (']) {
-      const { lines } = await harness({ screen: [], matches: {} });
-      lines.ran(['await app.open();', 'const row = context.screen;', last]);
-      expect(lines.draft()).toContain('async ({ screen, app, context }) =>');
-    }
-  });
-
-  it('drafts screen.back() on a handle that supports only back', async () => {
-    const session = await harness({ screen: [], matches: {}, verbs: ['back'] });
-    await session.run('back', {});
-    expect(session.lines.draft()).toContain('await screen.back();');
   });
 
   it('drafts screen.back() by the declared verb, not by its platform label', async () => {
@@ -645,39 +735,10 @@ describe('SessionTestLines', () => {
     expect(draft).not.toContain('agent.act');
   });
 
-  it('prints no line for a resize, naming the size to set with the engine fixture', async () => {
+  it('prints no line for a resize, naming the size to set with the context', async () => {
     const session = await harness({ screen: [save], matches: {} });
     await session.run('resize_viewport', { width: 390, height: 844 });
-    expect(session.lines.draft()).toContain("// resize_viewport: no test line: set 390x844 with the engine fixture's viewport call");
-  });
-
-  it('asks for a fixture the drafted lines call only inside a callback', async () => {
-    const session = await harness({ screen: [save], matches: {} });
-    session.lines.ran(["const download1 = await context.waitForDownload(async () => app.open());", "await expect(download1).toBeDefined();"]);
-    expect(session.lines.draft()).toContain('async ({ screen, context, app }) =>');
-  });
-
-  it('keeps a fixture read as a value inside a callback', async () => {
-    const { lines } = await harness({ screen: [], matches: {} });
-    lines.ran(["await expect.poll(() => { const { platform } = context; return platform; }).toBe('web');"]);
-    expect(lines.draft()).toContain('async ({ screen, context }) =>');
-  });
-
-  it('keeps an outer fixture when a callback declares a local with the same name', async () => {
-    const session = await harness({ screen: [], matches: {} });
-    session.lines.ran(['await app.open();', 'await screen.evaluate(() => { const app = document.body; app.focus(); });']);
-    expect(session.lines.draft()).toContain('async ({ screen, app }) =>');
-  });
-
-  it('omits locals bound by parameters, blocks, loops and catch clauses', async () => {
-    const session = await harness({ screen: [], matches: {} });
-    session.lines.ran([
-      'await screen.evaluate(({ app }) => app.focus());',
-      '{ const read = () => agent.name; const agent = {}; read(); }',
-      'for (const context of contexts) context.close();',
-      'try { await screen.reload(); } catch (services) { log(services); }',
-    ]);
-    expect(session.lines.draft()).toContain('async ({ screen }) =>');
+    expect(session.lines.draft()).toContain("// resize_viewport: no test line: set 390x844 with the context's viewport method");
   });
 
   it('drafts the lines run_code passed among the action lines', async () => {
@@ -695,32 +756,34 @@ describe('SessionTestLines', () => {
     expect(draft).toContain("Import credentials from 'e2e'.");
   });
 
-  it("asks the draft's test body for an engine fixture a line only passes along", () => {
-    const drafted = (line: string): string => {
-      const lines = new SessionTestLines({ query: locateQuery, resolve: async () => [], redact: (text) => text, engineNames: ['context'] });
-      lines.ran([line]);
+  it("asks the draft's test body for the fixtures its lines use, in the order they first appear", () => {
+    const drafted = (...body: string[]): string => {
+      const lines = new SessionTestLines({ query: locateQuery, resolve: async () => [], redact: (text) => text });
+      lines.ran(body);
       return /async \(\{ ([^}]*) \}\)/.exec(lines.draft())?.[1] ?? '';
     };
     expect(drafted('await expect(screen).toHaveURL(/done/);')).toBe('screen');
     expect(drafted('await screen.getByRole("row").dragTo(context.locator("#bin"));')).toBe('screen, context');
-    // The word in a string, or as another object's member, is not the fixture.
-    expect(drafted("await screen.getByText('context, then').tap();")).toBe('screen');
-    expect(drafted('await screen.getByText("Ask the agent.").tap();')).toBe('screen');
-    expect(drafted('await screen.getByText("The context, then the app.").tap();')).toBe('screen');
-    expect(drafted('await screen.getByText(/agent.act/).tap(); // app.open()')).toBe('screen');
-    expect(drafted('/* agent.act() */ await screen.getByText(`Ask the agent.`).tap();')).toBe('screen');
     expect(drafted('await agent.act("Open settings");')).toBe('screen, agent');
-    expect(drafted('await app.context.open();')).toBe('screen, app');
-    expect(drafted('const x = "agent"; const x = app.context;')).toBe('screen, app');
-  });
-
-  it("asks the draft's test body for services, whether a line starts from them or only passes them along", () => {
-    const drafted = (line: string): string => {
-      const lines = new SessionTestLines({ query: locateQuery, resolve: async () => [], redact: (text) => text, engineNames: ['context'] });
-      lines.ran([line]);
-      return /async \(\{ ([^}]*) \}\)/.exec(lines.draft())?.[1] ?? '';
-    };
     expect(drafted('await services["my-mail"].createInbox();')).toBe('screen, services');
+    // The word in a string, a regex, or a comment is not the fixture.
+    expect(drafted("await screen.getByText('context, then').tap();")).toBe('screen');
+    expect(drafted('await screen.getByText(/agent.act/).tap(); // app.open()')).toBe('screen');
+    // A fixture used only inside a callback, or read as a value there, is still one; a local of the same name is not.
+    expect(drafted('const download1 = await context.waitForDownload(async () => app.open());', 'await expect(download1).toBeDefined();')).toBe('screen, context, app');
+    expect(drafted("await expect.poll(() => { const { platform } = context; return platform; }).toBe('web');")).toBe('screen, context');
+    expect(drafted('await app.open();', 'await screen.evaluate(() => { const app = document.body; app.focus(); });')).toBe('screen, app');
+    // Top-level return stays on oxc scope analysis, so shadowed locals and comments do not leak.
+    expect(drafted('if (ready) return; const app = 1; // agent\nawait context.goto("/");')).toBe('screen, context');
+    // Shadowing screen still keeps screen first in the drafted signature.
+    expect(drafted('const screen = 1; await app.open(); void screen;')).toBe('screen, app');
+    // A draft that does not parse falls back to its words, skipping strings, members, and comments.
+    expect(drafted('const x = "agent"; const x = app.context;')).toBe('screen, app');
+    expect(drafted('const x = 1; const x = 2; // agent\nawait context.goto("/");')).toBe('screen, context');
+    expect(drafted('await app.open();', 'const row = (')).toBe('screen, app');
+    // Order ignores comments and member or property names.
+    expect(drafted('// mention app first\nawait context.goto("/"); await app.open();')).toBe('screen, context, app');
+    expect(drafted('log(item.app, { app: context }); await app.open();')).toBe('screen, context, app');
     expect(drafted('await context.setViewport(services.layout.size);')).toBe('screen, context, services');
   });
 

@@ -109,16 +109,15 @@ export class Recorder {
 
   /**
    * `real` as the code holds it: every call on it runs on `real` and is
-   * recorded under `text`, or a member under the receiver `receiverOf` names
-   * for its key.
+   * recorded under `text`.
    */
-  wrap<T extends object>(real: T, text: string, reads = false, receiverOf: (key: string) => string = () => text): T {
+  wrap<T extends object>(real: T, text: string, reads = false): T {
     if (reads) this.reading.add(text);
     const known = this.proxies.get(real);
     if (known !== undefined) return known as T;
     // Not `real` itself: a frozen fixture's members could not be answered with their wrappers.
     const proxy = new Proxy(typeof real === 'function' ? () => undefined : {}, {
-      get: (_, key) => (typeof key === 'symbol' ? own(real, key) : this.member(real, key, memberText(receiverOf(key), key))),
+      get: (_, key) => (typeof key === 'symbol' ? own(real, key) : this.member(real, key, memberText(text, key))),
       apply: (_, __, args: unknown[]) => this.call(real, undefined, text, args),
       set: (_, key, value) => Reflect.set(real, key, value, real),
       has: (_, key) => Reflect.has(real, key),
@@ -202,7 +201,8 @@ export class Recorder {
 
   private call(method: object, receiver: object | undefined, text: string, args: unknown[]): unknown {
     if (this.turn === 'cut') return PARKED;
-    const spelled = (line: boolean): string => `${text}(${args.map((arg) => this.spell(arg, 0, line)).join(', ')})`;
+    const requestOptions = (index: number): boolean => index === 1 && text.startsWith('request.');
+    const spelled = (line: boolean): string => `${text}(${args.map((arg, index) => this.spell(arg, 0, line, requestOptions(index) ? 'request' : undefined)).join(', ')})`;
     const called = spelled(false);
     const recording = this.turn === 'running' && insideFunction.getStore() === undefined;
     // Asked before the call runs: a line the call itself makes, as a poll's read is, does not run alongside it.
@@ -211,7 +211,7 @@ export class Recorder {
     const logRead = receiver !== undefined && isLogStream(receiver);
     let returned: unknown;
     try {
-      returned = Reflect.apply(method as (...values: unknown[]) => unknown, receiver, args.map((arg) => this.real(arg, 0)));
+      returned = Reflect.apply(method as (...values: unknown[]) => unknown, receiver, args.map((arg, index) => this.real(arg, 0, requestOptions(index))));
     } catch (cause) {
       if (recording) this.slots.push({ source: `${called};`, error: classifyError(cause) });
       throw cause;
@@ -238,19 +238,23 @@ export class Recorder {
         if (value instanceof KeptFailure) {
           this.slots[slot] = { source, error: classifyError(value.cause) };
           resolve(undefined);
-        } else resolve(this.resolved(value, slot, source, note, text, args, logRead));
+        } else {resolve(this.resolved(value, slot, source, note, text, args, logRead));}
       }, reject);
     });
     const sent: Sent = { line, failed: undefined, settled: Promise.resolve() };
     // Not through the line's own `then`, which would count as the code waiting on it.
+    // A chained `finally` would clear pending after the caller's `then` or `catch` starts the next line.
     sent.settled = Promise.prototype.then.call(
       line,
-      () => undefined,
+      () => {
+        this.pending.delete(sent);
+      },
       (cause: unknown) => {
+        this.pending.delete(sent);
         sent.failed = { cause };
         this.slots[slot] = { source, error: classifyError(cause) };
       },
-    ).finally(() => this.pending.delete(sent));
+    );
     this.sent.push(sent);
     this.pending.add(sent);
     return sent.line;
@@ -284,7 +288,7 @@ export class Recorder {
   }
 
   /** An argument as the real object takes it: what the code holds wrapped goes in as itself. */
-  private real(value: unknown, depth: number): unknown {
+  private real(value: unknown, depth: number, requestOptions = false): unknown {
     if ((typeof value !== 'object' && typeof value !== 'function') || value === null || depth > MAX_DEPTH) return value;
     const real = this.reals.get(value);
     if (real !== undefined) return real;
@@ -296,7 +300,9 @@ export class Recorder {
       return items.every((item, index) => item === value[index]) ? value : items;
     }
     if (!isPlainObject(value)) return value;
-    const entries = Object.entries(value).map(([key, item]) => [key, this.real(item, depth + 1)] as const);
+    if (requestOptions && hasHeaderGetter(value)) return value;
+    // Rebuilding headers from enumerable properties would lose a custom iterator or conversion hook.
+    const entries = Object.entries(value).map(([key, item]) => [key, requestOptions && key === 'headers' ? item : this.real(item, depth + 1)] as const);
     return entries.every(([key, item]) => item === Reflect.get(value, key)) ? value : Object.fromEntries(entries);
   }
 
@@ -330,7 +336,7 @@ export class Recorder {
   }
 
   /** An argument as a test would write it. */
-  private spell(value: unknown, depth: number, byName = false): string {
+  private spell(value: unknown, depth: number, byName = false, kind?: 'request' | 'headers'): string {
     if (typeof value === 'string' && byName) {
       const named = this.named(value);
       if (named !== undefined) return named;
@@ -350,10 +356,75 @@ export class Recorder {
     if (depth > MAX_DEPTH) return 'undefined';
     if (Array.isArray(value)) return `[${value.map((item) => this.spell(item, depth + 1, byName)).join(', ')}]`;
     if (value instanceof Date) return `new Date(${String(value.getTime())})`;
-    if (!isPlainObject(value)) return `/* ${value.constructor?.name ?? 'object'} */ undefined`;
-    const entries = Object.entries(value).filter(([, item]) => item !== undefined);
-    return `{ ${entries.map(([key, item]) => `${IDENTIFIER.test(key) ? key : JSON.stringify(key)}: ${this.spell(item, depth + 1, byName)}`).join(', ')} }`;
+    // What `request` takes beside plain data and a test can write in one expression, each string through the ledger like any other.
+    if (value instanceof URLSearchParams || value instanceof Headers) {
+      // A name is spelled out: only a value may be a credential's username, as with the keys of a plain object.
+      const entries = [...value].map(([name, item]) => `[${this.spell(name, depth + 2)}, ${this.spell(item, depth + 2, byName)}]`);
+      return `new ${value instanceof Headers ? 'Headers' : 'URLSearchParams'}([${entries.join(', ')}])`;
+    }
+    // An object only its maker can write, such as a FormData or bytes. Written as `undefined`, the line would run in a test and act without it, so it throws there instead.
+    if (!isPlainObject(value)) return `(() => { throw new Error('run_code passed ${describeClass(value)} here: build it in the test'); })()`;
+    if (kind === 'request' && hasHeaderGetter(value)) return REBUILD_HEADERS;
+    // Unlike an omitted option, an undefined header sends the literal text "undefined".
+    const entries = Object.entries(value).filter(([, item]) => kind === 'headers' || item !== undefined);
+    // `__proto__: x`, quoted or not, sets the prototype of a literal; only a computed key makes it an own property.
+    const keyOf = (key: string): string => (key === '__proto__' ? "['__proto__']" : IDENTIFIER.test(key) ? key : JSON.stringify(key));
+    const fields = entries.map(([key, item]) => {
+      // Only request options give pairs this meaning. A JSON payload can have its own headers array.
+      if (kind === 'request' && key === 'headers') return `headers: ${this.spellHeaders(item, depth + 1, byName)}`;
+      return `${keyOf(key)}: ${this.spell(item, depth + 1, byName)}`;
+    });
+    return `{ ${fields.join(', ')} }`;
   }
+
+  /** Leave a one-shot iterator for the real call. Reading it to draft a line could empty it. */
+  private spellHeaders(value: unknown, depth: number, byName: boolean): string {
+    if (Array.isArray(value)) {
+      if (!dataArray(value)) return REBUILD_HEADERS;
+      const pairs: string[] = [];
+      for (const entry of value) {
+        if (!dataArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string' || opaqueHeader(entry[1])) return REBUILD_HEADERS;
+        pairs.push(`[${this.spell(entry[0], depth + 2)}, ${this.spell(entry[1], depth + 2, byName)}]`);
+      }
+      return `[${pairs.join(', ')}]`;
+    }
+    if (customHeaders(value)) return REBUILD_HEADERS;
+    return this.spell(value, depth, byName, 'headers');
+  }
+}
+
+const REBUILD_HEADERS = `(() => { throw new Error('run_code passed custom headers here: build them in the test'); })()`;
+
+/** Leave the options getter for the request itself. */
+function hasHeaderGetter(options: object): boolean {
+  return Object.getOwnPropertyDescriptor(options, 'headers')?.get !== undefined;
+}
+
+/** A plain literal cannot preserve an object's string conversion. */
+function opaqueHeader(value: unknown): boolean {
+  return (typeof value === 'object' && value !== null) || typeof value === 'function';
+}
+
+/** Inspect slots without running a getter or consuming a custom iterator. */
+function dataArray(value: unknown): value is readonly unknown[] {
+  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype || Object.hasOwn(value, Symbol.iterator)) return false;
+  for (let i = 0; i < value.length; i++) {
+    const slot = Object.getOwnPropertyDescriptor(value, i);
+    if (slot === undefined || !('value' in slot)) return false;
+  }
+  return true;
+}
+
+/** Only ordinary records and built-ins with their original iterator can be spelled as data. */
+function customHeaders(value: unknown): boolean {
+  if (value instanceof Headers || value instanceof URLSearchParams) {
+    const prototype = value instanceof Headers ? Headers.prototype : URLSearchParams.prototype;
+    return Object.getPrototypeOf(value) !== prototype || Object.hasOwn(value, Symbol.iterator);
+  }
+  if (!isPlainObject(value)) return false;
+  if (Symbol.iterator in value) return true;
+  return Object.values(Object.getOwnPropertyDescriptors(value)).some((property) =>
+    property.enumerable && (property.get !== undefined || opaqueHeader(property.value)));
 }
 
 /** A member under a symbol, such as an iterator: called on the real object, whose private fields a wrapper does not have. */
@@ -362,8 +433,15 @@ function own(real: object, key: symbol): unknown {
   return typeof value === 'function' ? (value.bind(real) as unknown) : value;
 }
 
+/** `a FormData`, for the class of an object a line cannot write; only a name an identifier could be, so it cannot end the string it is written in. */
+function describeClass(value: object): string {
+  const name: unknown = value.constructor?.name;
+  if (typeof name !== 'string' || !IDENTIFIER.test(name)) return 'an object';
+  return `${/^[AEIO]/.test(name) ? 'an' : 'a'} ${name}`;
+}
+
 /** Test API calls that give a value back and still act: a locator's screenshot scrolls the app and leaves a file, `stopRecording` ends a recording, and a page script may change the page. */
-const ANSWERING_ACTIONS: ReadonlySet<string> = new Set(['screenshot', 'stopRecording', 'evaluate']);
+const ANSWERING_ACTIONS: ReadonlySet<string> = new Set(['screenshot', 'stopRecording', 'evaluate', 'callTool']);
 
 /** The first name of a line's text: the object in scope it starts from. */
 function rootOf(text: string): string {
@@ -395,7 +473,15 @@ function isData(value: unknown, depth: number): boolean {
   if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') return true;
   if (typeof value !== 'object' || depth > MAX_DEPTH) return false;
   // Values with internal slots, which only their own object can answer for: wrapped, a buffer's bytes or a map's entries are out of reach.
-  if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer || value instanceof Map || value instanceof Set || value instanceof Date || value instanceof RegExp || value instanceof URL) return true;
+  const isStructuredBuiltin =
+    ArrayBuffer.isView(value) ||
+    value instanceof ArrayBuffer ||
+    value instanceof Map ||
+    value instanceof Set ||
+    value instanceof Date ||
+    value instanceof RegExp ||
+    value instanceof URL;
+  if (isStructuredBuiltin) return true;
   if (Array.isArray(value)) return value.every((item) => isData(item, depth + 1));
   if (!isPlainObject(value)) return false;
   return Object.values(value).every((item) => isData(item, depth + 1));

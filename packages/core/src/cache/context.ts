@@ -1,14 +1,4 @@
-/**
- * Per-attempt cache context.
- *
- * Built by the runner once per attempt and handed to the agent tier: the
- * resolved store, key derivation over the attempt's fixed identity, and the
- * staging ground for trace writes. Replay is eligible only on a first attempt
- * — a retry exists because something already went wrong, so it runs fresh and
- * re-records — unless `cache.strict` is on. A strict run treats the store as
- * the reviewed source of truth: every attempt replays, and nothing is written
- * or evicted, whatever the configured mode.
- */
+/** Replay keys and staged writes for one caller. Strict caches always replay and never write. */
 
 import type { CacheStrictSource, ResolvedCacheConfig } from '../config/resolve.ts';
 import { canonicalJson } from '../internal/ids.ts';
@@ -31,6 +21,15 @@ import { FileCacheStore, MAX_CACHE_WIRE_BYTES, type CacheStore } from './store.t
 import type { ActionTrace, TraceKeyContext, TraceProvenance } from './trace.ts';
 import type { JsonValue } from '../types.ts';
 
+export interface TraceStep {
+  /** Report index assigned when the step starts. */
+  readonly index: number;
+  /** Next report index when the step passes, or Infinity until then. */
+  firstCheck: number;
+  /** Order among completed agent steps, or Infinity until the step passes. */
+  completionOrder: number;
+}
+
 /**
  * One cache entry held back until the attempt confirms or implicates it: a
  * recording to write, or an entry the step replayed whole to keep as it
@@ -42,8 +41,8 @@ import type { JsonValue } from '../types.ts';
  */
 export type StagedTrace = {
   readonly keyHash: string;
-  /** Index of the step in the attempt's step timeline. */
-  readonly stepIndex: number;
+  /** Shared with the recorder until the step passes. */
+  readonly step: Readonly<TraceStep>;
 } & (
   | { readonly kind: 'write'; readonly trace: ActionTrace }
   | { readonly kind: 'keep'; readonly recordedFor: TraceProvenance }
@@ -158,7 +157,7 @@ async function completeProvenance(store: CacheStore, keyHash: string, recordedFo
 
 /** How an attempt ended, as the settlement of its staged entries reads it. */
 export interface AttemptSettlement {
-  /** Entries staged before this step index were verified, and are confirmed. */
+  /** The latest boundary a passing check reached. Only steps completed before it qualify. */
   readonly lastVerifiedStepIndex: number;
   /**
    * Whether the attempt implicates the entries it did not confirm. False when
@@ -170,7 +169,7 @@ export interface AttemptSettlement {
   /**
    * Failures the attempt went on after, which only a program without a test
    * around it does: each settles the entries it found unconfirmed as that
-   * failure does, whatever passed later. Entries staged after it are judged
+   * failure does, whatever passed later. Steps completed after it are judged
    * by the checks that follow them.
    */
   readonly survived?: readonly SurvivedFailure[];
@@ -178,12 +177,26 @@ export interface AttemptSettlement {
 
 /** One failed step an attempt went on after, and the staged entries it found unconfirmed. */
 export interface SurvivedFailure {
-  /** The first step index no verification had confirmed when the step failed. */
-  readonly from: number;
-  /** The failed step's index, the last the failure covers. */
-  readonly through: number;
+  /** The latest verification boundary when the step failed. */
+  readonly lastVerifiedStepIndex: number;
+  /** Number of agent steps that had passed when the failure landed. */
+  readonly completedAgents: number;
+  /** The failed step's own recording is also subject to its failure. */
+  readonly failedStepIndex: number;
   /** Whether the failure implicates those entries; see `AttemptSettlement.implicatesUnconfirmed`. */
   readonly implicates: boolean;
+}
+
+/** An outage withholds writes, but any failure implicating this recording still evicts it. */
+function recordingFailure(step: Readonly<TraceStep>, failures: readonly SurvivedFailure[]): SurvivedFailure | undefined {
+  let outage: SurvivedFailure | undefined;
+  for (const failure of failures) {
+    const unchecked = step.completionOrder <= failure.completedAgents && step.firstCheck > failure.lastVerifiedStepIndex;
+    if (step.index !== failure.failedStepIndex && !unchecked) continue;
+    if (failure.implicates) return failure;
+    outage = failure;
+  }
+  return outage;
 }
 
 /**
@@ -192,12 +205,13 @@ export interface SurvivedFailure {
  * cache mode: what a step decided itself when it concluded, and what the
  * settlement made of the rest. A staged trace is confirmed only
  * when a verification step — a deterministic assertion or an agent judgment
- * (`run/steps.ts`, `StepRunOptions.verifies`) — passed after it: an act's own
- * verdict is the recording executor's opinion of its work, and a later act
- * passing says only that the executor coped with whatever state it found. A
- * passing attempt confirms nothing by itself, so a flow no assertion ever
- * checked is never replayed blind, and a failing attempt confirms exactly
- * what had been verified before the failure landed. An unconfirmed trace is
+ * (`run/steps.ts`, `StepRunOptions.verifies`) — starts after the action finishes
+ * and passes. An act's own verdict is the recording executor's opinion of
+ * its work. A later act passing says only that the executor coped with
+ * whatever state it found. A passing attempt confirms nothing by itself,
+ * so a flow no assertion ever checked is never replayed blind. A failing
+ * attempt confirms exactly what had been verified before the failure
+ * landed. An unconfirmed trace is
  * not merely withheld: its entry is evicted, so a cached flow implicated in
  * a failure — or one that was never checked — re-records on the next pass
  * instead of replaying a poisoned state forever, unless the settlement says
@@ -207,32 +221,25 @@ export interface SurvivedFailure {
  * so the same rule evicts it when nothing confirmed it; when something did,
  * it is left exactly as it was found, but for what `completeProvenance`
  * writes in.
- *
- * `place` says where a staged step stands in the record `settlement` counts
- * by, for a cache that staged by the indexes of another record (the one of
- * a context `context.create()` made, whose steps are told in the test's):
- * the outcomes are keyed by that place. A step with none there was
- * confirmed by nothing, and has no outcome to tell.
  */
 export async function settleStagedTraces(
   context: AgentCacheContext,
   settlement: AttemptSettlement | undefined,
-  place: (stepIndex: number) => number | undefined = (stepIndex) => stepIndex,
 ): Promise<ReadonlyMap<number, CacheWrite>> {
   const outcomes = new Map<number, CacheWrite>();
   const staged = context.staged.splice(0);
   for (const entry of staged) {
-    const at = place(entry.stepIndex);
+    const { index: at, firstCheck } = entry.step;
     const tell = (write: CacheWrite): void => {
-      if (at !== undefined) outcomes.set(at, write);
+      outcomes.set(at, write);
     };
     if (entry.kind === 'decided') {
       tell(entry.outcome);
       continue;
     }
     if (settlement === undefined || context.mode !== 'read-write') continue;
-    const failure = at === undefined ? undefined : settlement.survived?.find((survived) => at >= survived.from && at <= survived.through);
-    const confirmed = at !== undefined && failure === undefined && at < settlement.lastVerifiedStepIndex;
+    const failure = settlement.survived && recordingFailure(entry.step, settlement.survived);
+    const confirmed = failure === undefined && firstCheck <= settlement.lastVerifiedStepIndex;
     try {
       if (!confirmed) {
         // A kept entry existed for certain, so deleting it is an eviction; a
@@ -274,12 +281,12 @@ export function createAgentCacheContext(options: {
   readonly projectId: string;
   readonly testId: string;
   readonly target: CacheTargetIdentity;
-  readonly attemptIndex: number;
-  /** The file store's listing under `cache.strict`, shared by the attempts of one worker and target (`storedRecordingsFor`). */
+  readonly replay?: boolean;
+  /** Shared file listing for strict replay. */
   readonly recordings?: StoredRecordings | undefined;
   /**
    * The name of the context whose agent steps these are, for one
-   * `context.create()` made beside the test's own (`StepRecord.actor`). It
+   * `launch()` made beside the test's own (`StepRecord.actor`). It
    * joins each key and each entry's step, so two contexts given the same
    * instruction record and replay apart, each counting its own occurrences.
    */
@@ -309,7 +316,7 @@ export function createAgentCacheContext(options: {
   return {
     mode,
     store,
-    replayEligible: strict || options.attemptIndex === 0,
+    replayEligible: strict || options.replay !== false,
     strict:
       options.cache.strict === false
         ? false

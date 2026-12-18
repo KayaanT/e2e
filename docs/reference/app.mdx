@@ -24,10 +24,12 @@ test('settings open', async ({ app, screen }) => {
 });
 ```
 
-Available from `e2e` 0.27.0. The `app` fixture and `context.app` are the same object.
+The `app` fixture and `context.app` are the same object.
 See [Migrating from 0.26](#migration) for the removed methods.
 
 ## Reference
+
+<Fold>
 
 | Member | Returns |
 | --- | --- |
@@ -107,9 +109,6 @@ await app.open(); // a fresh start, storage kept
 
 ### `logs`
 
-Available from `e2e` 0.27.0, with `@e2e-dev/web` 0.18.0 or
-`@e2e-dev/electron` 0.2.0.
-
 Collects console output from the app during the attempt, across every tab or
 window, oldest first.
 
@@ -138,8 +137,7 @@ A `LogStream<T>` has three methods:
   entry. Every listener receives entries in the order the stream holds them,
   even when a listener logs. Call `watch().subscribe(...)` to receive only new
   entries. e2e ignores anything `listener` throws or rejects with, so a
-  failing listener won't block later entries or fail the attempt. Available
-  from `e2e` 0.27.0.
+  failing listener won't block later entries or fail the attempt.
 
 ```ts
 const warnings: string[] = [];
@@ -173,10 +171,13 @@ Behavior:
 - e2e cuts any `text` or `location.url` longer than 65,536 characters on
   arrival, after the first redaction, so that it ends in
   `…[cut: <n> more characters]` and is 65,536 characters long at most.
-  Secrets learned later only match if they appear in full before the cut.
-- Each attempt, retry, serial group member, and
-  [`context.create()`](/reference/context#create) context starts with an
-  empty stream.
+  A secret learned later is also masked when the cut keeps only its first 8
+  or more characters, or half of a secret shorter than 16.
+- Each attempt, retry, serial group member and context opened by the
+  [`launch` fixture](/reference/context#launch) starts with an empty stream.
+- When an attempt that keeps its [trace](/reference/config#trace) ends, e2e
+  writes what `logs` and `errors` kept to
+  [a file per client](/reference/config#app-log-files).
 - Entries arrive asynchronously. Wait for the expected UI change, or use
   [`expect.poll`](/reference/expect#polling-a-value), before calling
   `snapshot()`.
@@ -187,9 +188,6 @@ Behavior:
   [Electron console logs and errors](/reference/electron#console-logs-and-errors).
 
 ### `errors`
-
-Available from `e2e` 0.27.0, with `@e2e-dev/web` 0.18.0 or
-`@e2e-dev/electron` 0.2.0.
 
 Collects uncaught errors and unhandled promise rejections from the app
 during the attempt, across every tab or window, oldest first.
@@ -207,9 +205,11 @@ expect(await app.errors.snapshot()).toEqual([]);
 - e2e redacts `name`, `message`, and `stack`, and truncates each field at
   65,536 characters the same way as a log entry's `text`. Missing `name` or
   `stack` values default to `''`.
-- Uncaught errors don't fail a test on their own. Assert that
-  `await app.errors.snapshot()` is empty if you want the test to fail on
-  them.
+- Uncaught errors don't fail a test unless
+  [`failOnAppError`](/reference/config#failonapperror) is on. To fail one test
+  on them, pass [`{ failOnAppError: true }`](/reference/test#failonapperror)
+  in its options. To fail only on some of them, filter
+  `await app.errors.snapshot()` and assert on what's left.
 
 `logs` and `errors` throw:
 
@@ -236,6 +236,8 @@ slash, for requests beside the browser:
 ```ts
 const health = await request.get(`${app.baseUrl}/api/health`);
 ```
+
+</Fold>
 
 ## When the app isn't open
 
@@ -279,51 +281,3 @@ or `context.newScreen()`, or pick one from `context.screens()`.
 | `app.startRecording()` | [`screen.startRecording()`](/reference/screen#screen-startrecording) |
 | `app.stopRecording()` | [`screen.stopRecording()`](/reference/screen#screen-stoprecording) |
 | `app.baseUrl` | Only on `WebApp`. Import `test` from `@e2e-dev/web` or use `createTest(config)`. |
-
-## Types
-
-```ts
-export interface AppOpenOptions {
-  readonly restart?: boolean;
-  readonly timeout?: number;
-}
-
-export interface App<OpenOptions extends AppOpenOptions = AppOpenOptions> {
-  open(options?: OpenOptions): Promise<void>;
-  close(options?: ActionOptions): Promise<void>;
-  readonly logs: LogStream<LogEntry>;
-  readonly errors: LogStream<AppError>;
-}
-
-export type LogLevel = 'error' | 'warning' | 'info' | 'debug';
-
-export interface LogLocation {
-  readonly url: string;
-  readonly line?: number;
-  readonly column?: number;
-}
-
-export interface LogEntry {
-  readonly at: string;
-  readonly level: LogLevel;
-  readonly text: string;
-  readonly location?: LogLocation;
-}
-
-export interface AppError {
-  readonly at: string;
-  readonly name: string;
-  readonly message: string;
-  readonly stack: string;
-}
-
-export interface LogStream<T> {
-  snapshot(): Promise<readonly T[]>;
-  watch(): LogStream<T>;
-  subscribe(listener: (entry: T) => void, options?: { readonly signal?: AbortSignal }): () => void;
-}
-```
-
-The engine packages export `WebApp`, `MobileApp`, `ElectronApp`, and
-`DesktopApp`. Mobile and Electron also export `MobileAppOpenOptions` and
-`ElectronAppOpenOptions`.

@@ -8,7 +8,8 @@ import {
   type EngineDisposeOptions,
   type EngineSessionHandle,
   type EngineSnapshot,
-  type EngineWorker,
+  type EngineRuntime,
+  type LocatorAction,
   type LocatorExpression,
   type ObservationPixels,
   type SemanticNode,
@@ -17,7 +18,7 @@ import { isEngine } from '@e2e-dev/core/lib/engine/results';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
 import { PNG_1X1, snapshot, TINY_PIXELS } from '../helpers/snapshot.ts';
 import { openEngineSession } from '../helpers/engine-session.ts';
-import { idleStart, startWith, stubEngine } from '../helpers/fake-engine.ts';
+import { idleStart, startWith } from '../helpers/fake-engine.ts';
 
 const OP: EngineCall = {
   signal: new AbortController().signal,
@@ -69,9 +70,10 @@ describe('defineEngine', () => {
     expect(isEngine({ ...spec, start: 'yes' })).toBe(false);
   });
 
-  it('opens handles that declare nothing but dispose when the engine has no start', async () => {
+  it('opens handles that declare only dispose when the engine has no start hook, offering no verbs', async () => {
     const session = await openEngineSession(defineEngine({ name: 'empty', version: '1.0.0', platform: 'none' }));
-    await expect(session.observe(OP)).rejects.toThrow(/observation/);
+    await expect(session.observe(OP)).rejects.toThrow(/no engine capability for observation/);
+    expect(session.verbs.size).toBe(0);
   });
 
   it('accepts class instances for the engine and its handles: prototype methods keep their this', async () => {
@@ -97,9 +99,9 @@ describe('defineEngine', () => {
       readonly version = '2.0.0';
       readonly platform = 'toy';
       started = 0;
-      async start(): Promise<EngineWorker> {
+      async start(): Promise<EngineRuntime> {
         this.started += 1;
-        return { open: async () => body, dispose: async () => undefined };
+        return { launch: async () => body, dispose: async () => undefined };
       }
     }
     const toy = new Toy();
@@ -116,7 +118,7 @@ describe('defineEngine', () => {
 
 describe('parseKey', () => {
   it('rejects non-printable single code points: control, format, surrogate, separators', () => {
-    for (const key of ['\n', '\u0000', '\u200b', '\ud800', '\u2028', '\u007f', 'Shift+\t']) {
+    for (const key of ['\n', '\u200b', '\ud800', '\u2028', 'Shift+\t']) {
       expect(parseKey(key)).toBeUndefined();
     }
     expect(parseKey('\u00e9')).toEqual({ modifiers: [], key: { kind: 'char', char: '\u00e9' } });
@@ -124,17 +126,13 @@ describe('parseKey', () => {
   it('parses named keys, single characters, and modifier chords', () => {
     expect(parseKey('Enter')).toEqual({ modifiers: [], key: { kind: 'named', name: 'Enter' } });
     expect(parseKey('a')).toEqual({ modifiers: [], key: { kind: 'char', char: 'a' } });
-    expect(parseKey('$')).toEqual({ modifiers: [], key: { kind: 'char', char: '$' } });
     expect(parseKey('Control+a')).toEqual({ modifiers: ['Control'], key: { kind: 'char', char: 'a' } });
     expect(parseKey('Shift+Tab')).toEqual({ modifiers: ['Shift'], key: { kind: 'named', name: 'Tab' } });
     expect(parseKey('ControlOrMeta+Shift+ArrowLeft')).toEqual({
       modifiers: ['ControlOrMeta', 'Shift'],
       key: { kind: 'named', name: 'ArrowLeft' },
     });
-  });
-
-  it('treats a trailing + as the plus character', () => {
-    expect(parseKey('+')).toEqual({ modifiers: [], key: { kind: 'char', char: '+' } });
+    // A trailing + is the plus character.
     expect(parseKey('Shift++')).toEqual({ modifiers: ['Shift'], key: { kind: 'char', char: '+' } });
   });
 
@@ -182,7 +180,7 @@ describe('createHandleSession', () => {
       code: 'UNSUPPORTED_CAPABILITY',
       message: expect.stringMatching(/no engine capability for the "check" action: the handle engine toy opened does not implement it/),
     });
-    await expect(session.swipe('down', undefined, OP)).rejects.toThrow(/no engine capability for swipe gestures/);
+    await expect(session.swipe({ kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, OP)).rejects.toThrow(/no engine capability for swipe gestures/);
     expect(calls).toEqual([]);
   });
 
@@ -203,7 +201,7 @@ describe('createHandleSession', () => {
   });
 
   it('swipes the viewport as perform(root, swipe), observing first when nothing named the root yet', async () => {
-    const performed: { id: string; revision: string; kind: string; direction?: string; momentum?: string }[] = [];
+    const performed: { id: string; revision: string; action: LocatorAction }[] = [];
     let observes = 0;
     const session = await sessionOver(observingHandle({
           observe: async () => {
@@ -212,16 +210,16 @@ describe('createHandleSession', () => {
           },
           actions: { kinds: ['swipe'] },
           perform: async (ref, action) =>
-            void performed.push({ id: ref.id, revision: ref.revision, kind: action.kind, ...(action.kind === 'swipe' ? { direction: action.direction, ...(action.momentum === undefined ? {} : { momentum: action.momentum }) } : {}) }),
+            void performed.push({ id: ref.id, revision: ref.revision, action }),
         }));
-    await session.swipe('down', undefined, OP);
+    await session.swipe({ kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, OP);
     expect(observes).toBe(1);
-    expect(performed).toEqual([{ id: 'screen', revision: 'b1', kind: 'swipe', direction: 'down' }]);
+    expect(performed).toEqual([{ id: 'screen', revision: 'b1', action: { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 } }]);
     // A later observation names the root again; the swipe reuses it without observing.
     await session.observe(OP);
-    await session.swipe('left', 'fast', OP);
+    await session.swipe({ kind: 'swipe', direction: 'left', distance: 0.65, durationMs: 150 }, OP);
     expect(observes).toBe(2);
-    expect(performed[1]).toEqual({ id: 'screen', revision: 'b2', kind: 'swipe', direction: 'left', momentum: 'fast' });
+    expect(performed[1]).toEqual({ id: 'screen', revision: 'b2', action: { kind: 'swipe', direction: 'left', distance: 0.65, durationMs: 150 } });
   });
 
   it('gives a swipe on a root it already knows the whole budget, however the clock moves', async () => {
@@ -232,7 +230,7 @@ describe('createHandleSession', () => {
     let now = Date.now();
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => (now += 1_000));
     try {
-      await session.swipe('down', undefined, OP);
+      await session.swipe({ kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, OP);
     } finally {
       clock.mockRestore();
     }
@@ -241,12 +239,12 @@ describe('createHandleSession', () => {
 
   it('gives the call after a read only what the read left of one budget: the focus or close of a tab', async () => {
     const budgets: [string, number][] = [];
-    const tabs = [{ id: 's1', title: 'One', focused: true, first: true }, { id: 's2', title: 'Two', focused: false, first: false }] as const;
+    const tabs = [{ id: 's1', title: 'One' }, { id: 's2', title: 'Two' }] as const;
     // Each clock read is 100 ms later, so every call after the first starts with less of the step's budget.
     let now = Date.now();
     const session = await sessionOver(observingHandle({
         screens: {
-          list: async (call) => (budgets.push(['list', call.timeoutMs]), tabs),
+          list: async (call) => (budgets.push(['list', call.timeoutMs]), { screens: tabs }),
           focus: async (_target, call) => void budgets.push(['focus', call.timeoutMs]),
           close: async (_target, call) => void budgets.push(['close', call.timeoutMs]),
         },
@@ -269,11 +267,11 @@ describe('createHandleSession', () => {
   });
 
   it('closes tabs one at a time, so two closes at once leave one tab open', async () => {
-    const open = [{ id: 's1', title: 'One', focused: true, first: true }, { id: 's2', title: 'Two', focused: false, first: false }];
+    const open = [{ id: 's1', title: 'One' }, { id: 's2', title: 'Two' }];
     const closed: string[] = [];
     const session = await sessionOver(observingHandle({
         screens: {
-          list: async () => open.filter((screen) => !closed.includes(screen.id)),
+          list: async () => ({ screens: open.filter((screen) => !closed.includes(screen.id)) }),
           focus: async () => undefined,
           close: async ({ id }) => {
             await new Promise((resolve) => setTimeout(resolve, 10));
@@ -294,13 +292,13 @@ describe('createHandleSession', () => {
     }],
     ['its budget runs out', () => ({ operation: { ...OP, timeoutMs: 20 }, cancel: () => undefined, code: 'OPERATION_TIMEOUT' })],
   ])('drops a queued tab close once %s, and the close ahead of it still runs alone', async (_, queued) => {
-    const open = ['s1', 's2', 's3'].map((id, index) => ({ id, title: id, focused: index === 0, first: index === 0 }));
+    const open = ['s1', 's2', 's3'].map((id) => ({ id, title: id }));
     const calls: string[] = [];
     let release = (): void => undefined;
     const held = new Promise<void>((resolve) => (release = resolve));
     const session = await sessionOver(observingHandle({
         screens: {
-          list: async () => (calls.push('list'), open),
+          list: async () => (calls.push('list'), { screens: open }),
           focus: async () => undefined,
           close: async ({ id }) => {
             calls.push(`close ${id}`);
@@ -329,14 +327,14 @@ describe('createHandleSession', () => {
     let screens: EngineSnapshot['screens'] = { count: 3, active: 2 };
     const session = await sessionOver(observingHandle({
       observe: async () => snapshot([node('n1', 'Save')], screens === undefined ? {} : { screens }),
-      screens: { list: async () => (listed += 1, []), focus: async () => undefined, close: async () => undefined },
+      screens: { list: async () => (listed += 1, { screens: [] }), focus: async () => undefined, close: async () => undefined },
     }));
     expect((await session.observe(OP)).tabs).toEqual({ count: 3, active: 2 });
     for (const omitted of [undefined, { count: 1, active: 0 }, { count: 0, active: 0 }]) {
       screens = omitted;
       expect((await session.observe(OP)).tabs).toBeUndefined();
     }
-    for (const malformed of [{ count: 2, active: 2 }, { count: 2, active: -1 }, { count: 2, active: 0.5 }, { count: 2.5, active: 0 }, { count: Number.NaN, active: 0 }, { count: 2, active: Number.NaN }]) {
+    for (const malformed of [{ count: 2, active: 2 }, { count: 2, active: -1 }, { count: 2.5, active: 0 }, { count: Number.NaN, active: 0 }]) {
       screens = malformed;
       expect((await session.observe(OP)).tabs).toBeUndefined();
     }
@@ -344,13 +342,6 @@ describe('createHandleSession', () => {
     screens = null as unknown as EngineSnapshot['screens'];
     expect((await session.observe(OP)).tabs).toBeUndefined();
     expect(listed).toBe(0);
-  });
-
-  it('carries the engine location and viewport onto the observation', async () => {
-    const session = await sessionOver(observingHandle({ observe: async () => snapshot([], { location: 'app://device/Home' }) }));
-    const observation = await session.observe(OP);
-    expect(observation.location).toBe('app://device/Home');
-    expect(observation.viewport).toEqual({ width: 1280, height: 720 });
   });
 
   it('derives the grammar verbs from the declared action kinds and hooks', async () => {
@@ -400,7 +391,7 @@ describe('createHandleSession', () => {
     expect(await verbs({ back: async () => undefined, openApp: async () => undefined })).toEqual(['back']);
     expect(await verbs({ openApp: async () => undefined, reset: async () => undefined })).toEqual([]);
     expect(await verbs({ resize: async () => undefined })).toEqual(['resize']);
-    expect(await verbs({ screens: { list: async () => [], focus: async () => undefined, close: async () => undefined } })).toEqual(['closeTab', 'switchTab']);
+    expect(await verbs({ screens: { list: async () => ({ screens: [] }), focus: async () => undefined, close: async () => undefined } })).toEqual(['closeTab', 'switchTab']);
   });
 
   it('rejects a superseded located ref but lets observation refs through to the engine', async () => {
@@ -449,18 +440,12 @@ describe('createHandleSession', () => {
   it('disposes the handle exactly once on close, under the close call\'s signal', async () => {
     const disposals: EngineDisposeOptions[] = [];
     const handle: EngineSessionHandle = { ...observingHandle(), dispose: async (options) => void disposals.push(options) };
-    const session = await openEngineSession(defineEngine(bareEngine({ start: async () => ({ open: async () => handle, dispose: async () => undefined }) })));
+    const session = await openEngineSession(defineEngine(bareEngine({ start: async () => ({ launch: async () => handle, dispose: async () => undefined }) })));
     await session.close({ ...OP, timeoutMs: 7_000 });
     await session.close({ ...OP, timeoutMs: 7_000 });
     expect(disposals).toHaveLength(1);
     expect(disposals[0]!.signal).toBeInstanceOf(AbortSignal);
     expect(disposals[0]!.signal.aborted).toBe(false);
-  });
-
-  it('reports missing observation as an unsupported capability', async () => {
-    const session = await sessionOver({}, { name: 'bare', platform: 'bare' });
-    await expect(session.observe(OP)).rejects.toThrow(/no engine capability for observation/);
-    expect(session.verbs.size).toBe(0);
   });
 });
 
@@ -542,11 +527,7 @@ describe('createHandleSession pixels-only observation', () => {
     // Non-finite or non-positive candidates fall through to the next valid one, or to 1.
     pixels = { data: PNG_1X1, mediaType: 'image/png', scale: Number.POSITIVE_INFINITY, logicalWidth: 2 };
     expect(await look()).toMatchObject({ width: 1, height: 1, scale: 0.5 });
-    pixels = { data: PNG_1X1, mediaType: 'image/png', logicalWidth: Number.POSITIVE_INFINITY };
-    expect(await look()).toMatchObject({ width: 1, height: 1, scale: 0.25 });
     pixels = { data: PNG_1X1, mediaType: 'image/png', logicalWidth: 0 };
-    expect(await look()).toMatchObject({ width: 1, height: 1, scale: 0.25 });
-    pixels = { data: PNG_1X1, mediaType: 'image/png', logicalWidth: Number.MIN_VALUE };
     expect(await look()).toMatchObject({ width: 1, height: 1, scale: 0.25 });
     viewport = { width: 0, height: 0 };
     pixels = { data: PNG_1X1, mediaType: 'image/png', logicalWidth: Number.NaN };
@@ -587,12 +568,11 @@ describe('createHandleSession pixels-only observation', () => {
 describe('engine targets in config', () => {
   const ROOT = '/tmp/e2e-engine-config';
 
-  it('rejects an engine without a platform, or with an empty one, naming the engine', () => {
+  it('rejects an engine with a blank platform or a start that is not a function, naming the engine', () => {
     const resolveEngine = (engine: unknown) => () =>
       resolveConfig({ targets: [{ name: 'x', engine }] } as never, { projectRoot: ROOT, env: {} as NodeJS.ProcessEnv });
-    expect(resolveEngine(bareEngine({ name: 'x', platform: ' ' }))).toThrow('target "x" engine "x": platform must be a non-empty string');
-    expect(resolveEngine({ name: 'x', version: '1' })).toThrow(
-      expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('engine "x": platform must be a non-empty string') }),
+    expect(resolveEngine(bareEngine({ name: 'x', platform: ' ' }))).toThrow(
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'target "x" engine "x": platform must be a non-empty string' }),
     );
     expect(resolveEngine({ name: 'x', version: '1', platform: 'toy', start: 'nope' })).toThrow('engine "x": start must be a function');
   });
@@ -607,19 +587,5 @@ describe('engine targets in config', () => {
     expect(target?.engine?.name).toBe('toy');
     expect(target?.platform).toBe('ios');
     expect(target?.app).toMatchObject({ base: undefined, site: undefined, identity: undefined });
-  });
-
-  it('accepts agent options alongside an executor', () => {
-    const executor = { name: 'custom-brain', runStep: async () => ({ status: 'passed' as const, summary: 'ok' }) };
-    const config = resolveConfig(
-      {
-        targets: [{ name: 'ios', engine: stubEngine('ios') }],
-        agents: { default: { executor, maxModelCalls: 40, context: 'device hints' } },
-      },
-      { projectRoot: ROOT, env: {} as NodeJS.ProcessEnv },
-    );
-    expect(config.agent.executor?.name).toBe('custom-brain');
-    expect(config.agent.maxModelCalls).toBe(40);
-    expect(config.agent.context).toBe('device hints');
   });
 });

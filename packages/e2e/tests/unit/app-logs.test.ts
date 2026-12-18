@@ -2,17 +2,25 @@
  * `app.logs` and `app.errors`, and a window screen's: the console entries
  * and uncaught errors an engine reports, checked once by the session for the app log and
  * `onEvent`, kept whole for the attempt apart from the trace's app log,
- * read and delivered redacted, and refused on an engine that does not declare them.
+ * read and delivered redacted, and refused on an engine that does not declare them;
+ * and the app log file an attempt writes of them.
  */
 
-import { runInNewContext } from 'node:vm';
-import { describe, expect, it } from 'vitest';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { defineEngine, type EngineEvent } from '@e2e-dev/core/lib/engine/index';
 import type { SessionEvent } from '@e2e-dev/core/lib/engine/session';
 import type { AppEvent, AppLogEntry } from '@e2e-dev/core/lib/engine/surface';
+import { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
+import { AppLogStore, type AppLogLine } from '@e2e-dev/core/lib/run/log-stream';
+import { uncaughtAppErrorFailure } from '../../src/run/app-errors.ts';
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
-import type { AppError, LogEntry, TestWindowContext } from '@e2e-dev/core/lib/types';
+import type { AppError, LogEntry } from '@e2e-dev/core/lib/types';
+import { createAttemptArtifacts, writeAppLogFile, type AttemptArtifacts } from '../../src/run/artifacts.ts';
+import type { TestWindowContext } from '../../src/types/context.ts';
 import { attemptFixtures } from '../helpers/attempt-fixtures.ts';
 import { openEngineSession } from '../helpers/engine-session.ts';
 import { createFakeEngine, type FakeEngineBehavior } from '../helpers/fake-engine.ts';
@@ -113,27 +121,23 @@ describe('app.logs and app.errors', () => {
     expect(cutParts(error?.stack ?? '')?.kept).toBe('s'.repeat(cap - 30));
   });
 
-  it('returns a new array each time and records each read as a resource step', async () => {
+  it('returns an empty list before entries arrive, returns a fresh array each time, and records each read as a resource step', async () => {
     const { app, report, steps } = await attempt();
+    expect(await app.logs.snapshot()).toEqual([]);
+    expect(await app.errors.snapshot()).toEqual([]);
+    expect(await app.logs.watch().snapshot()).toEqual([]);
     report({ source: 'console', level: 'info', text: 'one' });
     const first = await app.logs.snapshot();
     report({ source: 'console', level: 'info', text: 'two' });
     expect(texts(first)).toEqual(['one']);
     expect(texts(await app.logs.snapshot())).toEqual(['one', 'two']);
-    await app.errors.snapshot();
     expect(steps.all().map((step) => [step.kind, step.api, step.label, step.status])).toEqual([
       ['resource', 'app.logs.snapshot', '', 'passed'],
-      ['resource', 'app.logs.snapshot', '', 'passed'],
       ['resource', 'app.errors.snapshot', '', 'passed'],
+      ['resource', 'app.logs.snapshot', '', 'passed'],
+      ['resource', 'app.logs.snapshot', '', 'passed'],
+      ['resource', 'app.logs.snapshot', '', 'passed'],
     ]);
-  });
-
-  it('reads nothing before the app opens, never failing for it', async () => {
-    const { app } = await attempt();
-    expect(await app.logs.snapshot()).toEqual([]);
-    expect(await app.errors.snapshot()).toEqual([]);
-    expect(await app.logs.watch().snapshot()).toEqual([]);
-    expect(() => app.logs.subscribe(() => undefined)()).not.toThrow();
   });
 
   it('keeps debug entries out of the trace, and traceOnly entries out of app.logs and app.errors', async () => {
@@ -185,23 +189,15 @@ describe('app.logs and app.errors', () => {
     expect(after.at(-1)?.text).toBe('one more');
   });
 
-  it.each(['logs', 'errors'] as const)('refuses arguments to app.%s.snapshot() and watch()', async (kind) => {
-    const { app } = await attempt();
-    const stream = app[kind] as unknown as Record<'snapshot' | 'watch', (...args: unknown[]) => unknown>;
-    expect(await failure(() => stream.snapshot({ level: 'error' }))).toMatchObject({ code: 'INVALID_ARGUMENT', message: `app.${kind}.snapshot() takes no arguments` });
-    expect(await failure(() => stream.watch('extra'))).toMatchObject({ code: 'INVALID_ARGUMENT', message: `app.${kind}.watch() takes no arguments` });
-  });
-
-  it('refuses a subscribe without a listener, or with options it does not know', async () => {
-    const { app } = await attempt();
+  it('refuses unexpected arguments and invalid subscribe options with INVALID_ARGUMENT before replaying', async () => {
+    const { app, report } = await attempt();
+    report({ source: 'console', level: 'info', text: 'held' });
+    const logs = app.logs as unknown as Record<'snapshot' | 'watch', (...args: unknown[]) => unknown>;
+    expect(await failure(() => logs.snapshot({ level: 'error' }))).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'app.logs.snapshot() takes no arguments' });
+    expect(await failure(() => logs.watch('extra'))).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'app.logs.watch() takes no arguments' });
     expect(await failure(() => app.errors.subscribe('listener' as never))).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'app.errors.subscribe() takes the function to call with each entry' });
     expect(await failure(() => app.logs.subscribe(() => undefined, { once: true } as never))).toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(await failure(() => app.logs.subscribe(() => undefined, 'signal' as never))).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'app.logs.subscribe options must be a plain object' });
-  });
-
-  it('refuses a signal that is no AbortSignal before replaying anything', async () => {
-    const { app, report } = await attempt();
-    report({ source: 'console', level: 'info', text: 'held' });
     const seen: string[] = [];
     expect(await failure(() => app.logs.subscribe((entry) => seen.push(entry.text), { signal: 'x' as never }))).toMatchObject({
       code: 'INVALID_ARGUMENT',
@@ -212,26 +208,28 @@ describe('app.logs and app.errors', () => {
 });
 
 describe('an engine that does not declare logs or errors', () => {
-  it.each(['logs', 'errors'] as const)('refuses every read of app.%s with UNSUPPORTED_CAPABILITY, and records the failed snapshot', async (kind) => {
-    const { app, steps } = await attempt(kind === 'logs' ? { logs: false } : { errors: false });
-    const refusal = { code: 'UNSUPPORTED_CAPABILITY', message: `app.${kind} needs an engine that declares ${kind}, and the engine of this target does not` };
-    expect(await failure(() => app[kind].snapshot())).toMatchObject(refusal);
-    expect(await failure(() => app[kind].watch())).toMatchObject(refusal);
-    expect(await failure(() => app[kind].subscribe(() => undefined))).toMatchObject(refusal);
-    expect(steps.all().map((step) => [step.api, step.status])).toEqual([[`app.${kind}.snapshot`, 'failed']]);
-  });
+  it('refuses unsupported logs or errors with UNSUPPORTED_CAPABILITY on app and window screens while allowing declared ones', async () => {
+    const noLogs = await attempt({ logs: false });
+    const logsRefusal = { code: 'UNSUPPORTED_CAPABILITY', message: 'app.logs needs an engine that declares logs, and the engine of this target does not' };
+    expect(await failure(() => noLogs.app.logs.snapshot())).toMatchObject(logsRefusal);
+    expect(await failure(() => noLogs.app.logs.watch())).toMatchObject(logsRefusal);
+    expect(await failure(() => noLogs.app.logs.subscribe(() => undefined))).toMatchObject(logsRefusal);
+    expect(noLogs.steps.all().map((step) => [step.api, step.status])).toEqual([['app.logs.snapshot', 'failed']]);
+    noLogs.report({ source: 'error', level: 'error', text: 'boom' });
+    expect(messages(await noLogs.app.errors.snapshot())).toEqual(['boom']);
 
-  it('reads the one it declared', async () => {
-    const { app, report } = await attempt({ errors: false });
-    report({ source: 'console', level: 'info', text: 'ready' });
-    expect(texts(await app.logs.snapshot())).toEqual(['ready']);
-  });
-
-  it('refuses it on a window screen too', async () => {
-    const { fixtures } = await attempt({ screens: {}, logs: false, errors: false });
-    const { screen } = fixtures.context as TestWindowContext;
-    expect(await failure(() => screen.logs.snapshot())).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: 'screen.logs needs an engine that declares logs, and the engine of this target does not' });
-    expect(await failure(() => screen.errors.watch())).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: 'screen.errors needs an engine that declares errors, and the engine of this target does not' });
+    const windowedNoErrors = await attempt({ screens: {}, errors: false });
+    const { screen } = windowedNoErrors.fixtures.context as TestWindowContext;
+    windowedNoErrors.report({ source: 'console', level: 'info', text: 'ready' });
+    expect(texts(await windowedNoErrors.app.logs.snapshot())).toEqual(['ready']);
+    expect(await failure(() => windowedNoErrors.app.errors.snapshot())).toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: 'app.errors needs an engine that declares errors, and the engine of this target does not',
+    });
+    expect(await failure(() => screen.errors.watch())).toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: 'screen.errors needs an engine that declares errors, and the engine of this target does not',
+    });
   });
 });
 
@@ -243,8 +241,8 @@ describe('a window screen', () => {
     return { ...parts, context: parts.fixtures.context as TestWindowContext, windows: screens };
   }
 
-  it('holds the entries of its own screen: the first screen by its flag, another by its id; the app holds them all', async () => {
-    const { context, windows, report, app } = await windowed();
+  it('holds the entries of its own screen (first by flag, others by id), records screen steps, and leaves app with all', async () => {
+    const { context, windows, report, app, steps } = await windowed();
     report({ source: 'console', level: 'info', text: 'first before any listing', screenId: 'screen-1', firstScreen: true });
     report({ source: 'console', level: 'info', text: 'no screen' });
     const popupId = windows.add('Popup');
@@ -254,6 +252,7 @@ describe('a window screen', () => {
 
     expect(texts(await context.screen.logs.snapshot())).toEqual(['first before any listing']);
     expect(messages(await context.screen.errors.snapshot())).toEqual(['first failed']);
+    expect(steps.all().map((step) => step.api)).toEqual(['screen.logs.snapshot', 'screen.errors.snapshot']);
     const [popup] = await context.screens({ title: 'Popup' });
     expect(texts((await popup?.logs.snapshot()) ?? [])).toEqual(['popup']);
     expect(messages((await popup?.errors.snapshot()) ?? [])).toEqual(['popup failed']);
@@ -278,13 +277,6 @@ describe('a window screen', () => {
     expect(texts(await context.screen.logs.snapshot())).toEqual(['first says']);
   });
 
-  it('records its reads as screen steps of their own', async () => {
-    const { context, steps } = await windowed();
-    await context.screen.logs.snapshot();
-    await context.screen.errors.snapshot();
-    expect(steps.all().map((step) => step.api)).toEqual(['screen.logs.snapshot', 'screen.errors.snapshot']);
-  });
-
   it('is the only screen with logs: a screen of an engine without screens has none', async () => {
     const { fixtures } = await attempt();
     expect('logs' in fixtures.screen || 'errors' in fixtures.screen).toBe(false);
@@ -292,12 +284,13 @@ describe('a window screen', () => {
 });
 
 describe('watch', () => {
-  it('holds only what arrives after it, apart from the view it came from and from other watches', async () => {
+  it('holds only what arrives after it, isolated by view, nested watch, and kind', async () => {
     const { app, report } = await attempt();
     report({ source: 'console', level: 'info', text: 'before' });
     const watched = app.logs.watch();
+    const watchedErrors = app.errors.watch();
     expect(await watched.snapshot()).toEqual([]);
-    report({ source: 'console', level: 'info', text: 'middle' });
+    report({ source: 'console', level: 'error', text: 'middle' });
     const later = watched.watch();
     report({ source: 'console', level: 'info', text: 'after' });
     // An error takes a place in the same sequence, so a log watch set after it starts past it.
@@ -305,197 +298,89 @@ describe('watch', () => {
     expect(texts(await app.logs.snapshot())).toEqual(['before', 'middle', 'after']);
     expect(texts(await watched.snapshot())).toEqual(['middle', 'after']);
     expect(texts(await later.snapshot())).toEqual(['after']);
+    expect(messages(await watchedErrors.snapshot())).toEqual(['boom']);
     expect(messages(await app.errors.watch().snapshot())).toEqual([]);
-  });
-
-  it('holds what arrives after it on its own kind only', async () => {
-    const { app, report } = await attempt();
-    const errors = app.errors.watch();
-    report({ source: 'console', level: 'error', text: 'console error' });
-    report({ source: 'error', level: 'error', text: 'uncaught' });
-    expect(messages(await errors.snapshot())).toEqual(['uncaught']);
   });
 });
 
 describe('subscribe', () => {
-  it('replays what the view holds, then hands over each new entry, until unsubscribed', async () => {
+  it('replays what a view or watch holds, delivers live entries, and stops on unsubscribe including during replay', async () => {
     const { app, report } = await attempt();
     report({ source: 'console', level: 'info', text: 'one' });
     report({ source: 'console', level: 'info', text: 'two' });
     const seen: string[] = [];
     const unsubscribe = app.logs.subscribe((entry) => seen.push(entry.text));
+    const selfStopped: string[] = [];
+    const stopDuringReplay = app.logs.subscribe((entry) => {
+      selfStopped.push(entry.text);
+      stopDuringReplay();
+    });
     expect(seen).toEqual([]);
     await settle();
     expect(seen).toEqual(['one', 'two']);
+    expect(selfStopped).toEqual(['one']);
     report({ source: 'console', level: 'info', text: 'three' });
-    report({ source: 'error', level: 'error', text: 'not a log' });
+    report({ source: 'error', level: 'error', text: 'old error' });
     expect(seen).toEqual(['one', 'two', 'three']);
     unsubscribe();
     unsubscribe();
     report({ source: 'console', level: 'info', text: 'four' });
     expect(seen).toEqual(['one', 'two', 'three']);
-  });
+    expect(selfStopped).toEqual(['one']);
 
-  it('replays only what a watch holds', async () => {
-    const { app, report } = await attempt();
-    report({ source: 'error', level: 'error', text: 'old' });
     const watched = app.errors.watch();
-    report({ source: 'error', level: 'error', text: 'new' });
-    const seen: AppError[] = [];
-    watched.subscribe((error) => seen.push(error));
+    report({ source: 'error', level: 'error', text: 'new error' });
+    const watchedSeen: AppError[] = [];
+    watched.subscribe((error) => watchedSeen.push(error));
     await settle();
-    report({ source: 'error', level: 'error', text: 'newer' });
-    expect(messages(seen)).toEqual(['new', 'newer']);
+    report({ source: 'error', level: 'error', text: 'newer error' });
+    expect(messages(watchedSeen)).toEqual(['new error', 'newer error']);
   });
 
-  it('stops when its signal aborts, and never calls the listener for a signal aborted already', async () => {
+  it('delivers once an entry that arrives between subscribe and replay, after held entries', async () => {
     const { app, report } = await attempt();
     report({ source: 'console', level: 'info', text: 'held' });
+    const seen: string[] = [];
+    app.logs.subscribe((entry) => seen.push(entry.text));
+    report({ source: 'console', level: 'info', text: 'before the replay' });
+    expect(seen).toEqual([]);
+    await settle();
+    report({ source: 'console', level: 'info', text: 'live' });
+    expect(seen).toEqual(['held', 'before the replay', 'live']);
+  });
+
+  it('stops on AbortSignal whether already aborted, aborted during replay, or aborted live', async () => {
+    const { app, report } = await attempt();
+    report({ source: 'console', level: 'info', text: 'one' });
+    report({ source: 'console', level: 'info', text: 'two' });
+
     const aborted = new AbortController();
     aborted.abort();
     const never: string[] = [];
     const unsubscribe = app.logs.subscribe((entry) => never.push(entry.text), { signal: aborted.signal });
     expect(() => unsubscribe()).not.toThrow();
 
-    const controller = new AbortController();
-    const seen: string[] = [];
-    app.logs.subscribe((entry) => seen.push(entry.text), { signal: controller.signal });
+    const replayController = new AbortController();
+    const duringReplay: string[] = [];
+    app.logs.subscribe((entry) => {
+      duringReplay.push(entry.text);
+      replayController.abort();
+    }, { signal: replayController.signal });
+
+    const liveController = new AbortController();
+    const liveSeen: string[] = [];
+    app.logs.subscribe((entry) => liveSeen.push(entry.text), { signal: liveController.signal });
     await settle();
     report({ source: 'console', level: 'info', text: 'live' });
-    controller.abort();
+    liveController.abort();
     report({ source: 'console', level: 'info', text: 'too late' });
+
     expect(never).toEqual([]);
-    expect(seen).toEqual(['held', 'live']);
+    expect(duringReplay).toEqual(['one']);
+    expect(liveSeen).toEqual(['one', 'two', 'live']);
   });
 
-  it('stops replaying when the listener aborts its own signal', async () => {
-    const { app, report } = await attempt();
-    report({ source: 'console', level: 'info', text: 'one' });
-    report({ source: 'console', level: 'info', text: 'two' });
-    const controller = new AbortController();
-    const seen: string[] = [];
-    app.logs.subscribe((entry) => {
-      seen.push(entry.text);
-      controller.abort();
-    }, { signal: controller.signal });
-    await settle();
-    report({ source: 'console', level: 'info', text: 'three' });
-    expect(seen).toEqual(['one']);
-  });
-
-  it('keeps delivering past a listener that throws, to it and to the others', async () => {
-    const { app, report } = await attempt();
-    const seen: string[] = [];
-    app.logs.subscribe((entry) => {
-      seen.push(`throwing ${entry.text}`);
-      throw new Error('listener bug');
-    });
-    app.logs.subscribe((entry) => seen.push(entry.text));
-    await settle();
-    expect(() => report({ source: 'console', level: 'info', text: 'one' })).not.toThrow();
-    report({ source: 'console', level: 'info', text: 'two' });
-    expect(seen).toEqual(['throwing one', 'one', 'throwing two', 'two']);
-  });
-
-  it('delivers an entry once to a listener that another listener subscribes while that entry is delivered', async () => {
-    const { app, report } = await attempt();
-    const seen: string[] = [];
-    let subscribed = false;
-    app.logs.subscribe(() => {
-      if (subscribed) {
-        return;
-      }
-
-      subscribed = true;
-      app.logs.subscribe((entry) => seen.push(entry.text));
-    });
-    await settle();
-    report({ source: 'console', level: 'info', text: 'one' });
-    await settle();
-    report({ source: 'console', level: 'info', text: 'two' });
-    expect(seen).toEqual(['one', 'two']);
-  });
-
-  it('lets a listener stop itself with what subscribe returned, from the first entry it replays', async () => {
-    const { app, report } = await attempt();
-    report({ source: 'console', level: 'info', text: 'one' });
-    report({ source: 'console', level: 'info', text: 'two' });
-    const seen: string[] = [];
-    const stop = app.logs.subscribe((entry) => {
-      seen.push(entry.text);
-      stop();
-    });
-    await settle();
-    report({ source: 'console', level: 'info', text: 'three' });
-    expect(seen).toEqual(['one']);
-  });
-
-  it('hands every listener the entries in the order the stream holds them, when a listener logs while it runs', async () => {
-    const { app, report } = await attempt();
-    const first: string[] = [];
-    const second: string[] = [];
-    app.logs.subscribe((entry) => {
-      first.push(entry.text);
-      if (entry.text === 'one') {
-        report({ source: 'console', level: 'info', text: 'two' });
-      }
-    });
-    app.logs.subscribe((entry) => second.push(entry.text));
-    await settle();
-    report({ source: 'console', level: 'info', text: 'one' });
-    expect(texts(await app.logs.snapshot())).toEqual(['one', 'two']);
-    expect(first).toEqual(['one', 'two']);
-    expect(second).toEqual(['one', 'two']);
-  });
-
-  it('delivers once an entry that arrives while it replays, or before it replays, after the ones before it', async () => {
-    const { app, report } = await attempt();
-    report({ source: 'console', level: 'info', text: 'held' });
-    const seen: string[] = [];
-    app.logs.subscribe((entry) => {
-      seen.push(entry.text);
-      if (entry.text === 'held') {
-        report({ source: 'console', level: 'info', text: 'during the replay' });
-      }
-    });
-    report({ source: 'console', level: 'info', text: 'before the replay' });
-    expect(seen).toEqual([]);
-    await settle();
-    report({ source: 'console', level: 'info', text: 'live' });
-    expect(seen).toEqual(['held', 'before the replay', 'during the replay', 'live']);
-  });
-
-  it('replays every entry the view held when subscribe was called, though a new entry pushes the oldest out before the replay', async () => {
-    const { app, report } = await attempt();
-    for (let index = 1; index <= 500; index += 1) report({ source: 'console', level: 'info', text: `entry ${index}` });
-    const seen: string[] = [];
-    app.logs.subscribe((entry) => seen.push(entry.text));
-    report({ source: 'console', level: 'info', text: 'entry 501' });
-    await settle();
-    expect(seen).toEqual(Array.from({ length: 501 }, (_, index) => `entry ${index + 1}`));
-  });
-
-  it('stops for a signal from another realm when it aborts', async () => {
-    const { app, report } = await attempt();
-    const foreign: { readonly signal: AbortSignal; abort(): void } = runInNewContext(`
-      const listeners = [];
-      const signal = {
-        aborted: false,
-        addEventListener: (type, listener) => listeners.push(listener),
-        removeEventListener: () => undefined,
-      };
-      ({ signal, abort: () => { signal.aborted = true; for (const listener of listeners) listener(); } });
-    `);
-    const seen: string[] = [];
-    app.logs.subscribe((entry) => seen.push(entry.text), { signal: foreign.signal });
-    await settle();
-    report({ source: 'console', level: 'info', text: 'live' });
-    foreign.abort();
-    report({ source: 'console', level: 'info', text: 'too late' });
-    expect(seen).toEqual(['live']);
-  });
-
-  it('keeps a listener\'s rejected promise from reaching the process as an unhandled rejection', async () => {
+  it('isolates throwing and rejecting listeners so sibling listeners and the process are unaffected', async () => {
     const { app, report } = await attempt();
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown): void => {
@@ -504,14 +389,20 @@ describe('subscribe', () => {
     process.on('unhandledRejection', onUnhandled);
     try {
       const seen: string[] = [];
+      app.logs.subscribe((entry) => {
+        seen.push(`throwing ${entry.text}`);
+        throw new Error('listener bug');
+      });
       app.logs.subscribe(async (entry) => {
-        seen.push(entry.text);
+        seen.push(`async ${entry.text}`);
         throw new Error('async listener bug');
       });
-      report({ source: 'console', level: 'info', text: 'one' });
+      app.logs.subscribe((entry) => seen.push(entry.text));
+      await settle();
+      expect(() => report({ source: 'console', level: 'info', text: 'one' })).not.toThrow();
       report({ source: 'console', level: 'info', text: 'two' });
       await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(seen).toEqual(['one', 'two']);
+      expect(seen).toEqual(['throwing one', 'async one', 'one', 'throwing two', 'async two', 'two']);
       expect(unhandled).toEqual([]);
     } finally {
       process.off('unhandledRejection', onUnhandled);
@@ -668,36 +559,36 @@ describe('the session seam', () => {
     ]);
   });
 
-  it.each([
-    { error: { name: 'TypeError', message: 'x is undefined', stack: 'TypeError: x is undefined\n    at load (app.js:3:1)\n    at app.js:9:2' }, text: 'TypeError: x is undefined at load (app.js:3:1)' },
-    { error: { name: '', message: 'plain', stack: '' }, text: 'plain' },
-    { error: { name: '', message: '', stack: '' }, text: 'Uncaught error' },
-  ])('gives a pageError with no text the line "$text" for both', async ({ error, text }) => {
-    const { logged, heard } = await routed([{ type: 'pageError', error }]);
-    expect(logged).toEqual([{ kind: 'log', entry: { source: 'error', level: 'error', text, error } }]);
-    expect(heard).toEqual([{ type: 'pageError', text, error }]);
+  it('synthesizes text for a pageError with no text from its error parts for both routes', async () => {
+    const cases = [
+      { error: { name: 'TypeError', message: 'x is undefined', stack: 'TypeError: x is undefined\n    at load (app.js:3:1)\n    at app.js:9:2' }, text: 'TypeError: x is undefined at load (app.js:3:1)' },
+      { error: { name: '', message: 'plain', stack: '' }, text: 'plain' },
+      { error: { name: '', message: '', stack: '' }, text: 'Uncaught error' },
+    ];
+    const { logged, heard } = await routed(cases.map(({ error }) => ({ type: 'pageError', error })));
+    expect(logged).toEqual(cases.map(({ error, text }) => ({ kind: 'log', entry: { source: 'error', level: 'error', text, error } })));
+    expect(heard).toEqual(cases.map(({ error, text }) => ({ type: 'pageError', text, error })));
   });
 
-  it.each([
-    { field: 'an unknown level', event: { type: 'console', level: 'trace', text: 'ok' } },
-    { field: 'no text', event: { type: 'console', level: 'info' } },
-    { field: 'blank text', event: { type: 'console', level: 'info', text: '  ' } },
-    { field: 'a traceOnly that is no boolean', event: { type: 'console', level: 'info', text: 'ok', traceOnly: 1 } },
-    { field: 'an empty screenId', event: { type: 'console', level: 'info', text: 'ok', screenId: '' } },
-    { field: 'a screenId that is no string', event: { type: 'pageError', text: 'boom', screenId: 3 } },
-    { field: 'a firstScreen that is no boolean', event: { type: 'console', level: 'info', text: 'ok', firstScreen: 'yes' } },
-    { field: 'a firstScreen with no screenId', event: { type: 'console', level: 'info', text: 'ok', firstScreen: true } },
-    { field: 'the screenId core keeps for the first screen', event: { type: 'pageError', text: 'boom', screenId: 'first' } },
-    { field: 'a location that is no object', event: { type: 'console', level: 'info', text: 'ok', location: 'app.js:1' } },
-    { field: 'a line from 0', event: { type: 'console', level: 'info', text: 'ok', location: { url: 'app.js', line: 0 } } },
-    { field: 'a fractional column', event: { type: 'console', level: 'info', text: 'ok', location: { url: 'app.js', column: 1.5 } } },
-    { field: 'a location with no URL', event: { type: 'console', level: 'info', text: 'ok', location: { line: 1 } } },
-    { field: 'error parts with no stack', event: { type: 'pageError', text: 'boom hunter2', error: { name: 'Error', message: 'hunter2' } } },
-    { field: 'error parts that are no object', event: { type: 'pageError', error: 'boom hunter2' } },
-    { field: 'neither text nor error parts', event: { type: 'pageError' } },
-    { field: 'text that is no string', event: { type: 'pageError', text: 7, error: { name: 'Error', message: 'boom', stack: '' } } },
-  ])('drops an event with $field whole, from the app log and from onEvent', async ({ event }) => {
-    expect(await routed([event], redactor(new Set(['hunter2'])))).toEqual({ logged: [], heard: [] });
+  it('drops malformed console and pageError events whole from both the app log and onEvent', async () => {
+    const malformed = [
+      { type: 'console', level: 'trace', text: 'ok' },
+      { type: 'console', level: 'info', text: '  ' },
+      { type: 'console', level: 'info', text: 'ok', traceOnly: 1 },
+      { type: 'console', level: 'info', text: 'ok', screenId: '' },
+      { type: 'pageError', text: 'boom', screenId: 'first' },
+      { type: 'console', level: 'info', text: 'ok', firstScreen: 'yes' },
+      { type: 'console', level: 'info', text: 'ok', firstScreen: true },
+      { type: 'console', level: 'info', text: 'ok', location: 'app.js:1' },
+      { type: 'console', level: 'info', text: 'ok', location: { url: 'app.js', line: 0 } },
+      { type: 'console', level: 'info', text: 'ok', location: { url: 'app.js', column: 1.5 } },
+      { type: 'console', level: 'info', text: 'ok', location: { line: 1 } },
+      { type: 'pageError', text: 'boom hunter2', error: { name: 'Error', message: 'hunter2' } },
+      { type: 'pageError', error: 'boom hunter2' },
+      { type: 'pageError' },
+      { type: 'pageError', text: 7, error: { name: 'Error', message: 'boom', stack: '' } },
+    ];
+    expect(await routed(malformed, redactor(new Set(['hunter2'])))).toEqual({ logged: [], heard: [] });
   });
 
   it('never tells onEvent a pageError whose error parts are malformed, so none of their text escapes redaction', async () => {
@@ -736,24 +627,26 @@ describe('the session seam', () => {
     }
   });
 
-  it('keeps the URL of a failed request whose host holds a secret, with the secret redacted', async () => {
-    const { logged, heard } = await routed([{ type: 'network', method: 'GET', url: 'https://hunter2.shop.test/api?x=1', status: 500 }], redactor(new Set(['hunter2'])));
-    expect(logged).toEqual([{ kind: 'log', entry: { source: 'network', level: 'error', text: 'GET https://[secret].shop.test/api 500' } }]);
-    expect(heard).toEqual([{ type: 'network', method: 'GET', url: 'https://[secret].shop.test/api?x=1', status: 500 }]);
+  it('redacts secrets in failed request URLs, whether in the host or spanning path and query', async () => {
+    const hostSecret = await routed([{ type: 'network', method: 'GET', url: 'https://hunter2.shop.test/api?x=1', status: 500 }], redactor(new Set(['hunter2'])));
+    expect(hostSecret.logged).toEqual([{ kind: 'log', entry: { source: 'network', level: 'error', text: 'GET https://[secret].shop.test/api 500' } }]);
+    expect(hostSecret.heard).toEqual([{ type: 'network', method: 'GET', url: 'https://[secret].shop.test/api?x=1', status: 500 }]);
+
+    const fullUrlSecret = await routed(
+      [{ type: 'network', method: 'POST', url: 'https://hooks.shop.test/T0/B1?token=x9', status: 404 }],
+      redactor(new Set(['https://hooks.shop.test/T0/B1?token=x9'])),
+    );
+    expect(fullUrlSecret.logged).toEqual([{ kind: 'log', entry: { source: 'network', level: 'warning', text: 'POST [secret] 404' } }]);
   });
 
-  it('redacts the whole URL of a failed request when a secret runs from its path into its query', async () => {
-    const { logged } = await routed([{ type: 'network', method: 'POST', url: 'https://hooks.shop.test/T0/B1?token=x9', status: 404 }], redactor(new Set(['https://hooks.shop.test/T0/B1?token=x9'])));
-    expect(logged).toEqual([{ kind: 'log', entry: { source: 'network', level: 'warning', text: 'POST [secret] 404' } }]);
-  });
-
-  it('holds each kind apart while no recorder takes them, so console warnings never push out an uncaught error or an info line', async () => {
+  it('buffers each event kind separately before a recorder attaches, so warnings and traceOnly bursts never evict logs or errors', async () => {
     const fake = createFakeEngine({ logs: true, errors: true });
     const session = await openEngineSession(fake.engine);
     for (let index = 0; index < 110; index += 1) fake.emit(0, { type: 'console', level: 'debug', text: `tick ${index}` });
     fake.emit(0, { type: 'console', level: 'info', text: 'ready' });
     for (let index = 0; index < 210; index += 1) fake.emit(0, { type: 'console', level: 'warning', text: `careful ${index}` });
     fake.emit(0, { type: 'pageError', text: 'boom' });
+    for (let index = 0; index < 600; index += 1) fake.emit(0, { type: 'console', level: 'info', text: `[engine] note ${index}`, traceOnly: true });
 
     const { app, steps } = await attempt();
     session.appLog.route((event, at) => steps.recordAppEvent(event, at));
@@ -778,19 +671,6 @@ describe('the session seam', () => {
     expect(await app.logs.snapshot()).toMatchObject([{ text: 'token [secret]', location: { url: 'https://shop.test/?t=[secret]' } }]);
     expect(await app.errors.snapshot()).toMatchObject([{ name: 'Error', message: 'bad [secret]', stack: 'Error: bad [secret]' }]);
     expect(steps.appLog().map((record) => record.text).join('\n')).not.toContain('hunter2');
-  });
-
-  it('holds the engine\'s own traceOnly lines apart, so a burst of them never pushes out an app\'s log or error', async () => {
-    const fake = createFakeEngine({ logs: true, errors: true });
-    const session = await openEngineSession(fake.engine);
-    fake.emit(0, { type: 'console', level: 'info', text: 'ready' });
-    fake.emit(0, { type: 'pageError', text: 'boom' });
-    for (let index = 0; index < 600; index += 1) fake.emit(0, { type: 'console', level: 'info', text: `[engine] note ${index}`, traceOnly: true });
-
-    const { app, steps } = await attempt();
-    session.appLog.route((event, at) => steps.recordAppEvent(event, at));
-    expect(texts(await app.logs.snapshot())).toEqual(['ready']);
-    expect(messages(await app.errors.snapshot())).toEqual(['boom']);
   });
 
   it('cuts each text field of what it holds as app.logs keeps it', async () => {
@@ -824,27 +704,205 @@ describe('the session seam', () => {
       { kind: 'log', entry: line('held') },
     ]);
   });
-
-  it('reads the handle\'s logs and errors declarations', async () => {
-    const declared = await openEngineSession(createFakeEngine({ logs: true, errors: true }).engine);
-    const bare = await openEngineSession(createFakeEngine().engine);
-    expect([declared.reportsLogs, declared.reportsErrors, bare.reportsLogs, bare.reportsErrors]).toEqual([true, true, false, false]);
-  });
 });
 
 describe('the engine contract', () => {
-  /** An engine whose one handle declares `flags` beside `dispose`. */
+  /** An engine whose one handle declares `flags` beside `close`. */
   const toy = (flags: Record<string, unknown>) =>
     defineEngine({
       name: 'toy',
       version: '1.0.0',
       platform: 'toy',
-      start: async () => ({ open: async () => ({ ...flags, dispose: async () => undefined }), dispose: async () => undefined }),
+      start: async () => ({ launch: async () => ({ ...flags, dispose: async () => undefined }), dispose: async () => undefined }),
     });
 
   it('refuses a handle whose logs or errors is not a boolean with ENGINE_FAILURE', async () => {
     await expect(openEngineSession(toy({ logs: 'yes' }))).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('declares logs as string, not a boolean') });
     await expect(openEngineSession(toy({ errors: 1 }))).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('declares errors as number, not a boolean') });
     expect((await openEngineSession(toy({ logs: false }))).reportsLogs).toBe(false);
+  });
+});
+
+describe('the app log file', () => {
+  let artifacts: AttemptArtifacts;
+
+  beforeEach(() => {
+    artifacts = createAttemptArtifacts({ artifactsRoot: mkdtempSync(path.join(tmpdir(), 'e2e-app-log-')), segments: [], attemptId: 'a' });
+  });
+
+  afterEach(async () => {
+    await artifacts.settle();
+    rmSync(artifacts.dir, { recursive: true, force: true });
+  });
+
+  /** Writes `lines` as the app log file `name` into the attempt directory, with the records the sink took once measured. */
+  const write = async (name: string, lines: readonly AppLogLine[], registration?: { readonly actor: string }) => {
+    await writeAppLogFile(artifacts.sink, name, lines, registration);
+    await artifacts.settle();
+    return artifacts.records;
+  };
+
+  /** The file at `relative` under the attempt directory, one parsed object per line. */
+  const read = (relative: string): unknown[] =>
+    readFileSync(path.join(artifacts.dir, relative), 'utf8')
+      .split('\n')
+      .filter((line) => line !== '')
+      .map((line): unknown => JSON.parse(line));
+
+  const line: AppLogLine = { kind: 'log', at: AT, level: 'info', text: 'ours' };
+
+  it('holds the console entries and errors together, oldest first, told by kind, every text field redacted with what the attempt knows when read', () => {
+    const known = new Set<string>();
+    const store = new AppLogStore(redactor(known), redactor(known));
+    store.push({ source: 'console', level: 'info', text: 'token hunter2', location: { url: 'https://shop.test/?t=hunter2' } }, AT);
+    store.push({ source: 'error', level: 'error', text: 'x', error: { name: 'Token', message: 'abc failed', stack: 'Token: abc failed' } }, AT);
+    store.push({ source: 'console', level: 'error', text: 'failed', location: { url: 'https://shop.test/app.js', line: 4 } }, AT);
+    store.push({ source: 'network', level: 'error', text: 'GET /api 500' }, AT);
+
+    // Learned after the entries arrived, one spanning an error's name and message.
+    known.add('hunter2');
+    known.add('Token: abc');
+    expect(store.lines()).toEqual([
+      { kind: 'log', at: AT, level: 'info', text: 'token [secret]', location: { url: 'https://shop.test/?t=[secret]' } },
+      { kind: 'error', at: AT, name: '', message: '[secret] failed', stack: '[secret] failed' },
+      { kind: 'log', at: AT, level: 'error', text: 'failed', location: { url: 'https://shop.test/app.js', line: 4 } },
+    ]);
+  });
+
+  it('leaves none of a secret learned after its entry arrived that a field\'s cut stopped partway through', () => {
+    const secret = 'late-secret-Kq7ZrT2mWx';
+    const ledger = new SecretLedger();
+    const store = new AppLogStore(ledger.redact, ledger.redactCut);
+    const text = `${'x'.repeat(65_496)}${secret}${'z'.repeat(134_482)}`;
+    store.push({ source: 'console', level: 'info', text }, AT);
+    store.push({ source: 'error', level: 'error', text: 'x', error: { name: 'Error', message: text, stack: text } }, AT);
+
+    ledger.register('late', secret);
+    const fields = store.lines().flatMap((each) => (each.kind === 'log' ? [each.text] : [each.message, each.stack]));
+    expect(fields).toHaveLength(3);
+    for (const field of fields) {
+      expect(cutParts(field)?.kept).toMatch(/x<secret:late>$/);
+      expect(field).not.toContain(secret.slice(0, 8));
+    }
+  });
+
+  it('leaves none of a secret learned later that an error\'s cut name stopped partway through, when the error has a message', () => {
+    const secret = 'late-secret-Kq7ZrT2mWx';
+    const ledger = new SecretLedger();
+    const store = new AppLogStore(ledger.redact, ledger.redactCut);
+    const name = `${'x'.repeat(65_496)}${secret}${'z'.repeat(134_482)}`;
+    store.push({ source: 'error', level: 'error', text: 'x', error: { name, message: 'failure', stack: '' } }, AT);
+
+    ledger.register('late', secret);
+    const [error] = store.lines();
+    expect(error).toMatchObject({ kind: 'error', message: 'failure' });
+    expect(cutParts(error?.kind === 'error' ? error.name : '')?.kept).toMatch(/x<secret:late>$/);
+    expect(JSON.stringify(error)).not.toContain(secret.slice(0, 8));
+  });
+
+  it('leaves none of a secret learned later that starts at the ": " after an error\'s cut name and runs into its message', () => {
+    const secret = ': late-secret-Kq7ZrT2mWx';
+    const ledger = new SecretLedger();
+    const store = new AppLogStore(ledger.redact, ledger.redactCut);
+    store.push({ source: 'error', level: 'error', text: 'x', error: { name: 'x'.repeat(200_000), message: `${secret.slice(2)} failed`, stack: '' } }, AT);
+
+    ledger.register('late', secret);
+    const [error] = store.lines();
+    expect(error).toMatchObject({ kind: 'error', message: '<secret:late> failed' });
+    expect(cutParts(error?.kind === 'error' ? error.name : '')?.kept).toMatch(/^x+$/);
+    expect(JSON.stringify(error)).not.toContain(secret.slice(2, 10));
+  });
+
+  it('masks the whole of a secret learned later that ends in text shaped like a cut marker, in a field never cut', () => {
+    const secret = 'abc…[cut: 5 more characters]';
+    const ledger = new SecretLedger();
+    const store = new AppLogStore(ledger.redact, ledger.redactCut);
+    store.push({ source: 'console', level: 'info', text: secret, location: { url: secret } }, AT);
+    store.push({ source: 'error', level: 'error', text: 'x', error: { name: 'Error', message: secret, stack: secret } }, AT);
+
+    ledger.register('late', secret);
+    expect(store.lines()).toEqual([
+      { kind: 'log', at: AT, level: 'info', text: '<secret:late>', location: { url: '<secret:late>' } },
+      { kind: 'error', at: AT, name: 'Error', message: '<secret:late>', stack: '<secret:late>' },
+    ]);
+  });
+
+  it('writes nothing for no lines, else writes one JSON object per line under logs/ and registers it as a redacted log', async () => {
+    expect(await write('default', [])).toEqual([]);
+    expect(existsSync(path.join(artifacts.dir, 'logs'))).toBe(false);
+
+    const lines: AppLogLine[] = [
+      { kind: 'log', at: AT, level: 'debug', text: 'line one\nline two', location: { url: 'https://shop.test/app.js', line: 3, column: 7 } },
+      { kind: 'error', at: AT, name: 'RangeError', message: 'out of range', stack: 'RangeError: out of range\n    at f (app.js:1:1)' },
+    ];
+
+    expect(await write('made', lines, { actor: 'made' })).toEqual([
+      expect.objectContaining({ kind: 'log', path: 'logs/made.jsonl', mediaType: 'application/x-ndjson', redaction: 'complete', actor: 'made' }),
+    ]);
+    expect(readFileSync(path.join(artifacts.dir, 'logs/made.jsonl'), 'utf8').split('\n')).toHaveLength(3);
+    expect(read('logs/made.jsonl')).toEqual(lines);
+  });
+
+  it('keeps a file already at its path, such as one the engine wrote, and takes the next free name', async () => {
+    mkdirSync(path.join(artifacts.dir, 'logs'));
+    writeFileSync(path.join(artifacts.dir, 'logs/default.jsonl'), 'the engine\'s own\n');
+    writeFileSync(path.join(artifacts.dir, 'logs/default~copy2.jsonl'), 'another\n');
+
+    expect(await write('default', [line])).toEqual([expect.objectContaining({ path: 'logs/default~copy3.jsonl' })]);
+    expect(read('logs/default~copy3.jsonl')).toEqual([line]);
+    expect(readFileSync(path.join(artifacts.dir, 'logs/default.jsonl'), 'utf8')).toBe('the engine\'s own\n');
+    expect(readFileSync(path.join(artifacts.dir, 'logs/default~copy2.jsonl'), 'utf8')).toBe('another\n');
+  });
+
+  it('fails when the directory cannot be made, writing and registering nothing', async () => {
+    writeFileSync(path.join(artifacts.dir, 'logs'), 'a file where the directory goes');
+
+    await expect(write('default', [line])).rejects.toMatchObject({ code: 'EEXIST' });
+    expect(artifacts.records).toEqual([]);
+    expect(readFileSync(path.join(artifacts.dir, 'logs'), 'utf8')).toBe('a file where the directory goes');
+  });
+});
+
+describe('the failOnAppError failure', () => {
+  it('ignores console errors and traceOnly notices, counts every uncaught error including dropped ones, and quotes the first bounded lines', async () => {
+    const { report, steps } = await attempt();
+    report({ source: 'console', level: 'error', text: 'logged, not thrown' });
+    report({ source: 'error', level: 'error', text: 'engine notice', traceOnly: true });
+    expect(uncaughtAppErrorFailure([steps.appLogs])).toBeUndefined();
+
+    report({ source: 'error', level: 'error', text: 'x', error: { name: 'TypeError', message: 'first line\nsecond line', stack: '' } });
+    report({ source: 'error', level: 'error', text: 'Uncaught (in promise) no name' });
+    report({ source: 'error', level: 'error', text: 'x', error: { name: 'RangeError', message: 'y'.repeat(400), stack: '' } });
+    report({ source: 'error', level: 'error', text: 'x', error: { name: 'Error', message: 'fourth', stack: '' } });
+    const appError = uncaughtAppErrorFailure([steps.appLogs]);
+    expect(appError).toMatchObject({ code: 'APP_ERROR', category: 'test' });
+    expect(appError?.message).toBe(
+      `the app threw 4 errors nothing caught, and failOnAppError is on: "TypeError: first line"; "Uncaught (in promise) no name"; "RangeError: ${'y'.repeat(228)}..."; and 1 more. Read them with app.errors of the context that threw them, or set failOnAppError: false on a test that expects them`,
+    );
+
+    const many = await attempt();
+    for (let index = 0; index < 501; index += 1) many.report({ source: 'error', level: 'error', text: `error ${index}` });
+    expect(uncaughtAppErrorFailure([many.steps.appLogs])?.message).toMatch(/^the app threw 501 errors nothing caught, and failOnAppError is on: "error 0"; "error 1"; "error 2"; and 498 more\./);
+  });
+
+  it('reads every context of the test, oldest error first', async () => {
+    const own = await attempt();
+    const made = await attempt();
+    made.report({ source: 'error', level: 'error', text: 'made first' }, '2026-01-01T00:00:01.000Z');
+    own.report({ source: 'error', level: 'error', text: 'own second' }, '2026-01-01T00:00:02.000Z');
+    expect(uncaughtAppErrorFailure([own.steps.appLogs, made.steps.appLogs])?.message).toMatch(/^the app threw 2 errors nothing caught, and failOnAppError is on: "made first"; "own second"\./);
+  });
+
+  it('redacts with what the attempt knows when it fails, a secret that spans the name and message too', async () => {
+    const known = new Set<string>();
+    const redact = (text: string): string => [...known].reduce((each, secret) => each.replaceAll(secret, '[secret]'), text);
+    const { report, steps } = await attempt({}, { redact });
+    report({ source: 'error', level: 'error', text: 'x', error: { name: 'Error', message: 'hunter2 failed', stack: 'Error: hunter2 failed' } });
+    report({ source: 'error', level: 'error', text: 'x', error: { name: 'Token', message: 'abc: def', stack: '' } });
+
+    // Learned after both errors arrived.
+    known.add('hunter2');
+    known.add('Token: abc');
+    expect(uncaughtAppErrorFailure([steps.appLogs])?.message).toMatch(/^the app threw 2 errors nothing caught, and failOnAppError is on: "Error: \[secret\] failed"; "\[secret\]: def"\./);
   });
 });

@@ -29,8 +29,8 @@ import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { createProject, runExisting, webTarget, type FixtureProject } from '../helpers/run-project.ts';
 import { cacheConfig, entriesFor, expectReplayed, FLOWS, flowsModel, flowsSuite, onlyActStep } from '../helpers/trace-cache.ts';
 
-const sessionModule = new URL('../../dist/mcp/session.js', import.meta.url).href;
-const { SessionHost } = (await import(sessionModule)) as typeof import('../../src/mcp/session.ts');
+const sessionModule = new URL('../../dist/session/host.js', import.meta.url).href;
+const { SessionHost } = (await import(sessionModule)) as typeof import('../../src/session/host.ts');
 const resolveModule = new URL('../../dist/config/resolve-run.js', import.meta.url).href;
 const { resolveConfig } = (await import(resolveModule)) as typeof import('../../src/config/resolve-run.ts');
 
@@ -87,7 +87,9 @@ test('signed in', { session: 'member' }, async ({ screen }) => {
 });
 `;
 
-const SLOPPY = `import { test } from 'e2e';
+const SLOPPY = `import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { test } from 'e2e';
 
 async function seed(): Promise<void> {
   throw new Error('seed endpoint returned 500');
@@ -99,29 +101,35 @@ test('forgets an await', async ({ screen }) => {
   await screen.getByRole('button', { name: 'Increment' }).tap();
 });
 
+async function rejectOnSignal(signal: string, message: string) {
+  const file = new URL('../' + signal, import.meta.url);
+  while (!existsSync(file)) await delay(20, undefined, { ref: false });
+  // Node delivers the unhandled rejection before the next event loop turn.
+  setImmediate(() => unlinkSync(file));
+  throw new Error(message);
+}
+
 test('leaves a promise behind', async ({ screen }) => {
   await screen.navigate('/');
-  setTimeout(() => {
-    void Promise.reject(new Error('late failure'));
-  }, 50);
+  void rejectOnSignal('after-body', 'late failure');
 });
 
 test('leaves a promise for after the close', async ({ screen }) => {
   await screen.navigate('/');
-  setTimeout(() => {
-    void Promise.reject(new Error('later failure'));
-  }, 1_500);
+  void rejectOnSignal('after-close', 'later failure');
 });
 
-test('outlives its timeout', { timeout: 1_000 }, async ({ screen }) => {
+test('outlives its timeout', { timeout: 1_000 }, async ({ screen, launch }) => {
   await screen.navigate('/');
   await new Promise((resolve) => setTimeout(resolve, 2_000));
+  const result = await launch({ name: 'late' }).then(() => 'opened', (error) => error.code);
+  writeFileSync(new URL('../late-launch.txt', import.meta.url), result);
   await screen.navigate('/about');
 });
 test('lowers its timeout', { timeout: 30_000 }, async ({ screen }) => {
   await screen.navigate('/');
   test.setTimeout(500);
-  await new Promise((resolve) => setTimeout(resolve, 5_000));
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
 });
 
 test('raises its timeout', { timeout: 300 }, async ({ screen }) => {
@@ -140,6 +148,20 @@ beforeAll(() => {
 
 test('needs the database', async ({ screen }) => {
   await screen.navigate('/');
+});
+`;
+
+const WORKER_FIXTURE = `import { test as base } from 'e2e';
+
+const test = base.extend<{}, { value: string }>({
+  value: [async ({}, use) => {
+    await use('ready');
+    throw new Error('worker teardown failed');
+  }, { scope: 'worker' }],
+});
+
+test('uses the worker fixture', ({ value }) => {
+  if (value !== 'ready') throw new Error('missing worker fixture');
 });
 `;
 
@@ -231,11 +253,52 @@ describe('open_session {test}', { timeout: 120_000 }, () => {
       project = createProject({
         'e2e.config.ts': CONFIG,
         'tests/counter.e2e.ts': COUNTER,
+        'tests/clients.e2e.ts': `import { expect, test } from 'e2e';
+test('two users', async ({ screen, launch }) => {
+  await screen.navigate('/');
+  const bob = await launch({ name: 'bob' });
+  await bob.screen.navigate('/');
+  await bob.screen.getByRole('button', { name: 'Increment' }).tap();
+  await expect(bob.screen.getByRole('status', { name: 'Counter' })).toHaveText('1');
+});
+`,
+        'tests/client-error.e2e.ts': `import { writeFileSync } from 'node:fs';
+import { test } from 'e2e';
+
+let bob;
+test.afterEach(async () => {
+  await bob.screen.navigate('/about');
+  writeFileSync(new URL('../bob-closed.txt', import.meta.url), 'ran');
+});
+
+test('named handler fails', async ({ launch }) => {
+  bob = await launch({ name: 'bob' });
+  await bob.screen.navigate('/');
+  const called = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  await bob.route('**/late', async () => {
+    called.resolve();
+    await finish.promise;
+    throw new Error('bob route failed');
+  });
+  await bob.screen.evaluate(() => { void fetch('/late').catch(() => {}); });
+  await called.promise;
+  finish.resolve();
+});
+`,
         'tests/label.ts': `export const missing = 'Incremnt';\n`,
         'tests/others.e2e.ts': OTHERS,
         'tests/auth.setup.e2e.ts': SETUP,
         'tests/sloppy.e2e.ts': SLOPPY,
+        'tests/blocked-setup.e2e.ts': `import { test } from 'e2e';
+test.beforeEach(() => {
+  test.setTimeout(100);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+});
+test('blocked setup', () => test.setTimeout(10_000));
+`,
         'tests/hooks.e2e.ts': HOOKS,
+        'tests/worker.e2e.ts': WORKER_FIXTURE,
         'tests/visual.e2e.ts': VISUAL,
         'tests/expected.e2e.ts': EXPECTED,
         'tests/marked-hooks.e2e.ts': MARKED_HOOKS,
@@ -260,6 +323,23 @@ describe('open_session {test}', { timeout: 120_000 }, () => {
       project?.cleanup();
     });
 
+    it('runs named clients in the test and keeps the default screen for MCP', async () => {
+      const opened = await invoke('open_session', { test: 'tests/clients.e2e.ts' });
+      expect(opened.text).toMatch(/^Test "two users" .* passed after .*4 steps ran/);
+      expect(await observe()).toContain('status "Counter" text="0"');
+      expect((await invoke('close_session')).isError).toBe(false);
+    });
+
+    it('reports a named client handler failure before handing off and keeps the client for teardown', async () => {
+      const marker = path.join(project.dir, 'bob-closed.txt');
+      const opened = await invoke('open_session', { test: 'tests/client-error.e2e.ts' });
+      expect(opened.text).toMatch(/^Test "named handler fails" .* failed/);
+      expect(opened.text).toContain('bob route failed');
+      expect(existsSync(marker)).toBe(false);
+      expect((await invoke('close_session')).isError).toBe(false);
+      expect(readFileSync(marker, 'utf8')).toBe('ran');
+    });
+
     it('leaves a passing test on its final screen and runs its afterEach at close_session', async () => {
       const marker = path.join(project.dir, 'after-each.txt');
       const opened = await invoke('open_session', { test: `tests/counter.e2e.ts:${PASSING}` });
@@ -273,6 +353,15 @@ describe('open_session {test}', { timeout: 120_000 }, () => {
       const closed = await invoke('close_session');
       expect(closed.text).toMatch(/^Session \S+ closed/);
       expect(readFileSync(marker, 'utf8')).toBe('ran');
+    });
+
+    it('reports a worker fixture teardown failure once at close_session', async () => {
+      const line = lineOf(WORKER_FIXTURE, "test('uses the worker fixture'");
+      const opened = await invoke('open_session', { test: `tests/worker.e2e.ts:${line}` });
+      expect(opened.text).toContain('passed after');
+      expect(opened.text).not.toContain('worker teardown failed');
+      const closed = await invoke('close_session');
+      expect(closed.text.match(/worker teardown failed/g)).toHaveLength(1);
     });
 
     it('runs the test past its screen.pause() right away', async () => {
@@ -348,17 +437,23 @@ describe('open_session {test}', { timeout: 120_000 }, () => {
 
       // One that rejects after the body ended is the test's too, reported at close.
       const left = await invoke('open_session', { test: `tests/sloppy.e2e.ts:${lineOf(SLOPPY, "test('leaves a promise behind'")}` });
+      const signal = path.join(project.dir, 'after-body');
+      let closed: ToolText;
+      try {
+        writeFileSync(signal, '');
+        await expect.poll(() => existsSync(signal), { timeout: 5_000 }).toBe(false);
+      } finally {
+        closed = await invoke('close_session');
+      }
       expect(left.text).toMatch(/^Test "leaves a promise behind" \(tests\/sloppy\.e2e\.ts:\d+\) passed/);
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      const closed = await invoke('close_session');
       expect(closed.text).toContain('Cleanup: UNHANDLED_REJECTION: a promise rejected after the test\'s body ended, most likely left by "leaves a promise behind": late failure');
 
       // One that rejects once its session closed is a warning for the operator, not a crash.
       const early = await invoke('open_session', { test: `tests/sloppy.e2e.ts:${lineOf(SLOPPY, "test('leaves a promise for after the close'")}` });
-      expect(early.text).toMatch(/^Test "leaves a promise for after the close" .* passed/);
       await invoke('close_session');
-      await new Promise((resolve) => setTimeout(resolve, 2_500));
-      expect(stderr).toContain('e2e mcp: [warning] a promise rejected after its session closed, most likely left by test "leaves a promise for after the close": later failure');
+      expect(early.text).toMatch(/^Test "leaves a promise for after the close" .* passed/);
+      writeFileSync(path.join(project.dir, 'after-close'), '');
+      await expect.poll(() => stderr, { timeout: 5_000 }).toContain('e2e mcp: [warning] a promise rejected after its session closed, most likely left by test "leaves a promise for after the close": later failure');
 
       const after = await invoke('open_session', { test: `tests/counter.e2e.ts:${PASSING}` });
       expect(after.text).toMatch(/^Test "counts to one" .* passed/);
@@ -375,6 +470,7 @@ describe('open_session {test}', { timeout: 120_000 }, () => {
       const observed = await observe();
       expect(observed).toContain('heading "Home"');
       expect(observed).not.toContain('document "About page"');
+      expect(readFileSync(path.join(project.dir, 'late-launch.txt'), 'utf8')).toBe('CANCELLED');
       await invoke('close_session');
     });
 
@@ -385,6 +481,15 @@ describe('open_session {test}', { timeout: 120_000 }, () => {
       const raised = await invoke('open_session', { test: `tests/sloppy.e2e.ts:${lineOf(SLOPPY, "test('raises its timeout'")}` });
       expect(raised.text).toMatch(/^Test "raises its timeout" .* passed/);
       await invoke('close_session');
+    });
+
+    it('keeps the timeout on a blocking beforeEach instead of entering the body', async () => {
+      const opened = await invoke('open_session', { test: 'tests/blocked-setup.e2e.ts' });
+      try {
+        expect(opened.text).toContain('TEST_TIMEOUT in beforeEach: test timed out after 100 ms in phase beforeEach');
+      } finally {
+        await invoke('close_session');
+      }
     });
 
     it('reports a beforeAll failure as the outcome, once', async () => {
@@ -470,7 +575,7 @@ describe('open_session {test}', { timeout: 120_000 }, () => {
       const config = cacheConfig(flowsModel([counter]));
       const sessions = inProcessHost(project, config);
       const before = loopCalls.length;
-      expect(await sessions.open({ test: 'tests/flows.e2e.ts' })).toMatch(/^Test "increments the counter" \(tests\/flows\.e2e\.ts:\d+\) passed/);
+      expect((await sessions.open({ test: 'tests/flows.e2e.ts' })).text).toMatch(/^Test "increments the counter" \(tests\/flows\.e2e\.ts:\d+\) passed/);
       await sessions.close('done');
       const modelCalls = loopCalls.length;
       expect(modelCalls).toBeGreaterThan(before);
@@ -479,7 +584,7 @@ describe('open_session {test}', { timeout: 120_000 }, () => {
       expect(entriesFor(project, counter.title)).toHaveLength(1);
 
       // The next session replays what the first recorded, with no model call.
-      expect(await sessions.open({ test: 'tests/flows.e2e.ts' })).toMatch(/^Test "increments the counter" \(tests\/flows\.e2e\.ts:\d+\) passed/);
+      expect((await sessions.open({ test: 'tests/flows.e2e.ts' })).text).toMatch(/^Test "increments the counter" \(tests\/flows\.e2e\.ts:\d+\) passed/);
       await sessions.close('done');
       expect(loopCalls).toHaveLength(modelCalls);
 
@@ -491,9 +596,8 @@ describe('open_session {test}', { timeout: 120_000 }, () => {
 
       // A fresh session with a configured model includes agent.act guidance in test_lines.
       const opened = await sessions.open({});
-      const sessionId = /^Session (\S+) open/.exec(opened)?.[1];
-      expect(sessionId, opened).toBeDefined();
-      const drafted = await sessions.call(sessionId!, 'test_lines', {}, { signal: new AbortController().signal });
+      const sessionId = opened.id;
+      const drafted = (await sessions.call(sessionId, 'test_lines', {}, { signal: new AbortController().signal })).result;
       await sessions.close('done');
       const draftText = drafted.content.find((part) => part.type === 'text')?.text ?? '';
       expect(drafted.isError, draftText).toBeUndefined();
@@ -509,9 +613,8 @@ describe('open_session {test}', { timeout: 120_000 }, () => {
         },
       });
       const executorOpened = await executorSessions.open({});
-      const executorSessionId = /^Session (\S+) open/.exec(executorOpened)?.[1];
-      expect(executorSessionId, executorOpened).toBeDefined();
-      const executorDraft = await executorSessions.call(executorSessionId!, 'test_lines', {}, { signal: new AbortController().signal });
+      const executorSessionId = executorOpened.id;
+      const executorDraft = (await executorSessions.call(executorSessionId, 'test_lines', {}, { signal: new AbortController().signal })).result;
       await executorSessions.close('done');
       const executorDraftText = executorDraft.content.find((part) => part.type === 'text')?.text ?? '';
       expect(executorDraft.isError, executorDraftText).toBeUndefined();
@@ -546,6 +649,20 @@ test('holds its turn', async ({ screen }) => {
   const shared = globalThis as unknown as { f1Held: () => void; f1Gate: Promise<void> };
   shared.f1Held();
   await shared.f1Gate;
+});
+`,
+        // Holds its turn in a beforeAll, outside any attempt, until the case releases it; the hook's deadline is 2 s away.
+        'tests/held-hook.e2e.ts': `import { beforeAll, test } from 'e2e';
+
+beforeAll(async () => {
+  test.setTimeout(2_000);
+  const shared = globalThis as unknown as { f1Held: () => void; f1Gate: Promise<void> };
+  shared.f1Held();
+  await shared.f1Gate;
+});
+
+test('runs after its hook', async ({ screen }) => {
+  await screen.navigate('/');
 });
 `,
         'tests/marked.e2e.ts': `import { writeFileSync } from 'node:fs';
@@ -585,16 +702,117 @@ test('marks', async ({ screen }) => {
       cancel.abort();
       await expect(waiting).rejects.toMatchObject({ code: 'CANCELLED' });
       release();
-      expect(await holding).toMatch(/^Test "holds its turn" \(tests\/held\.e2e\.ts:\d+\) passed/);
+      expect((await holding).text).toMatch(/^Test "holds its turn" \(tests\/held\.e2e\.ts:\d+\) passed/);
       await sessions.closeAll('done');
       expect(existsSync(path.join(project.dir, 'marked.txt'))).toBe(false);
+    });
+
+    /** Arms the gate a held fixture test waits on: `held` settles once it has its turn, and `release` lets it go on. */
+    const gate = () => {
+      const shared = globalThis as unknown as { f1Held: () => void; f1Gate: Promise<void> };
+      let release = (): void => undefined;
+      const held = new Promise<void>((resolve) => {
+        shared.f1Held = resolve;
+      });
+      shared.f1Gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return { held, release: () => release() };
+    };
+
+    /** The text of a tool result. */
+    const textOf = (result: { readonly content: readonly { readonly type: string; readonly text?: string }[] }): string =>
+      result.content.map((part) => (part.type === 'text' ? (part.text ?? '') : '')).join('\n');
+
+    it("keeps another session's run_code polls off the test that has its turn", async () => {
+      const sessions = inProcessHost(project);
+      const { held, release } = gate();
+      const holding = sessions.open({ test: 'tests/held.e2e.ts' });
+      await held;
+      const other = (await sessions.open({})).id;
+      // Polls past the end of the held test's body: on that test's budget it would stop there.
+      const code = "const started = Date.now(); await expect.poll(() => Date.now() - started > 1_500, { timeout: 10_000 }).toBe(true); return 'polled';";
+      const polled = sessions.call(other, 'run_code', { code }, { signal: new AbortController().signal });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      release();
+      const outcome = (await holding).text;
+      expect(outcome).toMatch(/^Test "holds its turn" \(tests\/held\.e2e\.ts:\d+\) passed/);
+      expect(outcome).not.toContain('expect.poll');
+      const result = (await polled).result;
+      const text = textOf(result);
+      expect(result.isError, text).not.toBe(true);
+      expect(text).toContain('Returned: "polled"');
+      await sessions.closeAll('done');
+    });
+
+    it("keeps another session's run_code polls off a suite hook that has its turn", async () => {
+      const sessions = inProcessHost(project);
+      // Opened first, so the hook holds its turn only while the code runs.
+      const other = (await sessions.open({})).id;
+      const { held, release } = gate();
+      const holding = sessions.open({ test: 'tests/held-hook.e2e.ts' });
+      await held;
+      // Polls past the hook's 2 s deadline: on that hook's budget it would stop there.
+      const code = "const started = Date.now(); await expect.poll(() => Date.now() - started > 3_000, { timeout: 10_000 }).toBe(true); return 'polled';";
+      const polled = sessions.call(other, 'run_code', { code }, { signal: new AbortController().signal });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      release();
+      expect((await holding).text).toMatch(/^Test "runs after its hook" \(tests\/held-hook\.e2e\.ts:\d+\) passed/);
+      const result = (await polled).result;
+      const text = textOf(result);
+      expect(result.isError, text).not.toBe(true);
+      expect(text).toContain('Returned: "polled"');
+      await sessions.closeAll('done');
+    });
+
+    it("refuses e2e/runner from run_code while another session's test has its turn", async () => {
+      const sessions = inProcessHost(project);
+      const { held, release } = gate();
+      const holding = sessions.open({ test: 'tests/held.e2e.ts' });
+      await held;
+      const other = (await sessions.open({})).id;
+      const runner = new URL('../../dist/runner.js', import.meta.url).href;
+      const missing = path.join(project.dir, 'no-such-project');
+      const code = `const { run } = await import(${JSON.stringify(runner)}); return await run({ cwd: ${JSON.stringify(missing)} }).then(() => 'ran', (error) => error.code);`;
+      const result = (await sessions.call(other, 'run_code', { code }, { signal: new AbortController().signal })).result;
+      release();
+      expect((await holding).text).toMatch(/^Test "holds its turn" \(tests\/held\.e2e\.ts:\d+\) passed/);
+      const text = textOf(result);
+      expect(result.isError, text).not.toBe(true);
+      expect(text).toContain('Returned: "RUNNER_BUSY"');
+      await sessions.closeAll('done');
+    });
+
+    it("refuses e2e/runner from run_code while another session's suite hook has its turn, and admits it once idle", async () => {
+      const sessions = inProcessHost(project);
+      // Opened first, so the hook holds its turn only while the code runs.
+      const other = (await sessions.open({})).id;
+      const { held, release } = gate();
+      const holding = sessions.open({ test: 'tests/held-hook.e2e.ts' });
+      await held;
+      const runner = new URL('../../dist/runner.js', import.meta.url).href;
+      const missing = path.join(project.dir, 'no-such-project');
+      // A run that is admitted gets as far as the missing project, and reports that instead.
+      const code = `const { run } = await import(${JSON.stringify(runner)}); return await run({ cwd: ${JSON.stringify(missing)} }).then((outcome) => 'ran ' + outcome.status, (error) => error.code);`;
+      // No attempt is published during a beforeAll, so only the hook says the process is busy.
+      const refused = (await sessions.call(other, 'run_code', { code }, { signal: new AbortController().signal })).result;
+      release();
+      expect((await holding).text).toMatch(/^Test "runs after its hook" \(tests\/held-hook\.e2e\.ts:\d+\) passed/);
+      const refusedText = textOf(refused);
+      expect(refused.isError, refusedText).not.toBe(true);
+      expect(refusedText).toContain('Returned: "RUNNER_BUSY"');
+      const admitted = (await sessions.call(other, 'run_code', { code }, { signal: new AbortController().signal })).result;
+      const admittedText = textOf(admitted);
+      expect(admitted.isError, admittedText).not.toBe(true);
+      expect(admittedText).toContain('Returned: "ran ');
+      await sessions.closeAll('done');
     });
 
     it('collect and run their tests one at a time, and both pass', async () => {
       const sessions = inProcessHost(project);
       const opened = await Promise.all([sessions.open({ test: 'tests/slow-load.e2e.ts' }), sessions.open({ test: 'tests/quick-load.e2e.ts' })]);
-      expect(opened[0]).toMatch(/^Test "loads slowly" \(tests\/slow-load\.e2e\.ts:\d+\) passed/);
-      expect(opened[1]).toMatch(/^Test "loads quickly" \(tests\/quick-load\.e2e\.ts:\d+\) passed/);
+      expect(opened[0].text).toMatch(/^Test "loads slowly" \(tests\/slow-load\.e2e\.ts:\d+\) passed/);
+      expect(opened[1].text).toMatch(/^Test "loads quickly" \(tests\/quick-load\.e2e\.ts:\d+\) passed/);
       await sessions.closeAll('done');
     });
   });

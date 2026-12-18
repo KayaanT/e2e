@@ -19,7 +19,7 @@ import path from 'node:path';
 import type { ToolSet } from 'ai';
 import { z } from 'zod';
 import { createProjectTools } from '@e2e-dev/core/lib/agent/default-agent';
-import type { ExecutorNode, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
+import type { ExecutorNode, ActionContext } from '@e2e-dev/core/lib/agent/executor';
 import { projectTree, redactNode, type NodeRedaction } from '@e2e-dev/core/lib/agent/observation';
 import { imagePointToViewport } from '@e2e-dev/core/lib/agent/point-tap';
 import { GRAMMAR_TOOL_NAMES } from '@e2e-dev/core/lib/agent/action-names';
@@ -28,6 +28,7 @@ import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 import type { LocatorExpression, SemanticNode, TargetSession } from '@e2e-dev/core/lib/engine/surface';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 import { projectEntry } from '@e2e-dev/core/lib/internal/paths';
+import { abortError, cancelledError } from '@e2e-dev/core/lib/internal/time';
 import { artifactFile, requireScreenshot } from '@e2e-dev/core/lib/run/artifacts';
 import { describeExpression, roleQuery, testIdQuery, textQuery } from '@e2e-dev/core/lib/locator/expression';
 import type { LocatorEngine } from '@e2e-dev/core/lib/locator/engine';
@@ -35,6 +36,7 @@ import type { AgentTool, Role } from '@e2e-dev/core/lib/types';
 import { recordingTools, type RecordingControls } from './recording.ts';
 import { SessionTestLines, type TestLineFills } from './test-lines.ts';
 import { runCodeTool, type RunCodeSession } from './run-code.ts';
+import { sessionHints, type SessionGateway } from './surface.ts';
 
 /** How many matching nodes `locate` describes. */
 const MAX_LOCATE_NODES = 10;
@@ -51,13 +53,15 @@ export interface SessionCatalog {
   /** The project's own tools among them. */
   readonly project: ReadonlySet<string>;
   /** The step context the tools run on, keeping every observation for the test lines; the first screen is read through it too. */
-  readonly context: StepExecutorContext;
+  readonly context: ActionContext;
   /** The test lines the session's actions printed and `run_code` passed. */
   readonly lines: SessionTestLines;
 }
 
 export interface CatalogOptions {
-  readonly context: StepExecutorContext;
+  /** Which gateway serves the session, for the phrasing of hints and warnings. */
+  readonly gateway?: SessionGateway | undefined;
+  readonly context: ActionContext;
   readonly screen: ScreenPresenter;
   readonly locator: Pick<LocatorEngine, 'readAllNow' | 'operation'>;
   readonly session: {
@@ -86,8 +90,8 @@ export interface CatalogOptions {
   readonly warn: (message: string) => void;
   /** Told the cause of every grammar action that failed into a result. */
   readonly onActionFailed?: ((cause: unknown) => void) | undefined;
-  /** Told the code a `run_code` call failed with: its result is rendered text, which carries no code of its own. */
-  readonly onRunCodeFailed?: ((code: string) => void) | undefined;
+  /** Told the code and cause a `run_code` call failed with: its result is rendered text, which carries no code of its own. */
+  readonly onRunCodeFailed?: ((code: string, cause: unknown) => void) | undefined;
   /** The attempt's fixtures and what guards them, for `run_code`; without them the catalog has no `run_code`. */
   readonly runCode?: RunCodeSession | undefined;
 }
@@ -95,6 +99,7 @@ export interface CatalogOptions {
 /** Builds the session's catalog from the step context and the target. */
 export function createSessionCatalog(options: CatalogOptions): SessionCatalog {
   const { screen, locator, attemptDir } = options;
+  const gateway = options.gateway ?? 'mcp';
   const lines = new SessionTestLines({
     query: locateQuery,
     resolve: (expression) => locator.readAllNow(expression),
@@ -106,10 +111,10 @@ export function createSessionCatalog(options: CatalogOptions): SessionCatalog {
     },
     appBase: options.appBase,
     fills: options.fills,
-    engineNames: options.runCode === undefined ? undefined : ['context'],
     testRan: options.testRan,
     attached: options.attached,
     hasAgent: options.hasAgent,
+    gateway,
   });
   const context = lines.watch(options.context);
   // The grammar's own observe reports a diff for the model loop; the
@@ -124,7 +129,7 @@ export function createSessionCatalog(options: CatalogOptions): SessionCatalog {
     observe: fullObserveTool(context, screen),
     ...lines.wrap(verbs),
     locate: locateTool(locator, options.redaction),
-    ...(options.runCode === undefined ? {} : { run_code: runCodeTool({ ...options.runCode, context, screen, record: (passed) => lines.ran(passed), onFailed: options.onRunCodeFailed }) }),
+    ...(options.runCode === undefined ? {} : { run_code: runCodeTool({ ...options.runCode, gateway, context, screen, record: (passed) => lines.ran(passed), onFailed: options.onRunCodeFailed }) }),
     test_lines: lines.tool(),
     ...recording,
   };
@@ -133,7 +138,7 @@ export function createSessionCatalog(options: CatalogOptions): SessionCatalog {
   const project: ToolSet = {};
   for (const [name, tool] of Object.entries(createProjectTools(context, defined))) {
     if (Object.hasOwn(builtIn, name)) {
-      options.warn(`project tool "${name}" is not served over MCP: the name belongs to a built-in session tool`);
+      options.warn(`project tool "${name}" is not served ${sessionHints(gateway).servedIn}: the name belongs to a built-in session tool`);
       continue;
     }
     project[name] = tool;
@@ -167,13 +172,19 @@ async function saveScreenshot(
     throw new ConfigurationError('POLICY_DENIED', 'screenshot paths cannot contain a secret value');
   }
 
+  const operation = options.locator.operation();
+  if (operation.signal.aborted) throw abortError(operation.signal, cancelledError);
   const source = artifactFile(
     attemptDir,
     await requireScreenshot(options.session.artifacts, 'the screenshot tool')(
       path.basename(destination, path.extname(destination)),
-      options.locator.operation(),
+      operation,
     ),
   );
+  if (operation.signal.aborted) {
+    rmSync(source, { force: true });
+    throw abortError(operation.signal, cancelledError);
+  }
   mkdirSync(path.dirname(destination), { recursive: true });
   copyFileSync(source, destination);
   rmSync(source, { force: true });
@@ -187,7 +198,7 @@ async function saveScreenshot(
  * look wants the whole screen, and the presenter takes it as the new
  * baseline for later changes.
  */
-function fullObserveTool(context: Pick<StepExecutorContext, 'observe'>, screen: Pick<ScreenPresenter, 'initial'>): ToolSet[string] {
+function fullObserveTool(context: Pick<ActionContext, 'observe'>, screen: Pick<ScreenPresenter, 'initial'>): ToolSet[string] {
   return {
     description:
       'Look at the whole current screen: each node with its id, role, name, and state. On a large screen, hidden nodes and long runs of like nodes are counted on one line each; read those with run_code. Action results report only what changed since the last screen; call this to see the whole screen again, or after waiting for something in progress.',

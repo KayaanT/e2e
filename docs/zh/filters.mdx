@@ -197,7 +197,7 @@ export default {
 - 将 `signal` 传给所有异步操作，并在发送提示词给模型前先通过 `redact` 处理。`redact` 会遮蔽静态机密值和凭据密码（包括其中任意 8 个及以上字符的子串），但机密值提供方返回的值会原样通过。
 - 将过滤逻辑放在 `filter()` 内而非模块顶层，因为工作进程也会导入你的配置文件。
 
-类型定义请参阅 [`TestFilter`](/reference/config#testfilter)。
+类型定义请参阅 [`TestFilter`](/reference/config#filters)。
 
 ## 下一步
 

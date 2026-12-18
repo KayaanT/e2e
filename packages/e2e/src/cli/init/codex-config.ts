@@ -11,7 +11,9 @@ export function readCodexConfig(text: string): Record<string, unknown> {
       throw new Error('mcp_servers must be a TOML table');
     }
     const server = servers.e2e;
-    if (server !== undefined && (typeof server !== 'object' || server === null || Array.isArray(server) || server instanceof Date)) {
+    const isInvalidServer =
+      typeof server !== 'object' || server === null || Array.isArray(server) || server instanceof Date;
+    if (server !== undefined && isInvalidServer) {
       throw new Error('mcp_servers.e2e must be a TOML table');
     }
   }

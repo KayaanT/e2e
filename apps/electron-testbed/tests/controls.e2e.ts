@@ -264,13 +264,14 @@ test.describe('controls page', () => {
     // The crash is known once the OS lets go of the renderer, which a core dump handler holds for over a second.
     const crashed = await failure(screen.getByRole('heading', 'Controls').waitFor({ timeout: 5000 }));
     expect(crashed).toMatchObject({ code: 'APP_NOT_OPEN', message: expect.stringContaining('renderer crashed') });
-    // The crashed window is still one of the app's windows; its document cannot answer, so its title is the OS window's.
-    const [crashedWindow] = await context.screens();
+    // The OS still knows the window's title even though its document cannot answer.
     expect(await context.screens()).toHaveLength(1);
+    const [crashedWindow] = await context.screens({ title: 'Controls' });
     expect(await crashedWindow?.isActive()).toBe(true);
-    expect(await crashedWindow?.title()).toBe('Controls');
+    expect(await failure(screen.title())).toMatchObject({ code: 'APP_NOT_OPEN', message: expect.stringContaining('renderer crashed') });
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.reload());
     await expect(screen.getByRole('heading', 'Controls')).toBeVisible({ timeout: 5000 });
+    expect(await screen.title()).toBe('Controls');
   });
 
   test('restarts promptly through a beforeunload guard, and the app runs its quit handlers', async ({ app, screen }) => {
@@ -299,11 +300,12 @@ test.describe('a shown window that closes', () => {
 });
 
 test.describe('an app that quits on its own', () => {
-  test('says so, rather than that it was never opened', async ({ app, context, screen }) => {
+  test('fails later calls and reports that the app quit with its exit code, not that it was never opened', async ({ app, screen }) => {
     await app.open();
-    await app.evaluate(({ app: main }) => setTimeout(() => main.quit(), 50));
-    await expect.poll(async () => (await context.screens()).length).toBe(0);
-    expect(await failure(screen.getByRole('button', 'Sign in').tap({ timeout: 1000 }))).toMatchObject({ code: 'APP_NOT_OPEN', message: expect.stringContaining('quit on its own') });
+    await app.evaluate(({ app: main }) => setTimeout(() => main.exit(4), 50));
+    // The exit code is known once the process has ended, and on Windows a process that called app.exit() can take over a second to.
+    await expect.poll(async () => String(await failure(screen.title())), { timeout: 10_000 }).toMatch(/quit on its own with exit code 4/);
+    expect(await failure(screen.getByRole('button', 'Sign in').tap({ timeout: 1000 }))).toMatchObject({ code: 'APP_NOT_OPEN', message: expect.stringContaining('quit on its own with exit code 4') });
   });
 });
 

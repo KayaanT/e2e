@@ -4,7 +4,7 @@
  * observe/locate/perform members. It owns the id space (one fresh generation
  * per observation), the open handle's state (trace sink, video), and every
  * translation between the contract's vocabulary and agent-device's
- * commands. Its device and session come from the worker data the target's
+ * commands. Its device and session come from the resource the target's
  * `DevicePool` prepared. The runner owns everything else.
  *
  * Every observation is reported under one root of a stable id (`ROOT_ID`)
@@ -19,22 +19,26 @@ import path from 'node:path';
 import { formatPinnedRef, type CaptureSnapshotResult } from 'agent-device';
 import type { LaunchArguments } from '@e2e-dev/core';
 import {
+  Deadline,
   EngineError,
   OperationQueue,
   raceAbort,
   rejectUnknownKeys,
+  SCROLL_STEP,
+  waitDeadline,
   type EngineCall,
   type EngineDisposeOptions,
   type EngineEvent,
   type EngineObserveOptions,
   type EngineScreenshotOptions,
-  type EngineOpenOptions,
+  type EngineLaunchOptions,
   type EngineSnapshot,
   type LocatorAction,
   type LocatorExpression,
   type NodeRef,
   type ObservationPixels,
   type PointerAction,
+  type ScrollDirection,
   type ScrollEdge,
   type VideoSegment,
   type SemanticNode,
@@ -46,7 +50,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { obj } from './objects.ts';
 import type { MobileAppDeclaration } from './app.ts';
-import { appNotInstalled, isAppNotRunning, isSnapshotPresentationFailure, isUnreadableCapture, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr } from './errors.ts';
+import { appNotInstalled, densityUnknown, isAppNotRunning, isDensityUnknown, isIncompleteAndroidCapture, isSnapshotPresentationFailure, isUnreadableCapture, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr } from './errors.ts';
 import { pointerInteraction, DEFAULT_LONG_PRESS_MS, MAX_TAP_COUNT } from './actions.ts';
 import { resolveExpression } from './locate.ts';
 import { stopProviderRecording, type ProviderRecording } from './provider-recording.ts';
@@ -60,6 +64,8 @@ import {
   ROOT_ID,
   screenRoot,
   screenTitle,
+  scrollBoxAt,
+  scrollBoxOf,
   withEmptyState,
   type ProjectedNode,
   type ProjectedSnapshot,
@@ -67,23 +73,27 @@ import {
 import { deletesFromNode, describeField, keyboardDragStart, keyboardShownIn, sendSoftKey, softKey, typesIntoNode, type KeyboardUnknown, type SoftKey } from './keyboard.ts';
 import type { AgentDeviceClient, ClientFactory, DevicePermission, LaunchPermissions, MobileOptions, MobilePlatform, PermissionState } from './options.ts';
 import { assertPermission, assertPermissions } from './permissions.ts';
-import { maskPng } from './png.ts';
+import { maskPng, type PointScale } from './png.ts';
 import { above, clipTo, dragToEdge, EDGE_DIRECTION, regionSignature } from './scroll-to.ts';
-import { deviceKey, deviceLabel, deviceSelection, pinnedApp, type DeviceSelection, type MobileWorkerData, type SlotBinding } from './bindings.ts';
+import { deviceKey, deviceLabel, deviceSelection, pinnedApp, type DeviceSelection, type MobileResource, type SlotBinding } from './bindings.ts';
 import { assertAppId, linkLabel } from './links.ts';
 import { previousLocale, requireLocale } from './locale.ts';
 import type { DevicePool } from './pool.ts';
 import { bootRequest, untilAborted } from './warm.ts';
 import { recordLease, travelledLease, type DeviceLease, type RecordingDeviceProvider } from './provider.ts';
 import {
+  cancelled,
   installedIdentity,
   invalidState,
   notActionable,
   logicalScreenSize,
   screenLocation,
   type RawScreenshotResult,
-  swipeWithin,
+  centringDrags,
+  dragWithin,
+  swipeDrags,
   unsupported,
+  type Drag,
   type Rect,
   InputBudget,
   type InstallIdentity,
@@ -125,32 +135,17 @@ export interface AppLaunchOptions {
   readonly permissions?: LaunchPermissions | undefined;
 }
 
-/** How the deprecated `device.openApp` launches an app. */
-export interface OpenAppOptions {
-  /** Terminate the app first, so it starts fresh; without it a running app is brought forward as it is. */
-  readonly relaunch?: boolean;
-  /**
-   * Arguments this launch hands the app, a list or an object like
-   * `app.launchArguments`: its process arguments on iOS, `am start`
-   * arguments on Android. Replaces the target's `app.launchArguments` for a
-   * relaunch of the pinned app.
-   */
-  readonly launchArguments?: LaunchArguments;
-  /**
-   * Permissions the app holds before this launch, each granted, denied, or
-   * reset, or `'all'` to grant every one the platform can. Replaces the
-   * target's `app.permissions` for a relaunch of the pinned app.
-   */
-  readonly permissions?: LaunchPermissions;
-}
+/** Resolved options shared by app.open(), screen.navigate() and the open_app tool. */
+type StartAppOptions = Pick<AppLaunchOptions, 'launchArguments' | 'permissions'> & { readonly relaunch?: boolean };
 
 /**
  * The snapshot fields this engine reads off agent-device's response. `keyboard`
  * is the band the capture's producer measured: `visible` with its frame,
  * `absent`, or that it could not look. `refsGeneration` is the capture its
  * refs were issued from. `warnings` is read for `ORIGIN_WARNING` only.
+ * `coordinates` is the unit of the geometry on Android.
  */
-type RawSnapshot = Partial<Pick<CaptureSnapshotResult, 'nodes' | 'viewport' | 'truncated' | 'appName' | 'appBundleId' | 'snapshotQuality' | 'keyboard' | 'refsGeneration' | 'warnings'>>;
+type RawSnapshot = Partial<Pick<CaptureSnapshotResult, 'nodes' | 'viewport' | 'truncated' | 'appName' | 'appBundleId' | 'snapshotQuality' | 'keyboard' | 'refsGeneration' | 'warnings' | 'coordinates'>>;
 
 /**
  * How far the dismissing drag travels, as a share of the viewport: short
@@ -159,6 +154,7 @@ type RawSnapshot = Partial<Pick<CaptureSnapshotResult, 'nodes' | 'viewport' | 't
  * Maestro's `hideKeyboard` uses.
  */
 const KEYBOARD_DRAG_RATIO = 0.03;
+const KEYBOARD_PAN_MS = 300;
 
 /** What a test does instead when the engine cannot send the keyboard away. */
 const KEYBOARD_ALTERNATIVES = 'Tap the app\'s own Done or close control, or press Enter on the field when submitting is what you want.';
@@ -190,11 +186,33 @@ function keyboardTop(raw: RawSnapshot, viewport: ViewportSize): number | undefin
 }
 
 /**
+ * Clips `rect` to the area above the soft keyboard so drags never start on a
+ * key. Returns undefined when the keyboard is up without known bounds.
+ */
+function aboveKeyboard(rect: Rect, raw: RawSnapshot, viewport: ViewportSize | undefined): Rect | undefined {
+  const keyboard = viewport === undefined ? undefined : keyboardTop(raw, viewport);
+  if (keyboard === undefined && keyboardShowing(raw)) return undefined;
+  return above(rect, keyboard);
+}
+
+/**
  * One projection and the keyboard state captured with it, kept together
  * across an action. `originUnknown` is set when the capture could not place
- * its window on the screen, so its rects may be window-local.
+ * its window on the screen, so its rects may be window-local. `screen` is
+ * the size the capture is measured against and `screenReported` whether
+ * agent-device reported that size, rather than a capture reading it off
+ * its nodes (see `learnScreen`). `density`
+ * is the physical pixels per dp of an Android capture in dp: the density
+ * agent-device divided by. It is undefined for an unlabelled capture
+ * (`coordinates: 'px'`) and on iOS.
  */
-type ProjectedScreen = ProjectedSnapshot & { readonly keyboardVisible: boolean; readonly originUnknown: boolean };
+type ProjectedScreen = ProjectedSnapshot & {
+  readonly keyboardVisible: boolean;
+  readonly originUnknown: boolean;
+  readonly screen: ViewportSize | undefined;
+  readonly screenReported: boolean;
+  readonly density: number | undefined;
+};
 
 /**
  * Whether the capture's producer measured the soft keyboard on screen:
@@ -207,12 +225,10 @@ function measuredKeyboard(raw: RawSnapshot): boolean | undefined {
 }
 
 /**
- * agent-device lease providers whose Android devices take text through the
- * provider's own backend, not agent-device's adb, so a typed `\b` never
- * becomes the delete key: BrowserStack and TestMu AI type over WebDriver,
- * and Revyl enters text only at a point.
+ * These providers bypass agent-device's iOS runner and Android adb text
+ * entry. BrowserStack and TestMu AI use WebDriver. Revyl types at a point.
  */
-const NO_ADB_TEXT_PROVIDERS: ReadonlySet<string> = new Set(['browserstack', 'testmu', 'revyl']);
+const PROVIDER_TEXT_BACKENDS: ReadonlySet<string> = new Set(['browserstack', 'testmu', 'revyl']);
 
 /**
  * Whether a capture shows the soft keyboard, by {@link keyboardShownIn}: a
@@ -244,7 +260,7 @@ interface NodeBinding {
   readonly keyboardVisible: boolean;
   /** Whether the capture `node.rect` came from could not place its window on the screen. */
   readonly originUnknown: boolean;
-  /** The size that capture read off its own tree, which `viewportFor` checks against the screen. */
+  /** The screen that capture is measured against (see `learnScreen`), which `viewportFor` checks on iOS. */
   readonly captureViewport: ViewportSize | undefined;
   /** Whether `fill` and `clear` may type into the node, judged with the children `node` leaves out. */
   readonly takesText: boolean;
@@ -263,6 +279,9 @@ interface NodeBinding {
  */
 const DEFAULT_TRANSITION_MS = 500;
 
+/** The iOS runner's recovery interval gives a live formatter time to commit each digit before the next edit. */
+const IOS_DIGIT_DELAY_MS = 80;
+
 /**
  * How long after a test's swipe or scroll skipped agent-device's stabilization
  * wait the next action on a control first confirms the control stopped moving.
@@ -274,6 +293,15 @@ const GESTURE_STEADY_MS = 2_000;
 /** Pause between the reads that confirm a control stopped moving after a gesture. */
 const GESTURE_STEADY_POLL_MS = 100;
 
+/**
+ * How long a screen swipe reuses the latest capture to locate its scroll
+ * container. Older captures are discarded because the app can update on its
+ * own, such as loading a list or showing a banner. Kept separate from
+ * `transitionMs` because tests can set `transition: 0` while
+ * `scrollUntilVisible` still swipes right after each read.
+ */
+const CAPTURE_REUSE_MS = 500;
+
 /** How one screenshot is taken. */
 interface ScreenshotCapture {
   /** The status bar in a fixed state (time, battery, signal), for a screenshot compared against a stored one (`comparable`). */
@@ -284,6 +312,12 @@ interface ScreenshotCapture {
 function sameScreen(a: ViewportSize, b: ViewportSize): boolean {
   const near = (x: number, y: number): boolean => Math.abs(x - y) < 1;
   return (near(a.width, b.width) && near(a.height, b.height)) || (near(a.width, b.height) && near(a.height, b.width));
+}
+
+/** Whether `a` is `b` turned a quarter: each side within a unit of `b`'s other side, and not of the same side. */
+function turnedScreen(a: ViewportSize, b: ViewportSize): boolean {
+  const near = (x: number, y: number): boolean => Math.abs(x - y) < 1;
+  return near(a.width, b.height) && near(a.height, b.width) && !(near(a.width, b.width) && near(a.height, b.height));
 }
 
 /** The centre of a rect in logical pixels. */
@@ -301,12 +335,12 @@ const MAX_LOCATED_REFS = 2048;
 
 /** What one open handle on the surface carries: the events it reports and where its video lands. */
 interface OpenHandle {
-  /** The attempt's id, or an opaque one: names the handle to a device provider's recording. */
-  readonly attemptId: string;
+  /** The opaque handle ID passed to a device provider's recording. */
+  readonly id: string;
   /** The handle keeps a trace: a locate's capture is reported as a `snapshot` event. */
   readonly traced: boolean;
   readonly onEvent: ((event: EngineEvent) => void) | undefined;
-  readonly onTiming: EngineOpenOptions['onTiming'];
+  readonly onTiming: EngineLaunchOptions['onTiming'];
   /** Where this handle's recordings are written, made on the first one; it goes when the handle closes. */
   videoDir: string | undefined;
   /** Every recording started on the handle, whose stops the close waits for before it removes the directory. */
@@ -344,6 +378,10 @@ interface ScreenRecording {
   written?: string;
   /** Whether the start made a session of its own, which the stop ends: a stop after an Android reboot does not say so. */
   recordOnlySession?: boolean;
+  /** Set once the device confirms recording started, so attached sessions never stop someone else's recording. */
+  confirmed?: boolean;
+  /** The start request once dispatched on an attached session, settled either way. */
+  starting?: Promise<void> | undefined;
   /** Shared finalization survives a caller's cancelled wait, including its successful result. */
   stopping?: Promise<void> | undefined;
 }
@@ -365,6 +403,19 @@ interface LeaseRecorder {
   readonly lease: DeviceLease;
   readonly runId: string;
   readonly targetName: string;
+}
+
+/** Pause between readiness snapshot retries after a launch whose snapshot hit a transient startup state. */
+const LAUNCH_READ_RETRY_MS = 200;
+
+/** Cap on repeated `APP_NOT_RUNNING` retries (and default budget for `open_app` tool calls without a budget). */
+const LAUNCH_READ_RETRY_CAP_MS = 10_000;
+
+/** Whether a launch readiness snapshot error is a transient startup state that may clear once the app finishes rendering. */
+function isTransientLaunchRead(error: unknown): error is Error {
+  return error instanceof Error && (
+    isAppNotRunning(error) || isUnreadableCapture(error) || isIncompleteAndroidCapture(error) || isSnapshotPresentationFailure(error)
+  );
 }
 
 /**
@@ -423,6 +474,7 @@ const MOBILE_OPTION_KEYS: readonly string[] = Object.keys({
   device: true,
   session: true,
   snapshot: true,
+  coordinates: true,
   settle: true,
   transition: true,
   videoTouches: true,
@@ -430,6 +482,9 @@ const MOBILE_OPTION_KEYS: readonly string[] = Object.keys({
 
 /** Every `snapshot` value, kept equal to `MobileOptions['snapshot']` by the compiler. */
 const SNAPSHOT_MODES: readonly string[] = Object.keys({ full: true, interactive: true } satisfies Record<NonNullable<MobileOptions['snapshot']>, true>);
+
+/** Every `coordinates` value, kept equal to `MobileOptions['coordinates']` by the compiler. */
+const COORDINATE_UNITS: readonly string[] = Object.keys({ dp: true, px: true } satisfies Record<NonNullable<MobileOptions['coordinates']>, true>);
 
 /** Resolves the `transition` option: the default budget or a custom one. */
 function transitionMs(transition: MobileOptions['transition']): number {
@@ -470,6 +525,17 @@ function interactiveSnapshots(snapshot: MobileOptions['snapshot']): boolean {
     throw new ConfigurationError('INVALID_CONFIG', `mobile: \`snapshot\` must be ${SNAPSHOT_MODES.map((mode) => `'${mode}'`).join(' or ')}, got ${JSON.stringify(snapshot)}`);
   }
   return snapshot === 'interactive';
+}
+
+/** Checks the `coordinates` option, which only Android takes: iOS always uses points. */
+function checkCoordinates({ coordinates, platform }: MobileOptions): void {
+  if (coordinates === undefined) return;
+  if (platform !== 'android') {
+    throw new ConfigurationError('INVALID_CONFIG', 'mobile: `coordinates` is Android only; iOS always uses points, so leave it out');
+  }
+  if (!COORDINATE_UNITS.includes(coordinates)) {
+    throw new ConfigurationError('INVALID_CONFIG', `mobile: \`coordinates\` must be ${COORDINATE_UNITS.map((unit) => `'${unit}'`).join(' or ')}, got ${JSON.stringify(coordinates)}`);
+  }
 }
 
 /**
@@ -515,6 +581,7 @@ export interface SurfaceSettings {
 /** Checks `mobile()`'s options and resolves the settings its surfaces share; `INVALID_CONFIG` for a bad one. */
 export function surfaceSettings(options: MobileOptions): SurfaceSettings {
   rejectUnknownKeys('mobile()', options, MOBILE_OPTION_KEYS);
+  checkCoordinates(options);
   return {
     settleOptions: settleOptions(options.settle),
     transitionMs: transitionMs(options.transition),
@@ -527,8 +594,8 @@ export function surfaceSettings(options: MobileOptions): SurfaceSettings {
 export interface SurfaceStart {
   readonly app: MobileAppDeclaration;
   readonly projectRoot: string;
-  /** The device and session, from `prepare` or from the pool's `acquire`. */
-  readonly worker: MobileWorkerData;
+  /** The device and session, from `provision` or from the pool's `acquire`. */
+  readonly resource: MobileResource;
   readonly signal: AbortSignal;
 }
 
@@ -547,11 +614,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private appIdentity: string | undefined;
   /** True from a launch until a snapshot succeeds: an app iOS reports not running in between is still starting, not gone. */
   private launching = false;
-  /** The app the build `appPath` installed, once `start` has, itself or through a lease. */
+  /** The app the build `appPath` installed, once `prepare` has, itself or through a lease. */
   private installedApp: string | undefined;
   /** The target's app, as `start` received it. */
   private app: MobileAppDeclaration = {};
-  /** Where relative build paths resolve; the run's project root once `start` has told us. */
+  /** Where relative build paths resolve; the run's project root once `prepare` has told us. */
   private projectRoot = process.cwd();
   /** The session and device this surface drives, for the error messages whose recovery is per device; set in `start`. */
   private where: string | undefined;
@@ -559,7 +626,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private bound: BoundDevice | undefined;
   /** The session `start` was handed and the device keys it drives: the binding's, then the id its boot reported. */
   private driving: { readonly session: string; readonly devices: string[] } | undefined;
-  /** How this surface's device records through its provider: set in `start` when the pool's provider records and the device rides one of its leases. */
+  /** How this surface's device records through its provider: set in `prepare` when the pool's provider records and the device rides one of its leases. */
   private leaseRecorder: LeaseRecorder | undefined;
   /**
    * The device locale to put back when the attempt ends, from the first
@@ -587,6 +654,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private screenBeforeAction: ProjectedScreen | undefined;
   /** The most recent projection of the screen, from any observe or locate. */
   private latestScreen: ProjectedScreen | undefined;
+  /**
+   * Latest capture taken before any further input, reused by screen swipes to
+   * read the scroll container and keyboard bounds without re-capturing.
+   */
+  private unchangedCapture: { readonly raw: RawSnapshot; readonly projected: ProjectedScreen; readonly at: number } | undefined;
   /** Budget a control that came with the last action gets to finish arriving; see DEFAULT_TRANSITION_MS. */
   private readonly transitionMs: number;
   /** Whether snapshots keep interactive nodes only, from the `snapshot` option. */
@@ -602,6 +674,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * screen to agree, see `viewportFor`.
    */
   private knownViewport: ViewportSize | undefined;
+
+  /** Whether agent-device reported `knownViewport`, rather than a capture reading it off its nodes. */
+  private knownViewportReported = false;
 
   constructor(
     readonly options: MobileOptions<Platform>,
@@ -673,6 +748,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    */
   async screenCommand<T>(label: string, run: (client: AgentDeviceClient) => Promise<T>, signal: AbortSignal): Promise<T> {
     const before = this.latestScreen;
+    // The screen can change even when the command fails.
+    this.unchangedCapture = undefined;
     const result = await this.command(label, run, signal);
     this.markAction(before);
     return result;
@@ -681,7 +758,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   /** The budget and cancellation signal shared by one operation's inputs. */
   inputBudget(label: string, operation: Pick<EngineCall, 'timeoutMs' | 'signal'>): InputBudget {
     return new InputBudget(label, operation.timeoutMs, (pending, kind) => {
-      if (kind !== 'read') this.timed(kind, pending);
+      if (kind !== 'read') {
+        this.timed(kind, pending);
+        // Input can change the screen even when it fails or is cut off.
+        this.unchangedCapture = undefined;
+      }
       return this.track(pending);
     }, operation.signal);
   }
@@ -726,6 +807,15 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     }
   }
 
+  /** Runs `done` right away when no device command is still pending, else once every dispatched one has settled. */
+  whenSettled(done: () => void): void {
+    if (this.inflight.size === 0) {
+      done();
+      return;
+    }
+    void Promise.allSettled(this.inflight).then(() => this.whenSettled(done));
+  }
+
   /**
    * The device selection this worker's commands take. A command that can
    * run with no app open (before `app.open()`, after `closeApp()` ends the
@@ -739,15 +829,15 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
 
   /**
    * Binds the surface to its device and session and boots the device: the
-   * worker's own, which `prepare` warmed, or another the pool acquired.
+   * worker's own, which `provision` warmed, or another the pool acquired.
    * Nothing is installed here: a device provider that installed the build
    * from `appPath` says so on the binding, and otherwise the suite installs
    * it where it wants to, with `app.install()`.
    */
-  async start({ app, projectRoot, worker, signal }: SurfaceStart): Promise<void> {
+  async start({ app, projectRoot, resource, signal }: SurfaceStart): Promise<void> {
     this.projectRoot = projectRoot;
     this.app = app;
-    const { binding, session } = worker;
+    const { binding, session } = resource;
     const key = deviceKey(binding);
     this.driving = { session, devices: key === undefined ? [] : [key] };
     this.device = binding;
@@ -756,7 +846,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.client ??= this.createClient(session, binding);
     const provider = this.pool.recorder;
     const lease = travelledLease(binding);
-    this.leaseRecorder = provider === undefined || lease === undefined ? undefined : { provider, lease, runId: worker.runId, targetName: worker.targetName };
+    this.leaseRecorder = provider === undefined || lease === undefined ? undefined : { provider, lease, runId: resource.runId, targetName: resource.targetName };
+    if (binding.attached === true) {
+      // The user's session is open on its device already; a boot under it, or a close on a cancelled one, is not ours to make.
+      this.bound = { session, deviceId: binding.deviceId ?? '', deviceName: binding.device ?? binding.deviceId ?? '' };
+      return;
+    }
     let boot: Promise<unknown> | undefined;
     let booted: Awaited<ReturnType<AgentDeviceClient['devices']['boot']>>;
     try {
@@ -784,7 +879,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * on at once. A recording a closed handle could not stop is reset first,
    * so the device never records into this one.
    */
-  async open(options: EngineOpenOptions): Promise<void> {
+  async open(options: EngineLaunchOptions): Promise<void> {
     if (this.handle !== undefined) throw invalidState('a handle is already open on this agent-device session');
     await this.settleInflight(options.signal);
     // A restore the last handle's close could not make is made before this
@@ -793,14 +888,29 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     await this.restoreLocale(options.signal);
     const recording = this.recording;
     if (recording?.kind === 'screen') {
-      await this.command('reset video recording', (client) => client.sessions.close(), options.signal);
+      if (this.device?.attached === true) {
+        if (recording.confirmed === true) {
+          // Closing would end the user's session: stop the recording instead, and fail the launch when the device will not.
+          try {
+            await this.stopScreenRecording(recording, options.signal);
+          } catch (cause) {
+            throw new EngineError(
+              'ENGINE_FAILURE',
+              `the last handle's video recording in agent-device session "${this.driving?.session ?? ''}" did not stop (${cause instanceof Error ? cause.message : String(cause)}), and this run does not reset a session it attached to; stop the recording in that session, then run again`,
+              { retryable: false, cause },
+            );
+          }
+        }
+      } else {
+        await this.command('reset video recording', (client) => client.sessions.close(), options.signal);
+      }
       if (this.recording === recording) this.recording = undefined;
       this.screenReplaced();
     } else if (recording?.kind === 'lease') {
       await this.stopLeaseRecording(recording, options.signal);
     }
     this.handle = {
-      attemptId: options.attemptId ?? randomUUID(),
+      id: options.id ?? randomUUID(),
       traced: options.traced === true,
       onEvent: options.onEvent,
       onTiming: options.onTiming,
@@ -811,6 +921,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     };
     this.generation = new Map();
     this.located.clear();
+    this.unchangedCapture = undefined;
   }
 
   /**
@@ -827,11 +938,14 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.handle = undefined;
     this.generation = new Map();
     this.located.clear();
+    this.unchangedCapture = undefined;
     if (dangling?.kind === 'lease') {
       await this.stopLeaseRecording(dangling, signal).catch(() => undefined);
     } else if (dangling !== undefined) {
       await this.settleInflight(signal).catch(() => undefined);
-      await this.stopScreenRecording(dangling, signal).catch(() => undefined);
+      if (this.recording === dangling && (this.device?.attached !== true || dangling.confirmed === true)) {
+        await this.stopScreenRecording(dangling, signal).catch(() => undefined);
+      }
     }
     await untilAborted(discardVideos(videoDir, recordings), signal);
     await this.restoreLocale(signal);
@@ -930,23 +1044,46 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const recording: ScreenRecording = { kind: 'screen', absolute, startedAt: new Date().toISOString() };
     this.recording = recording;
     handle.recordings.push(recording);
-    const started = await this.command(
-      'start video recording',
-      // The whole screen: an app scope refuses to start while no app is open, before `app.open()` and after `closeApp()`.
-      (client) =>
-        client.recording.record({
-          ...this.selection(),
-          action: 'start',
-          path: absolute,
-          quality: 'medium',
-          recordingScope: 'device',
-          ...(this.hideTouches ? { hideTouches: true } : {}),
-        }),
-      operation.signal,
-    );
-    // The device confirmed: it is recording from about now.
-    recording.startedAt = new Date().toISOString();
-    recording.recordOnlySession = 'recordOnlySession' in started && started.recordOnlySession === true;
+    const attached = this.device?.attached === true;
+    let dispatched = false;
+    try {
+      await this.command(
+        'start video recording',
+        // The whole screen: an app scope refuses to start while no app is open, before `app.open()` and after `closeApp()`.
+        // On an attached session, omit device selectors so a closed owner session fails instead of creating a recordOnlySession.
+        (client) => {
+          dispatched = true;
+          const started = client.recording.record({
+            ...(attached ? {} : this.selection()),
+            action: 'start',
+            path: absolute,
+            quality: 'medium',
+            recordingScope: 'device',
+            ...(this.hideTouches ? { hideTouches: true } : {}),
+          }).then(
+            (result) => {
+              // The device confirmed: it is recording from about now (even if the caller timed out first).
+              recording.confirmed = true;
+              recording.startedAt = new Date().toISOString();
+              recording.recordOnlySession = 'recordOnlySession' in result && result.recordOnlySession === true;
+              return result;
+            },
+            (cause: unknown) => {
+              // On an attached session, a refused start (e.g. the owner is already recording) clears the mark
+              // so cleanup cannot stop someone else's recording. Non-attached runs keep the mark for self-healing.
+              if (attached && this.recording === recording) this.recording = undefined;
+              throw cause;
+            },
+          );
+          if (attached) recording.starting = started.then(() => undefined, () => undefined);
+          return started;
+        },
+        operation.signal,
+      );
+    } catch (cause) {
+      if (!dispatched && this.recording === recording) this.recording = undefined;
+      throw cause;
+    }
   }
 
   /**
@@ -959,6 +1096,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const video = this.recording;
     if (video === undefined) return [];
     if (video.kind === 'lease') return [await this.stopLeaseRecording(video, operation.signal)];
+    if (this.device?.attached === true && video.confirmed !== true) return [];
     await this.stopScreenRecording(video, operation.signal);
     // The device may finalize the file under a path of its own choosing; the
     // segment reads the file the recording was started for.
@@ -974,9 +1112,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * `closeApp` leaves it.
    */
   private async stopScreenRecording(video: ScreenRecording, signal: AbortSignal): Promise<void> {
+    const attached = this.device?.attached === true;
     return raceAbort(() => {
       // Cleanup must wait for this bookkeeping as well as the SDK request.
-      video.stopping ??= this.track(this.command('stop video recording', (client) => client.recording.record({ ...this.selection(), action: 'stop' })).then((result) => {
+      video.stopping ??= this.track(this.command('stop video recording', (client) => client.recording.record({ ...(attached ? {} : this.selection()), action: 'stop' })).then((result) => {
         // A stop after an Android reboot ended the recording carries no `outPath`: there is no video to read.
         const exported = 'outPath' in result ? result : undefined;
         video.written = exported?.outPath ?? video.absolute;
@@ -998,7 +1137,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    */
   private async startLeaseRecording(handle: OpenHandle, recorder: LeaseRecorder, signal: AbortSignal): Promise<void> {
     const { provider, lease, runId, targetName } = recorder;
-    const started = recordLease(provider, lease, { runId, targetName, attemptId: handle.attemptId, env: process.env, signal });
+    const started = recordLease(provider, lease, { runId, targetName, attemptId: handle.id, env: process.env, signal });
     // A directory of its own, removed with the handle: a later recording's file must not overwrite the one an earlier segment's Blob reads.
     const video: LeaseRecording = { kind: 'lease', recorder, started, dir: path.join(this.videoDir(handle), randomUUID().slice(0, 8)) };
     this.recording = video;
@@ -1042,15 +1181,53 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     // session still gets time to close. A replacement worker cannot take the
     // restore over, so a failure keeps no session for one and is the
     // worker's run error once the session is closed.
+    const halfBudget = (): AbortSignal => (timeoutMs === undefined ? signal : AbortSignal.any([signal, AbortSignal.timeout(Math.max(0, Math.floor(timeoutMs / 2)))]));
     let restoreFailure: { readonly cause: unknown } | undefined;
     if (this.localeToRestore !== undefined || this.localeChanges.size > 0) {
-      const half = timeoutMs === undefined ? signal : AbortSignal.any([signal, AbortSignal.timeout(Math.max(0, Math.floor(timeoutMs / 2)))]);
-      await this.restoreLocale(half).catch((cause: unknown) => {
+      await this.restoreLocale(halfBudget()).catch((cause: unknown) => {
         restoreFailure = { cause };
       });
     }
-    const client = this.client;
+    // An attached session is the user's: it outlives the worker whatever the permission says.
+    const attached = this.device?.attached === true;
     const recording = this.recording;
+    let stopFailure: { readonly cause: unknown } | undefined;
+    if (attached && this.client !== undefined) {
+      await this.settleInflight(halfBudget()).catch(() => undefined);
+      if (recording?.kind === 'screen' && this.recording === recording) {
+        const session = this.driving?.session ?? this.device?.session ?? '';
+        if (recording.confirmed === true) {
+          // Use the outer cleanup signal rather than the drain's half-budget so a slow drain does not skip stopping.
+          await this.stopScreenRecording(recording, signal).catch((cause: unknown) => {
+            stopFailure = {
+              cause: new EngineError(
+                'ENGINE_FAILURE',
+                `could not stop video recording on attached session "${session}" before worker dispose: ${cause instanceof Error ? cause.message : String(cause)}`,
+                { retryable: false, cause },
+              ),
+            };
+          });
+        } else if (recording.starting !== undefined) {
+          // A recording start that outlived the dispose budget may still succeed later:
+          // capture the client so a late confirmation still stops our recording (tracked for claim release).
+          const lateClient = this.client;
+          const lateStop = recording.starting.then(() => {
+            if (recording.confirmed !== true) return;
+            return lateClient.recording.record({ action: 'stop' }).then(
+              () => {
+                if (this.recording === recording) this.recording = undefined;
+              },
+              (cause: unknown) => {
+                const detail = cause instanceof Error ? cause.message : String(cause);
+                process.stderr.write(`warning: late video recording stop failed on attached session "${session}": ${detail}; stop it with \`npx agent-device record stop --session ${session}\`\n`);
+              },
+            );
+          });
+          this.track(lateStop);
+        }
+      }
+    }
+    const client = this.client;
     const handle = this.handle;
     const keepSession = restoreFailure === undefined && reuseSignal !== undefined && !reuseSignal.aborted && this.device?.leaseId !== undefined && recording?.kind !== 'screen';
     this.client = undefined;
@@ -1059,14 +1236,16 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.handle = undefined;
     this.generation = new Map();
     this.located.clear();
+    this.unchangedCapture = undefined;
     this.appIdentity = undefined;
     this.installedApp = undefined;
     this.knownViewport = undefined;
+    this.knownViewportReported = false;
     // A restore that failed above is thrown below; the next start may bind another device.
     this.localeToRestore = undefined;
     let closing: Promise<void> | undefined;
     const close = (): void => {
-      if (client === undefined) return;
+      if (client === undefined || attached) return;
       closing ??= client.sessions.close().then(() => {
         if (recording?.kind === 'screen' && this.recording === recording) this.recording = undefined;
       }).catch(() => undefined);
@@ -1083,6 +1262,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       reuseSignal?.removeEventListener('abort', close);
     }
     if (restoreFailure !== undefined) throw restoreFailure.cause;
+    if (stopFailure !== undefined) throw stopFailure.cause;
   }
 
   /**
@@ -1091,8 +1271,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * open it as a URL, and `screen.navigate` is the path that carries the
    * navigation rule.
    */
-  openApp(app: string, options: OpenAppOptions, signal: AbortSignal, api = 'app.open'): Promise<void> {
-    return this.lifecycle(signal, () => this.startApp(app, options, signal, api));
+  openApp(app: string, options: StartAppOptions, signal: AbortSignal): Promise<void> {
+    return this.lifecycle(signal, async () => {
+      await this.startApp(app, options, signal);
+      await this.ensureReadable(app, signal);
+    });
   }
 
   /** Queued work belongs to this handle even when the worker reuses the surface. */
@@ -1114,15 +1297,15 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /** Apply launch options and permissions in the caller's lifecycle operation. */
-  private async startApp(app: string, options: OpenAppOptions, signal: AbortSignal, api = 'app.open'): Promise<void> {
+  private async startApp(app: string, options: StartAppOptions, signal: AbortSignal): Promise<void> {
     assertAppId(app);
-    if (options.permissions !== undefined) assertPermissions(`${api}({ permissions })`, options.permissions, 'INVALID_ARGUMENT');
+    if (options.permissions !== undefined) assertPermissions('app.open({ permissions })', options.permissions, 'INVALID_ARGUMENT');
     const relaunch = options.relaunch === true;
     // The engine's own launch options belong to a fresh launch of the pinned
     // app. A foreground-only open of a running app takes no arguments, and a
     // permission change there would terminate the app it means to keep.
     const configured = relaunch && app === this.pinnedApp;
-    const launchArguments = launchArgumentsForOpen(this.options.platform, options.launchArguments, api) ?? (configured ? this.app.launchArguments : undefined);
+    const launchArguments = launchArgumentsForOpen(this.options.platform, options.launchArguments) ?? (configured ? this.app.launchArguments : undefined);
     const permissions = options.permissions ?? (configured ? this.app.permissions : undefined);
     if (permissions !== undefined) await this.presetPermissions(app, permissions, signal);
     await this.timed('launch', this.launchApp(app, relaunch, launchArguments, signal));
@@ -1137,7 +1320,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         client.apps.open({
           app,
           ...this.selection(),
-          // The next read observes the launched screen as it arrives, so the open captures none.
+          // Launch reconciles without the caller signal; `ensureReadable` bounds the initial snapshot right after.
           snapshot: false,
           ...(relaunch ? { relaunch: true } : {}),
           ...(launchArgs === undefined ? {} : { launchArgs: [...launchArgs] }),
@@ -1148,6 +1331,44 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     });
     this.rememberApp(app, result.appBundleId, result.appName);
     this.launched(result.appBundleId ?? result.appName ?? app);
+  }
+
+  /**
+   * Reads the launched app's screen before `app.open()` returns, retrying
+   * while the app is still arriving. Repeated `APP_NOT_RUNNING` errors stop
+   * after `LAUNCH_READ_RETRY_CAP_MS` so a crashing app fails promptly instead
+   * of burning the full timeout.
+   */
+  private async ensureReadable(app: string, signal: AbortSignal, budget?: InputBudget): Promise<void> {
+    const label = `open ${app}`;
+    const handle = this.handle;
+    const deadline = budget === undefined ? new Deadline(LAUNCH_READ_RETRY_CAP_MS) : waitDeadline(budget.remainingMs());
+    let until = deadline;
+    let last: Error | undefined;
+    while (!until.expired()) {
+      if (this.handle !== handle) throw invalidState('the handle has closed');
+      if (signal.aborted) throw cancelled(`${label} cancelled`);
+      const reads = this.inputBudget(label, { signal, timeoutMs: until.remaining() });
+      try {
+        await this.snapshot(signal, true, reads);
+        return;
+      } catch (cause) {
+        if (signal.aborted) throw cause;
+        if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') break;
+        if (!isTransientLaunchRead(cause)) throw cause;
+        last = cause;
+        if (isAppNotRunning(cause)) until = Deadline.min(until, new Deadline(LAUNCH_READ_RETRY_CAP_MS));
+        if (until.remaining() <= LAUNCH_READ_RETRY_MS) break;
+        await sleep(LAUNCH_READ_RETRY_MS, signal);
+      }
+    }
+    if (this.handle !== handle) throw invalidState('the handle has closed');
+    if (signal.aborted) throw cancelled(`${label} cancelled`);
+    const detail = last === undefined ? 'could not be read before the timeout' : `stayed unreadable: ${last.message}`;
+    throw new EngineError('ENGINE_FAILURE', `${label} launched the app, but its screen ${detail}`, {
+      retryable: false,
+      ...(last === undefined ? {} : { cause: last }),
+    });
   }
 
   /**
@@ -1272,24 +1493,21 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.located.clear();
   }
 
-  /**
-   * Terminates the session's app, then ends the session. agent-device's bare
-   * `close` ends the session and leaves the app running, so the next
-   * `openApp` would resume it mid-flow; a close that names the app
-   * terminates it first. Only the deprecated device.closeApp() targets the
-   * foreground app instead of the one pinned by the test.
-   */
-  closeApp(signal: AbortSignal, foreground = false): Promise<void> {
+  /** Only terminate a pinned app launched by this handle. */
+  closeApp(signal: AbortSignal): Promise<void> {
+    if (this.device?.attached === true) {
+      return Promise.reject(unsupported(`app.close() would end agent-device session "${this.driving?.session ?? this.device.session ?? ''}", which this run attached to and does not own; relaunch with app.open({ restart: true }) instead`));
+    }
     return this.lifecycle(signal, async () => {
-      const app = foreground ? this.appIdentity ?? this.handle?.session?.id ?? this.pinnedApp : this.pinnedApp;
-      if (!foreground && (app === undefined || !this.handle?.launched.has(app))) {
+      const app = this.pinnedApp;
+      if (app === undefined || !this.handle?.launched.has(app)) {
         if (this.handle?.session === undefined) return;
         // A link may have opened a session on another app. Leave that process running.
         await this.appCommand('app.close', (client) => client.sessions.close(), signal);
         this.forgetRemovedApp(undefined, undefined, true);
         return;
       }
-      await this.appCommand(foreground ? 'device.closeApp' : 'app.close', (client) => client.apps.close({ ...this.selection(), ...(app === undefined ? {} : { app }) }), signal);
+      await this.appCommand('app.close', (client) => client.apps.close({ ...this.selection(), app }), signal);
       this.forgetRemovedApp(app, app, true);
     });
   }
@@ -1301,16 +1519,17 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * A fresh launch of the pinned app carries the target's launch arguments and permissions
    * unless the call gives its own; a running app takes none.
    */
-  openRequestedApp(options: AppLaunchOptions, signal: AbortSignal): Promise<void> {
+  openRequestedApp(options: AppLaunchOptions, signal: AbortSignal, budget?: InputBudget): Promise<void> {
     return this.lifecycle(signal, async () => {
       const app = options.app ?? this.pinnedApp;
       if (app === undefined) throw unsupported(`app.open() needs the target's \`app.bundleId\`, or ${UNINSTALLED_BUILD}`);
       const running = this.handle?.launched.has(app) === true;
       if (running && options.restart !== true && (options.launchArguments !== undefined || options.permissions !== undefined)) {
-        const hint = app === this.pinnedApp ? ' or call app.close() first' : '';
+        const hint = app === this.pinnedApp && this.device?.attached !== true ? ' or call app.close() first' : '';
         throw new TestError('INVALID_ARGUMENT', `the app is already running; pass { restart: true }${hint}`);
       }
       await this.startApp(app, obj({ relaunch: !running || options.restart === true, launchArguments: options.launchArguments, permissions: options.permissions }), signal);
+      await this.ensureReadable(app, signal, budget);
     });
   }
 
@@ -1324,7 +1543,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const timeout = new AbortController();
     return this.lifecycle(AbortSignal.any([signal, timeout.signal]), async () => {
       const target = app ?? this.pinnedApp;
-      if (target !== undefined && target === this.pinnedApp && this.handle?.launched.has(target) !== true) await this.startApp(target, { relaunch: true }, signal);
+      if (target !== undefined && target === this.pinnedApp && this.handle?.launched.has(target) !== true) {
+        await this.startApp(target, { relaunch: true }, signal);
+      }
       const deliver = () => this.deliverLink(url, app, signal);
       if (input === undefined) return deliver();
 
@@ -1444,6 +1665,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   private async snapshot(signal: AbortSignal, interactiveOnly: boolean, budget: InputBudget): Promise<RawSnapshot> {
+    const handle = this.handle;
     let last: RawSnapshot = {};
     let captureMs = 0;
     for (const backoffMs of SPARSE_RETRY_BACKOFF_MS) {
@@ -1452,10 +1674,20 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         if (budget !== undefined && budget.remainingMs() <= backoffMs + captureMs) return last;
         await sleep(backoffMs, signal);
       }
+      if (this.handle !== handle) throw invalidState('the handle has closed');
       if (signal.aborted) throw new EngineError('CANCELLED', 'snapshot cancelled', { retryable: false });
       const startedAt = Date.now();
-      last = await this.capture(signal, interactiveOnly, budget);
+      try {
+        last = await this.capture(signal, interactiveOnly, budget);
+      } catch (cause) {
+        if (backoffMs > 0 && !signal.aborted && cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') {
+          if (this.handle !== handle) throw invalidState('the handle has closed');
+          return last;
+        }
+        throw cause;
+      }
       captureMs = Date.now() - startedAt;
+      if (this.handle !== handle) throw invalidState('the handle has closed');
       this.launching = false;
       if (last.appBundleId !== undefined || last.appName !== undefined) {
         this.appIdentity = last.appBundleId ?? last.appName;
@@ -1474,13 +1706,29 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    */
   private async capture(signal: AbortSignal, interactiveOnly: boolean, budget: InputBudget): Promise<RawSnapshot> {
     const take = (): Promise<RawSnapshot> =>
-      budget.read(() => this.timed('snapshot', this.command('snapshot', (client) => client.capture.snapshot({ interactiveOnly }), signal)));
+      budget.read((requestSignal) =>
+        this.timed('snapshot', this.command('snapshot', async (client) => {
+          const raw = await client.capture.snapshot({ interactiveOnly, signal: requestSignal });
+          if (this.inDp() && raw.coordinates?.unit === 'px') throw densityUnknown('snapshot');
+          return raw;
+        }, requestSignal)),
+      );
     try {
       return await take();
     } catch (cause) {
       if (signal.aborted || !isSnapshotPresentationFailure(cause)) throw cause;
       return take();
     }
+  }
+
+  /**
+   * The viewport as it leaves the engine: whole units on Android, where
+   * agent-device reports dp with a fraction that the engine keeps inside,
+   * and as read on iOS.
+   */
+  private shownViewport(viewport: ViewportSize): ViewportSize {
+    if (this.options.platform !== 'android') return viewport;
+    return { width: Math.round(viewport.width), height: Math.round(viewport.height) };
   }
 
   /**
@@ -1519,30 +1767,56 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
-   * Projects a snapshot and learns its viewport when it is plainly the
-   * screen's: the first one the session reads, the one it knows, or that one
-   * rotated. A tree of any other size may be an app drawn smaller than the
-   * screen (behind Notification Center, iOS shrinks it to a third), so an
-   * observation's `viewportFor` checks it against the device before it
-   * replaces the known one.
+   * The screen a capture is measured against, by one rule. On iOS a size is
+   * learned when it is plainly the screen's: the first one the session
+   * reads, the one it knows, or that one rotated. A tree of any other size
+   * may be an app drawn smaller than the screen (behind Notification Center,
+   * iOS shrinks it to a third), so an observation's `viewportFor` checks it
+   * against the device before it replaces the known one. On Android a
+   * viewport agent-device reports is the window's, whatever its size after a
+   * rotation, so it always replaces the known one. A size read off the nodes
+   * is a dialog or a capture taken mid-rotation as often as the screen, so it
+   * replaces only a size the session read off nodes too and that one rotated,
+   * or a reported one turned a quarter, and the known one stands for it
+   * otherwise. `reported` is whether agent-device reported the screen, which
+   * masking a screenshot in dp needs: nodes may not span the window, and the
+   * same extent read twice proves no more than once.
    */
+  private learnScreen(read: ViewportSize | undefined, reported: boolean): { screen: ViewportSize | undefined; reported: boolean } {
+    const before = this.knownViewport;
+    if (this.options.platform === 'ios') {
+      if (read !== undefined && (before === undefined || sameScreen(read, before))) this.knownViewport = read;
+      return { screen: read, reported };
+    }
+    if (read !== undefined && (reported || before === undefined || (this.knownViewportReported ? turnedScreen(read, before) : sameScreen(read, before)))) {
+      this.knownViewport = read;
+      this.knownViewportReported = reported;
+    }
+    return { screen: this.knownViewport, reported: this.knownViewportReported };
+  }
+
+  /** Projects a snapshot and learns its screen (see `learnScreen`). */
   private project(raw: RawSnapshot): ProjectedScreen {
+    const projection = projectSnapshot(raw.nodes ?? [], {
+      mintId: () => {
+        this.idCounter += 1;
+        return `n${this.idCounter}`;
+      },
+      viewport: raw.viewport,
+      refsGeneration: raw.refsGeneration,
+      keyboard: keyboardBand(raw.nodes ?? [], raw.keyboard, raw.viewport),
+    });
+    const { screen, reported } = this.learnScreen(projection.viewport, raw.viewport !== undefined);
     const projected = {
-      ...projectSnapshot(raw.nodes ?? [], {
-        mintId: () => {
-          this.idCounter += 1;
-          return `n${this.idCounter}`;
-        },
-        viewport: raw.viewport,
-        refsGeneration: raw.refsGeneration,
-        keyboard: keyboardBand(raw.nodes ?? [], raw.keyboard, raw.viewport),
-      }),
+      ...projection,
       keyboardVisible: keyboardShowing(raw),
       originUnknown: raw.warnings?.includes(ORIGIN_WARNING) === true,
+      screen,
+      screenReported: reported,
+      density: raw.coordinates?.unit === 'dp' ? raw.coordinates.pixelDensity : undefined,
     };
     this.latestScreen = projected;
-    const read = projected.viewport;
-    if (read !== undefined && (this.knownViewport === undefined || sameScreen(read, this.knownViewport))) this.knownViewport = read;
+    this.unchangedCapture = { raw, projected, at: Date.now() };
     return projected;
   }
 
@@ -1552,14 +1826,20 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * size read off one screenshot. A tree whose size is neither the known one
    * nor that one rotated replaces it only when the screenshot's size, in
    * either orientation, agrees: a screenshot reports the portrait size even
-   * in landscape, so it confirms a size but cannot pick the orientation. Only
-   * a simulator's screenshot reports a logical size; on a real device the
-   * tree's size is taken as it comes. A device whose size cannot be learned
-   * at all fails the observation: the harness
+   * in landscape, so it confirms a size but cannot pick the orientation.
+   * That check runs on iOS only: an Android screenshot under dp reports the
+   * whole display, system bars included, and a window that leaves out a bar
+   * never matches it. Only a simulator's screenshot reports a logical size;
+   * on a real device the tree's size is taken as it comes. A device whose
+   * size cannot be learned at all fails the observation: the harness
    * measures every rect and point against the viewport, so an invented one
    * would misplace every tap.
+   *
+   * On Android `read` is the capture's screen as `learnScreen` settled it,
+   * and is taken as it is.
    */
   private async viewportFor(read: ViewportSize | undefined, signal: AbortSignal, budget: InputBudget): Promise<ViewportSize> {
+    if (read !== undefined && this.options.platform === 'android') return read;
     const known = this.knownViewport;
     if (known !== undefined) {
       if (read === undefined) return known;
@@ -1582,6 +1862,15 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return probed;
   }
 
+  /**
+   * Whether this session's geometry is in dp: on Android unless
+   * `coordinates: 'px'`. A capture agent-device labels `px` there read no
+   * display density, so its geometry is in physical pixels, and it fails.
+   */
+  private inDp(): boolean {
+    return this.options.platform === 'android' && this.options.coordinates !== 'px';
+  }
+
   /** The device's logical screen size as its screenshot reports it; undefined when it reports none. */
   private async probeViewport(signal: AbortSignal, budget: InputBudget): Promise<ViewportSize | undefined> {
     const result = await this.captureScreenshot(signal, async (shot) => shot, {}, budget);
@@ -1598,7 +1887,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   async viewport(operation: EngineCall, budget: InputBudget): Promise<ViewportSize> {
     const raw = await this.snapshotOrEmpty(operation, this.interactiveSnapshots, budget);
     const projected = this.project(raw);
-    const { width, height } = await this.viewportFor(projected.viewport, operation.signal, budget);
+    const { width, height } = this.shownViewport(await this.viewportFor(projected.screen, operation.signal, budget));
     return { width, height };
   }
 
@@ -1608,13 +1897,14 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const raw = await this.snapshotOrEmpty(operation, this.interactiveSnapshots, budget);
     const projected = this.project(raw);
     this.generation = new Map(projected.index.map((entry) => [entry.id, this.bind(entry, projected)]));
-    const viewport = await this.viewportFor(projected.viewport, operation.signal, budget);
+    const viewport = await this.viewportFor(projected.screen, operation.signal, budget);
     const location = this.locationFor(raw, projected, viewport);
     const capture = options?.pixels === true ? await this.capturePixels(operation, projected, viewport, { normalizeStatusBar: options.comparable === true }, budget) : undefined;
     const keyboardVisible = measuredKeyboard(raw);
+    const shown = this.shownViewport(viewport);
     return {
-      root: screenRoot(projected.roots, viewport),
-      viewport,
+      root: screenRoot(projected.roots, shown),
+      viewport: shown,
       ...(isTruncated(raw) ? { truncated: true } : {}),
       ...(keyboardVisible === undefined ? {} : { keyboardVisible }),
       ...(location === undefined ? {} : { location }),
@@ -1647,9 +1937,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    */
   private traceScreen(raw: RawSnapshot, projected: ProjectedScreen): void {
     const handle = this.handle;
-    const viewport = this.knownViewport;
+    const known = this.knownViewport;
     const onEvent = handle?.onEvent;
-    if (handle?.traced !== true || onEvent === undefined || viewport === undefined) return;
+    if (handle?.traced !== true || onEvent === undefined || known === undefined) return;
+    const viewport = this.shownViewport(known);
     const location = this.locationFor(raw, projected, viewport);
     const snapshot: EngineSnapshot = {
       root: screenRoot(projected.roots, viewport),
@@ -1740,7 +2031,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       controlRef: control.ref,
       keyboardVisible: snapshot.keyboardVisible,
       originUnknown: snapshot.originUnknown,
-      captureViewport: snapshot.viewport,
+      captureViewport: snapshot.screen,
       takesText: mayTakeText(entry.node),
       refsGeneration: snapshot.refsGeneration,
     };
@@ -1796,6 +2087,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     await raceAbort(async () => {
       const remaining = interval - (Date.now() - this.lastActionAt);
       if (remaining <= 0) return;
+      // The screen can change during the wait, so a capture from before it isn't reused.
+      this.unchangedCapture = undefined;
       const available = budget.remainingMs();
       if (available > 0) await this.timed('wait.transition', sleep(Math.min(remaining, available), operation.signal));
       // A capped timer can wake before the clock reaches the deadline. It
@@ -1820,6 +2113,28 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (before !== undefined && before.keyboardVisible === entry.keyboardVisible && this.samePlace(entry, before.index) !== undefined) return false;
     await this.waitOutTransition(operation, budget);
     return true;
+  }
+
+  /**
+   * Dispatches `drags` sequentially for `durationMs` each, applying `settle`
+   * only on the last drag. Throws `OPERATION_TIMEOUT` up front when the
+   * remaining budget can't fit all drags, or `ACTION_MAY_HAVE_COMMITTED` if a
+   * later drag runs out of time. Both carry an `OPERATION_TIMEOUT` cause so
+   * `scrollUntilVisible` treats them as a timeout. Stops before the next drag
+   * if `signal` aborts.
+   */
+  private async pan(client: AgentDeviceClient, drags: readonly Drag[], durationMs: number, settle: SettleOptions, input: InputBudget, signal: AbortSignal): Promise<void> {
+    const needed = drags.length * durationMs;
+    const remaining = input.remainingMs();
+    if (needed >= remaining) {
+      const short = new EngineError('OPERATION_TIMEOUT', `the swipe's drags take ${needed} ms, but only ${Math.max(0, Math.floor(remaining))} ms of its timeout remain`, { retryable: false });
+      throw new EngineError('OPERATION_TIMEOUT', `${short.message}. Nothing was sent.`, { retryable: false, cause: short });
+    }
+    for (const [index, drag] of drags.entries()) {
+      if (signal.aborted) throw new EngineError('CANCELLED', 'swipe cancelled', { retryable: false });
+      const last = index === drags.length - 1;
+      await input.swipe(() => client.interactions.pan({ ...drag, durationMs, ...(last ? settle : {}) }), durationMs);
+    }
   }
 
   /** Records that a test's gesture skipped the stabilization wait, so the next action on a control checks it stopped moving. */
@@ -1874,12 +2189,16 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const raw = await this.snapshotOrEmpty(operation, false, budget);
     const projected = this.project(raw);
     const found = this.refind(entry, projected.index);
-    if (input && (isTruncated(raw) || found === undefined ||
-      entry.node.inputPurpose !== found.node.inputPurpose ||
-      entry.node.states?.disabled !== found.node.states?.disabled ||
-      entry.node.states?.secure !== found.node.states?.secure ||
-      entry.node.states?.hidden !== found.node.states?.hidden)) {
-      throw new EngineError('NODE_STALE', `input node ${entry.id} changed before mutation; observe and authorize it again`, { retryable: true });
+    if (input) {
+      const inputChanged =
+        found === undefined ||
+        entry.node.inputPurpose !== found.node.inputPurpose ||
+        entry.node.states?.disabled !== found.node.states?.disabled ||
+        entry.node.states?.secure !== found.node.states?.secure ||
+        entry.node.states?.hidden !== found.node.states?.hidden;
+      if (isTruncated(raw) || inputChanged) {
+        throw new EngineError('NODE_STALE', `input node ${entry.id} changed before mutation; observe and authorize it again`, { retryable: true });
+      }
     }
     if (found === undefined) {
       throw new EngineError('NODE_STALE', `node ${entry.id} changed during transition; re-resolve`, { retryable: true });
@@ -1895,6 +2214,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private markAction(before: ProjectedScreen | undefined): void {
     this.screenBeforeAction = before;
     this.lastActionAt = Date.now();
+    this.unchangedCapture = undefined;
   }
 
   async perform(ref: NodeRef, action: LocatorAction, operation: EngineCall, input: InputBudget): Promise<void> {
@@ -1905,14 +2225,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     // acting, so its actions settle first.
     const deterministic = operation.origin === 'test';
     const settle = deterministic ? {} : this.settleOptions;
-    // The observation root is the screen: a swipe on it scrolls the whole
-    // viewport, which is the one action a screen takes. It sends no `amount`
-    // and keeps agent-device's default for every momentum and every origin:
-    // agent-device centres the gesture on the viewport, so the finger starts
-    // at `0.5 + amount / 2` of the height, and a larger amount lands it in
-    // bottom chrome (a sticky footer, a tab bar) that swallows the drag. A
-    // live iOS run lost every `slow` scroll of the mobile benchmark's sticky
-    // chrome flow that way.
+    // The observation root is the screen. A swipe on it scrolls the container
+    // under the screen's centre, or the whole screen when there isn't one.
     if (ref.id === ROOT_ID) {
       if (action.kind !== 'swipe' && action.kind !== 'scrollTo') {
         throw notActionable(`the screen root takes swipe and scrollTo only, not ${action.kind}; act on a node`);
@@ -1924,23 +2238,28 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           : this.transitionMs;
         await this.waitOutTransition(operation, input, interval);
       }
-      const before = this.latestScreen;
       if (action.kind === 'scrollTo') {
+        const before = this.latestScreen;
         try {
           await raceAbort(() => this.track(this.scrollToEdge(undefined, action.edge, operation, input)), operation.signal, 'perform scrollTo');
         } catch (cause) {
           throw staleOr(cause, 'perform scrollTo', this.where);
         }
-      } else {
-        const stabilization = gestureStabilization(operation);
-        await this.command(
-          'swipe',
-          (client) => input.swipe(() => client.interactions.scroll({ direction: action.direction, ...settle, ...stabilization })),
-          operation.signal,
-        );
-        this.noteGesture(operation);
+        this.markAction(before);
+        return;
       }
-      this.markAction(before);
+      const { raw, projected } = await this.fullCapture(operation, input);
+      const region = this.scrollRegion(undefined, raw, projected, action.direction);
+      try {
+        await this.command('swipe', (client) => this.pan(client, swipeDrags(region, action.direction, action.distance), action.durationMs, settle, input, operation.signal), operation.signal);
+      } finally {
+        // A split swipe that fails after its first drag still moved the
+        // screen, so the next action waits for it to settle.
+        if (input.hasSent) {
+          this.noteGesture(operation);
+          this.markAction(projected);
+        }
+      }
       return;
     }
     const entry = this.resolveRef(ref);
@@ -1994,11 +2313,17 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         case 'hover':
           return input.send(() => client.interactions.hover(this.actionTarget(target)));
         case 'fill':
+        case 'clear': {
+          const text = action.kind === 'fill' ? action.value : '';
+          const provider = this.device?.client?.leaseProvider;
+          // iOS doesn't expose the formatter. Pace raw digits in one bound replacement
+          // because a formatted read-back can't distinguish lost digits from an app edit.
+          const paced = this.options.platform === 'ios' && (provider === undefined || !PROVIDER_TEXT_BACKENDS.has(provider))
+            && action.kind === 'fill' && !action.sensitive && !target.node.states?.secure && /^\d{2,}$/.test(text);
+          const options = obj({ ...this.actionTarget(target), text, delayMs: paced ? IOS_DIGIT_DELAY_MS : undefined, ...settle });
           // oxlint-disable-next-line unicorn/no-array-fill-with-reference-type -- agent-device fill, not Array#fill
-          return input.send(() => client.interactions.fill({ ...this.actionTarget(target), text: action.value, ...settle }));
-        case 'clear':
-          // oxlint-disable-next-line unicorn/no-array-fill-with-reference-type -- agent-device fill, not Array#fill
-          return input.send(() => client.interactions.fill({ ...this.actionTarget(target), text: '', ...settle }));
+          return input.send(() => client.interactions.fill(options), paced ? (text.length - 1) * IOS_DIGIT_DELAY_MS : 0);
+        }
         case 'check':
         case 'uncheck': {
           const wanted = action.kind === 'check';
@@ -2034,10 +2359,41 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           const projected = this.project(raw);
           if (projected.originUnknown) refuseUnknownOrigin();
           const region = this.scrollRegion(target, raw, projected);
-          const stabilization = gestureStabilization(operation);
-          const sent = await input.swipe(() => client.interactions.swipe({ ...swipeWithin(region, action.direction, action.momentum), ...stabilization }));
+          await this.pan(client, swipeDrags(region, action.direction, action.distance), action.durationMs, settle, input, operation.signal);
           this.noteGesture(operation);
-          return sent;
+          return undefined;
+        }
+        case 'scrollIntoView': {
+          // A device only lists on-screen nodes, so the target is already at
+          // least partly visible. Drag it toward the middle when clipped at a
+          // container edge, and leave it alone if it has no scroll container
+          // on screen or sits under a keyboard with unknown bounds.
+          if (target.originUnknown) return undefined;
+          const { raw, projected } = await this.fullCapture(operation, input);
+          const found = this.refind(target, projected.index);
+          if (found === undefined) throw new EngineError('NODE_STALE', `node ${target.id} is gone from the screen; re-resolve`, { retryable: true });
+          const container = scrollBoxOf(found.parent);
+          const rect = found.node.rect;
+          if (container === undefined || rect === undefined || projected.originUnknown) return undefined;
+          // Keep drags on screen and above the soft keyboard, matching
+          // `scrollRegion`. Any edge clipped by the screen or keyboard has
+          // hidden content past it.
+          const viewport = this.knownViewport ?? projected.screen;
+          const region = aboveKeyboard(viewport === undefined ? container : clipTo(container, viewport), raw, viewport);
+          if (region === undefined || region.width < 1 || region.height < 1) return undefined;
+          const visible = {
+            ...region,
+            hiddenAbove: container.hiddenAbove || region.y > container.y + 1,
+            hiddenBelow: container.hiddenBelow || region.y + region.height < container.y + container.height - 1,
+          };
+          const drags = centringDrags(rect, visible, this.options.platform === 'ios' ? 'points' : this.inDp() ? 'dp' : 'px');
+          if (drags.length === 0) return undefined;
+          // Settle even in deterministic tests because a follow-up positioned
+          // tap reads the node's box once and taps a bare coordinate, skipping
+          // the moving-list check that node actions perform.
+          await this.pan(client, drags, SCROLL_STEP.durationMs, this.settleOptions, input, operation.signal);
+          this.noteGesture(operation);
+          return undefined;
         }
         case 'scrollTo':
           return this.scrollToEdge(target, action.edge, operation, input);
@@ -2053,7 +2409,6 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
             }),
           );
         }
-        case 'scrollIntoView':
         case 'selectOption':
         case 'setInputFiles':
         case 'setInputFilePayloads':
@@ -2065,9 +2420,17 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     try {
       await raceAbort(() => this.track(run()), operation.signal, label);
     } catch (cause) {
+      // A split swipe that fails after its first drag still moved the
+      // screen, so the next action waits for it to settle.
+      if ((action.kind === 'swipe' || action.kind === 'scrollIntoView') && input.hasSent) {
+        this.noteGesture(operation);
+        this.markAction(before);
+      }
       throw staleOr(cause, label, this.where);
     }
-    this.markAction(before);
+    // Skip `markAction` when `scrollIntoView` sent no drag, so the next
+    // control doesn't wait on a no-op.
+    if (action.kind !== 'scrollIntoView' || input.hasSent) this.markAction(before);
   }
 
   /**
@@ -2091,7 +2454,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     // A capture that leaves nodes out never reads as unchanged, so it never ends the scroll.
     const signature = ({ raw, projected }: { raw: RawSnapshot; projected: ProjectedScreen }): string | undefined =>
       isTruncated(raw) ? undefined : regionSignature(projected.index, region);
-    const gesture = swipeWithin(region, EDGE_DIRECTION[edge], undefined);
+    const drag = dragWithin(region, EDGE_DIRECTION[edge], 0.5);
+    const gesture = { from: { x: drag.x, y: drag.y }, to: { x: drag.x + drag.dx, y: drag.y + drag.dy } };
     await dragToEdge({
       drag: async (count) => {
         // A cancel that lands as a read finishes sends no further drag.
@@ -2104,16 +2468,36 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
-   * Where `scrollTo` drags: the node's box, or the screen for the root,
-   * clipped to the screen and cut off above the soft keyboard. Refuses, with
+   * Returns `unchangedCapture` if it is within `CAPTURE_REUSE_MS`, otherwise
+   * takes a fresh full snapshot. Interactive-only snapshots can omit scroll
+   * containers, so this always captures the full tree in that mode.
+   */
+  private async fullCapture(operation: EngineCall, input: InputBudget): Promise<{ raw: RawSnapshot; projected: ProjectedScreen }> {
+    const latest = this.interactiveSnapshots ? undefined : this.unchangedCapture;
+    if (latest !== undefined && Date.now() - latest.at <= CAPTURE_REUSE_MS) return latest;
+    const raw = await this.snapshotOrEmpty(operation, false, input);
+    return { raw, projected: this.project(raw) };
+  }
+
+  /**
+   * Returns the drag region for `scrollTo` and `swipe`: the node's bounds, or
+   * the screen for the root, clipped to the screen and above the soft
+   * keyboard. When `swipeDirection` is set on the root, prefers the scroll
+   * container under the screen's centre that scrolls that way. Refuses, with
    * nothing sent, a node whose bounds may be window-local, a region with no
    * area, and a keyboard that is up with bounds the capture does not give.
    */
-  private scrollRegion(entry: NodeBinding | undefined, raw: RawSnapshot, projected: ProjectedScreen): Rect {
-    const viewport = projected.viewport ?? this.knownViewport;
+  private scrollRegion(entry: NodeBinding | undefined, raw: RawSnapshot, projected: ProjectedScreen, swipeDirection?: ScrollDirection): Rect {
+    // Prefer the session's confirmed screen size, since a capture can report
+    // the smaller app window bounds (see `viewportFor`).
+    const viewport = this.knownViewport ?? projected.screen;
     let rect: Rect | undefined;
     if (entry === undefined) {
-      rect = viewport === undefined ? undefined : { x: 0, y: 0, width: viewport.width, height: viewport.height };
+      const screen = viewport === undefined ? undefined : { x: 0, y: 0, width: viewport.width, height: viewport.height };
+      // Ignore containers when the capture couldn't place the window on screen,
+      // because their bounds are in a different coordinate space.
+      const container = screen === undefined || swipeDirection === undefined || projected.originUnknown ? undefined : scrollBoxAt(projected.index, { x: screen.width / 2, y: screen.height / 2 }, swipeDirection);
+      rect = container ?? screen;
     } else {
       const found = this.refind(entry, projected.index);
       if (found === undefined) throw new EngineError('NODE_STALE', `node ${entry.id} is gone from the screen; re-resolve`, { retryable: true });
@@ -2125,11 +2509,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const target = entry === undefined ? 'the screen' : `node ${entry.id}`;
     if (rect !== undefined && viewport !== undefined) rect = clipTo(rect, viewport);
     if (rect === undefined || rect.width < 1 || rect.height < 1) throw notActionable(`${target} has no bounds on screen to scroll within`);
-    const keyboard = viewport === undefined ? undefined : keyboardTop(raw, viewport);
-    if (keyboard === undefined && keyboardShowing(raw)) {
+    const region = aboveKeyboard(rect, raw, viewport);
+    if (region === undefined) {
       throw notActionable('the soft keyboard is up and its bounds are unknown, so a drag could land on it; dismiss it first');
     }
-    const region = above(rect, keyboard);
     if (region.height < 1) throw notActionable(`the soft keyboard covers ${target}; dismiss it first`);
     return region;
   }
@@ -2137,7 +2520,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   /**
    * {@link softKey} on this device. On Android, the typed `\b` becomes
    * `KEYCODE_DEL` only through agent-device's adb backend. The cloud
-   * providers in {@link NO_ADB_TEXT_PROVIDERS} take text through their own
+   * providers in {@link PROVIDER_TEXT_BACKENDS} take text through their own
    * backend instead (a WebDriver session inserts the character, and Revyl
    * types only at a point), so Backspace is refused there before anything is
    * sent. Limrun reaches its Android instances over adb, so it keeps it.
@@ -2145,7 +2528,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private softKey(key: string): SoftKey {
     const sent = softKey(key);
     const provider = this.device?.client?.leaseProvider;
-    if (sent.kind === 'delete' && this.options.platform === 'android' && provider !== undefined && NO_ADB_TEXT_PROVIDERS.has(provider)) {
+    if (sent.kind === 'delete' && this.options.platform === 'android' && provider !== undefined && PROVIDER_TEXT_BACKENDS.has(provider)) {
       throw unsupported(
         `agent-device cannot press Backspace on an Android device leased from ${provider}: only its own adb backend types \\b as the delete key; clear the field with locator.clear() or fill() instead`,
       );
@@ -2256,6 +2639,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       }
       const startedAt = Date.now();
       const raw = await this.snapshot(signal, false, input);
+      // Drop the cached capture since this raw snapshot supersedes it without being projected.
+      this.unchangedCapture = undefined;
       captureMs = Date.now() - startedAt;
       reading = { raw, shown: keyboardShownIn(raw, isTruncated(raw)) };
       if (typeof reading.shown === 'boolean' || reading.shown.settling !== true) return reading;
@@ -2284,35 +2669,20 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
-   * A keyboard agent-device refuses goes the way a user sends it away: a short
-   * drag on the screen, which a scroll view turns into a dismissal, each
-   * followed by a fresh look at whether the keyboard is still there.
-   * Horizontal first: on a vertical scroll view it is no scroll, so React
-   * Native's scroll view takes it as the touch outside the keyboard that
-   * dismisses by default, where a vertical drag scrolls the content and
-   * dismisses only under `keyboardDismissMode="on-drag"`. Vertical second,
-   * for the scroll views that dismiss on a drag alone. Maestro's
-   * `hideKeyboard` drags in the other order, and on a React Native screen
-   * that costs a drag plus the settle after it. The simulator's "Speed up
-   * your typing" tip, which sits over a keyboard the first time it appears,
-   * goes through its Continue button first. A drag that starts on a control
-   * presses it (a horizontal one is no scroll, so the control keeps the
-   * touch), so each drag starts where the latest capture shows none, inside
-   * a scroll view when the screen has one, see {@link keyboardDragStart}, and
-   * a screen with no such point is refused rather than touched. The sequence stops the moment the keyboard is gone,
-   * and a keyboard that outlives both drags fails naming what does work.
-   * Each look is the observation's own capture, sparse-tree retries
-   * included: a one-node tree has no keys and would pass for a dismissed
-   * keyboard.
+   * React Native scroll views dismiss on a touch outside the keyboard by
+   * default, so try a short horizontal drag first to keep the content still.
+   * SwiftUI's interactive dismissal needs a downward scroll past the top of
+   * the keyboard. Only that gesture can start on a list row. Recheck the
+   * keyboard and the available space after each gesture.
    */
   private async dismissKeyboardByGesture(signal: AbortSignal, input: InputBudget): Promise<void> {
     let reading = await this.keyboardReading(signal, input);
     if (await this.dismissKeyboardTip(reading.raw, signal, input)) reading = await this.keyboardReading(signal, input);
     if (reading.shown !== true) return;
-    for (const axis of ['horizontal', 'vertical'] as const) {
+    for (const gesture of ['horizontal', 'vertical', 'interactive'] as const) {
       const { raw } = reading;
       const projected = projectSnapshot(raw.nodes ?? [], { mintId: () => 'keyboard', viewport: raw.viewport });
-      const viewport = await this.viewportFor(projected.viewport, signal, input);
+      const viewport = await this.viewportFor(this.learnScreen(projected.viewport, raw.viewport !== undefined).screen, signal, input);
       const top = keyboardTop(raw, viewport);
       if (top === undefined) {
         throw new EngineError(
@@ -2321,7 +2691,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           { retryable: false },
         );
       }
-      const from = keyboardDragStart(projected, viewport, top);
+      const from = keyboardDragStart(projected, viewport, top, this.options.platform);
       if (from === undefined) {
         throw new EngineError(
           'UNSUPPORTED_CAPABILITY',
@@ -2329,16 +2699,26 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           { retryable: false },
         );
       }
-      const to = axis === 'horizontal'
-        ? { x: from.x - viewport.width * KEYBOARD_DRAG_RATIO, y: from.y }
-        : { x: from.x, y: from.y - viewport.height * KEYBOARD_DRAG_RATIO };
-      await this.command('keyboard.dismiss', (client) => input.swipe(() => client.interactions.swipe({ from, to })), signal);
+      const { point } = from;
+      if (gesture === 'interactive' || from.onRow) {
+        if (this.options.platform !== 'ios' || !from.inScrollView) break;
+        // agent-device clips swipes at the keyboard. A timed pan can follow it halfway down.
+        const dy = (top + viewport.height) / 2 - point.y;
+        await this.command('keyboard.dismiss', (client) =>
+          input.swipe(() => client.interactions.pan({ ...point, dx: 0, dy, durationMs: KEYBOARD_PAN_MS }), KEYBOARD_PAN_MS), signal);
+        if (await this.keyboardShown(signal, input)) break;
+        return;
+      }
+      const to = gesture === 'horizontal'
+        ? { x: point.x - viewport.width * KEYBOARD_DRAG_RATIO, y: point.y }
+        : { x: point.x, y: point.y - viewport.height * KEYBOARD_DRAG_RATIO };
+      await this.command('keyboard.dismiss', (client) => input.swipe(() => client.interactions.swipe({ from: point, to })), signal);
       reading = await this.keyboardReading(signal, input);
       if (reading.shown !== true) return;
     }
     throw new EngineError(
       'UNSUPPORTED_CAPABILITY',
-      `keyboard dismissal failed: the keyboard stayed up through a horizontal and a vertical drag. ${KEYBOARD_ALTERNATIVES}`,
+      `keyboard dismissal failed: the keyboard stayed up after dragging. ${KEYBOARD_ALTERNATIVES}`,
       { retryable: false },
     );
   }
@@ -2431,9 +2811,20 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return new Blob([masked.data.slice()], { type: 'image/png' });
   }
 
-  /** Raw device pixels; cleanup follows the capture even when its caller abandons it. */
-  private rawScreenshot(signal: AbortSignal, capture: ScreenshotCapture, budget: InputBudget): Promise<Uint8Array> {
-    return this.captureScreenshot(signal, async (shot, file) => new Uint8Array(readFileSync(shot.path ?? file)), capture, budget);
+  /**
+   * Raw device pixels, and the display density agent-device labelled them
+   * with under dp; cleanup follows the capture even when its caller abandons it.
+   */
+  private rawScreenshot(signal: AbortSignal, capture: ScreenshotCapture, budget: InputBudget): Promise<{ data: Uint8Array; density: number | undefined }> {
+    return this.captureScreenshot(
+      signal,
+      async (shot, file) => ({
+        data: new Uint8Array(readFileSync(shot.path ?? file)),
+        density: shot.coordinates?.unit === 'dp' ? shot.coordinates.pixelDensity : undefined,
+      }),
+      capture,
+      budget,
+    );
   }
 
   /**
@@ -2452,7 +2843,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         const directory = mkdtempSync(path.join(tmpdir(), 'e2e-agent-device-'));
         const file = path.join(directory, 'screenshot.png');
         try {
-          return await read(await client.capture.screenshot({ path: file, ...(capture.normalizeStatusBar === true ? { normalizeStatusBar: true } : {}) }), file);
+          const shot = await client.capture.screenshot({ path: file, ...(capture.normalizeStatusBar === true ? { normalizeStatusBar: true } : {}) });
+          if (this.inDp() && shot.coordinates?.unit === 'px') throw densityUnknown('screenshot');
+          return await read(shot, file);
         } finally {
           rmSync(directory, { recursive: true, force: true });
         }
@@ -2467,14 +2860,26 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * hold a credential must not leave the engine.
    */
   private async maskedScreenshot(operation: EngineCall, budget: InputBudget): Promise<{ data: Uint8Array; masked: number }> {
-    const secure = secureBounds(this.project(await this.snapshotOrEmpty(operation, false, budget)));
+    const projected = this.project(await this.snapshotOrEmpty(operation, false, budget));
+    const secure = secureBounds(projected);
     if (secure === undefined) {
       throw new ConfigurationError('POLICY_DENIED', 'a secure field on screen has no bounds to mask, so the screenshot is withheld');
     }
-    const data = await this.rawScreenshot(operation.signal, {}, budget);
-    const masked = await redactSecure(data, secure, this.knownViewport);
+    const shot = await this.rawScreenshot(operation.signal, {}, budget);
+    if (secure.length > 0 && densityChanged(projected, shot.density)) {
+      throw new EngineError('ENGINE_FAILURE', 'the display density changed between the screen capture and the screenshot, so the secure fields on it can\'t be placed to mask them; screenshot withheld', {
+        retryable: false,
+      });
+    }
+    const masked = await redactSecure(shot.data, secure, this.maskScale(projected, this.knownViewport));
     if (masked === undefined) {
       throw new EngineError('ENGINE_FAILURE', 'the screenshot could not be read to mask the secure fields on screen; screenshot withheld', {
+        retryable: false,
+      });
+    }
+    if (masked === 'size-mismatch') {
+      const remedy = this.inDp() ? '. If the app window sits beside a side navigation bar, mobile({ platform: \'android\', coordinates: \'px\' }) masks it' : '';
+      throw new EngineError('ENGINE_FAILURE', `the screenshot's size doesn't match the screen, so the secure fields on it can't be placed to mask them; screenshot withheld${remedy}`, {
         retryable: false,
       });
     }
@@ -2484,34 +2889,60 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   /**
    * Viewport pixels for an observation. Best-effort: a screenshot that cannot
    * be produced, or whose secure fields cannot be masked, costs the observation
-   * its image, not the step, unless the operation's budget ran out. A screen
+   * its image, not the step, unless the operation's budget ran out or an
+   * Android screenshot under dp has no display density, which no retry
+   * changes. A screen
    * with a secure field that has no bounds to mask takes none and reports no
-   * regions masked, so the harness knows the pixels were withheld.
+   * regions masked, so the harness knows the pixels were withheld, and so does
+   * one whose image is not the size of the screen its labelled bounds describe
+   * or whose display density changed since the capture.
    */
   private async capturePixels(
     operation: EngineCall,
-    projected: ProjectedSnapshot,
+    projected: ProjectedScreen,
     viewport: ViewportSize,
     capture: ScreenshotCapture,
     budget: InputBudget,
   ): Promise<{ pixels?: ObservationPixels; masked: number } | undefined> {
     const secure = secureBounds(projected);
     if (secure === undefined) return { masked: 0 };
-    let raw: Uint8Array;
+    let shot: { data: Uint8Array; density: number | undefined };
     try {
-      raw = await this.rawScreenshot(operation.signal, capture, budget);
+      shot = await this.rawScreenshot(operation.signal, capture, budget);
     } catch (cause) {
-      if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') throw cause;
+      if ((cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') || isDensityUnknown(cause)) throw cause;
       return undefined;
     }
-    const redacted = await redactSecure(raw, secure, viewport);
+    if (secure.length > 0 && densityChanged(projected, shot.density)) return { masked: 0 };
+    const redacted = await redactSecure(shot.data, secure, this.maskScale(projected, viewport));
     // Masking runs off the event loop; a capture cancelled meanwhile is not returned.
     if (operation.signal.aborted) throw new EngineError('CANCELLED', 'screenshot cancelled', { retryable: false });
     if (redacted === undefined) return undefined;
+    if (redacted === 'size-mismatch') return { masked: 0 };
+    // An Android capture is at the density agent-device divided by under dp,
+    // and at 1 in physical pixels, whatever the viewport measures: a window
+    // beside a side navigation bar is narrower than the whole-display image.
+    const scale = this.options.coordinates === 'px' ? 1 : projected.density;
     return {
-      pixels: { data: redacted.data, mediaType: 'image/png' },
+      pixels: { data: redacted.data, mediaType: 'image/png', ...(scale === undefined ? {} : { scale }) },
       masked: redacted.masked,
     };
+  }
+
+  /**
+   * How `redactSecure` places secure bounds on a screenshot: as they are on
+   * Android under `coordinates: 'px'`, at the capture's density under dp,
+   * and by the image's width over `viewport`'s otherwise. Under
+   * `coordinates: 'px'` the image is checked against the capture's screen,
+   * reported or read off its nodes. Under dp it is checked against the
+   * screen only when agent-device reported it, and withheld otherwise (see
+   * `learnScreen`).
+   */
+  private maskScale(projected: ProjectedScreen, viewport: ViewportSize | undefined): PointScale {
+    if (this.options.coordinates === 'px') return { physical: projected.screen };
+    const screen = projected.screenReported ? projected.screen : undefined;
+    if (projected.density === undefined) return { pointWidth: viewport?.width };
+    return { density: projected.density, screen };
   }
 }
 
@@ -2530,20 +2961,31 @@ function secureBounds(projected: ProjectedSnapshot): readonly Rect[] | undefined
 }
 
 /**
- * Paints the secure bounds black on a screenshot of the same screen.
- * Returns the masked bytes and how many regions were covered, or undefined
- * when the image cannot be read or edited: the caller then withholds the
- * image rather than ship one it could not prove redacted. Bounds are in
- * logical points; the image may be at device scale.
+ * Whether a dp screenshot is labelled with a display density other than the
+ * capture's: the density changed between the two, so the capture's bounds
+ * no longer place its secure fields on the image.
+ */
+function densityChanged(projected: ProjectedScreen, density: number | undefined): boolean {
+  return density !== undefined && density !== projected.density;
+}
+
+/**
+ * Paints the secure bounds black on a screenshot of the same screen, placed
+ * by `scale`. Returns the masked bytes and how many regions were covered,
+ * or undefined when the image cannot be read or edited: the caller then
+ * withholds the image rather than ship one it could not prove redacted. An
+ * image that is not the screen `scale` names is `size-mismatch` (see
+ * `maskPng`).
  */
 async function redactSecure(
   data: Uint8Array,
   secure: readonly Rect[],
-  viewport: ViewportSize | undefined,
-): Promise<{ data: Uint8Array; masked: number } | undefined> {
+  scale: PointScale,
+): Promise<{ data: Uint8Array; masked: number } | 'size-mismatch' | undefined> {
   if (secure.length === 0) return { data, masked: 0 };
   try {
-    return { data: await maskPng(data, secure, viewport?.width), masked: secure.length };
+    const masked = await maskPng(data, secure, scale);
+    return masked === 'size-mismatch' ? masked : { data: masked, masked: secure.length };
   } catch {
     return undefined;
   }

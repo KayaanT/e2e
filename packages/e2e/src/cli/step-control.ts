@@ -19,38 +19,33 @@ import fs from 'node:fs';
 import net from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import picocolors from 'picocolors';
-import { z } from 'zod';
+import type { z } from 'zod';
 import { classifyError, codedMessage, ConfigurationError, errorMessage, exitCodeForCategory } from '@e2e-dev/core/lib/internal/errors';
+import { claimSocket, isSocketListening } from '../internal/local-socket.ts';
 import { bounded } from '../report/format.ts';
-import { printsAtEnd, stepOutcome } from '../report/list-model.ts';
-import { stepLine, stepPromptText } from '../report/list-steps.ts';
 import type { RunEventSink } from '../run/events.ts';
 import { writeTerminal } from '../run/process-output.ts';
-import { run, type RunOptions, type RunOutcome } from '../run/runner.ts';
+import type { RunOptions, RunOutcome } from '../run/runner.ts';
 import type { OutputStream, RunnerOutput } from '../run/process-output.ts';
 import type { BeforeStep, HeldStep, StepHoldContext, StepPrompt } from '../run/step-hold.ts';
-import {
-  ATTACH_PROTOCOL,
-  AttachHello,
-  type AttachReply,
-  AttachRequest,
-  type HeldTestAttachment,
-  NO_HELD_TEST,
-} from '../run/step-attachment-wire.ts';
-import { parseLine, readSocketLines, stepAddress, type StepAddress } from '../run/step-socket.ts';
+import type { AttachReply, HeldTestAttachment } from '../run/step-attachment-wire.ts';
+import { parseLine, readSocketLines, stepAddress, type StepAction, type StepAddress } from '../run/step-socket.ts';
 import type { Keyboard } from './keyboard.ts';
 import type { SignalLadder } from './signals.ts';
-import { STEP_ACTIONS, StepGate, type StepAction } from './step.ts';
-import { StepKeyboard } from './step-viewer.ts';
+import type { StepKeyboard } from './step-viewer.ts';
+
+type Wire = typeof import('./step-control-wire.ts');
+type StepRequest = z.infer<Wire['StepRequest']>;
+type StepReply = z.infer<Wire['StepReply']>;
+type AttachRequest = z.infer<Wire['AttachRequest']>;
 
 /**
- * What a command sends, and what the background run answers: the text the
- * command prints and the exit code it ends with. The starting command names
- * its run's log, so it never drives a run another command started.
+ * Loads the messages' schemas, which load zod, only once a socket is served
+ * or asked, so a run that never opens one never loads zod.
  */
-const StepRequest = z.object({ action: z.enum(STEP_ACTIONS), log: z.string().optional() });
-const StepReply = z.object({ text: z.string(), exitCode: z.number() });
-type StepReply = z.infer<typeof StepReply>;
+function loadWire(): Promise<Wire> {
+  return import('./step-control-wire.ts');
+}
 
 /** A held step that hasn't been shown to a command yet. */
 type UnseenPrompt = {
@@ -67,8 +62,6 @@ type PauseKeyboardOptions = {
 const IDLE_STOP_MS = 30 * 60_000;
 /** How long an answer waits for more steps of the same `Promise.all` to be held beside the first. */
 const JOIN_MS = 100;
-/** A claim lock older than this was left by a run killed while it claimed, which takes milliseconds. */
-const STALE_LOCK_MS = 10_000;
 /** How often the starting command looks for the background run's socket while it boots. */
 const CONNECT_POLL_MS = 100;
 /** How long the run waits, once it has ended, for its last answers to reach their commands. */
@@ -86,7 +79,7 @@ const ALREADY_GOING_AT_PAUSE = 'another run in this directory is already control
  * Sends one request and reads the answer. `absent` when nothing listens;
  * `closed` when the run hung up without answering.
  */
-function ask(socket: string, request: z.infer<typeof StepRequest>): Promise<StepReply | 'absent' | 'closed'> {
+function ask(wire: Wire, socket: string, request: StepRequest): Promise<StepReply | 'absent' | 'closed'> {
   return new Promise((resolve) => {
     let received = '';
     let connected = false;
@@ -104,25 +97,9 @@ function ask(socket: string, request: z.infer<typeof StepRequest>): Promise<Step
         resolve('absent');
         return;
       }
-      resolve(parseLine(received, StepReply) ?? 'closed');
+      resolve(parseLine(received, wire.StepReply) ?? 'closed');
     });
   });
-}
-
-/** Whether a stepped run listens on `socket`; connects and hangs up without asking anything. */
-function listening(socket: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const connection = net.connect(socket, () => {
-      connection.end();
-      resolve(true);
-    });
-    connection.on('error', () => resolve(false));
-  });
-}
-
-/** Removes a socket file. Named pipes leave nothing behind. */
-function removeSocket(socket: string): void {
-  if (process.platform !== 'win32') fs.rmSync(socket, { force: true });
 }
 
 /** Reads what the log gained since `offset`. */
@@ -141,9 +118,11 @@ function readSince(file: string, offset: number): { readonly text: string; reado
  * already listens for this directory.
  */
 export async function startStepped(address: StepAddress, args: readonly string[]): Promise<number> {
-  if (await listening(address.socket)) {
+  if (await isSocketListening(address.socket)) {
     throw new ConfigurationError('RUNNER_BUSY', ALREADY_GOING);
   }
+  // Before the child starts, so a failed import leaves no run and no log behind.
+  const wire = await loadWire();
   // Before a `--`, which ends the options.
   const end = args.includes('--') ? args.indexOf('--') : args.length;
   const serveArgs = [...args.slice(0, end), '--step-serve', address.log, ...args.slice(end)];
@@ -162,7 +141,7 @@ export async function startStepped(address: StepAddress, args: readonly string[]
   process.stdout.write('No terminal, so the run goes on in the background. Drive it from this directory with e2e run --step next, rest, or stop.\n');
   for (;;) {
     // `next` runs no step a command has not printed, so this waits for the first held one.
-    const answer = await ask(address.socket, { action: 'next', log: address.log });
+    const answer = await ask(wire, address.socket, { action: 'next', log: address.log });
     if (typeof answer === 'object') {
       child.unref();
       process.stdout.write(answer.text);
@@ -180,73 +159,19 @@ export async function startStepped(address: StepAddress, args: readonly string[]
 
 /** A later command: sends `action` to the stepped run for this directory and prints its answer. */
 export async function sendStep(address: StepAddress, action: StepAction): Promise<number> {
-  const answer = await ask(address.socket, { action });
+  const answer = await ask(await loadWire(), address.socket, { action });
   if (answer === 'absent') throw new Error('no run in this directory can be controlled with e2e run --step: start one with e2e run <files> --step, or wait until a test is paused at screen.pause()');
   if (answer === 'closed') throw new Error('the run was killed before it answered; start it again');
   process.stdout.write(answer.text);
   return answer.exitCode;
 }
 
-/**
- * Listens on `address.socket`; a socket file a dead run left is removed, a
- * live run's is refused with `busyMessage`. The run holds `address.lock`, created exclusively,
- * while it claims, so two runs starting at once over a dead run's file cannot
- * both remove it and listen: the one without the lock is refused. A lock a
- * run killed mid-claim left is refused too, with its path to remove. Named pipes
- * go with their process, so a taken one is always live. When the process
- * exits while the server still listens (a forced exit, a host that ends
- * first), the socket file is removed on exit. Otherwise `server.close()`
- * removes it.
- */
-async function claim(server: net.Server, address: StepAddress, busyMessage: string): Promise<void> {
-  const busy = (cause: unknown): ConfigurationError =>
-    new ConfigurationError('RUNNER_BUSY', busyMessage, { cause });
-  const listen = (): Promise<void> =>
-    new Promise((resolve, reject) => {
-      const onError = (cause: Error): void => {
-        server.off('listening', onListening);
-        reject(cause);
-      };
-
-      const onListening = (): void => {
-        server.off('error', onError);
-        resolve();
-      };
-
-      server.once('error', onError);
-      server.once('listening', onListening);
-      server.listen(address.socket);
-    });
-  let held: number;
-  try {
-    held = fs.openSync(address.lock, 'wx', 0o600);
-  } catch (cause) {
-    if ((cause as NodeJS.ErrnoException).code !== 'EEXIST') throw cause;
-    // Never removed here: two runs that both found it stale could both take it.
-    const made = fs.statSync(address.lock, { throwIfNoEntry: false })?.mtimeMs ?? Date.now();
-    if (Date.now() - made < STALE_LOCK_MS) throw busy(cause);
-    throw new ConfigurationError('RUNNER_BUSY', `${address.lock} was left by a run killed while it took control of this directory; remove it and run again`, { cause });
-  }
-  try {
-    await listen();
-  } catch (cause) {
-    if ((cause as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw cause;
-    if (process.platform === 'win32' || (await listening(address.socket))) throw busy(cause);
-    removeSocket(address.socket);
-    await listen();
-  } finally {
-    fs.closeSync(held);
-    fs.rmSync(address.lock, { force: true });
-  }
-
-  const removeOnExit = (): void => {
-    if (server.listening) {
-      removeSocket(address.socket);
-    }
-  };
-
-  process.once('exit', removeOnExit);
-  server.once('close', () => process.off('exit', removeOnExit));
+/** Listens on `address.socket` using the shared exclusive lockfile and stale-socket cleanup. */
+function claim(server: net.Server, address: StepAddress, busyMessage: string): Promise<void> {
+  return claimSocket(server, address, {
+    busy: busyMessage,
+    staleLock: (lock) => `${lock} was left by a run killed while it took control of this directory; remove it and run again`,
+  });
 }
 
 /**
@@ -263,13 +188,14 @@ function answerWaiting(waiting: Map<net.Socket, string>, reply: StepReply, sent:
 }
 
 type AttachmentSocketOptions = {
+  readonly wire: Wire;
   readonly attach: () => StepHoldContext['attach'] | undefined;
   readonly onError: (cause: unknown) => void;
 };
 
 type CommandServerOptions = AttachmentSocketOptions & {
   readonly version: string;
-  readonly step: (client: net.Socket, request: z.infer<typeof StepRequest>) => void;
+  readonly step: (client: net.Socket, request: StepRequest) => void;
 };
 
 /** Handles requests on one attachment connection. */
@@ -351,10 +277,10 @@ function attachmentConnection(client: net.Socket, options: AttachmentSocketOptio
           const attach = options.attach();
 
           if (attach === undefined) {
-            throw new ConfigurationError('NO_SESSION', NO_HELD_TEST);
+            throw new ConfigurationError('NO_SESSION', options.wire.NO_HELD_TEST);
           }
 
-          const opened = await attach(request.id, connection.signal, request.sessionId);
+          const opened = await attach(request.id, request.gateway, connection.signal, request.sessionId);
 
           if (connection.signal.aborted || client.writableEnded) {
             await opened.detach();
@@ -395,8 +321,8 @@ function attachmentConnection(client: net.Socket, options: AttachmentSocketOptio
           const { requestId, name } = request;
 
           requestIdToClear = requestId;
-          const text = await attached.detail(name);
-          write({ type: 'detail', requestId, text });
+          const { text, tool } = await attached.detail(name);
+          write({ type: 'detail', requestId, text, tool });
 
           return;
         }
@@ -408,8 +334,15 @@ function attachmentConnection(client: net.Socket, options: AttachmentSocketOptio
 
           requestIdToClear = requestId;
           calls.set(requestId, cancel);
-          const { errorCode, ...result } = await attached.call(name, args, cancel.signal);
-          write({ type: 'result', requestId, result, errorCode });
+          const { tool, errorCode, errorCategory, ...result } = await attached.call(name, args, cancel.signal);
+          write({
+            type: 'result',
+            requestId,
+            result,
+            ...(tool === undefined ? {} : { tool }),
+            ...(errorCode === undefined ? {} : { errorCode }),
+            ...(errorCategory === undefined ? {} : { errorCategory }),
+          });
 
           return;
         }
@@ -443,7 +376,7 @@ function attachmentConnection(client: net.Socket, options: AttachmentSocketOptio
         return false;
       }
 
-      const request = parseLine(line, AttachRequest);
+      const request = parseLine(line, options.wire.AttachRequest);
 
       if (request === undefined) {
         client.destroy();
@@ -470,26 +403,26 @@ function commandServer(options: CommandServerOptions) {
         return receive(line);
       }
 
-      const hello = parseLine(line, AttachHello);
+      const hello = parseLine(line, options.wire.AttachHello);
 
       if (hello !== undefined) {
         let error: Extract<AttachReply, { type: 'error' }> | undefined;
 
-        if (hello.protocol !== ATTACH_PROTOCOL) {
+        if (hello.protocol !== options.wire.ATTACH_PROTOCOL) {
           error = {
             type: 'error',
             category: 'configuration',
             code: 'UNSUPPORTED_CAPABILITY',
             message: 'attachment protocol mismatch between ' +
-              `e2e mcp (e2e ${hello.version}) and e2e run (e2e ${options.version}). ` +
-              'Run the same e2e version for e2e mcp and e2e run.',
+              `the session client (e2e ${hello.version}) and e2e run (e2e ${options.version}). ` +
+              'Run the same e2e version for both.',
           };
         } else if (runEnded) {
           error = {
             type: 'error',
             category: 'configuration',
             code: 'NO_SESSION',
-            message: NO_HELD_TEST,
+            message: options.wire.NO_HELD_TEST,
           };
         }
 
@@ -505,7 +438,7 @@ function commandServer(options: CommandServerOptions) {
 
         const reply = {
           type: 'hello',
-          protocol: ATTACH_PROTOCOL,
+          protocol: options.wire.ATTACH_PROTOCOL,
           version: options.version,
         } satisfies AttachReply;
 
@@ -514,7 +447,7 @@ function commandServer(options: CommandServerOptions) {
         return true;
       }
 
-      const request = parseLine(line, StepRequest);
+      const request = parseLine(line, options.wire.StepRequest);
 
       if (request === undefined) {
         client.destroy();
@@ -556,6 +489,13 @@ function commandServer(options: CommandServerOptions) {
  * before any command got an answer keeps its log for the starting command.
  */
 export async function serveSteps(options: RunOptions, version: string, signals: SignalLadder, address: StepAddress): Promise<RunOutcome> {
+  const [{ run }, { StepGate }, { printsAtEnd, stepOutcome }, { stepLine, stepPromptText }, wire] = await Promise.all([
+    import('../run/runner.ts'),
+    import('./step.ts'),
+    import('../report/list-model.ts'),
+    import('../report/list-steps.ts'),
+    loadWire(),
+  ]);
   /** The held step no command has printed yet. */
   let unseen: UnseenPrompt | undefined;
   let stopping = false;
@@ -642,7 +582,7 @@ export async function serveSteps(options: RunOptions, version: string, signals: 
     clearTimeout(idle);
     if (held) idle = setTimeout(stop, IDLE_STOP_MS);
   };
-  const handle = (client: net.Socket, { action, log }: z.infer<typeof StepRequest>): void => {
+  const handle = (client: net.Socket, { action, log }: StepRequest): void => {
     // Another start's command, which waits for its own run to fail.
     if (log !== undefined && log !== address.log) {
       client.destroy();
@@ -656,6 +596,7 @@ export async function serveSteps(options: RunOptions, version: string, signals: 
 
   let attach: StepHoldContext['attach'] | undefined;
   const { server, endAttachments } = commandServer({
+    wire,
     version,
     step: handle,
     attach: () => attach,
@@ -750,6 +691,12 @@ export async function servePauses(
   keys?: Pick<Keyboard<unknown>, 'pause' | 'resume'>,
   { holdSteps: steps = false, interrupt = stop }: PauseKeyboardOptions = {},
 ): Promise<RunOutcome> {
+  const [{ run }, { StepGate }, { StepKeyboard }, { stepPromptText }] = await Promise.all([
+    import('../run/runner.ts'),
+    import('./step.ts'),
+    import('./step-viewer.ts'),
+    import('../report/list-steps.ts'),
+  ]);
   /** The first pause on the prompt currently shown. */
   let shown: HeldStep | undefined;
   /** Waiting commands and the note that precedes each answer. */
@@ -783,7 +730,10 @@ export async function servePauses(
     }
   };
   let attach: StepHoldContext['attach'] | undefined;
-  const { server, endAttachments } = commandServer({
+  /** The socket's server, made once the first pause loads the schemas. */
+  let control: ReturnType<typeof commandServer> | undefined;
+  const serve = (wire: Wire) => commandServer({
+    wire,
     version,
     attach: () => attach,
     onError: (cause) => print(`closing an attachment failed: ${codedMessage(cause)}`),
@@ -900,8 +850,11 @@ export async function servePauses(
   const onPause: BeforeStep = async (step, context) => {
     attach = context.attach;
     // In a terminal, keys resume the test even if another run owns the socket.
-    claimed ??= Promise.resolve()
-      .then(() => claim(server, stepAddress(options.cwd ?? process.cwd()), ALREADY_GOING_AT_PAUSE))
+    claimed ??= loadWire()
+      .then((wire) => {
+        control = serve(wire);
+        return claim(control.server, stepAddress(options.cwd ?? process.cwd()), ALREADY_GOING_AT_PAUSE);
+      })
       .catch((cause: unknown) => {
         if (stdin === undefined) {
           claimed = undefined;
@@ -924,8 +877,8 @@ export async function servePauses(
     closeKeyboard();
     // Wait for a pending claim so it can't start listening after the server closes.
     await Promise.allSettled([claimed]);
-    endAttachments(sent);
-    server.close();
+    control?.endAttachments(sent);
+    control?.server.close();
     ended = reply;
     answerWaiting(waiting, reply, sent);
     await Promise.race([Promise.all(sent), sleep(FLUSH_MS, undefined, { ref: false })]);

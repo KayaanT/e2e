@@ -1,14 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { projectPriorSteps } from '@e2e-dev/core/lib/agent/ledger';
-import { publishAttempt, type PublishedAttempt } from '@e2e-dev/core/lib/expect/attempt';
-import { SoftFailures } from '@e2e-dev/core/lib/expect/soft';
+import { publishAttempt, type PublishedAttempt } from '../../src/expect/attempt.ts';
+import { SoftFailures } from '../../src/expect/soft.ts';
 import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
 import { TestError } from '@e2e-dev/core/lib/internal/errors';
-import { runTestStep } from '@e2e-dev/core/lib/internal/test-step';
+import { runTestStep } from '../../src/internal/test-step.ts';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
-import { StepRecorder, type StepHoldRequest, type StepProgress } from '@e2e-dev/core/lib/run/steps';
+import { StepRecorder, type StepHoldRequest } from '@e2e-dev/core/lib/run/steps';
+import { reportProgress, type StepProgress } from '../../src/run/records.ts';
 
 const tap = (steps: StepRecorder, label: string, body: () => Promise<void> = async () => {}): Promise<void> => steps.run('locator', 'locator.tap', label, body);
 
@@ -46,9 +47,8 @@ describe('StepRecorder.group', () => {
     expect(call!.error).toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
   });
 
-  it('keeps the error its own body threw, and one the body wrapped', async () => {
+  it('keeps an error its body wrapped around a failed call', async () => {
     const steps = new StepRecorder('a');
-    await steps.group('Own', () => { throw new TestError('ASSERTION_FAILED', 'wrong total'); }).catch(() => undefined);
     await steps
       .group('Wrapped', async () => {
         try {
@@ -59,8 +59,7 @@ describe('StepRecorder.group', () => {
       })
       .catch(() => undefined);
 
-    expect(steps.all()[0]).toMatchObject({ label: 'Own', status: 'failed', error: { code: 'ASSERTION_FAILED', message: 'wrong total' } });
-    expect(steps.all()[1]).toMatchObject({ label: 'Wrapped', status: 'failed', error: { code: 'ASSERTION_FAILED', message: 'could not log in' } });
+    expect(steps.all()[0]).toMatchObject({ label: 'Wrapped', status: 'failed', error: { code: 'ASSERTION_FAILED', message: 'could not log in' } });
   });
 
   it('passes when the body catches a failed call', async () => {
@@ -104,7 +103,7 @@ describe('StepRecorder.group', () => {
 
   it('tells reporters which test.step a step runs inside', async () => {
     const progress: StepProgress[] = [];
-    const steps = new StepRecorder('a', { onProgress: (fact) => progress.push(fact) });
+    const steps = new StepRecorder('a', { onProgress: reportProgress('a', 0, (fact) => progress.push(fact)) });
     await steps.group('Log in', () => tap(steps, 'button'));
 
     const starts = progress.filter((fact) => fact.phase === 'start');
@@ -178,20 +177,6 @@ describe('StepRecorder.group', () => {
     expect(steps.all().find((step) => step.label === 'Later')).toMatchObject({ status: 'failed', error: { code: 'LOCATOR_NOT_FOUND' } });
   });
 
-  it('records no error for either of two calls that fail side by side in it', async () => {
-    const steps = new StepRecorder('a');
-    await steps
-      .group('Both', () =>
-        Promise.all([
-          tap(steps, 'one', async () => { throw new TestError('LOCATOR_NOT_FOUND', 'no one'); }),
-          tap(steps, 'two', async () => { throw new TestError('LOCATOR_NOT_FOUND', 'no two'); }),
-        ]),
-      )
-      .catch(() => undefined);
-    expect(steps.all()[0]).toMatchObject({ status: 'failed' });
-    expect(steps.all()[0]!.error).toBeUndefined();
-  });
-
   it('passes when its body throws what the caller calls a verdict, and throws it on', async () => {
     const steps = new StepRecorder('a');
     const skip = { skipped: true };
@@ -236,17 +221,18 @@ describe('StepRecorder.group', () => {
   it('ends after a call another session runs inside it', async () => {
     const cut = new AbortController();
     const steps = new StepRecorder('a');
-    let guest: ReturnType<StepRecorder['guest']> | undefined;
+    const closed = new AbortController();
+    const guest = steps.forContext('launch-1', { signal: closed.signal });
     const pending = steps
       .group('Second user waits', () => {
-        guest = steps.guest({ kind: 'locator', api: 'locator.waitFor', label: 'button', actor: 'launch-1', source: undefined });
+        guest.run('locator', 'locator.waitFor', 'button', () => new Promise<void>(() => {})).catch(() => undefined);
         return new Promise<void>(() => {});
       }, { signal: cut.signal })
       .catch((error: unknown) => error);
     cut.abort();
     await new Promise((resolve) => setImmediate(resolve));
     expect(steps.busy).toBe(true);
-    guest!.end({ status: 'cancelled', durationMs: 1 });
+    closed.abort(new TestError('CANCELLED', 'the context is closed'));
     expect(await pending).toMatchObject({ code: 'CANCELLED' });
     expect(steps.all().map((step) => [step.label, step.status, step.parent])).toEqual([
       ['Second user waits', 'cancelled', undefined],
@@ -257,13 +243,14 @@ describe('StepRecorder.group', () => {
   it('ends after a call its body starts in answer to the cut', async () => {
     const cut = new AbortController();
     const steps = new StepRecorder('a', { signal: cut.signal });
-    let cleanup: ReturnType<StepRecorder['guest']> | undefined;
+    const guest = steps.forContext('launch-1', {});
+    let cleaned = (): void => undefined;
     const pending = steps
       .group('Log in', async () => {
         try {
           await tap(steps, 'button', () => new Promise<void>(() => {}));
         } catch {
-          cleanup = steps.guest({ kind: 'locator', api: 'locator.tap', label: 'cleanup', actor: 'launch-1', source: undefined });
+          void tap(guest, 'cleanup', () => new Promise<void>((resolve) => { cleaned = resolve; }));
           await new Promise<void>(() => {});
         }
       })
@@ -271,7 +258,7 @@ describe('StepRecorder.group', () => {
     cut.abort(new TestError('CANCELLED', 'the test timed out'));
     await new Promise((resolve) => setImmediate(resolve));
     expect(steps.busy).toBe(true);
-    cleanup!.end({ status: 'passed', durationMs: 1 });
+    cleaned();
     expect(await pending).toMatchObject({ code: 'CANCELLED' });
     expect(steps.all().map((step) => [step.label, step.status])).toEqual([['Log in', 'cancelled'], ['button', 'cancelled'], ['cleanup', 'passed']]);
   });

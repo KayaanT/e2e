@@ -19,14 +19,14 @@ const WORD = /[\p{ID_Continue}$#\u200c\u200d]/u;
 function skipTrivia(text: string, at: number): number {
   let index = at;
   while (index < text.length) {
-    if (/\s/.test(text[index]!)) index += 1;
+    if (/\s/.test(text[index]!)) {index += 1;}
     else if (text.startsWith('//', index)) {
       const end = text.indexOf('\n', index);
       index = end === -1 ? text.length : end + 1;
     } else if (text.startsWith('/*', index)) {
       const end = text.indexOf('*/', index + 2);
       index = end === -1 ? text.length : end + 2;
-    } else break;
+    } else {break;}
   }
   return index;
 }
@@ -102,9 +102,9 @@ function parameterAt(source: string, position: number): string | undefined {
       return rest !== -1 && rest < position ? parameters[rest] : parameters[position];
     }
     // A method's name may be computed or quoted: `['a b']({ app }) {}`.
-    if (char === '[') index = skipGroup(source, index);
-    else if (QUOTES.has(char)) index = skipQuoted(source, index);
-    else if (char === '*') index += 1;
+    if (char === '[') {index = skipGroup(source, index);}
+    else if (QUOTES.has(char)) {index = skipQuoted(source, index);}
+    else if (char === '*') {index += 1;}
     else if (WORD.test(char)) {
       let end = index;
       while (end < source.length && WORD.test(source[end]!)) end += 1;
@@ -112,7 +112,7 @@ function parameterAt(source: string, position: number): string | undefined {
       // An arrow function with one bare parameter has no parentheses: `fixtures => {}`.
       if (source.startsWith('=>', after)) return position === 0 ? source.slice(index, end) : undefined;
       index = end;
-    } else return undefined;
+    } else {return undefined;}
     index = skipTrivia(source, index);
   }
   return undefined;

@@ -21,7 +21,7 @@ const listeners = () => [process.listenerCount('unhandledRejection'), process.li
 const before = listeners();
 const engine = defineEngine({
   name: 'noop', version: '1', platform: 'test',
-  start: async () => ({ open: async () => ({ dispose: async () => undefined }), dispose: ${workerDispose} }),
+  start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: ${workerDispose} }),
 });
 const outcome = await run({
   cwd: process.cwd(),
@@ -122,6 +122,29 @@ test('never starts', async () => {});
     expect(outcome.runErrors).toEqual([['ERROR', 'boom-uncaught']]);
     expect(outcome.exitCode).toBe(3);
     expect(outcome.listeners).toEqual({ before: [0, 0], after: [0, 0] });
+  });
+
+  it('reports a failed worker fixture teardown after a fatal error', () => {
+    const outcome = runInHost({
+      'tests/throws.e2e.ts': `import { test as base } from 'e2e';
+
+const test = base.extend({
+  connection: [async ({}, use) => {
+    await use('connected');
+    throw new Error('disconnect failed');
+  }, { scope: 'worker' }],
+});
+
+test('throws off the stack', async ({ connection }) => {
+  setTimeout(() => { throw new Error(connection); });
+  await new Promise((resolve) => setTimeout(resolve, 2_000));
+});
+`,
+    });
+    expect(outcome.runErrors).toEqual([
+      ['ERROR', 'connected'],
+      ['ERROR', 'disconnect failed'],
+    ]);
   });
 
   it('still reports what disposing the engine failed with after a fatal', () => {

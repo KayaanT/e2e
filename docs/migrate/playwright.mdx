@@ -1,6 +1,6 @@
 ---
 title: From Playwright
-description: "Migrate from Playwright to e2e by running both side by side, porting the config, and moving tests one file at a time with a map of each Playwright API."
+description: "Migrate from Playwright to e2e side by side, one spec at a time, with a map of each Playwright API. Choose an existing subscription, another provider, or locators only before writing config or tests."
 "og:image": "https://e2e.com/docs/images/og/migrate/playwright.png?v=e01f34cedb"
 "twitter:image": "https://e2e.com/docs/images/og/migrate/playwright.png?v=e01f34cedb"
 ---
@@ -9,15 +9,15 @@ import { SetupPrompt } from '../snippets/setup-prompt-card.jsx';
 
 export const migrationPrompt = `Migrate this project's Playwright tests to e2e, one spec at a time. Docs: \`https://e2e.com/docs/migrate/playwright.md\`
 
-1. Read the migration guide above. It maps the Playwright config keys, APIs, and CLI flags that work in e2e, and lists what e2e doesn't have yet.
-2. If the project has no e2e config (\`e2e.config.ts\`, \`.mts\`, \`.js\`, or \`.mjs\`), run \`npx e2e init --yes\` (or the pnpm or bun equivalent). It writes a config and an example test, and installs nothing yet.
-3. Read the e2e skill (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\`, or \`node_modules/e2e/skills/e2e/SKILL.md\`; if none exist yet, run \`npx skills add e2e-inc/e2e\` or install dependencies first) and follow it for every step below.
-4. If you ran init, ask me which model to use for agent steps: a ChatGPT, GitHub Copilot, OpenCode Console, or SuperGrok subscription, an API key, or a local model. Configure it with its provider package. If it needs a sign-in, give me the \`npx e2e login\` command and wait until I confirm.
+1. Read the migration guide.
+2. Keep my chosen or configured provider. If I haven't chosen, ask which login to use (Claude Code, Codex, GitHub Copilot or another subscription) before offering a local model or API access. Stop and wait for my reply before setup or writing tests. Use locators only on explicit request, even without an API key.
+3. For a new config, run \`npx e2e init --yes --gateway <id>\` in the test project (or the pnpm or bun equivalent). Choose \`<id>\` from \`e2e init --help\` or \`--gateway none\` for locators only.
+4. Follow the e2e skill (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` or \`node_modules/e2e/skills/e2e/SKILL.md\`). For a new provider, configure it and show any required login command. Wait for me to sign in if prompted.
 5. Port \`playwright.config.ts\` into the e2e config with the guide's config table. Keep \`@playwright/test\` installed and the two file patterns apart.
 6. Install dependencies.
 7. List the Playwright specs and ask me which one to move first. Suggest a flow whose steps change often, such as a wizard or a checkout.
 8. Check each Playwright API in that spec against "What e2e doesn't have yet". Use the "Use today" or "Use instead" entry, or leave that test in Playwright and tell me why. Then rewrite the spec as a \`.e2e.ts\` file under \`tests/\` (e2e runs \`tests/**/*.e2e.ts\` by default). Map each \`page\` call to \`screen\`, \`app\`, or \`context\` with the guide. Where a Playwright query matched a fragment, add \`{ exact: false }\` or a RegExp.
-9. Keep navigation and the final assertions deterministic, with \`screen.navigate()\` and locator assertions. Where a run of scripted interactions breaks often, propose an \`agent.act\` goal for it instead.
+9. Start with \`screen.navigate()\`. When using agent steps, prefer \`agent.act\` for user flows. End with locator assertions.
 10. Run the new file with \`npx e2e run <file>\` and fix it until it passes. Keep the Playwright spec until I confirm it can go.
 11. Summarize which tests moved, which stayed in Playwright, and why.`;
 
@@ -50,13 +50,14 @@ A Playwright key such as `testDir`, `baseURL`, `use`, `webServer`, or
 | `projects` | `targets`, one engine instance each |
 | `testDir`, `testMatch`, `testIgnore` | `tests`, globs from the project root; a leading `!` excludes |
 | `retries`, `workers`, `timeout` | the same names, with [other defaults](#defaults-that-differ); `workers` is an integer |
-| `expect.timeout`, `use.actionTimeout`, `globalTimeout` | `expect.timeout`, `actionTimeout`, `maxDuration`; the `maxDuration` clock starts with the tests, not app startup. `expect` is available from `e2e` 0.27.0; earlier releases take `assertionTimeout` |
-| `expect.toPass` | [`expect.toPass`](/reference/config#expect-topass), available from `e2e` 0.27.0; earlier releases take a top-level `toPass` |
-| `snapshotPathTemplate`, `snapshotDir` | [`snapshotPathTemplate`](/reference/config#snapshotpathtemplate), from the project root; `{target}` for `{projectName}`, and no `{testDir}`, `{snapshotDir}`, or `{testName}`. Available from `e2e` 0.27.0 |
+| `expect.timeout`, `use.actionTimeout`, `globalTimeout` | `expect.timeout`, `actionTimeout`, `maxDuration`; the `maxDuration` clock starts with the tests, not app startup |
+| `expect.toPass` | [`expect.toPass`](/reference/config#expect-topass) |
+| `snapshotPathTemplate`, `snapshotDir` | [`snapshotPathTemplate`](/reference/config#snapshotpathtemplate), from the project root; `{target}` for `{projectName}`, and no `{testDir}`, `{snapshotDir}`, or `{testName}` |
 | `maxFailures`, `use.headless: false` | `--max-failures <n>` and `--headed` on the CLI |
-| `ignoreSnapshots` | the same, see [`ignoreSnapshots`](/reference/config#ignoresnapshots), available from `e2e` 0.27.0; earlier releases skip visual tests with a tag and `--exclude-tag` |
+| `ignoreSnapshots` | the same, see [`ignoreSnapshots`](/reference/config#ignoresnapshots) |
 | `reporter`, `outputDir` | `reporters: ['list', 'junit', htmlReporter()]`, with `htmlReporter` from `@e2e-dev/html-reporter`; also `dot`, `line`, `json`, `markdown`, and `ctrf`; `output`, default `.e2e` |
 | `use.viewport`, `deviceScaleFactor`, `locale`, `timezoneId`, `colorScheme`, `reducedMotion`, `userAgent`, `testIdAttribute` | the same keys in `web({ ... })` |
+| `use.hasTouch` | `web({ touchscreen: true })` on Chromium; Firefox and WebKit fail when the config loads. See [`touchscreen`](/reference/web#touchscreen) |
 | `use.browserName`, `httpCredentials`, `extraHTTPHeaders` | `web({ browser, headers })` and `app: { url, basicAuth }`; `basicAuth` and `headers` apply to the app's origin only, [`credentialOrigins`](/reference/web#credentialorigins) adds more |
 | `chromium.connectOverCDP(url)` | `web({ connect: { cdpEndpoint: () => url } })`, chromium only |
 | `use.trace`, `use.video` | `trace`, `video`: a mode in the config, on a target, or on a test. `web({ screencast: { size } })` sets the video size |
@@ -136,17 +137,17 @@ calls on `context` run only in a browser, so a test that uses them declares
 | `getByAltText(alt)` | `getByRole('image', alt)` |
 | `filter({ hasText, hasNotText, has, hasNot })`, `first()`, `last()`, `nth(i)`, `count()`, `or()`, `all()` | the same |
 | `page.locator(selector)`, `page.frameLocator(selector)` | the same on `screen`; CSS, `xpath=`, and `>>` chains work |
-| `locator.locator(selector)` | `screen.locator(selector, { within: locator })`, available from `e2e` 0.27.0 and `@e2e-dev/web` 0.18.0; a `getBy*` query chains on the locator itself, and earlier releases take one selector on the `browser` fixture, such as `browser.locator('.card >> .close')` |
-| `page.click(selector)`, `page.fill(selector, value)`, `page.waitForSelector(selector)` | `screen.locator(selector).tap()`, `.fill(value)`, `.waitFor()` |
+| `locator.locator(selector)` | `screen.locator(selector, { within: locator })`; a `getBy*` query chains on the locator itself |
+| `page.click(selector)`, `page.fill(selector, value)`, `page.waitForSelector(selector)` | `screen.locator(selector).click()`, `.fill(value)`, `.waitFor()` |
 
 </Accordion>
 <Accordion title="Actions">
 
 | Playwright | e2e |
 | --- | --- |
-| `click()`, `dblclick()` | `tap()`, `doubleTap()`; `click()` and `dblclick()` are aliases |
+| `click()`, `dblclick()`, `tap()` | `click()`, `dblclick()`, `tap()`. On a `touchscreen` target, `tap()` and `doubleTap()` send touch input while `click()` and `dblclick()` stay mouse clicks |
 | `click({ button: 'right' })`, `click({ delay })` | `secondaryTap()`, `longPress({ duration })` |
-| `click({ position })`, `click({ modifiers })`, `click({ clickCount: 3 })` | `tap({ position })`, `tap({ modifiers })`, `tap({ count: 3 })` |
+| `click({ position })`, `click({ modifiers })`, `click({ clickCount: 3 })` | `click({ position })`, `click({ modifiers })`, `click({ count: 3 })` |
 | `fill()`, `pressSequentially()`, `clear()`, `focus()`, `blur()`, `hover()`, `check()`, `uncheck()`, `dragTo()`, `setInputFiles(path)`, `selectOption({ label })` or `{ value }` | the same, without `force`, `trial`, or `position` |
 | `setInputFiles({ name, mimeType, buffer })` | Web only. Pass a plain object with only `name`, `mimeType`, and `buffer`. |
 | `press(key)` | the same for one character or a [named key](/reference/engine#keys); `screen.keyboard.press` after `focus()` for a key code |
@@ -160,13 +161,13 @@ calls on `context` run only in a browser, so a test that uses them declares
 
 | Playwright | e2e |
 | --- | --- |
-| `toBeVisible()`, `toBeHidden()`, `toBeEnabled()`, `toBeDisabled()`, `toBeChecked()`, `toBeFocused()`, `toBeAttached()`, `toBeInViewport()`, `toHaveText()`, `toContainText()`, `toHaveValue()`, `toHaveAttribute()`, `toHaveCount()`, `toHaveAccessibleName()`, `toHaveRole()`, `toBeEditable()` | the same, with `{ visible }`, `{ enabled }`, `{ editable }`, `{ checked }`, `{ attached }`, `{ ratio }`, and `{ ignoreCase }`; `toBeInViewport` reads a zero-size element as outside and [differs on a device](/reference/expect#tobeinviewport) |
+| `toBeVisible()`, `toBeHidden()`, `toBeEnabled()`, `toBeDisabled()`, `toBeChecked()`, `toBeFocused()`, `toBeAttached()`, `toBeInViewport()`, `toHaveText()`, `toContainText()`, `toHaveValue()`, `toHaveAttribute()`, `toHaveClass()`, `toHaveCount()`, `toHaveAccessibleName()`, `toHaveRole()`, `toBeEditable()` | the same, with `{ visible }`, `{ enabled }`, `{ editable }`, `{ checked }`, `{ attached }`, `{ ratio }`, and `{ ignoreCase }`; `toHaveClass('')` matches `class=""` only (not an absent attribute), and `toBeInViewport` reads a zero-size element as outside and [differs on a device](/reference/expect#tobeinviewport) |
 | `toBeEmpty()` | the same, with `{ timeout }` |
 | `.not` on a locator or `expect(page)` matcher | the same on a locator or `expect(screen)` matcher: it passes on the first read that satisfies the negation |
 | `toHaveId(id)`, `toContainClass(name)` | `toHaveAttribute('id', id)`, `toHaveAttribute('class', RegExp)` |
 | `expect(page).toHaveURL()`, `toHaveTitle()` | `expect(screen).toHaveURL()`, `toHaveTitle()` |
-| `expect(page).toHaveScreenshot()`, `expect(locator).toHaveScreenshot()` | `expect(screen).toHaveScreenshot()`, which takes `{ fullPage, clip }`, and the locator form, see [Visual comparison](/visual-testing). The options are available from `e2e` 0.27.0, and `fullPage` also needs `@e2e-dev/web` 0.18.0 or `@e2e-dev/electron` 0.2.0 |
-| `expect(value)` with `toBe()`, `toEqual()`, `toStrictEqual()`, `toMatchObject()`, `toContain()`, `toContainEqual()`, `toHaveLength()`, `toHaveProperty()`, `toMatch()`, `toBeInstanceOf()`, `toThrow()`, `.resolves`, `.rejects`, `expect.closeTo()`, and the truthiness and number matchers | the same, see [value matchers](/reference/expect#value-matchers). `toContain()` on a collection compares items by deep equality, as `toContainEqual()` does. `toBeNaN()` is `toBe(NaN)`. `toStrictEqual()`, `toContainEqual()`, `toBeInstanceOf()`, `toThrow()`, `.resolves`, `.rejects`, and `expect.closeTo()` are available from `e2e` 0.27.0 |
+| `expect(page).toHaveScreenshot()`, `expect(locator).toHaveScreenshot()` | `expect(screen).toHaveScreenshot()`, which takes `{ fullPage, clip }`, and the locator form, see [Visual comparison](/visual-testing) |
+| `expect(value)` with `toBe()`, `toEqual()`, `toStrictEqual()`, `toMatchObject()`, `toContain()`, `toContainEqual()`, `toHaveLength()`, `toHaveProperty()`, `toMatch()`, `toBeInstanceOf()`, `toThrow()`, `.resolves`, `.rejects`, `expect.closeTo()`, and the truthiness and number matchers | the same, see [value matchers](/reference/expect#value-matchers). `toContain()` on a collection compares items by deep equality, as `toContainEqual()` does. `toBeNaN()` is `toBe(NaN)` |
 | `expect(locator, 'message')`, `expect(page, 'message').toHaveScreenshot()`, `expect(value, 'message')` | the same, `expect(screen, 'message')` for the page; the message opens the failure, see [locator matchers](/reference/expect#locator-matchers) |
 | `expect.any()`, `anything()`, `objectContaining()`, `arrayContaining()`, `stringMatching()`, `stringContaining()`, `expect.poll()`, `expect.soft()` | the same |
 | `expect.poll(read, { intervals })` | the same. See [Polling a value](/reference/expect#polling-a-value) |
@@ -181,7 +182,7 @@ calls on `context` run only in a browser, so a test that uses them declares
 | `page.goto(path)` | `screen.navigate(path)`, or `screen.navigate(url, { timeout })` |
 | `page.goBack()`, `goForward()`, `reload()`, `url()`, `title()`, `setViewportSize()` | `screen.back()`, `forward()`, `reload()`, `url()`, `title()`; `context.setViewport()` |
 | `page.waitForURL(url)` | `screen.waitForURL(url)` with a glob, a `RegExp`, or an exact URL |
-| `page.screenshot({ fullPage, clip })` | `screen.screenshot(label, { fullPage, clip })`, attached to the report; `fullPage` on web and Electron only. The options are available from `e2e` 0.27.0, and `fullPage` also needs `@e2e-dev/web` 0.18.0 or `@e2e-dev/electron` 0.2.0 |
+| `page.screenshot({ fullPage, clip })` | `screen.screenshot(label, { fullPage, clip })`, attached to the report; `fullPage` on web and Electron only |
 | `locator.screenshot()` | `locator.screenshot(label)`, the part of the match inside the viewport, attached to the report |
 | A fresh `context` for each test | the same for each attempt; `app.open({ restart: true })` recreates it with its storage, `context.storage.clear()` then `app.open()` without |
 
@@ -196,16 +197,16 @@ calls on `context` run only in a browser, so a test that uses them declares
 | `page.on('dialog')`, `page.waitForEvent('download')` | `context.onDialog('accept')` or a handler; `context.waitForDownload(() => trigger)` |
 | `page.waitForEvent('popup')` | `const popup = await context.waitForScreen(() => trigger)`, then `popup.getByRole(...)`. `screen` stays on the first tab, see [Tabs](/reference/web#tabs) |
 | `context.pages()`, `context.newPage()`, `page.bringToFront()` | `context.screens()`, `context.newScreen()`, `popup.activate()`; no `context.on('page')` event. Cookies and routes are on `context` too |
-| `browser.newContext()` for a second user | `await context.create({ name: 'reviewer', session: 'reviewer' })`, see [Two users in one test](/authentication#two-users-in-one-test) |
+| `browser.newContext()` for a second user | `await launch({ name: 'reviewer', session: 'reviewer' })` with `sessions: ['reviewer']` on the test. See [Two users in one test](/authentication#two-users-in-one-test) |
 | `page.evaluate(fn, arg)` | `screen.evaluate(fn, arg)`, JSON in and out |
-| `page.webmcp.tools()`, `page.webmcp.callTool(name, input)` | the same on `context.webmcp`, with `web({ webmcp: true })` in place of the launch argument or preferences; the main frame only, see [WebMCP](/reference/web#webmcp) |
-| `page.consoleMessages()`, `page.pageErrors()`, `page.on('console')`, `page.on('pageerror')` | [`app.logs`](/reference/app#logs) and [`app.errors`](/reference/app#errors) for every tab, or [`screen.logs` and `screen.errors`](/reference/context#screen-logs-and-screen-errors) for a single tab. `.snapshot()` reads entries captured so far, `.watch()` narrows to new entries, and `.subscribe(listener)` calls `listener` for existing entries first and then each new one, like `page.on('console')`. Available from `e2e` 0.27.0 and `@e2e-dev/web` 0.18.0 |
+| `page.webmcp.tools()`, `page.webmcp.callTool(name, input)` | the same on `screen.webMcp`, with `web({ webMcp: true })` in place of the launch argument or preferences; the tab's main frame, even when in the background, see [WebMCP](/reference/web#webmcp) |
+| `page.consoleMessages()`, `page.pageErrors()`, `page.on('console')`, `page.on('pageerror')` | [`app.logs`](/reference/app#logs) and [`app.errors`](/reference/app#errors) for every tab, or [`screen.logs` and `screen.errors`](/reference/context#screen-logs-and-screen-errors) for a single tab. `.snapshot()` reads entries captured so far, `.watch()` narrows to new entries, and `.subscribe(listener)` calls `listener` for existing entries first and then each new one, like `page.on('console')`. |
 | `page.addInitScript()`, `page.emulateMedia({ colorScheme, reducedMotion })` | `context.addInitScript()` or `web({ initScripts })`; `context.emulateMedia()` |
 | `page.clock.install()`, `pauseAt()`, `runFor()`, `fastForward()`, `resume()`, `setFixedTime()`, `setSystemTime()` | `context.clock`, the same methods and arguments; it covers every tab, like Playwright's `context.clock` |
 | `context.addCookies()`, `cookies(urls)`, `clearCookies()` | `context.setCookies()`, `context.cookies(urls)`, `context.clearCookies()` |
 | The `browserName` fixture, `browser.browserType().name()`, `browser.version()` | [`context.metadata.browser`](/reference/web#metadata), `context.metadata.version`; `test.skip(context.metadata.browser === 'firefox', reason)` in the body |
 | `context.setOffline(true)` | [`context.setNetwork('offline')`](/reference/web#setnetwork), `'online'` to go back |
-| The `request` fixture: `get()`, `post()`, `put()`, `patch()`, `delete()`, `head()`, `fetch()` | the same on [`request`](/reference/request): `{ json }` for `data` (it refuses an `undefined` value or a `Date`), the query in the URL for `params`, `{ redirect: 'manual' }` for `maxRedirects: 0`, `status` and `headers` as properties. It keeps no cookies between calls: pass a token or session cookie in `headers` |
+| The `request` fixture: `get()`, `post()`, `put()`, `patch()`, `delete()`, `head()`, `fetch()` | the same on [`request`](/reference/request): `{ json }` for `data` (it refuses an `undefined` value or a `Date`), `{ params }` for `params` (it refuses an `undefined`, `NaN`, or `Infinity` value, where Playwright skips `undefined` and sends the other two as text, and it keeps the URL's own query as written, where Playwright, given an object, encodes it again), `{ body: new URLSearchParams(...) }` for `form`, `{ body: formData }` for `multipart`, `{ body: buffer }` for a `Buffer` in `data` (with no `content-type`, where Playwright sends `application/octet-stream`), `{ redirect: 'manual' }` for `maxRedirects: 0`, [`expect(response).toBeOK()`](/reference/expect#tobeok) for `failOnStatusCode` (it passes 2xx only, so a 3xx kept with `redirect: 'manual'` fails it where Playwright passes it), `status`, `ok`, `statusText`, and `headers` as properties. It keeps no cookies between calls: pass a token or session cookie in `headers`. |
 | `page.request`, which shares the page's cookies | `request` with a `cookie` header from `context.cookies(url)`, see [Signed-in requests](/api-testing#signed-in-requests) |
 
 </Accordion>
@@ -298,7 +299,7 @@ purpose. Use the workaround, or keep the test in Playwright.
 | Playwright | Use today |
 | --- | --- |
 | `locator.and()`, `filter({ visible })` | One `screen.locator` selector, or a `screen` query inside the scope |
-| `locator.evaluate()`, `expect(locator).toHaveClass()`, `toHaveCSS()`, `dispatchEvent()` | `screen.evaluate(fn, selector)`; `expect(screen).toHaveClass(locator, cls)` |
+| `locator.evaluate()`, `toHaveCSS()`, `dispatchEvent()` | `screen.evaluate(fn, selector)` |
 | `selectOption([...])`, `hover({ position })` | `screen.evaluate` for a multi-select; `screen.mouse` with `boundingBox()` |
 
 </Accordion>
@@ -315,9 +316,9 @@ purpose. Use the workaround, or keep the test in Playwright.
 
 | Playwright | Use today |
 | --- | --- |
-| `devices['iPhone 15']`, `isMobile`, `hasTouch` | `web({ viewport, userAgent, deviceScaleFactor })`; a mobile target for real touch |
+| `devices['iPhone 15']`, `isMobile` | `web({ viewport, userAgent, deviceScaleFactor, touchscreen: true })` for size, user agent, scale factor, and touch on Chromium. `touchscreen` turns on touch only and doesn't emulate `isMobile` or a phone; use a mobile target for a simulator, emulator, or real device, and see [`touchscreen`](/reference/web#touchscreen) |
 | `waitForFunction()` | `expect.poll` over `screen.evaluate` |
-| `page.on('request')`, `response.ok()` | Wait for one request with `context.waitForRequest` or `context.waitForResponse`. To observe every request, record `route.request` in a `context.route` handler and call `route.fallback()`. For `response.ok()`, use `expect(response).toBeOK()` or check `response.status` |
+| `page.on('request')`, `response.ok()` | Wait for one request with `context.waitForRequest` or `context.waitForResponse`. To observe every request, record `route.request` in a `context.route` handler and call `route.fallback()`. For `response.ok()`, use `expect(response).toBeOK()`, or read the `ok` property. Older versions of `@e2e-dev/web` may leave `ok` unset. Both pass on a 200 to 299 status only, where Playwright's `ok()` also passes on status `0` |
 | `route.fulfill({ response })`, `route.abort(code)`, `route.fetch(options)`, `request.postDataJSON()` | Pass `status`, `headers`, and `body` from `route.fetch()` to `route.fulfill()`. For `postDataJSON()`, read `postData` on the `WebRequest`: `undefined` with no body, where Playwright returns `null`; `JSON.parse` it for JSON, `Object.fromEntries(new URLSearchParams(postData))` for a form |
 | `page.addLocatorHandler()` | Dismiss the overlay in `beforeEach`, or set its consent cookie with `context.setCookies` |
 | `setGeolocation()`, `grantPermissions()` | A `context.addInitScript` stub; `app.permissions` on the target |
@@ -375,7 +376,7 @@ purpose. Use the workaround, or keep the test in Playwright.
 | `getByTitle()` | `screen.locator('[title="Close"]')`. A title is a DOM attribute, so it has no `screen` query |
 | `page.waitForLoadState()` | An assertion on what the next page shows. A navigation waits for `load`, and each action and assertion waits for its node |
 | `npx playwright codegen`, the Inspector | [`npx e2e mcp`](/coding-agents#let-the-agent-use-the-app) lets a coding agent drive the app while it writes the test; `screen.debug()` prints the tree |
-| `{ force: true }`, `{ trial: true }` | `tap({ position })` skips the actionability checks; `toBeVisible()` and `toBeEnabled()` for a trial |
+| `{ force: true }`, `{ trial: true }` | `click({ position })` skips the actionability checks; `toBeVisible()` and `toBeEnabled()` for a trial |
 | `ariaSnapshot()`, `toMatchAriaSnapshot()`, `toMatchSnapshot()` | `expect(await screen.tree()).toContain(...)`; a fixture file and `toEqual` |
 | `keyboard.insertText()`, `inputValue()` on a `<label>` | `fill()`; the control itself, located with `getByLabel` |
 | `use.connectOptions`, trace modes `retain-on-first-failure` and `retain-on-failure-and-retries` | `web({ connect })` over CDP, chromium only; `retain-on-failure` |
@@ -413,9 +414,10 @@ purpose. Use the workaround, or keep the test in Playwright.
 - Sessions last one run. `test.setup` saves state under a name and
   `{ session }` restores it. The file is encrypted and deleted at cleanup,
   so there is no `.auth/user.json` to reuse.
-- Tests get no raw `Page`, because nothing on one is recorded, redacted, or
-  masked. `surfaceOf(engine)` is for
-  [custom executors](/executors#driving-the-page-yourself), not test code.
+- Tests do not receive a raw `Page` directly, because Playwright calls on one
+  are not recorded, redacted, or masked. Use [`surfaceOf(context)`](/reference/web#surfaceof)
+  only as an explicit escape hatch bound to a specific Firefox or WebKit
+  `context` (returns `undefined` on Chromium).
 
 ## Defaults that differ
 
@@ -434,8 +436,8 @@ purpose. Use the workaround, or keep the test in Playwright.
 A suite that drives an Electron app with Playwright's `_electron` moves to the
 [Electron engine](/electron), not the web one: a target with
 `engine: electron()` and `app: { appPath: '.' }`, and `test` from
-`@e2e-dev/electron`. `npx e2e init --yes --engine electron` writes that config and
-an example test.
+`@e2e-dev/electron`. `npx e2e init --yes --gateway <id> --engine electron` writes
+that config and an example test.
 
 | Playwright | e2e |
 | --- | --- |
@@ -447,14 +449,14 @@ an example test.
 | `page.waitForURL(re)` | `screen.waitForURL(re)`. A string is an absolute URL: rewrite a glob or a path as a `RegExp` |
 | `page.waitForFunction(fn, arg)` | `await expect.poll(() => screen.evaluate(fn, arg)).toBeTruthy()` |
 | `expect(page).toHaveURL(url)`, `toHaveTitle(title)` | `expect(screen).toHaveURL(url)`, `toHaveTitle(title)` |
-| `expect(locator).toHaveClass(cls)` | `expect(screen).toHaveClass(locator, cls)` |
+| `expect(locator).toHaveClass(cls)` | `expect(locator).toHaveClass(cls)` |
 | `expect(locator).toHaveCSS(name, value)` | `expect.poll` over `screen.evaluate()` with `getComputedStyle` |
 | `electronApp.waitForEvent('window')` | `const settings = await context.waitForScreen(() => screen.getByRole('button', 'Open').tap())`, then `settings.getByRole(...)`. `screen` stays on the first window. For a window the app opens on its own, `const settings = await context.waitForScreen({ title: 'Settings' })` |
 | `page.on('dialog')` | `await context.onDialog('accept')`, `'dismiss'`, or a handler |
 | `page.waitForEvent('close')` | `await expect.poll(() => window.isClosed()).toBe(true)` |
 | `page.getByRole`, `getByLabel`, `getByTestId`, `locator(css)` | `screen.getByRole`, `getByLabel`, `getByTestId`, and `screen.locator(css)`, which takes CSS only: no `text=`, `:has-text()`, `:visible`, or `>>`. Use `.filter({ hasText })` and `.filter({ has })` |
 | A query for an element behind an open modal | `getByText`, `getByTestId`, or `screen.locator(css)`: the page behind a modal is `inert`, and `getByRole` and `getByLabel` leave an inert subtree out. It can be read, and `tap()` or `fill()` on it fails |
-| `page.on('console')`, `page.on('pageerror')`, `electronApp.on('console')` | Use [`app.logs`](/reference/app#logs) and [`app.errors`](/reference/app#errors) across all windows, or [`screen.logs` and `screen.errors`](/reference/context#screen-logs-and-screen-errors) for one window. Main-process console lines appear in `app.logs` prefixed with `[main] `. Available from `e2e` 0.27.0 and `@e2e-dev/electron` 0.2.0 |
+| `page.on('console')`, `page.on('pageerror')`, `electronApp.on('console')` | Use [`app.logs`](/reference/app#logs) and [`app.errors`](/reference/app#errors) across all windows, or [`screen.logs` and `screen.errors`](/reference/context#screen-logs-and-screen-errors) for one window. Main-process console lines appear in `app.logs` prefixed with `[main] ` |
 | `electronApp.close()` | Nothing: every test ends with the app quit |
 
 ## Next

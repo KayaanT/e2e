@@ -45,14 +45,6 @@ test.describe('browser members on context', { platforms: ['web'], tags: ['browse
     await expect(popup).toHaveURL('/about');
   });
 
-  test('the deprecated browser fixture drives the same context', async ({ browser, context, screen }) => {
-    expect(browser.name).toBe(context.metadata.browser);
-    expect(browser.version).toBe(context.metadata.version);
-    await browser.goto('/about');
-    await expect(screen).toHaveURL('/about');
-    await expect(browser).toHaveURL('/about');
-  });
-
   test('a negated matcher passes on the first read that sees the negation', async ({ screen }) => {
     // Each save hides the banner and renames the page for 900 ms, then puts both back.
     await screen.navigate(
@@ -164,9 +156,22 @@ setTimeout(() => { throw new TypeError('thrown'); });
     expect(await texts(second.logs)).toEqual(['second tab']);
     expect((await second.errors.snapshot()).map((error) => error.message)).toEqual(['second tab']);
   });
+
+  test('failOnAppError passes a test whose page threw nothing', { failOnAppError: true }, async ({ app }) => {
+    expect(await app.errors.snapshot()).toEqual([]);
+  });
+
+  test('failOnAppError fails a test whose closed tab threw', { failOnAppError: true }, async ({ app, context }) => {
+    const second = await context.newScreen();
+    await second.navigate(content("<script>setTimeout(() => { throw new Error('thrown on purpose'); });</script>"));
+    await expect.poll(async () => (await app.errors.snapshot()).length).toBe(1);
+    await second.close();
+
+    test.fail('the tab throws on purpose, and failOnAppError fails the test for it');
+  });
 });
 
-test('app.logs and app.errors hold nothing before app.open(), and a context.create() context keeps its own', { platforms: ['web'], tags: ['browser'] }, async ({ app, screen, context }) => {
+test('app.logs and app.errors start empty and stay separate for each client', { platforms: ['web'], tags: ['browser'] }, async ({ app, screen, launch }) => {
   expect(await app.logs.snapshot()).toEqual([]);
   expect(await app.errors.snapshot()).toEqual([]);
 
@@ -177,7 +182,7 @@ test('app.logs and app.errors hold nothing before app.open(), and a context.crea
   });
   await expect.poll(() => texts(app.logs)).toEqual(['default context']);
 
-  const other = await context.create({ name: 'other' });
+  const other = await launch({ name: 'other' });
   expect(await other.app.logs.snapshot()).toEqual([]);
   await other.screen.navigate('/browser');
   await other.screen.evaluate(() => {
@@ -187,7 +192,7 @@ test('app.logs and app.errors hold nothing before app.open(), and a context.crea
 
   await expect.poll(() => texts(other.app.logs)).toEqual(['other context']);
   expect(await texts(app.logs)).toEqual(['default context']);
-  await other.close();
+  await other.dispose();
 });
 
 test('the browser names its engine and reports a version before any page opens', { platforms: ['web'], tags: ['browser'] }, async ({ context }) => {

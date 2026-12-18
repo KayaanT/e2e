@@ -3,7 +3,7 @@
  * an empty user-data directory of the handle's own, its windows read by the
  * in-page reader the web engines use, carried over the DevTools protocol, and
  * driven with trusted input events. Each handle owns its own app process and
- * user-data directory, so a second one (`context.create()`) shares nothing
+ * user-data directory, so a second context shares nothing
  * with the first. Everything here goes through the engine contract of
  * `@e2e-dev/core/engine` and the DevTools protocol itself: the engine starts
  * the binary and speaks the protocol with no library between.
@@ -23,7 +23,7 @@ import type {
   EngineDisposeOptions,
   EngineEvent,
   EngineObserveOptions,
-  EngineScreen,
+  EngineScreenList,
   EngineScreenshotOptions,
   EngineSnapshot,
   LocatorAction,
@@ -51,6 +51,7 @@ import { menuItems, pressMenuPath } from './menu.ts';
 import { nativeCombo } from './native-keys.ts';
 import { locateIn, readWindow, snapshotOf, type ReadContext, type WindowRead } from './locate.ts';
 import { checkLaunchOptions, type ElectronAppDeclaration, type ResolvedElectronOptions } from './options.ts';
+import { retryWhileCommitting } from './page.ts';
 import { Recorder } from './video.ts';
 import { closedScreen, ROOT_ID, Windows, type AppWindow } from './windows.ts';
 
@@ -81,12 +82,12 @@ function crashed(): Error {
   return invalidState('the window\'s renderer crashed: reload it from the main process with app.evaluate, or restart the app');
 }
 
-/** What one handle is opened with: the worker's app and binary, and the handle's own ears. */
+/** What one handle is opened with: the app, binary and event listeners. */
 export interface SurfaceSetup {
   /** Directory relative paths in options and `app` resolve against. */
   readonly projectRoot: string;
   readonly app: ElectronAppDeclaration;
-  /** The Electron binary, or a packaged app's, the worker resolved. */
+  /** The Electron binary, or a packaged app's, the runtime resolved. */
   readonly executable: string;
   /** The run's environment, of which the app gets only a few variables. */
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -95,7 +96,7 @@ export interface SurfaceSetup {
   readonly onEvent?: (event: EngineEvent) => void;
   /** The installed Electron's version, for `info` before the app first launched. */
   readonly installed?: string;
-  /** Told once the handle is disposed, so the worker lets go of it. */
+  /** Told once the handle is disposed, so the runtime can release it. */
   readonly released?: () => void;
 }
 
@@ -334,7 +335,12 @@ export class ElectronSurface {
       const left = this.leftApp(raw.window);
       if (left !== undefined) throw new ConfigurationError('POLICY_DENIED', left);
       const snapshot = snapshotOf(raw, this.windowList.open());
-      return options.pixels === true ? await withPixels(this.devtools, raw, snapshot, { fullPage: options.fullPage === true }) : snapshot;
+      return options.pixels === true
+        ? await withPixels(this.devtools, raw, snapshot, {
+          fullPage: options.fullPage === true,
+          ...(options.scale === undefined ? {} : { scale: options.scale }),
+        })
+        : snapshot;
     });
   }
 
@@ -526,7 +532,7 @@ export class ElectronSurface {
   // --- windows as screens ---
 
   /** `screens.list`: the open windows in the order they opened, each with the id that names it in an operation. */
-  async screens(operation: EngineCall): Promise<readonly EngineScreen[]> {
+  async screens(operation: EngineCall): Promise<EngineScreenList> {
     // No title of a window that left the app's directory: nothing of it is read, and a listed title reaches errors and reports.
     const screens = await this.windowList.screens(async (window) => (this.leftApp(window) === undefined ? this.windowTitle(window, operation) : ''));
     if (operation.screenId !== undefined && !this.app.running) throw this.app.notRunning();
@@ -593,26 +599,28 @@ export class ElectronSurface {
   async reloadWindow(window: AppWindow, operation: EngineCall): Promise<void> {
     const api = 'screen.reload';
     if (window.page.isClosed()) throw new TestError('ACTION_FAILED', `${api}: the window has closed`);
-    await withBudget(operation, api, (budget) => budget.send(() => window.page.reload()));
+    await withBudget(operation, api, (budget) => window.page.reload(budget, operation.signal));
   }
 
   /** The document title, falling back to the OS title for an empty or unresponsive page. */
   private async windowTitle(window: AppWindow, operation: EngineCall): Promise<string> {
     const startedMs = Date.now();
     const timeoutMs = Math.max(TITLE_FLOOR_MS, operation.timeoutMs);
-    const document = await answerWithin(window.page.title(), Math.min(TITLE_MS, timeoutMs));
+    const document = this.windowList.isCrashed(window) ? undefined : await answerWithin(window.page.title(), Math.min(TITLE_MS, timeoutMs));
     if (document !== undefined && document !== '') return document;
     return (await answerWithin(this.app.windowTitle(window.page), timeoutMs - (Date.now() - startedMs))) ?? '';
   }
 
   /**
-   * The title `expect(screen).toHaveTitle` polls: the document's, read
+   * The selected window's document title, read
    * within the operation so a read the deadline cuts off is a timeout and
    * never another title, else the OS window's for a document with none. A
    * window whose renderer crashed is waited on as `readShown` waits on it:
    * briefly, for the app to load it again, and then said to have crashed.
    */
   async currentTitle(window: AppWindow, operation: EngineCall): Promise<string> {
+    const left = this.leftApp(window);
+    if (left !== undefined) throw new ConfigurationError('POLICY_DENIED', left);
     const { page } = window;
     const read = async (): Promise<string> => {
       const document = await page.title();
@@ -677,7 +685,11 @@ export class ElectronSurface {
 
   async measureViewportIntersection(ref: NodeRef, operation: EngineCall): Promise<ViewportIntersection> {
     const { window, node } = this.windowList.bind(ref, operation.screenId);
-    return await withBudget(operation, 'measure viewport intersection', async () => this.devtools.callOn(window.page, await this.devtools.backendNodeOf(window.page, node), 'viewportIntersection'));
+    // The version the launch reported, not the page's user agent, which an app can set: undefined until one reports it.
+    const chromiumMajor = Number.parseInt(this.versions?.['chromium'] ?? '', 10);
+    return await withBudget(operation, 'measure viewport intersection', async () =>
+      this.devtools.viewportIntersection(window.page, await this.devtools.backendNodeOf(window.page, node), Number.isNaN(chromiumMajor) ? undefined : chromiumMajor),
+    );
   }
 
   // --- history ---
@@ -686,13 +698,23 @@ export class ElectronSurface {
   async back(operation: EngineCall): Promise<void> {
     const window = this.requireWindow(operation);
     await this.act(operation, 'back', window, async (budget) => {
-      const { session } = window.page;
-      const { currentIndex, entries } = await session.send('Page.getNavigationHistory');
-      const previous = entries[currentIndex - 1];
-      if (previous === undefined) throw notActionable('the window has no page to go back to');
       const { page } = window;
-      const before = { document: page.generation, withinDocument: page.sameDocumentNavigations, inChildFrames: page.childFrameNavigations };
-      await budget.send(() => session.send('Page.navigateToHistoryEntry', { entryId: previous.id }));
+      const { session } = page;
+      const { previous, before } = await retryWhileCommitting(
+        async () => {
+          const { currentIndex, entries } = await session.send('Page.getNavigationHistory');
+          const entry = entries[currentIndex - 1];
+          if (entry === undefined) throw notActionable('the window has no page to go back to');
+          const snapshot = { document: page.generation, withinDocument: page.sameDocumentNavigations, inChildFrames: page.childFrameNavigations };
+          await budget.send(() => session.send('Page.navigateToHistoryEntry', { entryId: entry.id }));
+          return { previous: entry, before: snapshot };
+        },
+        budget.waits,
+        operation.signal,
+        () => {
+          if (budget.sent) budget.withdraw();
+        },
+      );
       // The command answers as the navigation starts: the step ends once the window shows the entry, a document that
       // loaded or, for an entry of the same document (a fragment, pushState, at the same URL too), the navigation to it,
       // as web()'s back waits for load. An entry only a frame inside the page made moves no part of the page's own

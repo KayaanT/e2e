@@ -51,10 +51,8 @@ máquina em que ninguém consegue fazer login.
 - Os modelos de `e2e/oauth/*` e `e2e models` a leem no lugar de
   `$XDG_CONFIG_HOME/e2e/oauth.json`.
 - `e2e login` e `e2e logout` se recusam a alterá-la.
-- Tokens renovados não são escritos de volta. A partir do `e2e` 0.27.0,
-  todos os modelos de um processo compartilham esses tokens; as releases
-  anteriores renovavam o token por modelo, então um segundo modelo podia
-  enviar um token que o primeiro já tinha rotacionado.
+- Tokens renovados não são escritos de volta. Todos os modelos de um processo
+  compartilham esses tokens.
 
 #### `OPENCODE_API_KEY`
 
@@ -123,8 +121,8 @@ Substitui [`cache.dir`](/reference/config#cache) em `e2e run` e
 | `NO_COLOR` | `NO_COLOR=1` | set | Saída da CLI sem cores. Sem ela, as cores ficam ligadas em um TTY ou na CI, e desligadas quando a saída é redirecionada por pipe |
 | `FORCE_COLOR` | `FORCE_COLOR=1` | set | Saída da CLI colorida mesmo quando redirecionada por pipe |
 | `TERM` | `TERM=dumb` | value | `dumb` desenha o logo do `e2e init` parado, sem animação, como na CI |
-| `GITHUB_SHA`, `GITHUB_HEAD_REF`, `GITHUB_REF_NAME` | `GITHUB_REF_NAME=main` | value | O commit e a branch que o relatório registra em `run.git` (`run.vcs` antes do `e2e` 0.27.0) quando o `git` não consegue ler a raiz do projeto. `GITHUB_HEAD_REF` prevalece sobre `GITHUB_REF_NAME` |
-| `GITHUB_ACTIONS`, `GITLAB_CI`, `CIRCLECI`, `BUILDKITE` | `GITLAB_CI=true` | `true` | O provedor de CI que o relatório registra em `run.ci`, com o id da execução, o job, a página da execução e o pull request, lidos das variáveis do próprio provedor, e no GitHub Actions a tentativa da execução. `run-started` também traz esse provedor. Disponível a partir do `e2e` 0.27.0 |
+| `GITHUB_SHA`, `GITHUB_HEAD_REF`, `GITHUB_REF_NAME` | `GITHUB_REF_NAME=main` | value | O commit e a branch que o relatório registra em `run.git` quando o `git` não consegue ler a raiz do projeto. `GITHUB_HEAD_REF` prevalece sobre `GITHUB_REF_NAME` |
+| `GITHUB_ACTIONS`, `GITLAB_CI`, `CIRCLECI`, `BUILDKITE` | `GITLAB_CI=true` | `true` | O provedor de CI que o relatório registra em `run.ci`, com o id da execução, o job, a página da execução e o pull request, lidos das variáveis do próprio provedor, e no GitHub Actions a tentativa da execução. `run-started` também traz esse provedor |
 | `NODE_DEBUG` | `NODE_DEBUG=child_process` | value | A saída de depuração do próprio Node. Com `child_process` ligado, o Node imprime o ambiente de todo processo que a execução inicia, e com `net`, os cabeçalhos das requisições de `node:http`, incluindo chaves de API. Na saída que o e2e escreve, só os segredos do e2e e as [chaves de provedor](/reference/security#provider-keys) são ocultados. `e2e run` e `e2e mcp` avisam uma vez no stderr e continuam. Os agentes que `acp()` inicia nunca recebem a variável |
 
 `--debug` e `--ai-trace` são flags, não variáveis; veja
@@ -187,8 +185,10 @@ execução termina:
 
 | Variável | Exemplo | Leitura | Efeito |
 | --- | --- | --- | --- |
-| `PLAYWRIGHT_BROWSERS_PATH` | `PLAYWRIGHT_BROWSERS_PATH=~/.cache/ms-playwright` | value | O cache de navegadores do Playwright, respeitado pelo hook `prepare` da engine |
+| `E2E_DEVICE` | `E2E_DEVICE=emulator-5554` | value | O único simulador, emulador ou aparelho local em que todo alvo `mobile()` roda, por nome ou id, no lugar da opção `device` do alvo. Um alvo cujos dispositivos um provedor reserva a ignora. `e2e run --device` a define |
+| `PLAYWRIGHT_BROWSERS_PATH` | `PLAYWRIGHT_BROWSERS_PATH=~/.cache/ms-playwright` | value | O cache de navegadores do Playwright, respeitado pelo hook `provision` da engine |
 | `PLAYWRIGHT_SKIP_BROWSER_GC` | `PLAYWRIGHT_SKIP_BROWSER_GC=0` | value | O padrão é `1` na instalação de navegadores da engine, o que mantém outros navegadores no cache. `0` deixa a instalação removê-los |
+| `E2E_FFMPEG_PATH` | `E2E_FFMPEG_PATH=/usr/local/bin/ffmpeg` | value | O executável `ffmpeg` com suporte a VP9 que `@e2e-dev/web` (Chromium) e `@e2e-dev/electron` usam para codificar as gravações de vídeo `.webm`. Se não estiver definida, a engine procura o build fixado que ela guardou em cache, depois o `PATH`, depois o ffmpeg instalado pelo Playwright (`@e2e-dev/web`), e então baixa um build fixado do GitHub Releases na primeira gravação |
 | `KERNEL_API_KEY` | `KERNEL_API_KEY=<key>` | value | A chave de API com que `kernel()` de `@e2e-dev/kernel` cria navegadores. Se não estiver definida, a reserva do navegador falha. Veja [Kernel](/integrations/kernel) |
 | `NOTTE_API_KEY` | `NOTTE_API_KEY=<key>` | value | A chave de API com que `notte()` de `@e2e-dev/notte` inicia sessões. Se não estiver definida, a reserva do navegador falha. Veja [Notte](/integrations/notte) |
 | `NOTTE_API_URL` | `NOTTE_API_URL=<url>` | value | A URL da API da Notte que `notte()` chama. Padrão `https://api.notte.cc` |
@@ -198,6 +198,11 @@ execução termina:
 | `HOME`, `USERPROFILE` | `HOME=/home/ada` | value | Onde `expoSimulators()` encontra o login do eas-cli sem `EXPO_TOKEN`: `USERPROFILE` no Windows, `HOME` nos demais sistemas, o diretório home do usuário do sistema operacional quando a variável não está definida |
 | `LIMRUN_API_KEY` | `LIMRUN_API_KEY=<key>` | value | A chave de API com que `limrun()` de `@e2e-dev/limrun` reserva dispositivos. Se não estiver definida, a reserva falha com `INVALID_CONFIG`. Veja [Limrun](/integrations/limrun) |
 | `LIMRUN_BASE_URL` | `LIMRUN_BASE_URL=<url>` | value | O host da API da Limrun. Padrão `https://api.limrun.com` |
+| `ARGENT_CLOUD_API_KEY` | `ARGENT_CLOUD_API_KEY=<key>` | value | A chave de API com que `argent()` de `@e2e-dev/argent-cloud` reserva máquinas. Se não estiver definida, a reserva falha com `INVALID_CONFIG`. Veja [Argent Cloud](/integrations/argent) |
+| `ARGENT_CLOUD_URL` | `ARGENT_CLOUD_URL=<url>` | value | O roteador do Argent Cloud do qual `argent()` reserva máquinas. Padrão `https://cloud.argent.swmansion.com:3000`, embutido em `argent-cloud` |
+| `XDG_CACHE_HOME` | `XDG_CACHE_HOME=~/.cache` | value | Define onde `argent()` guarda, no Linux, o runner de iOS do agent-device e os logs das reservas que falharam: `$XDG_CACHE_HOME/e2e-argent`; padrão `~/.cache/e2e-argent`. No macOS, o diretório é `~/Library/Caches/e2e-argent`. Veja [Argent Cloud](/integrations/argent#run-in-ci) |
+| `DEVELOPER_DIR` | `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` | value | O Xcode que `argent()` informa ao agent-device. Se apontar para um diretório sem o Xcode, a reserva falha com `INVALID_CONFIG`. Se não estiver definida e a máquina não tiver o Xcode, `argent()` usa um substituto |
+| `ARGENT_CLOUD_BIN` | `ARGENT_CLOUD_BIN=/opt/bin/argent-cloud` | value | O executável `argent-cloud` que `argent()` roda quando a opção `argentCloud` dele não está definida. Padrão: o do pacote `argent-cloud` de que `@e2e-dev/argent-cloud` depende; o `PATH` não é pesquisado. Um caminho relativo é resolvido a partir da raiz do projeto. Um caminho que não é um executável, ou a falta de um cliente para a plataforma da máquina, faz a reserva falhar com `INVALID_CONFIG` |
 | `BROWSERSTACK_USERNAME`, `BROWSERSTACK_ACCESS_KEY` | `BROWSERSTACK_USERNAME=acme_AbC123` | value | O nome de usuário e a chave de acesso do BrowserStack com que `browserstack()` de `@e2e-dev/browserstack` reserva dispositivos. Se qualquer um dos dois não estiver definido, a reserva do dispositivo falha. Veja [BrowserStack](/integrations/browserstack) |
 | `BROWSERSTACK_API_ENDPOINT` | `BROWSERSTACK_API_ENDPOINT=<url>` | value | A URL base da API do App Automate para a qual `browserstack()` envia builds `https` e na qual consulta as gravações de sessão. Padrão `https://api-cloud.browserstack.com/app-automate`. Um valor que não é uma URL http(s), ou que traz um nome de usuário ou uma senha, falha com `INVALID_CONFIG` |
 | `LT_USERNAME`, `LT_ACCESS_KEY` | `LT_USERNAME=acme` | value | O nome de usuário e a chave de acesso da TestMu AI com que `testmu()` de `@e2e-dev/testmu` reserva dispositivos. Se qualquer um dos dois não estiver definido, a reserva do dispositivo falha. `testmuBrowsers()` de `@e2e-dev/testmu/web` os coloca só na URL CDP de cada sessão de navegador, e, se qualquer um dos dois não estiver definido, a reserva do navegador falha. Veja [TestMu AI](/integrations/testmu) |
@@ -208,8 +213,6 @@ execução termina:
 | `E2B_DOMAIN` | `E2B_DOMAIN=e2b.example.com` | value | O domínio da E2B em que os provedores criam sandboxes. Padrão `e2b.app`. Defina-a para um cluster dedicado da E2B |
 | `E2B_API_URL` | `E2B_API_URL=<url>` | value | A URL da API da E2B que os provedores chamam. Padrão `https://api.<E2B_DOMAIN>` |
 | `E2B_SANDBOX_URL` | `E2B_SANDBOX_URL=<url>` | value | A URL para a qual os provedores enviam comandos e uploads do sandbox. Padrão: o SDK da E2B a monta a partir de `E2B_DOMAIN`. Se o shell que inicia o e2e a define, o ambiente da execução precisa definir o mesmo valor, ou a reserva falha com `INVALID_CONFIG` |
-| `E2E_WEB_BROWSERS_<TARGET>_<digest>` | - | value | Definida por `@e2e-dev/web` para os workers da engine. Não a defina manualmente |
-| `E2E_AGENT_DEVICE_POOL_<TARGET>_<digest>` | - | value | Definida por `@e2e-dev/mobile` para os workers da engine. Não a defina manualmente |
 
 #### `EXPO_TOKEN`
 
@@ -226,6 +229,7 @@ Um `command` de app recebe `PATH`, `HOME`, `TMPDIR`, `TMP`, `TEMP`,
 `SystemRoot` e `COMSPEC`, mais as variáveis que correspondem a
 `command.inheritEnv` e o que `command.env` definir.
 
-Quem lê `APP_URL` é o módulo de configuração gerado ao criar a estrutura do
-projeto, não o runner. Se o servidor de desenvolvimento também precisar dela,
-passe-a por `command.env`.
+Quem lê `APP_URL` é a estrutura web genérica que o e2e cria, não o runner.
+Quando o `e2e init` consegue iniciar um app Next.js ou Vite detectado, ele
+escreve um `app.url` literal em vez disso. Se o servidor de desenvolvimento
+precisar de `APP_URL`, passe-a por `command.env`.

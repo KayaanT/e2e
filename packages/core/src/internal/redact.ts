@@ -1021,7 +1021,7 @@ export class SecretLedger {
     let from = lineStart;
     let to = text.length;
     for (let index = 0; index < spans.length; index += 2) {
-      if (spans[index + 1]! <= cut) from = spans[index + 1]!;
+      if (spans[index + 1]! <= cut) {from = spans[index + 1]!;}
       else if (spans[index]! >= cut) {
         to = spans[index]!;
         break;

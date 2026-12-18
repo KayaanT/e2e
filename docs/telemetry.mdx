@@ -9,6 +9,11 @@ The `e2e` CLI sends anonymous usage data: which commands, engines, and
 features people use, and where runs fail. Telemetry is on by default. It
 sends counts and versions, never test content, app content, or credentials.
 
+The Claude Code plugin's MCP server has telemetry off by default. To opt in,
+run `/plugin configure e2e@e2e`, turn on **Share anonymous e2e MCP usage data?**
+and restart Claude Code. If you previously chose **Yes**, turn on the new
+switch to opt in again. The opt-outs below still apply.
+
 ## Opt out
 
 Any one of these turns telemetry off:
@@ -34,8 +39,8 @@ export DO_NOT_TRACK=1                    # the cross-tool convention
 </CodeGroup>
 
 To turn it off for a project, on every machine and in CI, set
-[`telemetry: false`](/reference/config#telemetry) in `e2e.config.ts`
-(available from `e2e` 0.27.0). Every command that loads the config reads
+[`telemetry: false`](/reference/config#telemetry) in `e2e.config.ts`.
+Every command that loads the config reads
 it. For commands that don't, such as `upgrade` and `guide`, set
 `E2E_TELEMETRY_DISABLED=1`.
 
@@ -72,13 +77,13 @@ sends nothing.
 Each command sends one `e2e_cli_session` event. `run` and `explore` also
 send `e2e_run_completed`, `init` sends `e2e_init_completed` (and so does
 `explore` when it runs the init wizard first), `upgrade` sends
-`e2e_upgrade_completed`, and `mcp` sends one `e2e_mcp_session` per MCP
-session. `--help` and `--version` send
+`e2e_upgrade_completed`, `mcp` sends one `e2e_mcp_session` per MCP
+session, and the `e2e session` daemon sends one `e2e_session` per session. `--help` and `--version` send
 nothing, on any command. `run()` and `explore()` from `e2e/runner` send no
 session event, only one `e2e_run_completed` per call that returns a report.
 
 The events go in one request when the command, `run()`, or `explore()` ends, with a
-two-second deadline. `e2e mcp` sends each session event in its own request,
+two-second deadline. `e2e mcp` and the `e2e session` daemon send each session event in its own request,
 and `e2e run --watch` sends each run's event when that run ends.
 
 Events hold only the properties below. An error code that isn't an upper-case
@@ -211,6 +216,20 @@ client kills the server isn't sent.
 | `error_codes` | How often each runner code failed a call: `{"LOCATOR_NOT_FOUND": 2}`, at most 20 codes |
 
 </Accordion>
+<Accordion title="e2e_session, once per CLI session">
+
+The `e2e session` daemon sends one for each `e2e session open` that reaches
+its session host, when the session closes or the open fails there. Foreground
+`e2e session` subcommands discard `e2e_cli_session`. The event has the
+properties of `e2e_mcp_session` without `client` and `client_version`;
+`ended_by` is `agent` for `e2e session close`, `close --all` included, and
+`server` when the daemon shuts down. The daemon honors `telemetry: false` in
+the project config (and in the held test's config when attached) as well as
+the daemon's environment and saved-preference [opt-outs](#opt-out). For an
+attachment, it skips the event if the config fails to load or takes more than
+two seconds to load.
+
+</Accordion>
 </AccordionGroup>
 
 ## What is never sent
@@ -230,8 +249,7 @@ around it, counts as the machine it runs on.
 
 In CI, the environment variables and the config turn telemetry off. Set
 `E2E_TELEMETRY_DISABLED: '1'` in the job's `env`, or
-[`telemetry: false`](/reference/config#telemetry) in the config, from
-`e2e` 0.27.0.
+[`telemetry: false`](/reference/config#telemetry) in the config.
 
 ## In a fleet
 

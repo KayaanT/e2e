@@ -1,5 +1,5 @@
 /**
- * The `headers`, `credentialOrigins`, `testIdAttribute`, `userAgent`, `locale`, `timezoneId`, `colorScheme`, `reducedMotion`, `initScripts`, and `screencast` options are checked at
+ * The `headers`, `credentialOrigins`, `testIdAttribute`, `touchscreen`, `userAgent`, `locale`, `timezoneId`, `colorScheme`, `reducedMotion`, `initScripts`, and `screencast` options are checked at
  * config load, so a header the browser could never send or an attribute no
  * element could carry fails the run before a browser launches. What the
  * browser does with valid ones is in tests/integration. `app.basicAuth` is
@@ -7,8 +7,26 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { contextSettings } from '../../src/options.ts';
+import { webSettings } from '../../src/worker.ts';
 import { web, type WebOptions } from '../../src/index.ts';
 import { configuredHeadersFor, credentialOrigins, httpCredentials } from '../../src/protected-app.ts';
+
+describe('per-context web options', () => {
+  it('checks overrides against the shared browser settings and rejects engine-only keys', () => {
+    const settings = webSettings({ headers: { 'Accept-Language': 'en' }, deviceScaleFactor: 2 }, undefined);
+    expect(() => contextSettings(settings, { locale: 'de-DE' })).toThrow(/accept-language/);
+    expect(() => contextSettings(settings, { viewport: null })).toThrow(/deviceScaleFactor/);
+    expect(() => contextSettings(settings, { viewport: { width: 0, height: 800 } })).toThrow(/viewport/);
+    expect(() => contextSettings(settings, { timezoneId: 'unknown' })).toThrow(/timezoneId/);
+    const invalid = expect.objectContaining({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('web launch overrides') });
+    expect(() => contextSettings(settings, { locale: '!!' })).toThrow(invalid);
+    // @ts-expect-error engine settings cannot be changed on a single context
+    expect(() => contextSettings(settings, { browser: 'firefox' })).toThrow(
+      expect.objectContaining({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('"browser"') }),
+    );
+  });
+});
 
 describe('web({ headers })', () => {
   it('rejects a header name outside the token grammar as INVALID_CONFIG', () => {
@@ -85,6 +103,35 @@ describe('web({ testIdAttribute })', () => {
         /testIdAttribute.*must be an attribute name/,
       );
     }
+  });
+});
+
+describe('web({ touchscreen })', () => {
+  it('rejects a value that is not a boolean as INVALID_CONFIG', () => {
+    // @ts-expect-error: a config written in JavaScript can pass a string, which the engine refuses at load.
+    expect(() => web({ touchscreen: 'yes' })).toThrow(
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'web({ touchscreen }) must be a boolean, got a string' }),
+    );
+  });
+
+  it.each<'firefox' | 'webkit'>(['firefox', 'webkit'])('refuses touchscreen: true on %s', (browser) => {
+    expect(() => web({ browser, touchscreen: true })).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining("Use browser: 'chromium'") }));
+  });
+
+  it('accepts touchscreen: true on chromium, and any browser without it', () => {
+    expect(() => web({ touchscreen: true })).not.toThrow();
+    expect(() => web({ browser: 'chromium', touchscreen: true })).not.toThrow();
+    expect(() => web({ browser: 'firefox', touchscreen: false })).not.toThrow();
+    expect(() => web({ browser: 'webkit' })).not.toThrow();
+  });
+
+  it('includes touchscreen in replayProfile only when enabled', () => {
+    expect(web().replayProfile?.(undefined)).toBeUndefined();
+    expect(web({ touchscreen: false }).replayProfile?.(undefined)).toBeUndefined();
+    expect(web({ touchscreen: true }).replayProfile?.(undefined)).toMatchObject({
+      browser: 'chromium',
+      touchscreen: true,
+    });
   });
 });
 

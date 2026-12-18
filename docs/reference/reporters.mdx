@@ -31,6 +31,17 @@ so a reporter of your own can do anything they do.
 
 ### Built-in reporters
 
+| Throws | When |
+| --- | --- |
+| `INVALID_CONFIG` | `reporters` is not an array. |
+| `INVALID_CONFIG` | An id other than `list`, `dot`, `line`, `json`, `junit`, `markdown`, or `ctrf`. |
+| `INVALID_CONFIG` | A factory not called, such as `junit` for `junit()`. |
+| `INVALID_CONFIG` | An entry that is neither an id nor an object with a `name` and at least one hook. |
+| `INVALID_CONFIG` | More than one [interactive](#interactive) reporter, such as `list` and `dot`. |
+| `INVALID_CONFIG` | `list`, `dot`, or `line` given `stream: 'stdout'` beside `json`. |
+
+<Fold>
+
 | Reporter | Description |
 | --- | --- |
 | [`list`](#list) | Terminal progress and run summary |
@@ -42,15 +53,6 @@ so a reporter of your own can do anything they do.
 | [`ctrf`](#ctrf) | Writes `<output>/ctrf.json` |
 | [`github()`](#github) | Pull request comment and job summary |
 | [`htmlReporter()`](#htmlreporter) | Writes `<output>/report.html` |
-
-| Throws | When |
-| --- | --- |
-| `INVALID_CONFIG` | `reporters` is not an array. |
-| `INVALID_CONFIG` | An id other than `list`, `dot`, `line`, `json`, `junit`, `markdown`, or `ctrf`. |
-| `INVALID_CONFIG` | A factory not called, such as `junit` for `junit()`. |
-| `INVALID_CONFIG` | An entry that is neither an id nor an object with a `name` and at least one hook. |
-| `INVALID_CONFIG` | More than one [interactive](#interactive) reporter, such as `list` and `dot`. |
-| `INVALID_CONFIG` | `list`, `dot`, or `line` given `stream: 'stdout'` beside `json`. |
 
 #### `list`
 
@@ -233,7 +235,7 @@ reporters: ['list', 'ctrf'],
   set). A file outside it, and every download, is left out. A test in a
   serial group lists only its own files, plus files of the group, such as
   its video, that belong to no single test. A video of a context a test
-  made with `context.create()` counts as the group's. Files of a cut retry,
+  made with `launch({ name })` counts as the group's. Files of a cut retry,
   or of a group attempt no test ran in, are in `report.json` only.
 - Every text copied from the report passes the run's secret redaction
   again. A link the redaction would change is left out.
@@ -243,37 +245,63 @@ reporters: ['list', 'ctrf'],
 #### `github()`
 
 `@e2e-dev/github` posts the run as one pull request comment from GitHub
-Actions, keeps it current on reruns, and writes the same text to the job
-summary.
+Actions, keeps it current on reruns, writes the same text to the job
+summary, and can publish an HTML or Markdown report to the pull request's
+**Artifacts** tab.
 
 ```ts
 import { github } from '@e2e-dev/github';
+import { htmlReport } from '@e2e-dev/html-reporter';
 
-const reporter = github({ key: 'chromium' });
+const reporter = github({ key: 'chromium', artifact: htmlReport() });
 ```
 
-- `key` tells one job's comment apart from another's when the workflow, job,
-  and project are the same, as in a matrix. Without it, matrix replicas of
-  one job share a comment, and the last one to finish wins. Never use the
-  run id: a rerun must find the old comment. The key also names the comment
-  in its headline: `e2e chromium: 77 passed`.
+- `key` tells one job's comment (and pull request artifact) apart from
+  another's when the workflow, job, and project are the same, as in a matrix.
+  Without it, matrix replicas of one job share a comment, and the last one to
+  finish wins. Never use the run id: a rerun must find the old comment. The
+  key also names the comment in its headline: `e2e chromium: 77 passed`.
+- `comment` defaults to `true`. Set `comment: false` to skip the pull request
+  comment (leaving the job summary and any configured `artifact`).
+- `artifact` publishes a document to the pull request's **Artifacts** tab,
+  associated with the pull request's head commit when known:
+  - `'markdown'`: publishes the built-in Markdown summary (`type: 'generic'`).
+  - `(run, signal) => { format: 'html' | 'markdown', body, name? } | undefined`:
+    a renderer function such as `htmlReport()` from `@e2e-dev/html-reporter`,
+    or a custom function that renders your own HTML or Markdown (returning
+    `undefined` skips publishing). Receives the folded `--last-failed` run so
+    reruns match the comment.
+  - `{ report, name? }`: pairs `'markdown'` or a renderer with an explicit
+    artifact name (overrides any `name` returned by the renderer). Explicit
+    names must follow GitHub's rules (1-231 Unicode characters, starting with
+    a letter or number, ending with a letter, number, or combining mark, using
+    only letters, numbers, combining marks attached to letters/numbers,
+    spaces, periods, hyphens, and underscores, and not all ASCII digits).
+  - Default names distinguish HTML (`e2e report`) from Markdown
+    (`e2e summary`), separate `e2e explore` runs, and append `key` (or the
+    Actions job name when `key` is unset and the job is not `e2e`). Jobs that
+    share the same `key` share an artifact name unless each sets a distinct
+    `artifact.name`.
+  - Comment and artifact run independently, so an error in one prints its own
+    summary row without hiding the other.
 - It reads the token, the event, and the repository when the run finishes,
   never when the config loads.
 - With `--last-failed`, it folds the rerun into [`lastRun`](#onrunfinished)
-  to show every run as one comment.
+  to show every run as one comment and one artifact.
 - Setup and permissions are on [Pull request comments](/github).
 
 #### `htmlReporter()`
 
 `@e2e-dev/html-reporter` writes the run as one page you open in a browser:
 the tests by file with status tabs and a search box, and for each test its
-attempts, error, steps, screenshots, and video. See
+attempts, error, steps, screenshots, and video. It also exports `htmlReport()`
+to render the same page in memory for [`github({ artifact })`](#github). See
 [HTML report](/html-report) for setup and screenshots.
 
 ```ts
 import { htmlReporter } from '@e2e-dev/html-reporter';
 
-const reporter = htmlReporter({ media: 'embed' });
+const reporter = htmlReporter({ media: 'screenshots' });
 ```
 
 - Its [`reportFiles`](#reportfiles) writes `report.html` beside the report,
@@ -286,13 +314,18 @@ const reporter = htmlReporter({ media: 'embed' });
   | `media` | The page | To share it |
   |---|---|---|
   | `'link'` (default) | links them from `<output>/results/` by relative path | keep the output directory together, as one CI artifact |
-  | `'embed'` | holds them, so the one file is the whole report | send the file; device videos make it tens of megabytes per minute |
+  | `'screenshots'` | embeds screenshot files only, skipping video, download, and log files (redacted `appLog` entries in the report remain) | send the file |
+  | `'embed'` | holds every eligible file, so the one file is the whole report | send the file; device videos make it tens of megabytes per minute |
   | `'none'` | leaves them out and shows text only | send the file |
 
   A download link saves the file instead of opening it. A download the
   runner could not scan for secrets, such as a PDF or a zip, stays out of an
   embedded page, and a video a hosted browser or device service keeps stays
   a link to it.
+- `htmlReport({ media?, name? })` returns a renderer function for in-memory
+  consumers such as `github({ artifact: htmlReport() })`. `media` accepts
+  `'screenshots'` (default), `'embed'`, or `'none'`, and returns `undefined`
+  when the run wrote no report.
 - `outputFile` puts the page elsewhere, as a path from the project root (pass that path to `e2e report <path>` when running from the project root).
 - The page shows only the run that wrote it: after `--last-failed`, the
   rerun's tests without the failures it carried over, and under
@@ -305,6 +338,8 @@ const reporter = htmlReporter({ media: 'embed' });
   agent: the error, the steps, what the failed step did, and the paths of
   whichever of its trace page, screen tree, screenshot, and video exist, from
   the project root.
+
+</Fold>
 
 ### Custom reporters
 
@@ -335,15 +370,6 @@ export default {
 } satisfies E2EConfig;
 ```
 
-| Member | Type |
-| --- | --- |
-| [`name`](#name) | `string` |
-| [`interactive`](#interactive) | `boolean` |
-| [`onEvent`](#onevent) | `(event: RunEvent) => void` |
-| [`reportFiles`](#reportfiles) | `(run, signal) => ReportFile[]` |
-| [`onRunFinished`](#onrunfinished) | `(run, signal) => Promise<…>` |
-| [`onSummary`](#onsummary) | `(rows, run) => void` |
-
 ```ts
 interface Reporter {
   readonly name: string;
@@ -360,6 +386,17 @@ and on the trace page when the recording has it. Older recordings omit it.
 The console prints `replayed · recorded with provider/model` only when that
 identity differs from the configured model. It stays quiet for multi-agent
 runs and for pinned agents whose model is not in the run header.
+
+<Fold>
+
+| Member | Type |
+| --- | --- |
+| [`name`](#name) | `string` |
+| [`interactive`](#interactive) | `boolean` |
+| [`onEvent`](#onevent) | `(event: RunEvent) => void` |
+| [`reportFiles`](#reportfiles) | `(run, signal) => ReportFile[]` |
+| [`onRunFinished`](#onrunfinished) | `(run, signal) => Promise<…>` |
+| [`onSummary`](#onsummary) | `(rows, run) => void` |
 
 #### `name`
 
@@ -524,7 +561,8 @@ does not carry them.
 - The rerun's own report lists the tests it left out as unselected. A
   reporter that keeps one place current, the way `@e2e-dev/github` keeps a
   pull request comment, folds the rerun into `lastRun` with
-  `foldLastRun(run.report, run.lastRun)` to show every run as one.
+  `foldLastRun(run.report, run.lastRun)`, imported from `e2e`, to show
+  every run as one.
 - `lastRun` holds the runs before this one, already folded together, so a
   second rerun still sees the first run's passes. The runner writes the same
   fold, this run included, to `report-with-reruns.json` beside the report.
@@ -595,6 +633,8 @@ stdout included, so a reporter can print a document of its own there.
 Beside `json`, stdout holds only the JSON report, and what any other
 reporter writes to stdout prints on stderr.
 
+</Fold>
+
 ## Events
 
 `onEvent` receives one of these facts. Each event also has a sequence
@@ -639,8 +679,6 @@ type RunEventFact =
 - `runner`, `environment` (`os`, `arch`, `runtime`), `git`, `ci`, and
   `shard` on `run-started` hold what the report records under the same
   names in `run`, so a reporter can describe the run before its first test.
-  They're available from `e2e` 0.27.0: earlier releases send a `ci` boolean
-  on `run-started` and record the checkout as `run.vcs`.
   `runner.version` is the e2e version, which says which events to expect.
 - `git` is the checkout's `commit`, and its `branch` and `dirty` when git
   says. It's absent outside git, except on GitHub Actions, which names the
@@ -734,7 +772,7 @@ interface CollectedTestInfo {
   running state by test id, target, and agent together.
 - Ordinary tests emit `test-started` once for that combination. Serial
   members emit it on each group attempt they execute.
-- From `e2e` 0.27.0, each attempt of an ordinary or setup test emits
+- Each attempt of an ordinary or setup test emits
   `attempt-started`, then `attempt-finished` with its outcome, before the
   next retry and before `test-finished`. `index` counts from 0. An attempt has no
   `attempt-finished` when its worker died, a `beforeAll` or `beforeEach`
@@ -790,7 +828,7 @@ including `blocked` and `cancelled`. Do not treat every non-passed step as a
 product failure.
 
 An `end` phase's `cache` is the `mode` and `reason` of the step's
-[`StepCacheInfo`](/reference/agent#types): the
+[`cache` result](/reference/agent#agent-act): the
 [replay cache's part](/cache#why-a-step-was-not-replayed) in an `agent.act`
 step. It is absent when the cache was not consulted.
 
@@ -808,7 +846,7 @@ Every step phase the runner emits includes `progress.identity`:
 - Use `stepId` to match start, activity, event, replay, and end phases,
   including nested steps.
 - `actor` names the context a step ran on when it is not the test's own: one
-  the test made with [`context.create()`](/reference/context#create).
+  the test made with [`launch({ name })`](/reference/context#launch).
 - `parentStepId` is the `stepId` of the [`test.step`](/reference/test#test-step)
   the step runs inside. A `test.step` is itself a step of kind `step` with
   the api `test.step` and its title as the label.
@@ -936,10 +974,6 @@ For console output, `web()` captures `log`, `info`, `warn`, `error`, and failed
 `assert` calls. It skips other methods such as `debug` and any console
 message that starts with `Failed to load resource:`.
 
-On `electron()`, a string over 100 characters inside a logged object or array
-is written as `…` instead of its first 50 and last 49 characters. Available
-from `@e2e-dev/electron` 0.2.0.
-
 A serial group's tests have no `attempts` of their own. Their results are in
 `run.serialGroups`, one member for each test in each attempt. A retry the run
 interrupted or that never reached its members has `cutRetry: true` and does
@@ -956,8 +990,6 @@ jq '.run.serialGroups[] | (.attempts | map(select(.cutRetry != true)) | last).me
   files `artifacts` names.
 
 ### System load
-
-Available from `e2e` 0.27.0.
 
 While tests run, e2e samples how loaded the machine is. `run.systemLoad`
 holds the result, absent when no sample was taken. When the load was high
@@ -1022,18 +1054,6 @@ reporter every run, each starting with its first event.
 
 - Read tokens and start requests inside handlers.
 - Adding a reporter leaves [cached traces](/cache#what-must-match) valid.
-
-## Types
-
-`Reporter`, `FinishedRun`, `ReportFile`, `ReporterSummary`, `Report`,
-`RunEvent`, `RunEventOf`, `CollectedTestInfo`, `PausedStep`, and `PausedKey` are exported from the main
-entrypoint, and so is `renderMarkdownReport(report, options)`. `e2e/reporters`
-exports `list`, `dot`, `line`, `json`, `junit`, `markdown`, and `ctrf`, with
-`ListReporterOptions`, `DotReporterOptions`, `LineReporterOptions`,
-`JunitReporterOptions`, `MarkdownReporterOptions`, and `CtrfReporterOptions`.
-
-`foldLastRun(report, lastRun)`, also from the main entrypoint, folds a
-`--last-failed` rerun into the runs before it, the way `@e2e-dev/github` does.
 
 ## Related
 

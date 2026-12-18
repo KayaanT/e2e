@@ -61,11 +61,12 @@ export function revylBrowsers(options: RevylBrowsersOptions): BrowserProvider {
     throw new ConfigurationError('INVALID_CONFIG', 'revylBrowsers: `url` must be an http(s) URL, without credentials, that Revyl can open');
   }
   const { viewport } = options;
-  if (
-    viewport !== undefined &&
-    !(typeof viewport === 'object' && viewport !== null && Number.isInteger(viewport.width) && Number.isInteger(viewport.height) && viewport.width >= 320 && viewport.width <= 3840 && viewport.height >= 240 && viewport.height <= 2160)
-  ) {
-    throw new ConfigurationError('INVALID_CONFIG', 'revylBrowsers: `viewport` must be whole CSS pixels, width 320 to 3840 and height 240 to 2160');
+  if (viewport !== undefined) {
+    const validWidth = typeof viewport === 'object' && viewport !== null && Number.isInteger(viewport.width) && viewport.width >= 320 && viewport.width <= 3840;
+    const validHeight = typeof viewport === 'object' && viewport !== null && Number.isInteger(viewport.height) && viewport.height >= 240 && viewport.height <= 2160;
+    if (!validWidth || !validHeight) {
+      throw new ConfigurationError('INVALID_CONFIG', 'revylBrowsers: `viewport` must be whole CSS pixels, width 320 to 3840 and height 240 to 2160');
+    }
   }
   const idleTimeoutSeconds = options.idleTimeoutSeconds ?? 600;
   if (!Number.isInteger(idleTimeoutSeconds) || idleTimeoutSeconds < 60) {

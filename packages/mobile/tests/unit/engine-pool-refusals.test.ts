@@ -7,12 +7,17 @@
  */
 
 import { AppError } from 'agent-device';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { EnginePrepareResult } from '@e2e-dev/core/engine';
-import type { MobileWorkerData } from '../../src/bindings.ts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { EngineProvisionResult } from '@e2e-dev/core/engine';
+import type { MobileResource } from '../../src/bindings.ts';
 import { buildEngine, mobileRuntime } from '../../src/engine.ts';
 import { createFakeClient, type FakeClient } from '../helpers/fake-client.ts';
 import { disposeHarnesses, harness, PROJECT_ROOT, IOS_TARGET, OWNER } from '../helpers/harness.ts';
+
+beforeEach(() => {
+  // Refusal tests exercise local auto-discovery pools where more devices are booted than slots.
+  vi.stubEnv('CI', '');
+});
 
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -27,9 +32,9 @@ const opened = (session = 's') => ({ session, appName: 'Settings', appBundleId: 
 const ids = (...devices: readonly string[]): string => JSON.stringify(devices);
 
 /** A prepare's outcome as a value: the devices bound, or `rejected: <message>`. */
-const bound = (prepared: Promise<EnginePrepareResult<MobileWorkerData>>): Promise<string> =>
+const bound = (prepared: Promise<EngineProvisionResult<MobileResource>>): Promise<string> =>
   prepared.then(
-    (result) => ids(...(result.workers ?? []).map((worker) => worker.binding.deviceId ?? worker.binding.device ?? '')),
+    (result) => ids(...(result.resources ?? []).map(({ binding }) => binding.deviceId ?? binding.device ?? '')),
     (error: unknown) => `rejected: ${(error as Error).message}`,
   );
 
@@ -44,12 +49,12 @@ function pool(script: (fake: FakeClient, session: string) => void) {
       return fake.client;
     }),
   );
-  const prepared = (maxWorkers: number, onNotice: (line: string) => void) =>
-    engine.prepare!({ runId: 'run-1', targetName: 'ios', app: { declared: { bundleId: 'Settings' } }, projectRoot: PROJECT_ROOT, headed: false, maxWorkers, signal: new AbortController().signal, onEvent: (event) => onNotice(event.message) });
-  let last: EnginePrepareResult<MobileWorkerData> | undefined;
+  const prepared = (demand: number, onNotice: (line: string) => void) =>
+    engine.provision!({ runId: 'run-1', targetName: 'ios', app: { declared: { bundleId: 'Settings' } }, projectRoot: PROJECT_ROOT, headed: false, demand, signal: new AbortController().signal, onEvent: (event) => onNotice(event.message) });
+  let last: EngineProvisionResult<MobileResource> | undefined;
   return {
     clients,
-    prepare: (maxWorkers: number, onNotice: (line: string) => void = () => undefined) => bound(prepared(maxWorkers, onNotice).then((result) => (last = result))),
+    prepare: (demand: number, onNotice: (line: string) => void = () => undefined) => bound(prepared(demand, onNotice).then((result) => (last = result))),
     closed: async (): Promise<string[]> => {
       await last?.dispose?.({ signal: new AbortController().signal });
       return clients.flatMap(([session, fake]) => fake.methods().filter((method) => method === 'sessions.close').map(() => session)).toSorted();
@@ -64,6 +69,8 @@ const refuse = (refusal: (id: string) => AppError, refused: readonly string[], a
 };
 
 const NONE_FREE = 'no other ios device in the pool is free for worker slot 0: boot another one, or name a free device';
+/** The same, for a device a session the user opened holds, which a run can attach to. */
+const NONE_FREE_ATTACH = 'no other ios device in the pool is free for worker slot 0: boot another one, name a free device, or run inside a holding session with `AGENT_DEVICE_SESSION=<name>`';
 
 // agent-device refuses a device another live session holds in three shapes: a claim names the holder in
 // `owner.session`, a session of the same daemon in `session`, and a workspace session in `session`.
@@ -104,7 +111,7 @@ describe('a device another agent-device session holds', () => {
     const configured = harness({ device: ['A', 'B', 'C'] });
     configured.fake.respond('devices.list', () => free);
     configured.fake.respond('devices.boot', refuse(claimed, ['B']));
-    expect(await bound(configured.prepare({ maxWorkers: 2 }))).toBe(ids('A', 'C'));
+    expect(await bound(configured.prepare({ demand: 2 }))).toBe(ids('A', 'C'));
   });
 
   it('reports a refused close for a local slot that prepare dropped', async () => {
@@ -112,8 +119,8 @@ describe('a device another agent-device session holds', () => {
     h.fake.respond('devices.list', () => [device('A'), device('B')]);
     h.fake.respond('devices.boot', refuse(claimed, ['B']));
     h.fake.respond('sessions.close', () => { throw new AppError('COMMAND_FAILED', 'close refused'); });
-    const prepared = await h.prepare({ maxWorkers: 2 });
-    expect(prepared.workers).toHaveLength(1);
+    const prepared = await h.prepare({ demand: 2 });
+    expect(prepared.resources).toHaveLength(1);
     h.fake.respond('sessions.close', () => ({}));
     await expect(prepared.dispose!({ signal: new AbortController().signal })).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
@@ -138,7 +145,7 @@ describe('a device another agent-device session holds', () => {
   });
 
   it('keeps a device a short-lived command refused after the boot when none other is free, and drops a slot whose boot was refused', async () => {
-    for (const [method, devices, maxWorkers, expected] of [
+    for (const [method, devices, demand, expected] of [
       ['command.prepare', [device('A')], 1, ids('A')],
       ['command.prepare', [device('A'), device('B')], 1, ids('B')],
       ['command.prepare', [device('A'), device('B')], 2, ids('A', 'B')],
@@ -149,17 +156,27 @@ describe('a device another agent-device session holds', () => {
       const h = harness({ device: undefined });
       h.fake.respond('devices.list', () => devices);
       h.fake.respond(method, refuse(transient, ['A']));
-      const prepared = h.prepare({ maxWorkers });
-      const label = `${method} on ${devices.map((listed) => listed.id).join()} with ${maxWorkers} slot(s)`;
+      const prepared = h.prepare({ demand });
+      const label = `${method} on ${devices.map((listed) => listed.id).join()} with ${demand} slot(s)`;
       expect(await bound(prepared), label).toBe(expected);
       // The worker starts on the device its slot kept or moved to.
-      const workers = await prepared.then((result) => result.workers ?? [], () => []);
-      if (workers.length === 1) {
-        await h.start({ worker: workers[0]! });
-        expect(h.fake.lastArgs('devices.boot'), label).toMatchObject({ udid: workers[0]!.binding.deviceId });
+      const resources = await prepared.then((result) => result.resources ?? [], () => []);
+      if (resources.length === 1) {
+        await h.start({ resource: resources[0]! });
+        expect(h.fake.lastArgs('devices.boot'), label).toMatchObject({ udid: resources[0]!.binding.deviceId });
       }
       await disposeHarnesses();
     }
+
+    // A short-lived refusal skips a free device reserved by another target and keeps the slot's own device.
+    const reserved = harness({ device: undefined });
+    reserved.fake.respond('devices.list', () => [device('A'), device('B')]);
+    reserved.fake.respond('command.prepare', refuse(transient, ['A']));
+    const kept = await reserved.prepare({ demand: 1, reservedResources: ['B'] });
+    expect(ids(...(kept.resources ?? []).map(({ binding }) => binding.deviceId ?? binding.device ?? ''))).toBe(ids('A'));
+    await reserved.start({ resource: kept.resources![0]! });
+    expect(reserved.fake.lastArgs('devices.boot')).toMatchObject({ udid: 'A' });
+    await disposeHarnesses();
   });
 
   it('never moves a leased device or a slot no device was found for, nor on a failure that is no live claim', async () => {
@@ -219,8 +236,9 @@ describe('a device another agent-device session holds', () => {
     const pinned = harness({ device: undefined });
     pinned.fake.respond('devices.list', () => free);
     pinned.fake.respond('command.prepare', refuse(inSession, ['A']));
-    expect(await bound(pinned.prepare())).toBe(`rejected: prepare ios-runner failed: Device is already in use by session "e2e-other"; ${NONE_FREE}`);
+    expect(await bound(pinned.prepare())).toBe(`rejected: prepare ios-runner failed: Device is already in use by session "e2e-other"; ${NONE_FREE_ATTACH}`);
     vi.unstubAllEnvs();
+    vi.stubEnv('CI', '');
     await disposeHarnesses();
 
     for (const after of [free, []]) {
@@ -233,7 +251,7 @@ describe('a device another agent-device session holds', () => {
       const last = after.length === 0 ? 'A' : 'C';
       await expect(taken.prepare()).rejects.toMatchObject({
         code: 'ENGINE_FAILURE',
-        message: expect.stringMatching(new RegExp(`^boot failed: ios device ${last} is owned by session "e2e-other" in workspace "/w"; ${NONE_FREE}$`)),
+        message: expect.stringMatching(new RegExp(`^boot failed: ios device ${last} is owned by session "e2e-other" in workspace "/w"; ${NONE_FREE_ATTACH}$`)),
         cause: expect.objectContaining({ message: expect.stringMatching(new RegExp(`^boot failed: ios device ${last} is owned by`)) }),
       });
       await disposeHarnesses();
@@ -262,12 +280,15 @@ describe('a device another agent-device session holds', () => {
       return { id: (args as { udid?: string }).udid, device: 'iPhone' };
     });
     const lines: string[] = [];
-    await h.start({ worker: { binding: { deviceId: 'A' }, session: 'e2e-run-1-0', runId: 'run-1', targetName: 'ios' }, onEvent: (event) => lines.push(event.message) });
+    await h.start({ resource: { binding: { deviceId: 'A' }, session: 'e2e-run-1-0', runId: 'run-1', targetName: 'ios' }, onEvent: (event) => lines.push(event.message) });
     await h.open();
     const second = await h.open();
-    expect(lines).toContain('B is held by agent-device session "e2e-other"; trying the next free device');
+    const message = 'B is held by agent-device session "e2e-other"; trying the next free device';
+    expect(h.events).toContainEqual({ type: 'notice', message });
+    expect(lines).not.toContain(message);
     expect(h.fake.lastArgs('devices.boot')).toMatchObject({ udid: 'C' });
-    expect(h.sessions.at(-1)).toMatch(/^e2e-run-1-0-ctx-[0-9a-f]{8}$/);
+    // Beside a session e2e did not name, the context's session is still this process's own.
+    expect(h.sessions.at(-1)).toMatch(new RegExp(`^e2e-${OWNER}-ctx-[0-9a-f]{8}$`));
     await second.dispose({ signal: new AbortController().signal });
   });
 });

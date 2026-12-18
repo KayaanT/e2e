@@ -5,8 +5,6 @@ description: "e2e の context フィクスチャの API リファレンス。テ
 
 `context` フィクスチャは、アプリに対する 1 つの分離されたクライアントを表します。Web ではブラウザコンテキスト、Electron とデスクトップではアプリプロセス、デバイスではアプリそのものです。テストが受け取る `app`、`screen`、`agent` を保持し、タブやウィンドウを持つエンジンではアプリが開いた他のすべてのスクリーンも管理します。
 
-`e2e` 0.27.0 以降で、`@e2e-dev/web` 0.18.0、`@e2e-dev/electron` 0.2.0、`@e2e-dev/desktop` 0.2.0、または `@e2e-dev/mobile` 0.14.0 と組み合わせて利用できます。それ以前のリリースには `context` がなく、`screen` はアクティブなタブやウィンドウに追従します。
-
 ```ts title="tests/checkout.e2e.ts"
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
@@ -230,7 +228,7 @@ const theme = await popup.evaluate(() => localStorage.getItem('theme'));
 - 他のスクリーンが開いている状態で最初のスクリーンが閉じると、`screen` と `app` の呼び出しは `ACTION_FAILED` で失敗します。代わりに別のスクリーンを読み取ることはありません。`app.restart()` を呼ぶと新しい最初のスクリーンが開始されます。他のスクリーンをすべて閉じた場合も同様で、次に開くスクリーンが新しい最初のスクリーンになります。
 - ロケーターはそれを作成したスクリーンに属します。別のスクリーンのメソッドに渡すと `INVALID_LOCATOR` になります。`browser.locator()` のようにエンジンフィクスチャから作成したロケーターはどのスクリーンでも使えます。
 
-エンジンフィクスチャのタブ・ウィンドウ操作ハンドルは `e2e` 0.27.0 で非推奨となり、2027 年 6 月 7 日より前に削除されることはありません。
+エンジンフィクスチャのタブ・ウィンドウ操作ハンドルは非推奨で、2027 年 6 月 7 日より前に削除されることはありません。
 
 | 非推奨 | 代わりに使う API |
 | --- | --- |
@@ -268,47 +266,6 @@ await agent.act('Pay with the saved card');
 エンジンのパッケージから `test` をインポートしている場合、`-` のメンバーは型エラーになります。例外として `context.create({ session })` は Electron でもコンパイルは通りますが、Electron ではセットアップテストでセッションを保存できません。新しいブラウザコンテキストを作れない Web ターゲットでの `context.create()` や、テスト自身のコンテキストに対する `close()` はコンパイルは通り、実行時に失敗します。
 
 モバイルターゲットのスクリーンは 1 つだけです。Electron とデスクトップエンジンはセッションを保存しません。
-
-## 型定義
-
-```ts
-export interface Context {
-  readonly name: string;
-  readonly target: string;
-  readonly app: App;
-  readonly agent: Agent;
-  readonly screen: Screen;
-  create(options: ContextOptions): Promise<this>;
-  close(): Promise<void>;
-}
-
-export interface ContextOptions {
-  name: string;
-  session?: string;
-}
-
-export interface WindowContext<S extends WindowScreen = WindowScreen> extends Context {
-  readonly screen: S;
-  screens(match?: ScreenMatcher): Promise<readonly S[]>;
-  waitForScreen(trigger: () => Promise<void>, options?: ActionOptions): Promise<S>;
-  waitForScreen(match: ScreenMatcher, options?: ActionOptions): Promise<S>;
-}
-
-export interface WindowScreen extends Screen {
-  title(): Promise<string>;
-  isClosed(): Promise<boolean>;
-  isActive(): Promise<boolean>;
-  activate(): Promise<void>;
-  close(): Promise<void>;
-}
-
-export interface ScreenMatcher {
-  title?: string | RegExp;
-  url?: string | RegExp;
-}
-```
-
-`@e2e-dev/web` は `WebContext` と `WebScreen`、`@e2e-dev/electron` は `ElectronContext` と `ElectronScreen`、`@e2e-dev/desktop` は `DesktopContext`、`@e2e-dev/mobile` は `MobileContext`、`MobileScreen`、`MobileKeyboard` をエクスポートします。
 
 ## 関連ページ
 

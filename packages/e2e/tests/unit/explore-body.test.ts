@@ -4,11 +4,14 @@ import { setSecretRegistry } from '@e2e-dev/core/lib/secrets';
 import { isSecret } from '@e2e-dev/core/lib/secrets';
 import { CONSECUTIVE_FAILURE_LIMIT, createExploreBody } from '../../src/explore/body.ts';
 import { ExploreState } from '../../src/explore/state.ts';
-import type { Agent, App, LogStream, TestFixtures } from '@e2e-dev/core/lib/types';
+import type { TestFixtures } from '../../src/types/fixtures.ts';
+import type { Agent, App, LogStream } from '@e2e-dev/core/lib/types';
 import type { ZodType } from 'zod';
 
 /** A log stream that never holds an entry, for an app whose logs the explore body never reads. */
 const noLogs = <T>(): LogStream<T> => ({ snapshot: async () => [], watch: () => noLogs<T>(), subscribe: () => () => undefined });
+
+const launch = async (): Promise<never> => { throw new Error('unexpected launch'); };
 
 type PlanAnswer = { decision: 'step'; title: string; instruction: string } | { decision: 'finish' | 'skip'; summary: string };
 type ActOutcome = { summary: string } | { throws: AgentError };
@@ -51,7 +54,7 @@ function fixtures(script: Script, state: ExploreState, change?: { readonly skipp
   const app: App = { open: async () => void opened.push('/'), close: async () => undefined, logs: noLogs(), errors: noLogs() };
   const body = createExploreBody({ state, stepTimeoutMs: 240_000, openApp: () => true, ...(change === undefined ? {} : { change }) });
   return {
-    run: () => body({ agent, app, screen: {} as never, platform: 'web', request: {} as never, services: {}, context: {} as never } as TestFixtures),
+    run: () => body({ agent, app, screen: {} as never, platform: 'web', request: {} as never, services: {}, context: {} as never, launch } as TestFixtures),
     planInstructions,
     skipOffered,
     actCalls,
@@ -85,26 +88,28 @@ describe('the exploration body', () => {
     ]);
     expect(state.summary).toBe('Both flows work.');
     expect(state.ended).toBe('finished');
+    // A finding tool abandoned at a step deadline lands after the verdict and is refused.
+    expect(() => state.addFinding({ title: 'Late', kind: 'issue', severity: 3, expected: 'e', actual: 'a', reproduction: ['r'] })).toThrow(/exploration is over/);
   });
 
-  it('keeps exploring after a failed step and fails the run only for issues', async () => {
+  it('keeps exploring after a failed step and passes a run of failed and blocked charters without issues', async () => {
     const state = new ExploreState('goal', budgets);
     const harness = fixtures(
       {
         plans: [
           { decision: 'step', title: 'Pay', instruction: 'Pay for the cart' },
-          { decision: 'step', title: 'Search', instruction: 'Search for shoes' },
-          { decision: 'finish', summary: 'Payment is broken.' },
+          { decision: 'step', title: 'Account', instruction: 'Open the account' },
+          { decision: 'finish', summary: 'Payment is broken; account needs a login.' },
         ],
         acts: [
           { throws: new AgentError('ACTION_FAILED', 'agent.act failed: the pay button does nothing') },
-          { summary: 'Search works' },
+          { throws: new AgentError('AUTH_CREDENTIAL_UNAVAILABLE', 'No login configured', { blocked: true }) },
         ],
       },
       state,
     );
     await harness.run();
-    expect(state.steps.map((step) => step.status)).toEqual(['failed', 'passed']);
+    expect(state.steps.map((step) => step.status)).toEqual(['failed', 'blocked']);
     expect(state.steps[0]!.errorCode).toBe('ACTION_FAILED');
     expect(state.ended).toBe('finished');
   });
@@ -179,28 +184,28 @@ describe('the exploration body', () => {
     const state = new ExploreState('goal', { maxSteps: 8, timeoutMs: 300_000 }, { now: () => clock });
     const planInstructions: string[] = [];
     const timeouts: (number | undefined)[] = [];
-    let plans = 0;
+    const planTimeouts: number[] = [];
     const agent = {
-      extract: async (instruction: string) => {
+      extract: async (instruction: string, options: { timeout: number }) => {
         planInstructions.push(instruction);
-        plans += 1;
-        return plans === 1
+        planTimeouts.push(options.timeout);
+        return planInstructions.length === 1
           ? { decision: 'step', title: 'Tour', instruction: 'tour the app' }
           : { decision: 'finish', summary: 'Time is up.' };
       },
       act: async (_instruction: string, options?: { timeout?: number }) => {
         timeouts.push(options?.timeout);
         // The step eats most of the clock.
-        clock += 200_000;
+        clock += 230_000;
         return { summary: 'toured', modelCalls: 1, actions: 1 };
       },
     } as unknown as Agent;
     const app: App = { open: async () => undefined, close: async () => undefined, logs: noLogs(), errors: noLogs() };
     const body = createExploreBody({ state, stepTimeoutMs: 240_000, openApp: () => true, now: () => clock });
-    await body({ agent, app, screen: {} as never, platform: 'web', request: {} as never, services: {}, context: {} as never } as TestFixtures);
+    await body({ agent, app, screen: {} as never, platform: 'web', request: {} as never, services: {}, context: {} as never, launch } as TestFixtures);
     // 300 s left minus the 60 s finish reserve.
     expect(timeouts).toEqual([240_000]);
-    expect(planInstructions).toHaveLength(2);
+    expect(planTimeouts).toEqual([90_000, 70_000]);
     expect(planInstructions[1]).toContain('the time budget is nearly spent');
     expect(state.ended).toBe('time');
     expect(state.summary).toBe('Time is up.');
@@ -225,7 +230,7 @@ describe('the exploration body', () => {
     const app: App = { open: async () => void opened.push('/'), close: async () => undefined, logs: noLogs(), errors: noLogs() };
     // Nothing ran and nothing was found, so the body concludes blocked; the clock is what this test is about.
     await expect(
-      Promise.resolve().then(() => createExploreBody({ state, stepTimeoutMs: 240_000, openApp: () => false, now: () => clock })({ agent, app, screen: {} as never, platform: 'ios', request: {} as never, services: {}, context: {} as never } as TestFixtures)),
+      Promise.resolve().then(() => createExploreBody({ state, stepTimeoutMs: 240_000, openApp: () => false, now: () => clock })({ agent, app, screen: {} as never, platform: 'ios', request: {} as never, services: {}, context: {} as never, launch } as TestFixtures)),
     ).rejects.toMatchObject({ code: 'AUTOMATION_UNSUPPORTED' });
     expect(opened).toEqual([]);
     expect(acts).toEqual([]);
@@ -256,7 +261,7 @@ describe('the exploration body', () => {
         },
       } as unknown as Agent;
       const app: App = { open: async () => undefined, close: async () => undefined, logs: noLogs(), errors: noLogs() };
-      await createExploreBody({ state, stepTimeoutMs: 240_000, openApp: () => true, accounts: [{ name: 'ada', username: 'ada@example.test' }] })({ agent, app, screen: {} as never, platform: 'web', request: {} as never, services: {}, context: {} as never } as TestFixtures);
+      await createExploreBody({ state, stepTimeoutMs: 240_000, openApp: () => true, accounts: [{ name: 'ada', username: 'ada@example.test' }] })({ agent, app, screen: {} as never, platform: 'web', request: {} as never, services: {}, context: {} as never, launch } as TestFixtures);
       expect(planInstructions[0]).toContain('- ada (username: ada@example.test)');
       expect(planInstructions[0]).not.toContain('bookworm');
       const params = actParams[0] as { credentials: { ada: { username: string; password: unknown } } };
@@ -268,12 +273,12 @@ describe('the exploration body', () => {
     }
   });
 
-  it('fails the run for issues, naming them', async () => {
+  it('fails the run for issues, naming them, even when every charter was blocked', async () => {
     const state = new ExploreState('goal', budgets);
     const harness = fixtures(
       {
-        plans: [{ decision: 'step', title: 'Cart', instruction: 'open the cart' }, { decision: 'finish', summary: 'Broken cart.' }],
-        acts: [{ summary: 'cart opened' }],
+        plans: [{ decision: 'step', title: 'Account', instruction: 'Open the account' }, { decision: 'finish', summary: 'Broken cart.' }],
+        acts: [{ throws: new AgentError('AUTH_CREDENTIAL_UNAVAILABLE', 'No login configured', { blocked: true }) }],
       },
       state,
     );
@@ -284,6 +289,7 @@ describe('the exploration body', () => {
       (error: unknown) =>
         isAgentError(error) &&
         error.code === 'ASSERTION_FAILED' &&
+        !error.blocked &&
         error.message.includes('exploration found 1 issue(s): [severity 4] Total shows $0.00'),
     );
   });
@@ -336,11 +342,6 @@ describe('the exploration body', () => {
     expect(state.ended).toBe('time');
   });
 
-  it('stays blocked when the planner finishes a change run before its first step', async () => {
-    const harness = fixtures({ plans: [{ decision: 'finish', summary: 'The app shows an error page; nothing is reachable.' }] }, new ExploreState('goal', budgets), { skippable: true });
-    await expect(harness.run()).rejects.toSatisfy((error: unknown) => isAgentError(error) && error.code === 'AUTOMATION_UNSUPPORTED' && error.blocked);
-  });
-
   it('keeps the first blocker when every charter was blocked, with warnings', async () => {
     const state = new ExploreState('goal', budgets);
     const harness = fixtures(
@@ -367,44 +368,11 @@ describe('the exploration body', () => {
     expect(state.ended).toBe('finished');
   });
 
-  it('keeps the issues-only verdict after a failed charter and a blocked charter', async () => {
-    const state = new ExploreState('goal', budgets);
-    const harness = fixtures(
-      {
-        plans: [
-          { decision: 'step', title: 'Search', instruction: 'Search the catalog' },
-          { decision: 'step', title: 'Account', instruction: 'Open the account' },
-          { decision: 'finish', summary: 'Search was explored; account needs a login.' },
-        ],
-        acts: [
-          { throws: new AgentError('ACTION_FAILED', 'Search could not complete') },
-          { throws: new AgentError('AUTH_CREDENTIAL_UNAVAILABLE', 'No login configured', { blocked: true }) },
-        ],
-      },
-      state,
-    );
-    await harness.run();
-    expect(state.steps.map((step) => step.status)).toEqual(['failed', 'blocked']);
-  });
-
-  it('fails for a reported issue even when every charter was blocked', async () => {
-    const state = new ExploreState('goal', budgets);
-    const harness = fixtures(
-      {
-        plans: [{ decision: 'step', title: 'Account', instruction: 'Open the account' }, { decision: 'finish', summary: 'Account was blocked.' }],
-        acts: [{ throws: new AgentError('AUTH_CREDENTIAL_UNAVAILABLE', 'No login configured', { blocked: true }) }],
-      },
-      state,
-    );
-    state.addFinding({ title: 'Total shows $0.00', kind: 'issue', severity: 4, expected: 'a total', actual: '$0.00', reproduction: ['open the cart'] });
-    await expect(harness.run()).rejects.toMatchObject({ code: 'ASSERTION_FAILED', blocked: false });
-  });
-
   it('falls back to a survey when the first plan is not in the grammar, and stops on a later one', async () => {
-    const invalid = () => new AgentError('MODEL_OUTPUT_INVALID', 'extracted data failed schema validation');
+    const invalid = () => new AgentError('MODEL_OUTPUT_INVALID', 'plan failed schema validation');
     const app: App = { open: async () => undefined, close: async () => undefined, logs: noLogs(), errors: noLogs() };
     const run = (state: ExploreState, agent: Agent) =>
-      createExploreBody({ state, stepTimeoutMs: 240_000, openApp: () => true })({ agent, app, screen: {} as never, platform: 'web', request: {} as never, services: {}, context: {} as never } as TestFixtures);
+      createExploreBody({ state, stepTimeoutMs: 240_000, openApp: () => true })({ agent, app, screen: {} as never, platform: 'web', request: {} as never, services: {}, context: {} as never, launch } as TestFixtures);
 
     const first = new ExploreState('goal', budgets);
     let plans = 0;
@@ -457,45 +425,14 @@ describe('the exploration body', () => {
       extract: async () => {
         closingPlans += 1;
         if (closingPlans === 1) return { decision: 'step', title: 'Only', instruction: 'the one step' };
-        throw invalid();
+        // A custom executor reports an inconclusive judgment, which the same fallback covers.
+        throw new AgentError('ASSERTION_INCONCLUSIVE', 'nothing to extract: no plan is on screen');
       },
       act: async () => ({ summary: 'done', modelCalls: 1, actions: 1 }),
     } as unknown as Agent);
     expect(closing.steps).toHaveLength(1);
     expect(closing.ended).toBe('step-limit');
     expect(closing.summary).toBeUndefined();
-  });
-
-  it('covers a planner that answers not found like one outside the grammar', async () => {
-    const app: App = { open: async () => undefined, close: async () => undefined, logs: noLogs(), errors: noLogs() };
-    const state = new ExploreState('goal', budgets);
-    let plans = 0;
-    await createExploreBody({ state, stepTimeoutMs: 240_000, openApp: () => true })({
-      agent: {
-        extract: async () => {
-          plans += 1;
-          if (plans === 1) throw new AgentError('ASSERTION_INCONCLUSIVE', 'nothing to extract: no plan is on screen');
-          return { decision: 'finish', summary: 'Surveyed.' };
-        },
-        act: async () => ({ summary: 'toured', modelCalls: 1, actions: 3 }),
-      } as unknown as Agent,
-      app, screen: {} as never, platform: 'web', request: {} as never, services: {}, context: {} as never,
-    } as TestFixtures);
-    expect(state.steps.map((step) => step.title)).toEqual(['Survey the app']);
-    expect(state.ended).toBe('finished');
-  });
-
-  it('takes no finding once it is over, however it ended', async () => {
-    const late = { title: 'Late', kind: 'issue', severity: 3, expected: 'e', actual: 'a', reproduction: ['r'] } as const;
-    const finished = new ExploreState('goal', budgets);
-    await fixtures({ plans: [{ decision: 'step', title: 'Cart', instruction: 'open the cart' }, { decision: 'finish', summary: 'Fine.' }], acts: [{ summary: 'ok' }] }, finished).run();
-    expect(() => finished.addFinding(late)).toThrow(/exploration is over/);
-
-    const cancelled = new ExploreState('goal', budgets);
-    const run = fixtures({ plans: [{ decision: 'step', title: 'Cart', instruction: 'open the cart' }], acts: [{ throws: new AgentError('CANCELLED', 'the step was cancelled') }] }, cancelled).run();
-    await expect(run).rejects.toMatchObject({ code: 'CANCELLED' });
-    expect(() => cancelled.addFinding(late)).toThrow(/exploration is over/);
-    expect(cancelled.findings).toEqual([]);
   });
 
   it('surfaces a cancelled step and a planner failure as the run error', async () => {
@@ -511,6 +448,7 @@ describe('the exploration body', () => {
     ).rejects.toMatchObject({ code: 'CANCELLED' });
     expect(cancelled.steps[0]!.status).toBe('blocked');
     expect(cancelled.ended).toBe('aborted');
+    expect(() => cancelled.addFinding({ title: 'Late', kind: 'issue', severity: 3, expected: 'e', actual: 'a', reproduction: ['r'] })).toThrow(/exploration is over/);
 
     const broken = new ExploreState('goal', budgets);
     const planner = fixtures({ plans: [] }, broken);

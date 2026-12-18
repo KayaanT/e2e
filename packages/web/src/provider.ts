@@ -1,7 +1,7 @@
 /**
  * The seam a hosted browser service plugs into: a `BrowserProvider` leases a
  * browser and hands back the CDP endpoint to attach to. In `worker` scope the
- * engine leases one browser per worker slot in `prepare`, attaches each from
+ * engine leases one browser per worker slot in `provision`, attaches each from
  * its worker, and releases them all when the run's preparation is disposed;
  * in `attempt` scope it leases a fresh browser for every handle a worker
  * opens and releases it when the handle is disposed.
@@ -17,8 +17,8 @@ import {
   isE2EError,
   raceAbort,
   type EngineDisposeOptions,
-  type EnginePrepareOptions,
-  type EnginePrepareResult,
+  type EngineProvisionOptions,
+  type EngineProvisionResult,
 } from '@e2e-dev/core/engine';
 import type { CdpTarget } from './browser-connection.ts';
 import { obj } from './objects.ts';
@@ -27,9 +27,9 @@ import { invalidState, message } from './support.ts';
 
 /**
  * How long a lease lives. `worker` (the default) is one browser per worker
- * slot, acquired in `prepare` and released after the last worker ends;
+ * slot, acquired in `provision` and released after the last worker ends;
  * `attempt` is a fresh browser per handle (a test's context, and each
- * `context.create()`), acquired when the handle opens and released when it
+ * `launch()`), acquired when the handle opens and released when it
  * is disposed, reconnected through the lease's `reconnectEndpoint` after a
  * transport drop.
  */
@@ -49,7 +49,7 @@ export interface BrowserRequest {
   readonly attemptId?: string | undefined;
   /** The environment of the process that asks: where a provider reads its token from. */
   readonly env: Readonly<Record<string, string | undefined>>;
-  /** Aborts on interrupt, and when the worker or handle that needs the browser is cancelled or exceeds its budget. */
+  /** Aborts on interrupt, when the worker or handle that needs the browser is cancelled or exceeds its budget, and when another worker slot of the same run fails to lease. */
   readonly signal: AbortSignal;
   /** Reports one line of progress to the run's reporter (a session URL to watch), from the runner and from a worker alike. */
   readonly log: (line: string) => void;
@@ -138,8 +138,10 @@ export interface LeaseRecording {
  * browser drops calls it again, from its own process, for a replacement. In
  * `attempt` scope every handle a worker opens calls it from the worker. `release`
  * is called exactly once per lease, by the process that acquired it, also
- * after an `acquire` of another slot failed; a worker that dies first never
- * calls it, and `sweep`, when the provider has one, releases what it left.
+ * after an `acquire` of another slot failed, for a lease that arrived after
+ * its request was cancelled, and for one with an id the engine refuses; a
+ * worker that dies first never calls it, and `sweep`, when the provider has
+ * one, releases what it left.
  * A provider must not rely on runner-process state to serve a request from
  * a worker.
  */
@@ -171,7 +173,7 @@ export interface BrowserProvider {
   /**
    * Releases every lease of the run and target the provider still holds
    * open, and resolves to their ids. Called once per target when the run's
-   * preparation is disposed, in the runner, after every worker exited and the leases `prepare` made
+   * preparation is disposed, in the runner, after every worker exited and the leases `provision` made
    * were released: whatever it finds is a lease a worker acquired (a
    * per-attempt browser, a replacement) and never gave back, because the
    * worker died before it could. Find them by service tags or a shared
@@ -199,10 +201,12 @@ export function asBrowserProvider(browser: object): BrowserProvider {
     }
   }
   const downloads = candidate.downloads as Partial<Record<keyof BrowserProviderDownloads, unknown>> | null | undefined;
-  if (
-    downloads !== undefined &&
-    (typeof downloads !== 'object' || downloads === null || !isNonEmptyString(downloads.dir) || typeof downloads.read !== 'function')
-  ) {
+  const isInvalidDownloads =
+    typeof downloads !== 'object' ||
+    downloads === null ||
+    !isNonEmptyString(downloads.dir) ||
+    typeof downloads.read !== 'function';
+  if (downloads !== undefined && isInvalidDownloads) {
     throw new ConfigurationError('INVALID_CONFIG', `web: browser provider "${candidate.name}" has downloads that are not { dir, read() }`);
   }
   // The browser's own machine may be POSIX or Windows, whatever the runner's is.
@@ -230,11 +234,11 @@ function isBrowserLease(value: unknown): value is BrowserLease {
 }
 
 /**
- * What `prepare` hands one worker of a provider's target: the run it serves,
+ * What `provision` hands one worker of a provider's target: the run it serves,
  * its slot, and in `worker` scope the lease it attaches to. JSON, since it
  * crosses to the worker's process.
  */
-export interface WebWorkerData {
+export interface WebResource {
   readonly runId: string;
   readonly targetName: string;
   /** The worker's slot, `0` to `slots - 1`. */
@@ -250,10 +254,10 @@ function declaredLease(lease: BrowserLease): BrowserLease {
   return obj({ id: lease.id, cdpEndpoint: lease.cdpEndpoint, reconnectEndpoint: lease.reconnectEndpoint });
 }
 
-/** Worker data as it arrived from another process, checked field by field: the engine trusts nothing it did not write. */
-function isWorkerData(value: unknown): value is WebWorkerData {
+/** A browser resource received from another process, checked field by field: the engine trusts nothing it did not write. */
+function isWebResource(value: unknown): value is WebResource {
   if (typeof value !== 'object' || value === null) return false;
-  const { runId, targetName, slot, slots, lease } = value as Partial<Record<keyof WebWorkerData, unknown>>;
+  const { runId, targetName, slot, slots, lease } = value as Partial<Record<keyof WebResource, unknown>>;
   return (
     isNonEmptyString(runId) &&
     typeof targetName === 'string' &&
@@ -267,7 +271,35 @@ function isWorkerData(value: unknown): value is WebWorkerData {
 
 const discard = (): void => undefined;
 
-/** One `acquire`, its result checked field by field; a failure is named after the provider. */
+/** An object with a lease id: something the provider granted and `release` is owed, whatever the field check makes of it. */
+function isGrantedLease(value: unknown): value is Pick<BrowserLease, 'id'> {
+  return typeof value === 'object' && value !== null && typeof (value as { id?: unknown }).id === 'string';
+}
+
+/** The failure for a lease without the fields a worker attaches by. */
+function refusedLease(provider: BrowserProvider): EngineError {
+  return new EngineError('ENGINE_FAILURE', `browser provider "${provider.name}" returned a lease without an id and a cdpEndpoint`, { retryable: false });
+}
+
+/**
+ * A failed acquire named after the provider; a configuration error (a missing
+ * key, an unknown region) stays one, so the run exits with its code. Anything
+ * else is `ENGINE_FAILURE`, an `EngineError` included: the runner would report
+ * its code differently for a slot's lease than for a worker's, and replace an
+ * `OPERATION_TIMEOUT`'s text, which here is the provider's diagnosis.
+ */
+function acquireFailure(provider: BrowserProvider, cause: unknown): ConfigurationError | EngineError {
+  const text = `browser provider "${provider.name}" could not lease a browser: ${message(cause)}`;
+  // `isE2EError`, not `instanceof`: a provider package with its own copy of `@e2e-dev/core` throws another class.
+  if (isE2EError(cause) && cause.category === 'configuration') return new ConfigurationError(cause.code, text, { cause });
+  return new EngineError('ENGINE_FAILURE', text, { retryable: false, cause });
+}
+
+/**
+ * One `acquire`; a failure is named after the provider. What it resolves to
+ * has an id and nothing else checked: the caller holds it for `release`
+ * first, then refuses one `isBrowserLease` does not pass.
+ */
 async function acquireLease(provider: BrowserProvider, request: BrowserRequest): Promise<BrowserLease> {
   let lease: unknown;
   try {
@@ -276,12 +308,10 @@ async function acquireLease(provider: BrowserProvider, request: BrowserRequest):
     if (request.signal.aborted) {
       throw new EngineError('CANCELLED', `browser lease from "${provider.name}" cancelled`, { retryable: false, cause });
     }
-    throw new EngineError('ENGINE_FAILURE', `browser provider "${provider.name}" could not lease a browser: ${message(cause)}`, { retryable: false, cause });
+    throw acquireFailure(provider, cause);
   }
-  if (!isBrowserLease(lease)) {
-    throw new EngineError('ENGINE_FAILURE', `browser provider "${provider.name}" returned a lease without an id and a cdpEndpoint`, { retryable: false });
-  }
-  return lease;
+  if (!isGrantedLease(lease)) throw refusedLease(provider);
+  return lease as BrowserLease;
 }
 
 /**
@@ -323,16 +353,20 @@ async function releaseAll(provider: BrowserProvider, leases: readonly BrowserLea
   throw new EngineError('ENGINE_FAILURE', text, { retryable: false, ...(first === undefined ? {} : { cause: first }) });
 }
 
-/** How long a `prepare` that failed part-way gets to give back the leases it was granted: no dispose follows to give it a budget. */
+/** How long a rollback gets to give back the leases nothing will use: no dispose follows to give it a budget. */
 const PARTIAL_RELEASE_MS = 30_000;
 
 /**
- * Releases the leases a `prepare` that failed part-way was granted, within
- * 30 seconds, and resolves to the error to throw: `cause` itself when every
- * lease went back, else a new error of its kind naming what did not. A
- * timer, not `AbortSignal.timeout`, so the process stays alive to report.
+ * Releases the leases nothing will use (what a `provision` that failed
+ * part-way was granted, or one a worker cannot attach to) within 30 seconds
+ * of its own, never under the signal that asked for them: that one has often
+ * aborted already, and a provider that hands it to its API would stop the
+ * release before it started. Resolves to the error to throw: `cause` itself
+ * when every lease went back, else a new error of its kind naming what did
+ * not, which `notice` gets too. A timer, not `AbortSignal.timeout`, so the
+ * process stays alive to report.
  */
-async function rollback(cause: unknown, release: (signal: AbortSignal) => Promise<void>, notice: (line: string) => void): Promise<unknown> {
+async function rollback(cause: unknown, release: (signal: AbortSignal) => Promise<void>, notice: (detail: string) => void): Promise<unknown> {
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(), PARTIAL_RELEASE_MS);
   try {
@@ -340,7 +374,7 @@ async function rollback(cause: unknown, release: (signal: AbortSignal) => Promis
     return cause;
   } catch (failure) {
     const detail = message(failure);
-    notice(`cleanup after failed prepare: ${detail}`);
+    notice(detail);
     if (isE2EError(cause) && cause.category === 'configuration') return new ConfigurationError(cause.code, `${cause.message}\n${detail}`, { cause });
     if (cause instanceof EngineError) return new EngineError(cause.code, `${cause.message}\n${detail}`, { retryable: cause.retryable, cause });
     return new EngineError('ENGINE_FAILURE', `${message(cause)}\n${detail}`, { retryable: false, cause });
@@ -372,47 +406,96 @@ async function sweepLeases(provider: BrowserProvider, context: BrowserReleaseCon
  * The runner's half of a provider's browsers: in `worker` scope one lease
  * per worker slot, all at once (hosted browsers start in parallel and are
  * billed from the moment they do), each handed to its worker as
- * `WebWorkerData`; in `attempt` scope the slots alone, since every handle
- * leases its own. A slot that fails to lease fails the run, and the leases
- * already granted are released, within 30 seconds, before the failure is
- * thrown. `dispose` releases what was leased here, then, unless its
- * deadline passed, has the provider sweep up the leases a worker that died
- * left open, whatever the releases did.
+ * `WebResource`; in `attempt` scope the slots alone, since every handle
+ * leases its own. A slot that fails to lease, or an abort, fails the run
+ * without waiting for the other slots: their requests are aborted, the
+ * leases already granted are released at once, and one granted meanwhile as
+ * it arrives, all within 30 seconds, before the failure is thrown. One
+ * granted later still is released on its own. `close` releases what was
+ * leased here, then, unless its deadline passed, has the provider sweep up
+ * the leases a worker that died left open, whatever the releases did.
  */
-export async function prepareLeases(provider: BrowserProvider, options: EnginePrepareOptions): Promise<EnginePrepareResult<WebWorkerData>> {
-  const { runId, targetName, maxWorkers: slots } = options;
+export async function prepareLeases(provider: BrowserProvider, options: EngineProvisionOptions): Promise<EngineProvisionResult<WebResource>> {
+  const { runId, targetName, demand: slots } = options;
   if (slots === 0) return {};
   const env = process.env;
   const notice = (line: string): void => options.onEvent({ type: 'notice', message: line });
   const log = (line: string): void => notice(`${provider.name}: ${line}`);
   const releaseContext = (signal: AbortSignal): BrowserReleaseContext => ({ runId, targetName, env, signal, log });
-  const worker = (slot: number, lease?: BrowserLease): WebWorkerData => obj({ runId, targetName, slot, slots, lease: lease === undefined ? undefined : declaredLease(lease) });
+  const resource = (slot: number, lease?: BrowserLease): WebResource => obj({ runId, targetName, slot, slots, lease: lease === undefined ? undefined : declaredLease(lease) });
   if ((provider.scope ?? 'worker') === 'attempt') {
     const sweep = async ({ signal }: EngineDisposeOptions): Promise<void> => sweepLeases(provider, releaseContext(signal));
-    return { workers: Array.from({ length: slots }, (_, slot) => worker(slot)), dispose: sweep };
+    return { resources: Array.from({ length: slots }, (_, slot) => resource(slot)), dispose: sweep };
   }
   notice(`leasing ${slots} browser(s) from ${provider.name}`);
+  // Granted and not yet released. `splice` empties it in the one place that releases, so no lease goes back twice.
   const held: BrowserLease[] = [];
-  const settled = await Promise.allSettled(
-    // `async` so an acquire that throws before its first await is a rejection like any other.
-    Array.from({ length: slots }, async (_, slot) => {
+  // Set by the first failure. A grant that arrives after it belongs to the rollback, and never enters `held`.
+  let late: ((lease: BrowserLease) => void) | undefined;
+  let unanswered = 0;
+  let requests: Promise<BrowserLease>[] = [];
+  const leasing = `browser lease from "${provider.name}"`;
+  // Cancels every slot's request with the caller, or with the first slot to fail, so a provider still waiting on a browser
+  // it started deletes it within the rollback's budget. `options.signal` stays the caller's cancellation alone.
+  const failed = new AbortController();
+  const requestSignal = AbortSignal.any([options.signal, failed.signal]);
+  // `async` so an acquire that throws before its first await is a rejection like any other.
+  const request = async (slot: number): Promise<BrowserLease> => {
+    unanswered += 1;
+    try {
       const lease = await acquireLease(provider, {
         runId,
         targetName,
         slot,
         slots,
         env,
-        signal: options.signal,
+        signal: requestSignal,
         log: (line) => notice(`${provider.name} (${slot + 1} of ${slots}): ${line}`),
       });
+      if (late !== undefined) {
+        late(lease);
+        return lease;
+      }
+      // Held from here on whatever its fields: the provider bills for what it granted, and `release` is owed this same object.
       held.push(lease);
+      // A provider that ignored the abort still granted a browser: failing the slot sends it back through the rollback below.
+      if (options.signal.aborted) throw callAborted(options.signal, leasing);
+      if (!isBrowserLease(lease)) throw refusedLease(provider);
       log(`leased ${lease.id}`);
       return lease;
-    }),
-  );
-  const failed = settled.find((result) => result.status === 'rejected');
-  if (failed !== undefined) {
-    throw await rollback(failed.reason, (signal) => releaseAll(provider, held.splice(0), releaseContext(signal), PARTIAL_RELEASE_MS), notice);
+    } finally {
+      unanswered -= 1;
+    }
+  };
+  let leases: readonly BrowserLease[];
+  try {
+    // Ends with the first slot that fails or with the abort: a request that never answers must not keep the granted leases billed.
+    leases = await raceAbort(() => Promise.all((requests = Array.from({ length: slots }, (_, slot) => request(slot)))), options.signal, leasing);
+  } catch (cause) {
+    failed.abort();
+    const cleanupNotice = (detail: string): void => notice(`cleanup after failed prepare: ${detail}`);
+    throw await rollback(
+      cause,
+      async (signal) => {
+        const failures: string[] = [];
+        const giveBack = (granted: readonly BrowserLease[]): Promise<void> =>
+          releaseAll(provider, granted, releaseContext(signal), PARTIAL_RELEASE_MS).catch((failure: unknown) => {
+            failures.push(message(failure));
+          });
+        const releases = [giveBack(held.splice(0))];
+        late = (lease) => {
+          if (!signal.aborted) releases.push(giveBack([lease]));
+          // Past the budget the failure is already thrown, so this release gets a budget of its own and can only report a line.
+          else void rollback(cause, (own) => releaseAll(provider, [lease], releaseContext(own), PARTIAL_RELEASE_MS), cleanupNotice).catch(discard);
+        };
+        // The CLI exits soon after the failure is thrown, so a grant still on its way is waited for here, no longer than the budget.
+        await raceAbort(Promise.allSettled(requests), signal, leasing).catch(discard);
+        await Promise.all(releases);
+        if (unanswered > 0) failures.push(`browser provider "${provider.name}" did not answer ${unanswered} browser request(s) within ${PARTIAL_RELEASE_MS}ms`);
+        if (failures.length > 0) throw new Error(failures.join('\n'));
+      },
+      cleanupNotice,
+    );
   }
   const dispose = async ({ signal, timeoutMs }: EngineDisposeOptions): Promise<void> => {
     try {
@@ -421,11 +504,10 @@ export async function prepareLeases(provider: BrowserProvider, options: EnginePr
       if (!signal.aborted) await sweepLeases(provider, releaseContext(signal));
     }
   };
-  const leases = settled.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
-  return { workers: leases.map((lease, slot) => worker(slot, lease)), dispose };
+  return { resources: leases.map((lease, slot) => resource(slot, lease)), dispose };
 }
 
-/** A lease a worker attaches to, and whether the worker (not the runner's `prepare`) acquired it. */
+/** A lease a worker attaches to, and whether the worker (not the runner's `provision`) acquired it. */
 interface WorkerLease {
   readonly lease: BrowserLease;
   readonly owned: boolean;
@@ -442,7 +524,7 @@ export class WorkerLeases {
   readonly scope: BrowserProviderScope;
   /** The provider's name, for messages. */
   readonly name: string;
-  private readonly run: WebWorkerData;
+  private readonly run: WebResource;
   private readonly env: Readonly<Record<string, string | undefined>> = process.env;
   /** The lease the worker's shared browser attaches to, and whether `endpoint` has handed it out yet. */
   private current: WorkerLease | undefined;
@@ -451,34 +533,34 @@ export class WorkerLeases {
   private disposed = false;
 
   /**
-   * `worker` is what `prepare` handed this worker. A missing or malformed one
+   * `resource` is what `provision` handed this worker. A missing or malformed one
    * is a broken invariant: the runner prepares every target before it starts
-   * a worker, and caps the workers at the ones `prepare` returned.
+   * a worker, and caps the workers at the ones `provision` returned.
    */
   constructor(
     private readonly provider: BrowserProvider,
-    worker: unknown,
+    resource: unknown,
     private readonly log: (line: string) => void,
   ) {
     this.scope = provider.scope ?? 'worker';
     this.name = provider.name;
-    if (!isWorkerData(worker)) {
+    if (!isWebResource(resource)) {
       throw new EngineError(
         'ENGINE_FAILURE',
         `browser provider "${provider.name}" prepared nothing for this worker; the runner must prepare the target before a worker starts`,
         { retryable: false },
       );
     }
-    this.run = worker;
+    this.run = resource;
     if (this.scope === 'attempt') return;
-    if (worker.lease === undefined) {
+    if (resource.lease === undefined) {
       throw new EngineError(
         'ENGINE_FAILURE',
-        `worker slot ${worker.slot} has no browser "${provider.name}" leased; the runner must hand each worker the lease prepare made for it`,
+        `worker slot ${resource.slot} has no browser "${provider.name}" leased; the runner must hand each worker the lease prepare made for it`,
         { retryable: false },
       );
     }
-    this.current = { lease: worker.lease, owned: false };
+    this.current = { lease: resource.lease, owned: false };
   }
 
   /**
@@ -487,8 +569,8 @@ export class WorkerLeases {
    * itself every time after, since the connection only asks again once the
    * browser it had dropped. A dead lease is released by the side that
    * acquired it: the worker here, best effort, or the runner. A replacement
-   * that arrives once the caller gave up or the worker was disposed is given
-   * straight back and never committed.
+   * that arrives once the caller gave up or the worker was disposed, or that
+   * names no endpoint, is given straight back and never committed.
    */
   async endpoint(signal: AbortSignal): Promise<CdpTarget> {
     const previous = this.current;
@@ -496,20 +578,18 @@ export class WorkerLeases {
       this.attached = true;
       return this.cdpTarget(previous.lease, signal);
     }
-    const lease = await this.acquire(signal);
-    if (signal.aborted || this.disposed) {
-      await this.provider.release(lease, this.releaseContext(signal)).catch(discard);
-      throw new EngineError('CANCELLED', `browser lease from "${this.provider.name}" arrived after the worker gave up; released`, { retryable: false });
-    }
+    const lease = await acquireLease(this.provider, this.request(signal));
+    const unusable = this.unusable(lease, signal, 'the worker gave up');
+    if (unusable !== undefined) throw await this.giveBack(lease, unusable);
     this.current = { lease, owned: true };
     this.attached = true;
-    if (previous?.owned === true) await this.provider.release(previous.lease, this.releaseContext(signal)).catch(discard);
+    if (previous?.owned === true) await this.provider.release(previous.lease, this.providerContext(signal)).catch(discard);
     return this.cdpTarget(lease, signal);
   }
 
   /** Resolves connection credentials inside the worker, separately from the lease handoff. */
-  async cdpTarget(lease: BrowserLease, signal: AbortSignal, endpoint = lease.cdpEndpoint): Promise<CdpTarget> {
-    const headers = await this.provider.cdpHeaders?.(lease, this.request(signal));
+  async cdpTarget(lease: BrowserLease, signal: AbortSignal, endpoint = lease.cdpEndpoint, log = this.log): Promise<CdpTarget> {
+    const headers = await this.provider.cdpHeaders?.(lease, this.request(signal, undefined, log));
     return { endpoint, ...(headers === undefined ? {} : { headers }) };
   }
 
@@ -517,23 +597,39 @@ export class WorkerLeases {
    * Leases a fresh browser for one handle, in `attempt` scope; the handle
    * releases it through `releaseLease` on every path. A lease that arrives
    * once the handle gave up (a provider that ignored the abort) or the worker
-   * was disposed is given straight back and never committed.
+   * was disposed, or that names no endpoint, is given straight back and never
+   * committed.
    */
-  async leaseFor(attemptId: string, signal: AbortSignal): Promise<BrowserLease> {
+  async leaseFor(attemptId: string, signal: AbortSignal, log = this.log): Promise<BrowserLease> {
     // A handle that gave up before asking must not start a billed browser only to release it.
     if (signal.aborted) throw new EngineError('CANCELLED', `browser lease from "${this.provider.name}" cancelled`, { retryable: false });
-    const lease = await this.acquire(signal, attemptId);
-    if (signal.aborted || this.disposed) {
-      await this.provider.release(lease, this.releaseContext(signal)).catch(discard);
-      throw new EngineError('CANCELLED', `browser lease from "${this.provider.name}" arrived after the attempt ended; released`, { retryable: false });
-    }
+    const lease = await acquireLease(this.provider, this.request(signal, attemptId, log));
+    const unusable = this.unusable(lease, signal, 'the attempt ended');
+    if (unusable !== undefined) throw await this.giveBack(lease, unusable, log);
     return lease;
   }
 
+  /** Why a lease just granted is not committed: whoever asked for it gave up (`ended` says who), or it lacks the fields a worker attaches by. */
+  private unusable(lease: BrowserLease, signal: AbortSignal, ended: string): EngineError | undefined {
+    if (signal.aborted || this.disposed) {
+      return new EngineError('CANCELLED', `browser lease from "${this.provider.name}" arrived after ${ended}`, { retryable: false });
+    }
+    return isBrowserLease(lease) ? undefined : refusedLease(this.provider);
+  }
+
+  /**
+   * Gives back a lease the worker will not use, and resolves to the error to
+   * throw: `cause`, or one of its kind naming a release that failed, which is
+   * logged too since a cancelled caller may never read the error.
+   */
+  private giveBack(lease: BrowserLease, cause: EngineError, log = this.log): Promise<unknown> {
+    return rollback(cause, (signal) => releaseAll(this.provider, [lease], this.providerContext(signal, log), PARTIAL_RELEASE_MS), log);
+  }
+
   /** Releases one lease the worker acquired, bounded by the cleanup budget; a failure is a cleanup error named after the provider. */
-  async releaseLease(lease: BrowserLease, signal: AbortSignal): Promise<void> {
+  async releaseLease(lease: BrowserLease, signal: AbortSignal, log = this.log): Promise<void> {
     try {
-      await raceAbort(this.provider.release(lease, this.releaseContext(signal)), signal, `releasing browser ${lease.id}`);
+      await raceAbort(this.provider.release(lease, this.providerContext(signal, log)), signal, `releasing browser ${lease.id}`);
     } catch (cause) {
       if (cause instanceof EngineError) throw cause;
       throw new EngineError('ENGINE_FAILURE', `browser provider "${this.provider.name}" could not release browser ${lease.id}: ${message(cause)}`, { retryable: false, cause });
@@ -542,9 +638,9 @@ export class WorkerLeases {
 
   /**
    * Releases the replacement lease the worker acquired for itself; what
-   * `prepare` leased is the runner's to release. A worker recycled for a
+   * `provision` leased is the runner's to release. A worker recycled for a
    * replacement (`reuseSignal`) releases its own replacement too: the
-   * replacement worker starts again from the lease `prepare` handed over.
+   * replacement worker starts again from the lease `provision` handed over.
    */
   async dispose({ signal }: EngineDisposeOptions): Promise<void> {
     const current = this.current;
@@ -615,17 +711,13 @@ export class WorkerLeases {
     };
   }
 
-  private request(signal: AbortSignal, attemptId?: string): BrowserRequest {
-    const { runId, targetName, slot, slots } = this.run;
-    return { runId, targetName, slot, slots, ...(attemptId === undefined ? {} : { attemptId }), env: this.env, signal, log: (line) => this.log(`${this.provider.name}: ${line}`) };
+  private request(signal: AbortSignal, attemptId?: string, log = this.log): BrowserRequest {
+    const { slot, slots } = this.run;
+    return { ...this.providerContext(signal, log), slot, slots, ...(attemptId === undefined ? {} : { attemptId }) };
   }
 
-  private acquire(signal: AbortSignal, attemptId?: string): Promise<BrowserLease> {
-    return acquireLease(this.provider, this.request(signal, attemptId));
-  }
-
-  private releaseContext(signal: AbortSignal): BrowserReleaseContext {
+  private providerContext(signal: AbortSignal, log = this.log): BrowserReleaseContext {
     const { runId, targetName } = this.run;
-    return { runId, targetName, env: this.env, signal, log: (line) => this.log(`${this.provider.name}: ${line}`) };
+    return { runId, targetName, env: this.env, signal, log: (line) => log(`${this.provider.name}: ${line}`) };
   }
 }

@@ -4,8 +4,18 @@
  */
 
 import type { testCaseBrand } from '@e2e-dev/core/lib/internal/brands';
-import type { RecordingMode, SetupSession, TestFixtures } from '@e2e-dev/core/lib/types';
-import type { ConfigBase, ConfigFixtures, FixtureDefinitions, FixtureOverrides, InferredConfig, OmitEach, PickEach, SelectedFixtures, TestOverrides, WorkerFixtures } from './fixtures.ts';
+import type { TestContext, TestLaunchOptions } from './context.ts';
+import type { RecordingMode } from './project.ts';
+import type { SetupSession, TestFixtures } from './fixtures.ts';
+import type { ConfigBase, ConfigFixtures, FixtureDefinitions, FixtureOverrides, InferredConfig, OmitEach, PickEach, SelectedFixtures, TestOverrides, VisibleFixtures, WorkerFixtures } from './fixtures.ts';
+
+// Engine-specific launch signatures replace the generic one. Check built-ins
+// independently of the base so a generic TestAPI can still add new fixtures.
+type Refinements<Extra> = {
+  [K in keyof Extra]: K extends 'launch'
+    ? (options: TestLaunchOptions & { target: string }) => Promise<TestContext>
+    : K extends Exclude<keyof TestFixtures, 'services'> ? TestFixtures[K] : unknown;
+};
 
 export interface SetupFixtures extends TestFixtures {
   /** Saves the sessions the setup test declared. */
@@ -43,7 +53,7 @@ export interface TestOptions {
   session?: string;
   /**
    * Sessions setup tests saved that the test starts more contexts from, with
-   * `context.create({ name, session })`. Their setup tests run first, as the
+   * `launch({ name, session })`. Their setup tests run first, as the
    * one of `session` does. Innermost wins.
    */
   sessions?: readonly string[];
@@ -71,6 +81,12 @@ export interface TestOptions {
    * records as one unit. A mode set here is required of the target's engine.
    */
   video?: RecordingMode;
+  /**
+   * Fails the test when the app threw an error nothing caught during it, in
+   * place of the run's: the same as the config's `failOnAppError`. Innermost
+   * wins; each member of a serial group keeps its own.
+   */
+  failOnAppError?: boolean;
 }
 
 export interface DescribeOptions extends TestOptions {
@@ -109,7 +125,7 @@ export interface SetupOptions extends Omit<TestOptions, 'session' | 'sessions' |
 export type TestFn<Fixtures = TestFixtures> = (fixtures: Fixtures) => void | Promise<void>;
 /** A setup test body; `session.save` is the extra fixture. */
 export type SetupFn<Fixtures = TestFixtures> = (
-  fixtures: Fixtures & SetupFixtures,
+  fixtures: Fixtures & Omit<SetupFixtures, keyof Fixtures>,
 ) => void | Promise<void>;
 /** A hook body: `beforeEach` and `afterEach` get the test's fixtures, `beforeAll` and `afterAll` its worker fixtures. */
 export type TestHookFn<Fixtures = TestFixtures> = (fixtures: Fixtures) => void | Promise<void>;
@@ -157,13 +173,19 @@ export interface TestRegistrar<Fixtures = TestFixtures & WorkerFixtures> {
   (title: string, fn: TestFn<Fixtures>): TestCase;
   /**
    * Registers one configured test synchronously during module evaluation.
-   * Its fixtures are typed for the targets its `platforms` option keeps.
+   * Its fixtures are typed for the targets its `platforms` and `targets` options keep.
    */
-  <const Platform extends string = string>(
+  <const Options extends TestOptions>(
     title: string,
-    options: TestOptions & { readonly platforms?: readonly Platform[] },
-    fn: TestFn<SelectedFixtures<Fixtures, Platform>>,
+    options: Options & (string extends keyof Options ? TestOptions : Record<Exclude<keyof Options, keyof TestOptions>, never>),
+    fn: TestFn<SelectedFixtures<Fixtures, Options>>,
   ): TestCase;
+  /**
+   * Registers one configured test with options of a type TypeScript can't
+   * check key by key, such as a type parameter a helper forwards. Its
+   * fixtures are typed for every target.
+   */
+  (title: string, options: TestOptions, fn: TestFn<Fixtures>): TestCase;
 }
 
 /**
@@ -183,23 +205,51 @@ export type EachFn<Args extends readonly unknown[]> = (...args: Args) => void | 
 
 /**
  * The two call forms of `test` for `test.each` and `test.for`: one test per
- * row, each titled from the row. `Args` are the body's arguments.
+ * row, each titled from the row. `Args` are the body's arguments, the
+ * fixtures last.
  */
 export interface EachRegistrar<Args extends readonly unknown[]> {
   /** Registers one test per row synchronously during module evaluation. */
-  (title: string, fn: EachFn<Args>): readonly TestCase[];
-  /** Registers one configured test per row synchronously during module evaluation. */
-  (title: string, options: TestOptions, fn: EachFn<Args>): readonly TestCase[];
+  (title: string, fn: EachFn<SelectedArgs<Args, {}>>): readonly TestCase[];
+  /**
+   * Registers one configured test per row synchronously during module
+   * evaluation. Its fixtures are typed for the targets its `platforms` and
+   * `targets` options keep.
+   */
+  <const Options extends TestOptions>(
+    title: string,
+    options: Options & UnknownOptions<Options, TestOptions>,
+    fn: EachFn<SelectedArgs<Args, Options>>,
+  ): readonly TestCase[];
+  /**
+   * Registers one configured test per row with options of a type TypeScript
+   * can't check key by key, such as a type parameter a helper forwards. Its
+   * fixtures are typed for every target.
+   */
+  (title: string, options: TestOptions, fn: EachFn<SelectedArgs<Args, {}>>): readonly TestCase[];
 }
+
+/**
+ * A `never` key for each key of `Options` that `Allowed` doesn't have, so a
+ * misspelled option is an error, as it is for an object literal. A type
+ * parameter skips that check. Options with a computed key, which TypeScript
+ * types with an index signature, aren't checked, as for an object literal.
+ */
+type UnknownOptions<Options, Allowed> = string extends keyof Options ? {} : { readonly [Key in Exclude<keyof Options, keyof Allowed>]: never };
+
+/** `Args` with the fixtures, last, typed for the targets that `Options` keep. */
+type SelectedArgs<Args extends readonly unknown[], Options> = Args extends readonly [...infer Row, infer Fixtures]
+  ? [...Row, SelectedFixtures<Fixtures, Options>]
+  : Args;
 
 /**
  * The `test` function and its members. `Fixtures` are what a test attempt
  * sets up for itself; `Worker` the fixtures that outlive a test, which the
  * test, its hooks, and the suite hooks all see.
  */
-export interface TestAPI<Fixtures = TestFixtures, Worker = WorkerFixtures> extends TestRegistrar<Fixtures & Worker> {
+export interface TestAPI<Fixtures = TestFixtures, Worker = WorkerFixtures> extends TestRegistrar<VisibleFixtures<Fixtures & Worker, Worker>> {
   /** Registers one skipped test. */
-  skip(title: string, fn: TestFn<Fixtures & Worker>): TestCase;
+  skip(title: string, fn: TestFn<VisibleFixtures<Fixtures & Worker, Worker>>): TestCase;
   /**
    * Inside a running test: skips it when `condition` is true (or always,
    * with no condition) by throwing, so nothing after the call runs. The
@@ -214,7 +264,7 @@ export interface TestAPI<Fixtures = TestFixtures, Worker = WorkerFixtures> exten
   /** Registers an unfinished test, reported as skipped with cause and reason `todo`. */
   todo(title: string): TestCase;
   /** Registers one skipped test marked fixme, reported with the skip cause and reason `fixme`. */
-  fixme(title: string, fn: TestFn<Fixtures & Worker>): TestCase;
+  fixme(title: string, fn: TestFn<VisibleFixtures<Fixtures & Worker, Worker>>): TestCase;
   /**
    * Inside a running test: skips it as fixme when `condition` is true (or
    * always, with no condition), as `test.skip` does. The skip cause is
@@ -237,12 +287,12 @@ export interface TestAPI<Fixtures = TestFixtures, Worker = WorkerFixtures> exten
    * rejects the call: set `skip` on the serial `describe` instead. A Promise
    * condition also fails the call: await it first.
    */
-  skipIf<Condition>(condition: SynchronousCondition<Condition>): TestRegistrar<Fixtures & Worker>;
+  skipIf<Condition>(condition: SynchronousCondition<Condition>): TestRegistrar<VisibleFixtures<Fixtures & Worker, Worker>>;
   /**
    * Returns a function that registers one test, like `test(title, fn)`:
    * skipped when `condition` is falsy, `test.skipIf(!condition)`.
    */
-  runIf<Condition>(condition: SynchronousCondition<Condition>): TestRegistrar<Fixtures & Worker>;
+  runIf<Condition>(condition: SynchronousCondition<Condition>): TestRegistrar<VisibleFixtures<Fixtures & Worker, Worker>>;
   /**
    * Returns a function that registers one test per row, like `test(title,
    * fn)`, in row order. The title is formatted from the row: `$name` and
@@ -259,16 +309,16 @@ export interface TestAPI<Fixtures = TestFixtures, Worker = WorkerFixtures> exten
    * fail as duplicate titles. As in a test body, destructure the fixtures
    * (`{ app }`): e2e sets up only the ones named there.
    */
-  each<Row extends readonly unknown[] | [unknown]>(rows: readonly Row[]): EachRegistrar<[...Row, Fixtures & Worker]>;
-  each<Row>(rows: readonly Row[]): EachRegistrar<EachArgs<Row, Fixtures & Worker>>;
+  each<Row extends readonly unknown[] | [unknown]>(rows: readonly Row[]): EachRegistrar<[...Row, VisibleFixtures<Fixtures & Worker, Worker>]>;
+  each<Row>(rows: readonly Row[]): EachRegistrar<EachArgs<Row, VisibleFixtures<Fixtures & Worker, Worker>>>;
   /**
    * `test.each` that never spreads: the body takes `(row, fixtures)` for
    * every row, an array row included. Titles format as in `test.each`.
    */
-  for<Row extends readonly unknown[] | [unknown]>(rows: readonly Row[]): EachRegistrar<[Row, Fixtures & Worker]>;
-  for<Row>(rows: readonly Row[]): EachRegistrar<[Row, Fixtures & Worker]>;
+  for<Row extends readonly unknown[] | [unknown]>(rows: readonly Row[]): EachRegistrar<[Row, VisibleFixtures<Fixtures & Worker, Worker>]>;
+  for<Row>(rows: readonly Row[]): EachRegistrar<[Row, VisibleFixtures<Fixtures & Worker, Worker>]>;
   /** Registers one test that is expected to fail. */
-  fail(title: string, fn: TestFn<Fixtures & Worker>): TestCase;
+  fail(title: string, fn: TestFn<VisibleFixtures<Fixtures & Worker, Worker>>): TestCase;
   /**
    * Inside a running test: marks it expected to fail when `condition` is
    * true (or always, with no condition). The body keeps running. A test
@@ -319,19 +369,33 @@ export interface TestAPI<Fixtures = TestFixtures, Worker = WorkerFixtures> exten
    */
   step<T>(title: string, body: () => T | Promise<T>): Promise<T>;
   /** Registers one focused local test. CI rejects focused tests. */
-  only(title: string, fn: TestFn<Fixtures & Worker>): TestCase;
-  /** Registers one setup test with statically declared session outputs. */
-  setup(title: string, options: SetupOptions, fn: SetupFn<Fixtures & Worker>): TestCase;
+  only(title: string, fn: TestFn<VisibleFixtures<Fixtures & Worker, Worker>>): TestCase;
+  /**
+   * Registers one setup test with statically declared session outputs. Its
+   * fixtures are typed for the targets its `platforms` and `targets` options
+   * keep.
+   */
+  setup<const Options extends SetupOptions>(
+    title: string,
+    options: Options & UnknownOptions<Options, SetupOptions>,
+    fn: SetupFn<SelectedFixtures<VisibleFixtures<Fixtures & Worker, Worker>, Options>>,
+  ): TestCase;
+  /**
+   * Registers one setup test with options of a type TypeScript can't check
+   * key by key, such as a type parameter a helper forwards. Its fixtures are
+   * typed for every target.
+   */
+  setup(title: string, options: SetupOptions, fn: SetupFn<VisibleFixtures<Fixtures & Worker, Worker>>): TestCase;
   /**
    * Returns the same runtime `test`, typed with an engine's contributed
    * fixtures. A pure type refinement, the fixtures still resolve from the
    * target's engine at runtime, so a project types its device/desktop/web
    * surface without a global `declare module` augmentation:
    *
-   *   export const test = base.extend<{ device: Device }>();
+   *   export const test = base.extend<WebFixtures>();
    */
-  extend<Extra = {}, ExtraWorker = {}, Config extends InferredConfig<Config> = {}>(): TestAPI<
-    ConfigBase<Fixtures, Config> & Extra & ConfigFixtures<Config, 'test'>,
+  extend<Extra extends Refinements<Extra> = {}, ExtraWorker = {}, Config extends InferredConfig<Config> = {}>(): TestAPI<
+    ConfigBase<OmitEach<Fixtures, Extract<keyof Extra, 'launch'>>, Config> & Extra & ConfigFixtures<Config, 'test'>,
     ConfigBase<Worker, Config> & ExtraWorker & ConfigFixtures<Config, 'worker'>
   >;
   /**
@@ -361,7 +425,7 @@ export interface TestAPI<Fixtures = TestFixtures, Worker = WorkerFixtures> exten
    * not set up:
    *
    *   export const test = base.extend<{ workspace: Workspace }>({
-   *     workspace: async ({ browser }, use) => {
+   *     workspace: async ({ app }, use) => {
    *       const workspace = await createWorkspace();
    *       await use(workspace);
    *       await workspace.cleanup();
@@ -399,11 +463,11 @@ export interface TestAPI<Fixtures = TestFixtures, Worker = WorkerFixtures> exten
   /** Declares a group synchronously; `describe.fail` declares one whose tests are expected to fail, `describe.only` a focused one. */
   describe: DescribeAPI;
   /** Registers a test-attempt setup hook: it runs after the test's fixtures are set up. */
-  beforeEach(fn: TestHookFn<Fixtures & Worker>): void;
+  beforeEach(fn: TestHookFn<VisibleFixtures<Fixtures & Worker, Worker>>): void;
   /** Registers a test-attempt teardown hook: it runs before the test's fixtures are torn down. */
-  afterEach(fn: TestHookFn<Fixtures & Worker>): void;
+  afterEach(fn: TestHookFn<VisibleFixtures<Fixtures & Worker, Worker>>): void;
   /** Registers a suite setup hook, run once per describe between attempts, with the worker fixtures. */
-  beforeAll(fn: TestHookFn<Worker>): void;
+  beforeAll(fn: TestHookFn<VisibleFixtures<Worker, Worker>>): void;
   /** Registers a suite teardown hook, run once per describe between attempts, with the worker fixtures. */
-  afterAll(fn: TestHookFn<Worker>): void;
+  afterAll(fn: TestHookFn<VisibleFixtures<Worker, Worker>>): void;
 }

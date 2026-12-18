@@ -36,11 +36,9 @@ test('checkout summary', async ({ screen }) => {
 - 引擎提供的内置测试夹具可以提供匹配器，例如 `expect(browser).toHaveURL()`。引擎通过 [`expectable`](/reference/engine#extensions) 附加这些匹配器。
 - 其他所有参数都使用值匹配器，包括 Promise。请先等待 Promise 完成，再将其结果传给 `expect`，或通过 [`resolves` 和 `rejects`](#resolves-and-rejects) 检查其结算结果。
 
-声明见[类型](#types)。
-
 ### 定位器匹配器
 
-`expect(locator)` 返回 `AsyncExpectation`。每个匹配器都会轮询，直到条件成立或超时，并遵循[行为](#behavior)中的规则，包括[严格性](#strictness)、[文本匹配](#text-matching)和[安全字段](#secure-fields)。选项见 [`AsyncExpectation`](#asyncexpectation-and-textmatcheroptions)。
+`expect(locator)` 返回 `AsyncExpectation`。每个匹配器都会轮询，直到条件成立或超时，并遵循[行为](#behavior)中的规则，包括[严格性](#strictness)、[文本匹配](#text-matching)和[安全字段](#secure-fields)。
 
 `expect(locator, message)` 和 `expect.soft(locator, message)` 的第二个参数用于描述检查。它出现在下列匹配器每次断言失败的开头（包括 `.not`），位于匹配器和定位器之前；定位器匹配到多个节点时的 `LOCATOR_AMBIGUOUS` 错误也以它开头。选项无效或读取被拒绝时，失败信息不带该消息。`expect(screen, message)` 以同样的方式接受消息。
 
@@ -285,7 +283,7 @@ await expect(screen).toHaveScreenshot('landing.png', { fullPage: true });
 | `--update-snapshots`、`-u` | 从保持静止的屏幕写入缺失或不同的已存储截图，匹配器通过 |
 | `.not` | 屏幕出现差异时通过；没有已存储截图时触发 `ASSERTION_FAILED` |
 | 容差 | 同时设置 `maxDiffPixels` 和 `maxDiffPixelRatio` 时，采用较小的限制 |
-| [`ignoreSnapshots`](/reference/config#ignoresnapshots)、`--ignore-snapshots` | 匹配器及其 `.not` 仅校验参数后即通过，不读取屏幕或已存储的截图。自 `e2e` 0.27.0 起提供 |
+| [`ignoreSnapshots`](/reference/config#ignoresnapshots)、`--ignore-snapshots` | 匹配器及其 `.not` 仅校验参数后即通过，不读取屏幕或已存储的截图 |
 
 | 抛出错误 | 触发条件 |
 | --- | --- |
@@ -310,14 +308,13 @@ await expect(screen).toHaveScreenshot('landing.png', { fullPage: true });
 - `threshold` 表示单个像素颜色可偏移且仍视为相同的程度，范围为 0（完全一致）到 1。
 - `maxDiffPixels` 表示允许存在差异的像素数量。
 - `maxDiffPixelRatio` 表示允许存在差异的像素比例，范围为 0 到 1。
-- [`config.expect.toHaveScreenshot`](/reference/config#expect-tohavescreenshot) 设置默认的 `threshold`，以及在调用两者都未指定时的默认 `maxDiffPixels` 和 `maxDiffPixelRatio`。自 `e2e` 0.27.0 起提供。
+- [`config.expect.toHaveScreenshot`](/reference/config#expect-tohavescreenshot) 设置默认的 `threshold`，以及在调用两者都未指定时的默认 `maxDiffPixels` 和 `maxDiffPixelRatio`。
 - `mask` 列出在比较前涂抹遮挡的定位器，适用于每次运行都会变化的内容。
 - `maskColor` 是 `mask` 遮挡框的颜色，格式为 `#rrggbb`。
 - `timeout` 是断言的时间预算，单位为毫秒。
 
-类型为 [`ScreenshotOptions`](#screenexpectation-and-screenshotoptions)。
+类型为 `ScreenshotOptions`。
 
-- `fullPage` 和 `clip` 自 `e2e` 0.27.0 起提供。`fullPage` 还需要 `@e2e-dev/web` 0.18.0 或 `@e2e-dev/electron` 0.2.0。
 - `fullPage` 比较整个可滚动页面。网页端和 Electron 引擎声明了该能力；移动端和桌面端引擎未声明。无论页面滚动多远，遮挡框都会落在其定位器在页面上的实际位置。
 - `clip` 以 CSS 像素比较一个矩形区域，从视口左上角起算；配合 `fullPage` 时从页面左上角起算。超出截图范围的部分会被忽略。区域内不包含视口任何部分的 `clip` 会立即触发 `INVALID_ARGUMENT`；超出页面底部的区域会持续重试直到超时，因为页面可能仍在增长。
 
@@ -417,8 +414,6 @@ expect(payload).toEqual({ ok: true, items: [{ sku: 'a' }] });
 
 #### `toStrictEqual`
 
-自 `e2e` 0.27.0 起提供。
-
 执行 [`toEqual`](#toequal) 的相等性比较，并同时比较 `toEqual` 忽略的内容。
 
 ```ts
@@ -498,8 +493,6 @@ expect(rows).toContain(expect.objectContaining({ status: 'paid' }));
 
 #### `toContainEqual`
 
-自 `e2e` 0.27.0 起提供。
-
 要求集合中存在一个按 [`toEqual`](#toequal) 规则等于 `expected` 的元素。
 
 ```ts
@@ -543,8 +536,6 @@ expect(totals.lineTotal).toBeCloseTo(60); // digits default: 2
 
 #### `toBeInstanceOf`
 
-自 `e2e` 0.27.0 起提供。
-
 要求值是指定类的实例（按 `instanceof` 判断）。
 
 ```ts
@@ -554,8 +545,6 @@ expect(error).toBeInstanceOf(TypeError);
 参数不是类时，会导致 `INVALID_ARGUMENT`。
 
 #### `toThrow`
-
-自 `e2e` 0.27.0 起提供。
 
 调用函数一次，并要求其抛出异常。
 
@@ -584,8 +573,6 @@ expect(() => parsePrice('abc')).toThrow(new Error('abc is not a price'));
 - 在函数内部调用 `test.skip()` 会跳过该测试。
 
 #### `resolves` 和 `rejects`
-
-自 `e2e` 0.27.0 起提供。
 
 `expect(promise).resolves` 等待 Promise 完成，并在其结果值上运行值匹配器。`expect(promise).rejects` 在其拒绝原因上运行值匹配器。所有值匹配器都可用，且每个都返回 Promise。请使用 `await` 等待它。
 
@@ -665,7 +652,7 @@ expect(created, 'the company exists through the API').toBeTruthy();
 | `expect.arrayContaining(sample)` | 包含 `sample` 每个元素的数组，顺序不限，各元素按 `toEqual` 规则比较 |
 | `expect.stringContaining(text)` | 包含子串 `text` 的字符串 |
 | `expect.stringMatching(text \| RegExp)` | 使 RegExp 测试为真的字符串；文本样本会编译为 RegExp，因此 `'a.b'` 会匹配 `'axb'` |
-| `expect.closeTo(number, digits?)` | 与 `number` 的差值在 `10 ** -digits / 2` 范围内的数字，规则同 [`toBeCloseTo`](#tobecloseto)；`digits` 默认为 2。自 `e2e` 0.27.0 起提供 |
+| `expect.closeTo(number, digits?)` | 与 `number` 的差值在 `10 ** -digits / 2` 范围内的数字，规则同 [`toBeCloseTo`](#tobecloseto)；`digits` 默认为 2 |
 
 ```ts
 expect(created).toEqual({
@@ -880,221 +867,3 @@ last: expected 202 to be 200
 - 匹配器会在读取屏幕前，以 `INVALID_ARGUMENT` 拒绝它不接受的选项键，以及非布尔值的标志。`e2e run` 不进行类型检查，因此 JavaScript 测试或动态计算的选项对象依靠此校验。
 - e2e 未实现的 Playwright 选项，例如 `toBeChecked` 上的 `indeterminate` 或 `toHaveText` 上的 `useInnerText`，会以这种方式失败，而不会按默认行为通过。
 - Playwright 为这些匹配器提供的布尔选项（`checked`、`enabled`、`visible`、`attached`）在这里的行为相同。
-
-## 类型
-
-### `ExpectCall`、`SoftExpectCall` 和 `Expect`
-
-```ts
-type NotAny<T> = 0 extends 1 & T ? never : T;
-
-export interface ExpectCall {
-  <L extends Locator>(actual: NotAny<L>, message?: string): AsyncExpectation;
-  <S extends Screen>(actual: NotAny<S>, message?: string): ScreenExpectation;
-  <E extends object>(actual: Expectable<E>): E;
-  <F extends () => unknown>(actual: NotAny<F>, message?: string): PassExpectation<F>;
-  <T>(actual: T, message?: string): ValueExpectation<T>;
-}
-
-export interface SoftExpectCall {
-  <L extends Locator>(actual: NotAny<L>, message?: string): AsyncExpectation;
-  <S extends Screen>(actual: NotAny<S>, message?: string): ScreenExpectation;
-  <E extends object>(actual: Expectable<E>): E;
-  <F extends () => unknown>(actual: NotAny<F>, message?: string): PassExpectation<F, SoftValueExpectation<F>>;
-  <T>(actual: T, message?: string): SoftValueExpectation<T>;
-}
-
-export interface Expect extends ExpectCall {
-  poll<T>(read: () => T | Promise<T>, options?: PollOptions): PollExpectation<T>;
-  readonly soft: SoftExpectCall;
-  any(sample: Class | typeof BigInt | typeof Symbol): AsymmetricMatcher;
-  anything(): AsymmetricMatcher;
-  objectContaining(sample: object): AsymmetricMatcher;
-  arrayContaining(sample: readonly unknown[]): AsymmetricMatcher;
-  stringContaining(sample: string): AsymmetricMatcher;
-  stringMatching(sample: string | RegExp): AsymmetricMatcher;
-  closeTo(expected: number, digits?: number): AsymmetricMatcher;
-}
-```
-
-### `AsyncExpectation` 和 `TextMatcherOptions`
-
-```ts
-export interface AsyncExpectation {
-  readonly not: AsyncExpectation;
-  toBeVisible(options?: { visible?: boolean; timeout?: number }): Promise<void>;
-  toBeHidden(options?: { timeout?: number }): Promise<void>;
-  toBeInViewport(options?: { ratio?: number; timeout?: number }): Promise<void>;
-  toBeAttached(options?: { attached?: boolean; timeout?: number }): Promise<void>;
-  toBeEnabled(options?: { enabled?: boolean; timeout?: number }): Promise<void>;
-  toBeDisabled(options?: { timeout?: number }): Promise<void>;
-  toBeEditable(options?: { editable?: boolean; timeout?: number }): Promise<void>;
-  toBeChecked(options?: { checked?: boolean; timeout?: number }): Promise<void>;
-  toBeSelected(options?: { timeout?: number }): Promise<void>;
-  toBeExpanded(options?: { timeout?: number }): Promise<void>;
-  toBeFocused(options?: { timeout?: number }): Promise<void>;
-  toBeEmpty(options?: { timeout?: number }): Promise<void>;
-  toHaveText(expected: TextMatch, options?: TextMatcherOptions): Promise<void>;
-  toHaveText(expected: readonly TextMatch[], options?: TextMatcherOptions): Promise<void>;
-  toContainText(expected: TextMatch, options?: TextMatcherOptions): Promise<void>;
-  toContainText(expected: readonly TextMatch[], options?: TextMatcherOptions): Promise<void>;
-  toHaveValue(expected: TextMatch, options?: { timeout?: number }): Promise<void>;
-  toHaveAttribute(name: string, options?: { timeout?: number }): Promise<void>;
-  toHaveAttribute(name: string, value: TextMatch, options?: TextMatcherOptions): Promise<void>;
-  toHaveCount(expected: number, options?: { timeout?: number }): Promise<void>;
-  toHaveAccessibleName(expected: TextMatch, options?: TextMatcherOptions): Promise<void>;
-  toHaveRole(role: Role | RoleAlias, options?: { timeout?: number }): Promise<void>;
-  toHaveScreenshot(name: string, options?: ScreenshotOptions): Promise<void>;
-  toHaveScreenshot(options?: ScreenshotOptions): Promise<void>;
-}
-
-export interface TextMatcherOptions {
-  ignoreCase?: boolean;
-  timeout?: number;
-}
-```
-
-### `ScreenExpectation` 和 `ScreenshotOptions`
-
-```ts
-export interface ScreenExpectation {
-  readonly not: ScreenExpectation;
-  toHaveScreenshot(name: string, options?: ScreenScreenshotOptions): Promise<void>;
-  toHaveScreenshot(options?: ScreenScreenshotOptions): Promise<void>;
-}
-
-export interface ScreenScreenshotOptions extends ScreenshotOptions, AppScreenshotOptions {}
-
-export interface ScreenshotOptions {
-  threshold?: number;
-  maxDiffPixels?: number;
-  maxDiffPixelRatio?: number;
-  mask?: readonly Locator[];
-  maskColor?: string;
-  timeout?: number;
-}
-```
-
-### `BrowserExpectation`
-
-```ts
-export interface BrowserExpectation {
-  readonly not: BrowserExpectation;
-  toHaveURL(expected: string | RegExp, options?: { ignoreCase?: boolean; timeout?: number }): Promise<void>;
-  toHaveTitle(expected: TextMatch, options?: { timeout?: number }): Promise<void>;
-  toHaveClass(target: Locator, expected: TextMatch, options?: { timeout?: number }): Promise<void>;
-}
-```
-
-### `ValueExpectation`
-
-```ts
-export interface ValueExpectation<T> {
-  readonly not: NegatedValueExpectation<T>;
-  readonly resolves: PromisedValueExpectation<Awaited<T>>;
-  readonly rejects: PromisedValueExpectation<unknown>;
-  toBe(expected: T): void;
-  toEqual(expected: unknown): void;
-  toStrictEqual(expected: unknown): void;
-  toMatchObject(expected: object): void;
-  toBeTruthy(): void;
-  toBeFalsy(): void;
-  toBeNull(): void;
-  toBeUndefined(): void;
-  toBeDefined(): void;
-  toHaveLength(expected: number): void;
-  toHaveProperty(path: PropertyPath, ...expected: [] | [expected: unknown]): void;
-  toContain(expected: unknown): void;
-  toContainEqual(expected: unknown): void;
-  toMatch(expected: string | RegExp): void;
-  toBeGreaterThan(expected: number): void;
-  toBeGreaterThanOrEqual(expected: number): void;
-  toBeLessThan(expected: number): void;
-  toBeLessThanOrEqual(expected: number): void;
-  toBeCloseTo(expected: number, digits?: number): void;
-  toBeInstanceOf(expected: Class): void;
-  toThrow(expected?: ThrowExpectation): void;
-  toMatchSchema<Schema extends StandardSchemaV1>(schema: Schema): StandardSchemaV1.InferOutput<Schema>;
-  toBeOK(...valueIsNotAResponse: [unknown] extends [T] ? [] : [T] extends [WebResponse] ? [] : [never]): void;
-}
-
-export type ValueMatcherName = Exclude<keyof ValueExpectation<unknown>, 'not' | 'resolves' | 'rejects'>;
-
-export type NegatedValueExpectation<T, Back = ValueExpectation<T>, Kept = never> = {
-  readonly not: Back;
-  readonly resolves: NegatedPromisedValueExpectation<Awaited<T>, Kept>;
-  readonly rejects: NegatedPromisedValueExpectation<unknown, Kept>;
-} & {
-  readonly [K in ValueMatcherName]: (...args: Parameters<ValueExpectation<T>[K]>) => void;
-};
-
-export type SoftValueExpectation<T> = Omit<ValueExpectation<T>, 'toMatchSchema' | 'not' | 'resolves' | 'rejects'> & {
-  readonly not: NegatedValueExpectation<T, SoftValueExpectation<T>, undefined>;
-  readonly resolves: PromisedValueExpectation<Awaited<T>, undefined>;
-  readonly rejects: PromisedValueExpectation<unknown, undefined>;
-  toMatchSchema<Schema extends StandardSchemaV1>(schema: Schema): StandardSchemaV1.InferOutput<Schema> | undefined;
-};
-
-export type PromisedValueExpectation<T, Kept = never> = {
-  readonly not: NegatedPromisedValueExpectation<T, Kept>;
-} & {
-  readonly [K in Exclude<ValueMatcherName, 'toMatchSchema'>]: (
-    ...args: Parameters<ValueExpectation<T>[K]>
-  ) => Promise<void>;
-} & {
-  toMatchSchema<Schema extends StandardSchemaV1>(schema: Schema): Promise<StandardSchemaV1.InferOutput<Schema> | Kept>;
-};
-
-export type NegatedPromisedValueExpectation<T, Kept = never> = {
-  readonly not: PromisedValueExpectation<T, Kept>;
-} & {
-  readonly [K in ValueMatcherName]: (...args: Parameters<ValueExpectation<T>[K]>) => Promise<void>;
-};
-
-export type ThrowExpectation = string | RegExp | Class | Error | AsymmetricMatcher;
-
-export type Class = abstract new (...args: never[]) => unknown;
-
-export type PropertyPath = string | readonly (string | number)[];
-```
-
-### `AsymmetricMatcher`
-
-```ts
-export interface AsymmetricMatcher {
-  asymmetricMatch(other: unknown): boolean;
-  toString(): string;
-}
-```
-
-### `PollOptions` 和 `PollExpectation`
-
-```ts
-export interface PollOptions {
-  timeout?: number;
-  interval?: number;
-  intervals?: readonly number[];
-  message?: string;
-}
-
-export type PollExpectation<T> = PromisedValueExpectation<T>;
-
-export type NegatedPollExpectation<T> = NegatedPromisedValueExpectation<T>;
-```
-
-### `PassOptions` 和 `PassExpectation`
-
-```ts
-export type PassOptions = {
-  timeout?: number;
-  intervals?: readonly number[];
-};
-
-type PassMatcher = {
-  toPass(options?: PassOptions): Promise<void>;
-};
-
-export type PassExpectation<T, Value = ValueExpectation<T>> = Omit<Value, 'not'> & PassMatcher & {
-  readonly not: NegatedValueExpectation<T, PassExpectation<T, Value>> & PassMatcher;
-};
-```

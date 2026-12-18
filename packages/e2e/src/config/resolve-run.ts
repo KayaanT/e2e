@@ -6,14 +6,15 @@
 
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 import { isPlainObject, rejectUnknownKeys } from '@e2e-dev/core/lib/internal/options';
-import { optionalBoolean, timerMs } from '@e2e-dev/core/lib/config/validate';
+import { describeValue, optionalBoolean, timerMs } from '@e2e-dev/core/lib/config/validate';
 import { didYouMean } from '@e2e-dev/core/lib/internal/suggest';
+import type { ResolvedService } from '../run/services.ts';
 import type { Service } from '../types/services.ts';
 import { BUILTIN_REPORTER_LIST, builtinReporter } from '../report/builtin.ts';
 import { BUILTIN_REPORTERS, builtinMark, isBuiltinReporter } from '../report/builtin-id.ts';
 import { ellipsize } from '../report/format.ts';
 import type { BuiltinReporter, E2EConfig, Reporter, TestFilter } from '../run-types.ts';
-import { resolveProjectConfig, type CliOverrides, type ResolvedConfig } from '@e2e-dev/core/lib/config/resolve';
+import { resolveProjectConfig, type CliOverrides, type ResolvedConfig } from './project.ts';
 import { TARGET_NAME_PATTERN } from '@e2e-dev/core/lib/config/targets';
 
 /** A resolved config with what only a run reads. */
@@ -26,8 +27,8 @@ export interface ResolvedRunConfig extends ResolvedConfig {
   readonly reporters: readonly Reporter[];
   /** The test filters, in order; empty when unset. A run with `--changed-since` applies them. */
   readonly filters: readonly TestFilter[];
-  /** Configured services as name and service pairs in startup order. Empty when unset. */
-  readonly services: readonly (readonly [string, Service])[];
+  /** Configured services in startup order: each after the services it needs, and otherwise in key order. Empty when unset. */
+  readonly services: readonly ResolvedService[];
   /** False when the config turned telemetry off; the CLI then sends nothing for the command. */
   readonly telemetry: boolean;
 }
@@ -48,12 +49,35 @@ export function resolveConfig(
   },
 ): ResolvedRunConfig {
   const resolved = resolveProjectConfig(raw, options);
+  const configured = resolveServices(raw.services);
+  const names = new Map<unknown, string>();
+
+  for (const [name, service] of configured) {
+    const other = names.get(service);
+
+    if (other !== undefined) {
+      throw new ConfigurationError(
+        'INVALID_CONFIG',
+        `services.${other} and services.${name} are the same service object. Register it under one name, or call defineService again for a second service`,
+      );
+    }
+
+    names.set(service, name);
+  }
+
+  const services = startupOrder(
+    configured.map(([name, service]) => ({ name, service, needs: neededNames(`service "${name}"`, service.needs, names, raw.services) })),
+  );
+
+  for (const target of resolved.targets) {
+    neededNames(`target "${target.name}"`, raw.targets[target.index]?.needs, names, raw.services);
+  }
 
   return {
     ...resolved,
     reporters: resolveReporters(raw, options.cli ?? {}),
     filters: resolveTestFilters(raw.filters),
-    services: resolveServices(raw.services),
+    services,
     telemetry: optionalBoolean(raw.telemetry, 'telemetry') ?? true,
   };
 }
@@ -63,7 +87,7 @@ export function resolveConfig(
  * Entries are checked structurally rather than with `instanceof` because
  * the config may import a different copy of `e2e`.
  */
-function resolveServices(raw: E2EConfig['services']): readonly (readonly [string, Service])[] {
+function resolveServices(raw: E2EConfig['services']): readonly (readonly [string, Service<object, boolean>])[] {
   if (raw === undefined) {
     return [];
   }
@@ -72,7 +96,7 @@ function resolveServices(raw: E2EConfig['services']): readonly (readonly [string
     throw new ConfigurationError('INVALID_CONFIG', 'services must be a plain object keyed by name, like services: { email: defineService({ ... }) }');
   }
 
-  return Object.entries(raw).flatMap(([name, service]): (readonly [string, Service])[] => {
+  return Object.entries(raw).flatMap(([name, service]): (readonly [string, Service<object, boolean>])[] => {
     if (service === undefined) {
       return [];
     }
@@ -81,12 +105,99 @@ function resolveServices(raw: E2EConfig['services']): readonly (readonly [string
       throw new ConfigurationError('INVALID_CONFIG', `services.${name} must be a service from defineService({ async *start() { ... } })`);
     }
 
-    rejectUnknownKeys(`services.${name}`, service, ['start', 'startupTimeout', 'shutdownTimeout']);
+    rejectUnknownKeys(`services.${name}`, service, ['start', 'autoStart', 'needs', 'startupTimeout', 'shutdownTimeout']);
+    optionalBoolean(service.autoStart, `services.${name}.autoStart`);
+
+    if (service.needs !== undefined && !isPlainObject(service.needs)) {
+      throw new ConfigurationError('INVALID_CONFIG', `services.${name}.needs must be an object of services, like needs: { backend }, got ${describeValue(service.needs)}`);
+    }
+
     timerMs(service.startupTimeout, `services.${name}.startupTimeout`);
     timerMs(service.shutdownTimeout, `services.${name}.shutdownTimeout`);
 
     return [[name, service]];
   });
+}
+
+/**
+ * The names of the services in `needs`, the `needs` of `owner`. Each value
+ * must be the object `services` has under the same key. Services are matched
+ * by identity, so a copy of one, or a second `defineService` call with the
+ * same options, is a different service. `names` maps each configured
+ * service to its name.
+ */
+function neededNames(owner: string, needs: Readonly<Record<string, unknown>> | undefined, names: ReadonlyMap<unknown, string>, raw: E2EConfig['services']): readonly string[] {
+  return Object.entries(needs ?? {}).map(([key, service]) => {
+    const name = names.get(service);
+
+    if (name === key) {
+      return name;
+    }
+
+    if (name !== undefined) {
+      throw new ConfigurationError('INVALID_CONFIG', `${owner} needs services.${name} under the key "${key}". Use the name it has in services: needs: { ${name} }`);
+    }
+
+    const registered = raw !== undefined && Object.hasOwn(raw, key);
+
+    if (registered && raw[key] === undefined) {
+      throw new ConfigurationError('INVALID_CONFIG', `${owner} needs "${key}", but services.${key} is undefined, so it starts nothing`);
+    }
+
+    if (!isPlainObject(service) || typeof service['start'] !== 'function') {
+      throw new ConfigurationError('INVALID_CONFIG', `${owner} needs.${key} must be a service from defineService, got ${describeValue(service)}`);
+    }
+
+    if (registered) {
+      throw new ConfigurationError(
+        'INVALID_CONFIG',
+        `${owner} needs "${key}", which isn't the object services.${key} has. Services are matched by object identity, so a copy like { ...${key} } doesn't match. Pass the object services has`,
+      );
+    }
+
+    throw new ConfigurationError('INVALID_CONFIG', `${owner} needs "${key}", which isn't a service in services. Add it to services, like services: { ${key} }`);
+  });
+}
+
+/**
+ * `services` in startup order: each service after the ones it needs, and
+ * otherwise in key order. Services that need each other in a cycle are
+ * `INVALID_CONFIG`.
+ */
+function startupOrder(services: readonly ResolvedService[]): readonly ResolvedService[] {
+  const ordered: ResolvedService[] = [];
+  const waiting = [...services];
+
+  while (waiting.length > 0) {
+    const index = waiting.findIndex(({ needs }) => needs.every((need) => ordered.some(({ name }) => name === need)));
+
+    if (index === -1) {
+      throw new ConfigurationError('INVALID_CONFIG', `services need each other in a cycle: ${cycleOf(waiting)}. Remove one of these needs`);
+    }
+
+    ordered.push(...waiting.splice(index, 1));
+  }
+
+  return ordered;
+}
+
+/**
+ * A cycle among `waiting`, services that each need another of them, as
+ * names joined by arrows, like `seed -> backend -> seed`.
+ */
+function cycleOf(waiting: readonly ResolvedService[]): string {
+  const path: string[] = [];
+  let next = waiting[0]?.name;
+
+  while (next !== undefined && !path.includes(next)) {
+    path.push(next);
+
+    const current = next;
+
+    next = waiting.find(({ name }) => name === current)?.needs.find((need) => waiting.some(({ name }) => name === need));
+  }
+
+  return (next === undefined ? path : [...path.slice(path.indexOf(next)), next]).join(' -> ');
 }
 
 /**

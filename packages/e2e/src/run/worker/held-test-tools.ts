@@ -1,33 +1,33 @@
 import path from 'node:path';
 import { GRAMMAR_TOOL_NAMES } from '@e2e-dev/core/lib/agent/action-names';
-import { validateParams } from '@e2e-dev/core/lib/agent/act-validation';
+import { createActionSession } from '@e2e-dev/core/lib/agent/action-session';
 import { loadAiSdkIfInstalled } from '@e2e-dev/core/lib/agent/ai-sdk';
-import type { StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 import type { AgentContext } from '@e2e-dev/core/lib/agent/invocation';
 import { OperationQueue } from '@e2e-dev/core/lib/internal/operation-queue';
-import { executorRedactors } from '@e2e-dev/core/lib/agent/redaction';
 import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
-import { createStepExecution } from '@e2e-dev/core/lib/agent/step-execution';
 import { resolveAgentTools } from '@e2e-dev/core/lib/config/agent';
-import type { ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
+import type { ResolvedTarget } from '../../config/project.ts';
 import { classifyError, ConfigurationError, errorMessage, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { abortError, cancelledError, Deadline, withAbort, withTimeout } from '@e2e-dev/core/lib/internal/time';
 import { LocatorEngine } from '@e2e-dev/core/lib/locator/engine';
-import { createAttemptArtifacts, writeScreenshot, type AttemptArtifacts } from '@e2e-dev/core/lib/run/artifacts';
+import { localArtifacts, writeScreenshot } from '@e2e-dev/core/lib/run/artifacts';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
-import { createEngineMembers } from '@e2e-dev/core/lib/run/fixtures';
-import { outputLayout } from '@e2e-dev/core/lib/run/output';
+import { createEngineMembers, type ArtifactSink } from '@e2e-dev/core/lib/run/client';
+import { outputLayout } from '../output.ts';
 import { sessionRecordings } from '@e2e-dev/core/lib/run/recordings';
 import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 import type { SessionCatalog } from '../../session-tools/catalog.ts';
 import type { SessionRecorder } from '../../session-tools/recording.ts';
-import { actionResult, catalogLine, catalogTool, describeToolDetail, errorResult, firstScreenLine, invokeTool, redactResult, sessionScreen, unavailableSessionTool } from '../../session-tools/tools.ts';
+import { sessionHints, type SessionGateway } from '../../session-tools/surface.ts';
+import { actionResult, catalogLine, catalogTool, describeToolDetail, errorResult, firstScreenLine, invokeTool, redactResult, sessionScreen, toolContract, unavailableSessionTool } from '../../session-tools/tools.ts';
 import { sessionFills, sessionSecretLines, sessionSecretParams } from '../../session-tools/secrets.ts';
 import { heldTestToolCallScope } from './held-test-tool-scope.ts';
 import type { StepAttachmentRequest, StepAttachmentResponse, StepHoldMessage } from './protocol.ts';
 
 type Attachment = {
   readonly id: string;
+  /** Which gateway attached, for the phrasing of hints and errors. */
+  readonly gateway: SessionGateway;
   catalog: SessionCatalog | undefined;
   readonly signal: AbortSignal;
   readonly controller: AbortController;
@@ -39,6 +39,7 @@ type Attachment = {
 
 /** What a held test's tool calls run with: the attempt's runtime, its target, and how the run was started. */
 type HeldTestToolsOptions = {
+  readonly output: string;
   readonly runtime: AgentContext;
   readonly runId: string;
   readonly target: ResolvedTarget;
@@ -91,7 +92,7 @@ export class HeldTestTools {
     try {
       switch (request.kind) {
         case 'attach':
-          return await this.attach(requestId, request.attachId, request.sessionId);
+          return await this.attach(requestId, request.attachId, request.sessionId, request.gateway);
 
         case 'detach':
           if (this.attachment?.id === request.attachmentId) {
@@ -110,10 +111,15 @@ export class HeldTestTools {
             throw abortError(attachment.signal, cancelledError);
           }
 
-          const tool = this.tool(catalog, request.name);
-          const detail = describeToolDetail(request.name, tool, catalog.readOnly.has(request.name));
+          const tool = this.tool(attachment, catalog, request.name);
+          const readOnly = catalog.readOnly.has(request.name);
+          const detail = describeToolDetail(request.name, tool, readOnly);
 
-          return { kind: 'detail', text: redact(detail) };
+          return {
+            kind: 'detail',
+            text: redact(detail),
+            tool: toolContract(request.name, tool, readOnly, catalog.project.has(request.name), redact),
+          };
         }
 
         case 'call': {
@@ -121,17 +127,28 @@ export class HeldTestTools {
 
           try {
             return await this.run(requestId, attachment, async (signal) => {
-              const result = await invokeTool(request.name, this.tool(catalog, request.name), request.args, { signal });
-              const output = GRAMMAR_TOOL_NAMES.has(request.name) ? actionResult(request.name, result) : result;
-              const errorCode = heldTestToolCallScope.getStore()?.errorCode;
+              const result = await invokeTool(request.name, this.tool(attachment, catalog, request.name), request.args, { signal }, attachment.gateway);
+              const store = heldTestToolCallScope.getStore();
+              const output = GRAMMAR_TOOL_NAMES.has(request.name)
+                ? (store?.errorCode !== undefined ? { ...result, isError: true } : actionResult(request.name, result))
+                : result;
 
-              return { kind: 'call', result: redactResult(output, redact), errorCode };
+              return {
+                kind: 'call',
+                tool: redact(request.name),
+                result: redactResult(output, redact),
+                errorCode: store?.errorCode,
+                ...(store?.errorCategory === undefined ? {} : { errorCategory: store.errorCategory }),
+              };
             });
           } catch (cause) {
+            const classified = classifyError(cause);
             return {
               kind: 'call',
+              tool: redact(request.name),
               result: redactResult(errorResult(cause), redact),
-              errorCode: redact(classifyError(cause).code),
+              errorCode: redact(classified.code),
+              errorCategory: classified.category,
             };
           }
         }
@@ -144,7 +161,12 @@ export class HeldTestTools {
   }
 
   /** Opens an attachment with a catalog and the screen at the hold. */
-  private async attach(requestId: string, attachId: string, sessionId: string): Promise<Extract<StepAttachmentResponse, { kind: 'attach' }>> {
+  private async attach(
+    requestId: string,
+    attachId: string,
+    sessionId: string,
+    gateway: SessionGateway,
+  ): Promise<Extract<StepAttachmentResponse, { kind: 'attach' }>> {
     if (this.attachment !== undefined) {
       throw new ConfigurationError('INVALID_ARGUMENT', 'this test already has an attachment');
     }
@@ -156,6 +178,7 @@ export class HeldTestTools {
 
     const attachment: Attachment = {
       id: requestId,
+      gateway,
       catalog: undefined,
       signal,
       controller,
@@ -173,7 +196,7 @@ export class HeldTestTools {
         attachment.catalog = openedCatalog;
 
         try {
-          const firstScreen = firstScreenLine(screen, await openedCatalog.context.observe());
+          const firstScreen = firstScreenLine(screen, await openedCatalog.context.observe(), gateway);
 
           return { catalog: openedCatalog, observation: firstScreen };
         } catch (cause) {
@@ -202,6 +225,9 @@ export class HeldTestTools {
           summary: redact(summary),
           catalog: Object.entries(catalog.tools).map(([name, tool]) =>
             catalogLine(name, tool, catalog.readOnly.has(name), redact),
+          ),
+          tools: Object.entries(catalog.tools).map(([name, tool]) =>
+            toolContract(name, tool, catalog.readOnly.has(name), catalog.project.has(name), redact),
           ),
           observation: redact(observation),
         },
@@ -281,38 +307,41 @@ export class HeldTestTools {
   }
 
   /** Resolves a catalog entry, excluding inherited object members. */
-  private tool(catalog: SessionCatalog, name: string): SessionCatalog['tools'][string] {
+  private tool(attachment: Attachment, catalog: SessionCatalog, name: string): SessionCatalog['tools'][string] {
     const tool = catalogTool(catalog, name);
 
     if (tool !== undefined) {
       return tool;
     }
 
-    throw unavailableSessionTool(this.options.runtime.target.name, catalog, name);
+    throw unavailableSessionTool(this.options.runtime.target.name, catalog, name, attachment.gateway);
   }
 
-  /** Runs one call at a time and releases its queue slot as soon as it is cancelled. */
+  /** Cancellation answers the caller immediately. The queue waits for the body, even if it ignores the signal. */
   private async run<T>(requestId: string, attachment: Attachment, body: (signal: AbortSignal) => Promise<T>): Promise<T> {
     const request = new AbortController();
     attachment.requests.set(requestId, request);
     const signal = AbortSignal.any([attachment.signal, request.signal]);
 
     try {
-      return await attachment.queue.run(async () => {
+      const queued = attachment.queue.run(async () => {
+        if (signal.aborted) throw abortError(signal, cancelledError);
         const call = {
           signal,
           running: true,
           errorCode: undefined,
+          errorCategory: undefined,
         };
         attachment.running = true;
 
         try {
-          return await heldTestToolCallScope.run(call, () => withAbort(() => body(signal), signal, cancelledError));
+          return await heldTestToolCallScope.run(call, () => body(signal));
         } finally {
           call.running = false;
           attachment.running = false;
         }
       });
+      return await withAbort(queued, signal, cancelledError);
     } finally {
       attachment.requests.delete(requestId);
     }
@@ -368,7 +397,7 @@ export class HeldTestTools {
         startVideo,
         stopVideo,
         attemptDir: artifacts.dir,
-        outDir: outputLayout(config.output).videos(sessionId),
+        outDir: outputLayout(this.options.output).videos(sessionId),
         operation: (timeoutMs) => ({
           signal: AbortSignal.timeout(timeoutMs),
           timeoutMs,
@@ -377,6 +406,7 @@ export class HeldTestTools {
           origin: 'test',
         }),
         timeoutMs: config.cleanupTimeout,
+        closeName: sessionHints(attachment.gateway).closeName,
       });
     }
 
@@ -386,31 +416,7 @@ export class HeldTestTools {
       engine,
       steps: new StepRecorder(this.attemptId, { redact }),
     };
-    const agent = config.agent;
-    const { projected, secrets } = validateParams(sessionSecretParams(config), 'session', config);
-    const { accounting, bindings } = createStepExecution(runtime, {
-      accounting: {
-        api: 'attachment',
-        timeoutMs: 0,
-        maxActions: Number.POSITIVE_INFINITY,
-        maxModelCalls: 0,
-        contextBytes: 0,
-        callSignal: () => budget.signal,
-      },
-      observation: {
-        pixelsAllowed: true,
-        maxObservationBytes: agent.maxObservationBytes,
-        maxInputTokens: agent.maxInputTokens,
-      },
-      actions: {
-        instruction: '',
-        params: projected,
-        secrets,
-        trace: () => undefined,
-      },
-    });
-
-    let screenshots: AttemptArtifacts | undefined;
+    let screenshots: ArtifactSink | undefined;
     // `run_code`'s attempt: the held test's session, with what the engine adds to `context` over it as a standalone
     // session's code gets it. Built on the first call and kept for the attachment, as a standalone session keeps its own,
     // so what a member keeps (a route the engine holds) carries from one call to the next. The
@@ -427,57 +433,33 @@ export class HeldTestTools {
         agentRuntime: { ...runtime, engine: members.engine, steps },
         budget: statementBudget,
         session,
-        engineAliases: () => members.aliases,
-        fixtures: { app: members.app, screen: members.context.screen, services: this.options.services, context: members.context },
+        client: { app: members.app, screen: members.context.screen, services: this.options.services, context: members.context },
       };
     };
     let codeAttempt: ReturnType<typeof buildCodeAttempt> | undefined;
-    const context: StepExecutorContext = {
-      step: {
-        kind: 'act',
-        index: 0,
-        instruction: '',
-        params: projected,
-        secrets: [...secrets.values()].map((secret) => ({
-          name: secret.name,
-          purpose: secret.purpose,
-        })),
-      },
-      attempt: runtime.attempt,
-      target: runtime.target,
-      get signal() {
-        return accounting.signal;
-      },
-      model: undefined,
-      providerOptions: undefined,
-      ledger: '',
-      agentContext: undefined,
-      ...bindings,
-      attachTranscript: () => undefined,
-      attachTurns: () => undefined,
+    const { context, accounting } = createActionSession(runtime, {
+      params: sessionSecretParams(config),
+      timeoutMs: 0,
+      callSignal: () => budget.signal,
       /** Keeps observed pixels as an artifact of the attachment. */
       attachScreenshot: async (pixels, label) => {
-        screenshots ??= createAttemptArtifacts({
-          artifactsRoot: outputLayout(config.output).results,
-          segments: ['mcp', sessionId],
-          attemptId: sessionId,
-        });
+        screenshots ??= localArtifacts(path.join(outputLayout(this.options.output).results, 'mcp', sessionId), sessionId, () => undefined).sink;
         const name = await writeScreenshot(screenshots.dir, label, pixels.data);
-        const id = screenshots.sink.register('screenshot', name);
+        const id = screenshots.register('screenshot', name);
         runtime.steps.attachArtifact(id);
 
         return id;
       },
-    };
-
-    executorRedactors.set(context, redact);
+    });
+    signal.addEventListener('abort', () => accounting.close(), { once: true });
 
     return createSessionCatalog({
+      gateway: attachment.gateway,
       context,
       screen,
       locator: engine,
       session,
-      tools: runtime.withEngineTools(resolveAgentTools(agent.tools, this.options.services, `agents.${config.agentNames[0]}`), `agents.${config.agentNames[0]}`),
+      tools: runtime.withEngineTools(resolveAgentTools(config.agent.tools, this.options.services, `agents.${config.agentNames[0]}`), `agents.${config.agentNames[0]}`),
       redaction: { redact, redactCut },
       projectRoot: config.projectRoot,
       attemptDir: runtime.artifacts.dir,
@@ -488,14 +470,17 @@ export class HeldTestTools {
         const call = heldTestToolCallScope.getStore();
 
         if (call !== undefined) {
-          call.errorCode = redact(classifyError(cause).code);
+          const classified = classifyError(cause);
+          call.errorCode = redact(classified.code);
+          call.errorCategory = classified.category;
         }
       },
-      onRunCodeFailed: (code) => {
+      onRunCodeFailed: (code, cause) => {
         const call = heldTestToolCallScope.getStore();
 
         if (call !== undefined) {
           call.errorCode = redact(code);
+          call.errorCategory = cause === undefined ? 'test' : classifyError(cause).category;
         }
       },
       runCode: {

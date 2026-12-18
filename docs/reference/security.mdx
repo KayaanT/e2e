@@ -57,9 +57,9 @@ larger budget. [How agent steps work](/agent-steps) explains a step in full.
   on a built-in tool that declares fields, never runs. The model reads the refusal
   as the call's result and tries again.
 - The runner never evaluates model text as code, selectors, shell commands,
-  or config. The one exception is the MCP server's
-  [`run_code`](/reference/mcp#run_code): it runs a coding agent's JavaScript
-  in the server's Node process, unconfined, with the authority of a test
+  or config. The one exception is
+  [`run_code`](/reference/mcp#run_code) in `e2e mcp` and `e2e session`: it runs a coding agent's JavaScript
+  in the MCP server, detached session daemon, or held test worker process, unconfined, with the authority of a test
   file. What `run_code` returns has the exact value of each configured
   secret redacted. That is not a boundary: the code can read every
   configured secret and credential, from the config file, the environment, or
@@ -108,7 +108,7 @@ These calls fail with `POLICY_DENIED`.
 | The agent's `navigate` verb on a device target with `app.linkBase` | The joined link, or an absolute link on `http:`, `https:`, or the link base's own scheme, with no credentials in it | Every other scheme (`tel:`, `sms:`, another app's scheme) |
 | The agent's `navigate` verb on a device target without `app.linkBase` | `http:` and `https:`, with no credentials in the URL | Every other scheme and a relative path |
 | `screen.navigate` on a device target | A path joined to `app.linkBase`, or any absolute URL: an app's custom scheme, or `http:` and `https:` | `file:`, `data:`, `javascript:`, `view-source:`, `blob:`, `filesystem:`, `intent:`, `content:` |
-| `device.openApp`, the `open_app` tool | An app id | A link |
+| `app.open({ app })` on a device, the `open_app` tool | An app id | A link |
 | The browser `e2e login` opens | `http:` and `https:` | Every other scheme; the link is printed instead, for you to open yourself |
 
 - The runner doesn't re-check redirects or attach to popup pages. Register
@@ -211,7 +211,7 @@ test credentials, and treat screenshots like [videos](#where-redaction-stops).
 ### Secrets in `app.basicAuth`
 
 The password in `app.basicAuth`, a `secrets.get(name)` handle or a plain
-string, isn't a fill. Before `e2e` 0.27.0 it was a `web()` option.
+string, isn't a fill.
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
@@ -249,9 +249,7 @@ The runner replaces every registered secret value with `<secret:name>` in:
 
 - model input, including project tool results, structured text fields, tool
   or engine error messages, and a tool's description with the `description`,
-  `title` and `$comment` texts of its input schema (in the
-  [ACP executor](/subscriptions#use-your-coding-agent)'s tool list before
-  `@e2e-dev/acp` 0.1.6, the tool's own description only), and the same
+  `title` and `$comment` texts of its input schema, and the same
   three texts in an
   `agent.extract` schema, as the model and a custom executor's `answer`
   read it,
@@ -293,10 +291,8 @@ earlier replies, and the config's `system` text.
 | The API key in an explicit `DEFAULT_AUTH_REQUEST` that `codex()` sends to its adapter | `codex.api-key` |
 | A key you register with [`registerProviderKey`](/executors#provider-keys) | The name you give |
 
-Redaction of `WINDSURF_API_KEY` and `GEMINI_API_KEY` is available from
-`e2e` 0.27.0. Starting with `@e2e-dev/acp` 0.1.6, configuring `acp()`
-registers both keys on older `e2e` installations in the supported peer range
-(`>=0.26.0 <1`).
+Configuring `acp()` also registers `WINDSURF_API_KEY` and `GEMINI_API_KEY` on
+older `e2e` installations in the supported peer range (`>=0.26.0 <1`).
 
 | Rule | Detail |
 | --- | --- |
@@ -432,14 +428,14 @@ the [session errors](/reference/errors).
 
 A `Blob` from [`context.storage.get()`](/core#keep-a-signed-in-state) holds
 the storage in plaintext. Inside one process, the context that restores it,
-through `storage.set()`, `create({ storage })`, or `launch({ storage })`,
+through `storage.set()` or `launch` with `storage`,
 redacts the secret values the reading context knew, and refuses a blob another
 engine, engine version, or app read (`SESSION_MISMATCH`) or one past its expiry
 (`SESSION_EXPIRED`). Only the same `Blob` object carries the secrets, the
 identity, and the expiry: the blob holds none of them in its bytes, so a copy
 (`blob.slice()`, `new Blob([blob])`) or a blob written to disk and loaded
 again restores without them, unchecked. If the app shows a stored value, give
-the restoring context that secret too. Available from `@e2e-dev/core` 0.27.0.
+the restoring context that secret too.
 
 ### Cache trust
 
@@ -451,7 +447,7 @@ Cache entries replay actions without a model and aren't signed.
 | File name | A hash of the expected key. A file larger than 1 MiB is refused. |
 | Key | Holds the agent's context only as a hash of its redacted text. |
 | Contents | Actions and a redacted summary. Replay runs only the recorded actions and read-only tool calls. Non-secret typed values are stored verbatim, including values the agent types from a read-only tool's output. A read-only [project tool](/tools#cached-runs) call stores the tool's name, its input, and an unsalted SHA-256 hash of its output (not the output itself). Because the hash is unsalted, a short output such as a six-digit code can be recovered from a committed entry by trying every possible value. A step with a replayable project tool call omits the agent's summary (which could quote tool output) and reports a generic summary on replay. A read-only tool call ends the recording as a gap, keeping only the actions before it, if e2e finds a known secret in its input before the tool runs or in its output when the call ends. |
-| Project tools | Replay runs only a read-only tool the step still defines, with no `needsApproval` and no `toModelOutput`. It checks the input against the tool's schema before calling it. If a call's input or output holds a configured secret, e2e doesn't store it and hands the step off to the agent there. See [Cached runs](/tools#cached-runs) for the rest. Available from `e2e` 0.27.0. |
+| Project tools | Replay runs only a read-only tool the step still defines, with no `needsApproval` and no `toModelOutput`. It checks the input against the tool's schema before calling it. If a call's input or output holds a configured secret, e2e doesn't store it and hands the step off to the agent there. See [Cached runs](/tools#cached-runs) for the rest. |
 | Tool inputs | Before calling `execute`, e2e checks the stored input against the tool's `inputSchema` and passes that input unchanged. Anyone who edits a cache entry can choose any input the schema accepts, and on hand-off the tool's output reaches the agent. Review changes to committed cache entries like test code. |
 | Secret fills | Store a name and authorize the fill again on replay. |
 | Agent | An entry recorded by one agent never replays for another. |
@@ -475,6 +471,7 @@ project-relative path you configure.
 | `results/.../*.webm`, `*.mp4` | Video, opt-in through `video` or `--video`. | incomplete |
 | `results/.../downloads/*` | Files the app served. See [Downloads](#downloads). | complete or incomplete |
 | `results/.../screen-at-failure.txt` | The redacted tree at the moment of failure. | complete |
+| `results/.../logs/*.jsonl` | What [`app.logs`](/reference/app#logs) and [`app.errors`](/reference/app#errors) kept, for an attempt that keeps its trace. Redacted when the attempt ends. | complete |
 | `ai-trace.json` | Every model call except a test filter's, opt-in through `--ai-trace`. Prompts are the redacted ones the model saw. Inline image bytes, and binary values such as a `Buffer` or `Uint8Array` in a call's output or a tool result, are replaced by their size. | as the prompt |
 | `sessions/<runId>/` | Encrypted sessions, deleted at cleanup. | encrypted |
 | `videos/<session>/*.webm`, `*.mp4` | Videos an `e2e mcp` session recorded with `start_recording`, kept until you delete them. Never handed to `artifacts.store`. | none |
@@ -488,13 +485,14 @@ after download redaction, with the `redaction` label the report records.
 
 | Destination | When |
 | --- | --- |
-| `eu.i.posthog.com` | One telemetry request per CLI invocation or per `run()` or `explore()` from `e2e/runner` that returns a report, plus at most one per session `e2e mcp` serves, unless you opt out ([Telemetry](/telemetry)). One request per `e2e feedback` report sent: none under `--dry-run` or `E2E_TELEMETRY_DEBUG`, for a bug without `--repro`, or under `E2E_TELEMETRY_DISABLED` or `DO_NOT_TRACK`. |
+| `eu.i.posthog.com` | One telemetry request per CLI invocation or per `run()` or `explore()` from `e2e/runner` that returns a report, plus at most one per session served by `e2e mcp` or the `e2e session` daemon, unless you opt out ([Telemetry](/telemetry)). One request per `e2e feedback` report sent: none under `--dry-run` or `E2E_TELEMETRY_DEBUG`, for a bug without `--repro`, or under `E2E_TELEMETRY_DISABLED` or `DO_NOT_TRACK`. |
 | Your model provider | Agent steps that call a model. Deterministic tests and fully replayed steps make no model call. |
-| A subscription provider's sign-in and model-list endpoints | `e2e login` and `e2e models` ([Subscriptions](/subscriptions)). From `e2e` 0.27.0, a token request answered with a redirect fails instead of following it, and `opencodeConsole()` sends its login only over `https:` to `opencode.ai` and hosts under it. |
+| A subscription provider's sign-in and model-list endpoints | `e2e login` and `e2e models` ([Subscriptions](/subscriptions)). A token request answered with a redirect fails instead of following it, and `opencodeConsole()` sends its login only over `https:` to `opencode.ai` and hosts under it. |
 | The app's `readyUrl` | Readiness probes for an app the runner starts. |
 | Playwright's browser download | One time, when the browser is missing. |
+| `github.com` (`eugeneware/ffmpeg-static` releases) | One time, on the first Chromium (`@e2e-dev/web`) or Electron (`@e2e-dev/electron`) video recording when `E2E_FFMPEG_PATH` is unset and no VP9-capable `ffmpeg` is cached, on `PATH`, or installed with Playwright (`@e2e-dev/web`). Verified against a pinned SHA-256 before running. |
 | The DevTools endpoint in `web({ connect })` | Every run of that target. |
-| The GitHub API | Only from the `@e2e-dev/github` reporter. |
+| The GitHub API | Only from the `@e2e-dev/github` reporter (pull request comments, and pull request artifacts when `artifact` is set, which can include the HTML report, redacted source frames, and embedded screenshots or videos). |
 | The provider of the `model` you pass | Only from [`decisionFilter()`](/filters): the diff of what the commits change (a file only the working tree changes, by name alone), the test files, and the setup files that save their sessions, redacted as a [text download](#downloads) is, except a value a secret provider returns. |
 | `registry.npmjs.org` | At most one request a day from a CLI command run on a terminal, to check for a newer e2e release. Skipped in CI, when stderr is piped, for `e2e mcp` and `e2e upgrade`, and under `E2E_UPDATE_CHECK_DISABLED`, `NO_UPDATE_NOTIFIER`, `E2E_TELEMETRY_DISABLED`, or `DO_NOT_TRACK`. One request per `e2e feedback` you run, skipped with `--allow-outdated` and under `E2E_TELEMETRY_DISABLED` or `DO_NOT_TRACK`. One request per `e2e` or `@e2e-dev/*` package the project lists with a registry version, each time you run `e2e upgrade`, to `npm_config_registry` instead when the package manager sets it; then the package manager installs from its own registry. |
 | `api.limrun.com` (or `LIMRUN_BASE_URL`) and its devices | Only from [`limrun()`](/integrations/limrun). It signs in with `LIMRUN_API_KEY`. |
@@ -527,11 +525,8 @@ plugins, and app can make more connections.
 
 ### Attached desktop apps
 
-Available from `@e2e-dev/desktop` 0.2.0 with `e2e` 0.27.0.
-
 [`desktop({ attach: true })`](/reference/desktop#attach) lets a session or
-a test drive a copy of a macOS app that you started. Before `@e2e-dev/desktop`
-0.2.0, only an `e2e mcp` session that ran no test could.
+a test drive a copy of a macOS app that you started.
 
 | Rule | Detail |
 | --- | --- |

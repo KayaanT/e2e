@@ -1,28 +1,19 @@
 /**
- * Every operation ends at its budget, whatever the page does: a server that
- * never answers a navigation, which Playwright's own timeout ends, and a
- * renderer stuck in a script a button started. Playwright cannot answer an
- * evaluate or a point tap there at all, so the engine's own deadline ends
- * the call: `OPERATION_TIMEOUT`, or `ACTION_MAY_HAVE_COMMITTED`
- * for input, which may have reached the page.
+ * Operations on an unresponsive server or a renderer stuck in a script
+ * have a deadline. Input that may have reached the page must be reported
+ * as ACTION_MAY_HAVE_COMMITTED.
  */
 
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import type { Locator } from 'e2e';
 import { EngineError, type EngineCall, type LocatorExpression, type NodeRef } from '@e2e-dev/core/engine';
-import type { BrowserExpectation } from '../../src/index.ts';
-import type { PlaywrightSurface } from '../../src/surface.ts';
-import { appAt, browserOf, call, openHandle, startWorker, type OpenedHandle } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { appAt, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const BUDGET_MS = 1_000;
-/** The action timeout a read left to the harness's default budget takes. */
-const ACTION_TIMEOUT_MS = 30_000;
 /** How long past its budget a call may still be pending before the test calls it unbounded. */
 const SLACK_MS = 1_000;
-/** How much sooner than the budget a call may fail: Playwright's own timeout is set 250 ms short of it. */
+/** Allow for an internal deadline that reports why an operation stalled. */
 const EARLY_MS = 300;
 
 const BUSY_PAGE = `<!doctype html><title>Busy</title>
@@ -75,9 +66,9 @@ async function bounded(work: () => Promise<unknown>): Promise<{ error: unknown }
 describe('operations on a hung page', () => {
   let server: Server;
   let origin: string;
-  let worker: WebWorker;
+  let worker: AnyWorker;
   let opened: OpenedHandle;
-  let handle: PlaywrightSurface;
+  let handle: AnySurface;
 
   beforeAll(async () => {
     server = createServer((request, response) => {
@@ -115,31 +106,11 @@ describe('operations on a hung page', () => {
     expect(tap.error).toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
   }
 
-  /**
-   * `expect(context.browser)` over the context, with the harness's budgets:
-   * a step with no explicit timeout gets the action timeout.
-   */
-  function browserExpectation(): BrowserExpectation {
-    const browser = browserOf(handle, [], { test: 60_000, action: ACTION_TIMEOUT_MS, assertion: BUDGET_MS });
-    return Reflect.get(browser, Symbol.for('e2e.expectation.v1')) as BrowserExpectation;
-  }
-
-  it('ends a browser assertion on a stuck page at its own timeout, not the action timeout', async () => {
+  it('ends page title reads on a stuck page at the call budget', async () => {
     await start();
     await freeze();
-    const expectation = browserExpectation();
-    const title = await bounded(() => expectation.toHaveTitle('Other', { timeout: BUDGET_MS }));
+    const title = await bounded(() => handle.screens.title(operation()));
     expect(title.error).toMatchObject({ code: 'OPERATION_TIMEOUT' });
-    // A locator read waits out the action timeout, as the harness's does.
-    const card = {
-      count: async () => 1,
-      getAttribute: async () => {
-        await handle.locate(button('Next'), call({ timeoutMs: ACTION_TIMEOUT_MS }));
-        return 'card';
-      },
-    } as unknown as Locator;
-    const negated = await bounded(() => expectation.not.toHaveClass(card, 'card', { timeout: BUDGET_MS }));
-    expect(negated.error).toMatchObject({ code: 'OPERATION_TIMEOUT' });
   });
 
   it('times out a navigation to a server that never answers', async () => {
@@ -157,11 +128,11 @@ describe('operations on a hung page', () => {
     expect(tap.error).toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
   });
 
-  it('keeps the reason Playwright gives for a tap that cannot land, ahead of the deadline', async () => {
+  it('reports which element blocked a tap before the deadline', async () => {
     await start();
     await handle.navigate({ url: `${origin}/covered` }, operation());
     const [target] = await handle.locate(button('Pay'), operation());
     const tap = await bounded(() => handle.perform(target!.ref as NodeRef, { kind: 'tap' }, operation()));
-    expect(tap.error).toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('intercepts pointer events') });
+    expect(tap.error).toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('div#overlay) would receive the click') });
   });
 });

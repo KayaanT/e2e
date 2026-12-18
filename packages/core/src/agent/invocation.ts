@@ -18,7 +18,7 @@ import { Deadline } from '../internal/time.ts';
 import { checkObservedLocation } from '../internal/urls.ts';
 import type { LocatorEngine } from '../locator/engine.ts';
 import type { SecretResolver } from '../locator/screen.ts';
-import type { ArtifactSink } from '../run/fixtures.ts';
+import type { ArtifactSink } from '../run/client.ts';
 import type {
   StepEvent,
   StepMetrics,
@@ -197,6 +197,8 @@ export class Invocation {
     this.instructionBytes =
       tokenUpperBound(runtime.redact(options.label ?? '')) +
       (options.params === undefined ? 0 : tokenUpperBound(JSON.stringify(options.params)));
+    // Expose live metrics to the step record so abandonment snapshots real counts before `finish()`.
+    runtime.steps.attachAgentDetails({ metrics: this.metrics, ...(this.treeWithheld ? { visionOnly: true } : {}) });
   }
 
   get session(): TargetSession {
@@ -265,6 +267,7 @@ export class Invocation {
       this.metrics.observationBytes = Math.max(this.metrics.observationBytes, observation.bytes);
     }
     this.observationRevision = observation.revision;
+    this.runtime.steps.attachAgentDetails({ observationRevision: observation.revision });
     if (observation.kind === 'semantic' && observation.truncated) {
       this.observationTruncated = true;
     }

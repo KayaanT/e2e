@@ -35,13 +35,13 @@ nenhuma mudança visível na UI.
 
 Sempre termine um teste com uma asserção. No modo `read-write`, o e2e só salva
 as gravações de `agent.act` no fim de um teste se uma verificação posterior
-passou. Uma verificação no fim confirma todo `agent.act` anterior a ela.
+passou. Uma verificação no fim confirma todo `agent.act` concluído antes dela.
 
 ```ts title="tests/cart.e2e.ts"
 import { expect, test } from 'e2e';
 
-test('adds an item', async ({ app, agent, screen }) => {
-  await app.open('/cart');
+test('adds an item', async ({ agent, screen }) => {
+  await screen.navigate('/cart');
 
   await agent.act('add one item to the cart');
 
@@ -52,8 +52,8 @@ test('adds an item', async ({ app, agent, screen }) => {
 | Conta como verificação | Não conta |
 | --- | --- |
 | `expect(locator).toHaveText(...)` e outros matchers de localizador | `expect(value).toBe(...)` sobre um valor simples |
-| `expect(browser).toHaveURL(...)` e outras asserções da engine | `expect.poll(...)` |
-| `locator.waitFor()`, `browser.waitForURL()` | `locator.textContent()` e outras leituras |
+| `expect(screen).toHaveURL(...)` e outras asserções da engine | `expect.poll(...)` |
+| `locator.waitFor()`, `screen.waitForURL()` | `locator.textContent()` e outras leituras |
 | `agent.assert(...)`, `agent.waitFor(...)` | `agent.extract(...)`, outro `act` ou simplesmente passar |
 
 No relatório JSON, `step.cache.write` registra o que aconteceu com a entrada:
@@ -95,7 +95,7 @@ conjunto de parâmetros e um agente. Um cache miss acontece se você:
   teste,
 - mudar o texto da instrução ou um parâmetro comum,
 - trocar para outro agente ou mudar o `context` / `agentContext` dele,
-- trocar de engine, ou mudar `projectId` ou `app.identity`.
+- trocar de engine, ou mudar `projectId`, `app.identity` ou `app.environment`.
 
 Trocar de modelo ou atualizar a engine **não** invalida o seu cache.
 Use `--no-cache` quando quiser testar como um modelo novo se sai.
@@ -119,10 +119,16 @@ pula a gravação desse passo. Para saber como `unique()` corresponde na saída
 de uma ferramenta do projeto somente leitura, veja
 [Execuções em cache](/tools#cached-runs).
 
-Para URLs de preview que mudam a cada deploy, defina
-[`app.identity`](/reference/config#the-app-under-test) para que as gravações
-continuem válidas entre previews. Em dispositivos mobile, o replay identifica
-as telas pelo [título da tela](/reference/mobile#replay-cache-on-a-device).
+Para URLs de preview que mudam a cada deploy, defina um
+[`app.identity`](/reference/config#identity) estável. Para reusar gravações
+feitas em `localhost`, use a mesma identidade localmente e defina
+[`app.environment`](/reference/config#environment) como `'test'` no preview.
+Se as duas execuções compartilham um cache, use
+[`cache: 'read-only'`](#modes) no preview para que ele não possa sobrescrever
+nem apagar as gravações locais.
+
+Em dispositivos mobile, o replay identifica as telas pelo
+[título da tela](/reference/mobile#replay-cache-on-a-device).
 
 ## Rode um teste de novo enquanto o corrige
 
@@ -176,7 +182,8 @@ rota, enquanto `?tab=notes` e `?tab=billing`, ou `/products/a` e
 `/products/b`, são tratadas como rotas diferentes.
 
 Páginas na própria origem do seu app são comparadas só pelo caminho, então as
-gravações funcionam entre URLs de preview que compartilham um `app.identity`.
+gravações funcionam entre URLs de preview que compartilham um `app.identity` e
+um `app.environment`.
 </Accordion>
 
 <Accordion title="Como a verificação final confere a tela">
@@ -249,7 +256,9 @@ bunx e2e run --no-cache
 
 Uma gravação é marcada como `truncated` se um passo executou mais de 50 ações,
 digitou uma string com mais de 4.096 caracteres (ou um segredo registrado
-diretamente) ou interagiu com um controle sem uma descrição utilizável.
+diretamente), interagiu com um controle sem uma descrição utilizável ou agiu
+dentro de um contêiner cujo nome contém, nos 80 caracteres que o replay compara,
+um segredo que a execução passou a conhecer depois de ler a tela.
 
 Algumas ações não podem ser reproduzidas com segurança e são marcadas como
 `gap`. A gravação termina na primeira lacuna. O e2e não armazena nada depois
@@ -257,8 +266,7 @@ dela, e ali o replay passa o passo para o agente ao vivo. Uma lacuna é:
 
 - uma [ferramenta do projeto](/tools) que altera o estado, uma ferramenta do
   projeto somente leitura cuja chamada não pode ser reproduzida
-  ([Execuções em cache](/tools#cached-runs), disponível a partir do `e2e`
-  0.27.0) ou, a partir do `e2e` 0.27.0, uma ferramenta que um
+  ([Execuções em cache](/tools#cached-runs)) ou uma ferramenta que um
   [executor personalizado](/executors#replay-cache) traz por conta própria,
 - digitar um valor que o agente leu da tela (como um código de uso único ou
   token recém-gerado), deduziu a partir da data atual ou leu de uma captura de
@@ -388,8 +396,6 @@ escreve nem apaga arquivos do cache. Só o armazenamento em arquivos embutido
 consegue distinguir uma chave do cache que mudou: com um `cache.store`
 personalizado, esse passo falha como ausente. `--strict-cache` com o cache
 desligado é um erro de configuração.
-`REPLAY_MISSING` está disponível a partir do `e2e` 0.27.0: versões anteriores
-rodam ao vivo um passo sem gravação que possa ser reproduzida.
 
 Para gravar um passo ausente ou atualizar um desatualizado:
 

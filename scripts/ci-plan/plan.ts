@@ -30,7 +30,6 @@ export interface Plan {
   /** The packages the `packages` leg tests, or `all` for `pnpm run test:packages`. */
   readonly packages: readonly string[] | 'all';
   readonly testbed: boolean;
-  readonly bidiTestbed: boolean;
   readonly bun: boolean;
   readonly install: boolean;
   readonly crates: boolean;
@@ -68,6 +67,7 @@ export const INSTALL_SMOKE: readonly string[] = [
   '@e2e-dev/desktop',
   '@e2e-dev/desktop-darwin-arm64',
   '@e2e-dev/desktop-darwin-x64',
+  '@e2e-dev/desktop-win32-x64',
 ];
 
 /** Packages of the `packages` leg whose tests launch Chromium; the others fake every browser they lease. */
@@ -85,7 +85,7 @@ const SOURCE_READS: Readonly<Record<string, readonly string[]>> = {
   // The CLI tests link the web engine into a scratch project and run it.
   '@e2e-dev/acp': ['@e2e-dev/web'],
   // The intakes import the engines' page code and the web engine's crosscheck fixtures.
-  '@e2e-dev/dom-conformance': ['@e2e-dev/web', '@e2e-dev/bidi', '@e2e-dev/electron'],
+  '@e2e-dev/dom-conformance': ['@e2e-dev/web', '@e2e-dev/electron'],
 };
 
 /**
@@ -193,7 +193,7 @@ export function ruleFor(file: string): Rule | undefined {
   return RULES.find((rule) => rule.paths.some((glob) => PATTERNS.get(glob)!.test(file)));
 }
 
-const ALL_JOBS = { testbed: true, bidiTestbed: true, bun: true, install: true, crates: true, native: true, nativeWindows: true, electron: true } as const;
+const ALL_JOBS = { testbed: true, bun: true, install: true, crates: true, native: true, nativeWindows: true, electron: true } as const;
 
 function fullPlan(why: string, workspace: readonly WorkspacePackage[]): Plan {
   return { suites: SUITES, packages: 'all', ...ALL_JOBS, full: why, affected: workspace.map((pkg) => pkg.name).toSorted() };
@@ -292,7 +292,6 @@ export function planPullRequest(files: readonly string[], workspace: readonly Wo
     suites,
     packages,
     testbed: affected.has('@e2e-dev/testbed'),
-    bidiTestbed: affected.has('@e2e-dev/bidi') || affected.has('@e2e-dev/bidi-testbed'),
     bun: reached.has('e2e'),
     install: jobs.has('install') || INSTALL_SMOKE.some((name) => reached.has(name)),
     crates: jobs.has('crates'),

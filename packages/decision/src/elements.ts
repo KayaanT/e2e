@@ -304,8 +304,10 @@ export function actionSpace(ctx: StepExecutorContext, observation: SpaceObservat
     element: (key) => byIndex.get(targetKeyIndex(key)),
     targets,
     controls,
-    operation: (choice) =>
-      targets.has(choice as Operation) || (tapAt && choice === 'tap_at') || (typeAt && choice === 'type_at') ? (choice as Operation) : undefined,
+    operation: (choice) => {
+      const isPointOp = (tapAt && choice === 'tap_at') || (typeAt && choice === 'type_at');
+      return targets.has(choice as Operation) || isPointOp ? (choice as Operation) : undefined;
+    },
     control: (choice) => (controls.has(choice as Control) ? (choice as Control) : undefined),
     destinations,
     tapAt,
