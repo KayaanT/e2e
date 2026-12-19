@@ -39,8 +39,8 @@
       "agent": "default"
     },
     "summary": "Scrolled the paginated list until Item 137 appeared and tapped it. The screen confirms success with “Found item 137.”",
-    "startPath": "dev.e2e.benchmark",
-    "endPath": "dev.e2e.benchmark",
+    "startPath": "dev.e2e.benchmark-android",
+    "endPath": "dev.e2e.benchmark-android",
     "endAnchors": [
       {
         "role": "text",

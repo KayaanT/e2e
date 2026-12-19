@@ -543,7 +543,7 @@ linkBase: 'shopapp://', // app.open('/orders/42') opens shopapp://orders/42
 identity: 'checkout-web', // default: the URL's origin and base path, else bundleId, else appPath
 ```
 
-プレビュー URL やバージョン付きのビルドパスをまたいでエントリーを再利用するには、安定した値を設定してください。[空きポート](#free-ports)を使う場合、デフォルト値は実行が選ぶポートではなく宣言した `:0` から導出します。
+プレビュー URL、バージョン付きのビルドパス、ブランチごとにバンドル ID が異なるビルドをまたいでエントリーを再利用するには、安定した値を設定してください。[空きポート](#free-ports)を使う場合、デフォルト値は実行が選ぶポートではなく宣言した `:0` から導出します。
 
 <Note>
 異なるアプリには異なる識別情報が必要です。同じ識別情報を共有すると、アプリをまたいで記録をリプレイします。

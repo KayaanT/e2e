@@ -37,8 +37,8 @@
       "agent": "default"
     },
     "summary": "Selected the most recent library photo (October 15, 10:27). The scenario now confirms: “Receipt attached: icon.png.”",
-    "startPath": "dev.e2e.benchmark / Photo Picker",
-    "endPath": "dev.e2e.benchmark / Photo Picker",
+    "startPath": "dev.e2e.benchmark-ios / Photo Picker",
+    "endPath": "dev.e2e.benchmark-ios / Photo Picker",
     "endAnchors": [
       {
         "role": "other",

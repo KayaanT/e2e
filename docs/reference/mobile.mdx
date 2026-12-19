@@ -338,6 +338,17 @@ moved. Raise it for slower transitions.
 - A screen swipe in a test waits out the remaining budget. Inside
   `screen.scrollUntilVisible()`, repeat swipes cap that wait at 500 ms. Later
   taps still use `transition`.
+- A test's action at a screen point (`screen.tapAt`, `screen.doubleTapAt`,
+  `screen.swipe({ from, to })`) also waits out the remaining budget when
+  nothing read the screen since the last action: the test chose the point
+  blind, and a point has no control to check for movement, so consecutive
+  blind point actions wait between them even on a still screen.
+- A point placed from a read after the last action goes out at once: a
+  percentage (it reads the viewport), `tap({ position })`, `click({ position })`,
+  and a replayed `tap_at` or `swipe_at`.
+- The wait counts against the action's timeout. A timeout too short for the
+  rest of the budget, or for a swipe's `duration` after it, fails with
+  `ACTION_FAILED` and sends nothing.
 
 If the control changes during the wait, the action finds it again within its timeout before acting.
 
@@ -395,8 +406,9 @@ export default {
   the suite says so. A device provider installs it on the device it leases.
 - Without `bundleId`, the installed bundle id or package becomes the app
   the test launches.
-- Declare an `identity` when the build path changes per run (a version in
-  it), so recordings survive the rename.
+- Declare an `identity` when the build path or the bundle id changes per
+  build (a version in the path, a per-branch bundle id suffix), so
+  recordings survive the rename.
 
 | Throws | When |
 | --- | --- |
@@ -1800,6 +1812,10 @@ await agent.act('Open About and read the iOS version');
 - Switch apps between steps.
 - A step recorded after [`screen.navigate(url)`](#navigate) replays when the link
   lands on the same screen again.
+- With an [`app.identity`](/reference/config#identity), the location names
+  the app under test by that identity instead of its bundle id, so a
+  recording replays on a build with another bundle id, such as
+  `com.example.app.pr123`. Any other app keeps its own bundle id.
 
 ## Related
 

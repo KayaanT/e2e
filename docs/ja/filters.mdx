@@ -62,6 +62,15 @@ steps:
 
 `boolean` の質問に答える[デシジョンモデル](/decision-models)であればどれでも使えます（例: `@ai-sdk/typesafe-ai` 経由で `TYPESAFE_AI_API_KEY` を使って直接呼び出す `typeSafeAi.decisionModel('jev-latest')`）。`{ gateway: { zeroDataRetention: true } }` のようなゲートウェイ設定には `providerOptions` を渡します。
 
+デフォルトでは、差分が 60 kB を超えるとすべてのテストを実行します。Jev の長いコンテキストを有効にすると、差分の上限は 450 kB に、1 回の呼び出しで送る差分とテストファイルの合計の上限は 80 kB から 600 kB に上がります。TypeSafe によると、このモードでは速度と精度が低下します。
+
+```ts
+decisionFilter({
+  model: typeSafeAi.decisionModel('jev-latest'),
+  providerOptions: { typesafe: { longContext: true } },
+});
+```
+
 ## ローカルで結果を確認する
 
 <CodeGroup>

@@ -97,6 +97,16 @@ await expect(screen.getByRole('status')).toHaveText('10% off');
 
 优先按角色和名称查询，其次按标签，最后按测试 ID，使测试引用用户可识别的控件。当定位器匹配到多个元素时，针对单个元素的操作或断言会失败，因此请用 `.filter()`、`.first()` 或 `.nth()` 缩小范围。`expect` 会持续重试，直到通过或超时。参阅 [screen 参考](/reference/screen)、[expect 参考](/reference/expect#locator-matchers)，以及涵盖路由、Cookie、对话框和下载的[网页端参考](/reference/web)。
 
+表单加载时，提交按钮可能一直可用。如果选择联系人后才能编辑预约时间，请等到时间字段可编辑后再提交。
+
+```ts
+await screen.getByRole('option', 'Ada Lovelace').tap();
+const time = screen.getByLabel('Appointment time');
+await expect(time).toBeEnabled();
+await expect(time).not.toHaveAttribute('readonly');
+await screen.getByRole('button', 'Submit').tap();
+```
+
 ## 组合使用
 
 操作和断言可以独立选择。让智能体应对不断变化的 UI，再用 `expect` 检查精确值：

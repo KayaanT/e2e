@@ -80,8 +80,8 @@
       "agent": "default"
     },
     "summary": "Entered tester@tester.army and the provided password, submitted the login form, dismissed the system password-save prompt, and verified the screen shows “Logged in successfully” with a Log out control.",
-    "startPath": "dev.e2e.benchmark / Login Form",
-    "endPath": "dev.e2e.benchmark / Login Form",
+    "startPath": "dev.e2e.benchmark-ios / Login Form",
+    "endPath": "dev.e2e.benchmark-ios / Login Form",
     "endAnchors": [
       {
         "role": "other",

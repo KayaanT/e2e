@@ -62,6 +62,15 @@ steps:
 
 任何能回答 `boolean` 问题的[决策模型](/decision-models)都可使用（例如通过 `@ai-sdk/typesafe-ai` 配合 `TYPESAFE_AI_API_KEY` 直接调用 `typeSafeAi.decisionModel('jev-latest')`）。可以通过 `providerOptions` 传入网关设置，例如 `{ gateway: { zeroDataRetention: true } }`。
 
+默认情况下，差异超过 60 kB 时会运行所有测试。启用 Jev 的长上下文模式后，差异上限提高到 450 kB，每次调用中差异和测试文件的总大小上限从 80 kB 提高到 600 kB。TypeSafe 指出，此模式速度较慢，准确率也较低。
+
+```ts
+decisionFilter({
+  model: typeSafeAi.decisionModel('jev-latest'),
+  providerOptions: { typesafe: { longContext: true } },
+});
+```
+
 ## 在本地预览
 
 <CodeGroup>

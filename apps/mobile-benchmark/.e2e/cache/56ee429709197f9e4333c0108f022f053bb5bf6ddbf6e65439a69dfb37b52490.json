@@ -82,8 +82,8 @@
       "agent": "default"
     },
     "summary": "Entered code 7291 and pressed the green arrow. The screen now displays “Access granted.”",
-    "startPath": "dev.e2e.benchmark / Broken Accessibility",
-    "endPath": "dev.e2e.benchmark / Broken Accessibility",
+    "startPath": "dev.e2e.benchmark-ios / Broken Accessibility",
+    "endPath": "dev.e2e.benchmark-ios / Broken Accessibility",
     "endAnchors": [
       {
         "role": "other",

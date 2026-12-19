@@ -79,8 +79,8 @@
       "agent": "default"
     },
     "summary": "Filled the registration form with Ada Lovelace, ada@example.com, and the requested password, then submitted it. The screen confirms “Account created.”",
-    "startPath": "dev.e2e.benchmark",
-    "endPath": "dev.e2e.benchmark",
+    "startPath": "dev.e2e.benchmark-android",
+    "endPath": "dev.e2e.benchmark-android",
     "endAnchors": [
       {
         "role": "text",

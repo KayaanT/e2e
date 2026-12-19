@@ -42,8 +42,8 @@
       "model": "openai/gpt-6-luna-fast"
     },
     "summary": "Opened the Actions tab and tapped “Complete action.” The screen confirmed “Action completed.”",
-    "startPath": "dev.e2e.benchmark",
-    "endPath": "dev.e2e.benchmark",
+    "startPath": "dev.e2e.benchmark-android",
+    "endPath": "dev.e2e.benchmark-android",
     "endAnchors": [
       {
         "role": "heading",

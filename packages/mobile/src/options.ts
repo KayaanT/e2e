@@ -143,7 +143,9 @@ export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform>
    * only when keyboard visibility is unchanged. Opening or closing the
    * keyboard and swiping the screen also use the remaining budget. Within
    * one `screen.scrollUntilVisible()` call, only the first swipe uses the
-   * full budget. Repeat swipes cap it at 500 ms.
+   * full budget. Repeat swipes cap it at 500 ms. Actions at a point chosen
+   * blind, with no read since the last action, wait out the remaining budget
+   * first in tests. Raise it for slower transitions.
    */
   readonly transition?: number | undefined;
   /**

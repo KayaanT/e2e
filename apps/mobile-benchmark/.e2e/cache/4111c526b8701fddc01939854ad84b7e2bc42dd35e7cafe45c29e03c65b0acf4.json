@@ -47,8 +47,8 @@
       "agent": "default"
     },
     "summary": "Retried the failed draft load, waited for the draft list to appear, then deleted the untitled draft and confirmed. The screen shows “Draft deleted.”",
-    "startPath": "dev.e2e.benchmark / Error Recovery",
-    "endPath": "dev.e2e.benchmark / Error Recovery",
+    "startPath": "dev.e2e.benchmark-ios / Error Recovery",
+    "endPath": "dev.e2e.benchmark-ios / Error Recovery",
     "endAnchors": [
       {
         "role": "navigation",

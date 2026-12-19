@@ -94,8 +94,8 @@
       "model": "openai/gpt-6-luna-fast"
     },
     "summary": "Waited for the reward area to load, pulled down on it to refresh and reveal the claim button, then claimed the reward. The screen now shows “Reward claimed.”",
-    "startPath": "dev.e2e.benchmark / Async States",
-    "endPath": "dev.e2e.benchmark / Async States",
+    "startPath": "dev.e2e.benchmark-ios / Async States",
+    "endPath": "dev.e2e.benchmark-ios / Async States",
     "endAnchors": [
       {
         "role": "other",

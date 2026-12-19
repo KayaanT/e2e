@@ -41,8 +41,8 @@
       "model": "openai/gpt-6-luna-fast"
     },
     "summary": "The Apple Pay payment completed successfully; the screen shows “Payment complete: $8.99.”",
-    "startPath": "dev.e2e.benchmark / Apple Pay",
-    "endPath": "dev.e2e.benchmark / Apple Pay",
+    "startPath": "dev.e2e.benchmark-ios / Apple Pay",
+    "endPath": "dev.e2e.benchmark-ios / Apple Pay",
     "endAnchors": [
       {
         "role": "text",

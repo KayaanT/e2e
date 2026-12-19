@@ -469,7 +469,8 @@ await browser.goto('/dashboard', { waitUntil: 'networkidle' }); // default: 'loa
 | --- | --- |
 | `POLICY_DENIED` | URL 协议不是 `http:` 或 `https:`。允许 `about:blank`。在 [`app.url` 是文件](/reference/config#a-file-as-the-app) 的测试目标上，位于该文件目录之外的 `file:` URL，或指向目录的 URL。 |
 | `APP_URL_REQUIRED` | 在未声明 `app.url` 的测试目标上使用相对 URL。 |
-| `ACTION_FAILED` | 导航失败。 |
+| `APP_UNREACHABLE` | 浏览器无法连接到服务器。 |
+| `ACTION_FAILED` | 响应为 `204 No Content`、触发下载，或因其他原因导致导航失败。 |
 
 #### `reload`、`back`、`forward`
 

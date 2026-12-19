@@ -94,6 +94,25 @@ describe('renderCtrfReport', () => {
     expect(test).toMatchObject({ name: 'tests/auth.e2e.ts > auth > signs in [web]', type: 'setup', labels: { agent: 'default', repeat: 0 } });
   });
 
+  it('uses the lowest shard with the merged setup verdict for CTRF retries', () => {
+    const first = reportAttempt({ id: 'first', shard: 1 });
+    const second = reportAttempt({ id: 'second', shard: 2, index: 1 });
+    const setup = (status: ReportResult['status'], attempts: ReportResult['attempts']) =>
+      tests(doc({ results: [reportResult({ kind: 'setup', status, attempts })] }))[0]!;
+
+    const passed = setup('passed', [first, second]);
+    expect(passed.attemptId).toBe('first');
+    expect(passed).not.toHaveProperty('retries');
+    expect(passed.extra?.[KEY]?.cutAttempts).toBeUndefined();
+
+    const failed = setup('failed', [{ ...first, status: 'failed' }, second]);
+    expect(failed.attemptId).toBe('first');
+    expect(failed.extra?.[KEY]?.cutAttempts).toBeUndefined();
+
+    const flaky = setup('flaky', [first, { ...second, status: 'failed' }, reportAttempt({ id: 'retry', shard: 2, index: 2 })]);
+    expect(flaky).toMatchObject({ attemptId: 'retry', retries: 1, retryAttempts: [{ attemptId: 'second' }] });
+  });
+
   it('points filePath and line at the declaration when an imported module declares the test, and counts suites by collected file, not by describe block', () => {
     const cases = { file: 'tests/cases.ts', line: 6, column: 1 };
     const cart = reportResult({ id: 'result-1', file: 'tests/cart.e2e.ts', source: cases });

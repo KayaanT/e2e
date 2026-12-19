@@ -129,6 +129,16 @@ await expect(screen.getByRole('status')).toHaveText('10% off');
 [expect リファレンス](/reference/expect#locator-matchers) に加え、ルート、Cookie、ダイアログ、
 ダウンロードについては [Web リファレンス](/reference/web) を参照してください。
 
+フォームの読み込み中も送信ボタンが有効な場合があります。連絡先を選ぶと予約時刻の入力欄が編集可能になるフォームでは、その欄が使えるようになるまで待ってから送信します。
+
+```ts
+await screen.getByRole('option', 'Ada Lovelace').tap();
+const time = screen.getByLabel('Appointment time');
+await expect(time).toBeEnabled();
+await expect(time).not.toHaveAttribute('readonly');
+await screen.getByRole('button', 'Submit').tap();
+```
+
 ## 組み合わせる
 
 操作とアサーションは別々に選べます。変化しやすい UI の操作はエージェントに任せ、正確な値は

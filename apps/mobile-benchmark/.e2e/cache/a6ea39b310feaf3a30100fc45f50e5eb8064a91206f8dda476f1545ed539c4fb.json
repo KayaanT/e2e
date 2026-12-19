@@ -44,8 +44,8 @@
       "agent": "default"
     },
     "summary": "Scrolled to and tapped Accept terms, which changed to “Terms accepted ✓”. Tapped Continue; the screen now shows the “Terms accepted” success message.",
-    "startPath": "dev.e2e.benchmark",
-    "endPath": "dev.e2e.benchmark",
+    "startPath": "dev.e2e.benchmark-android",
+    "endPath": "dev.e2e.benchmark-android",
     "endAnchors": [
       {
         "role": "text",

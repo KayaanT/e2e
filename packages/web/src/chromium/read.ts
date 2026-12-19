@@ -250,9 +250,29 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
   const REF_KEY = Symbol.for('e2e.observation.ref');
   const registryKey = ${JSON.stringify(REGISTRY_KEY)};
   const nodeProto = Object.getPrototypeOf(Element.prototype);
+  const getNodeType = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'nodeType')?.get : undefined;
   const getNodeName = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'nodeName')?.get : undefined;
+  const getOwnerDocument = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'ownerDocument')?.get : undefined;
+  const getFirstChild = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'firstChild')?.get : undefined;
+  const getNextSibling = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'nextSibling')?.get : undefined;
+  const getLocalName = Object.getOwnPropertyDescriptor(Element.prototype, 'localName')?.get;
+  const getNamespaceURI = Object.getOwnPropertyDescriptor(Element.prototype, 'namespaceURI')?.get;
+  const getFirstElementChild = Object.getOwnPropertyDescriptor(Element.prototype, 'firstElementChild')?.get;
+  const getNextElementSibling = Object.getOwnPropertyDescriptor(Element.prototype, 'nextElementSibling')?.get;
+  const getShadowRoot = Object.getOwnPropertyDescriptor(Element.prototype, 'shadowRoot')?.get;
+  const rawGetAttribute = Element.prototype.getAttribute;
   const getRootNodeFn = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'getRootNode')?.value : undefined;
+  const nodeTypeOf = (node) => (getNodeType ? getNodeType.call(node) : node.nodeType);
   const nodeNameOf = (node) => (getNodeName ? getNodeName.call(node) : node.nodeName);
+  const localNameOf = (el) => (getLocalName ? getLocalName.call(el) : el.localName);
+  const namespaceOf = (el) => (getNamespaceURI ? getNamespaceURI.call(el) : el.namespaceURI);
+  const ownerDocOf = (node) => (getOwnerDocument ? getOwnerDocument.call(node) : node.ownerDocument);
+  const firstChildOf = (node) => (getFirstChild ? getFirstChild.call(node) : node.firstChild);
+  const nextSiblingOf = (node) => (getNextSibling ? getNextSibling.call(node) : node.nextSibling);
+  const firstElChild = (el) => (nodeTypeOf(el) === 1 && getFirstElementChild ? getFirstElementChild.call(el) : el.firstElementChild);
+  const nextElSibling = (el) => (getNextElementSibling ? getNextElementSibling.call(el) : el.nextElementSibling);
+  const openShadowOf = (el) => (getShadowRoot ? getShadowRoot.call(el) : el.shadowRoot);
+  const getAttr = (el, attr) => rawGetAttribute.call(el, attr);
   const rootNodeOf = (node) => (typeof getRootNodeFn === 'function' ? getRootNodeFn.call(node) : node.getRootNode());
   const normalizeText = (text) => text.replace(/[\\u200b\\u00ad]/g, '').trim().replace(/\\s+/g, ' ');
   const domTexts = new Map();
@@ -261,7 +281,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
     if (full !== undefined) return full;
     full = '';
     const name = nodeNameOf(root);
-    const head = root.ownerDocument.head;
+    const head = ownerDocOf(root).head;
     if (name === 'SCRIPT' || name === 'NOSCRIPT' || name === 'STYLE' || (head !== null && head.contains(root))) {
       domTexts.set(root, full);
       return full;
@@ -269,11 +289,12 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
     if (name === 'INPUT' && (root.type === 'submit' || root.type === 'button' || root.type === 'reset')) {
       full = root.value;
     } else {
-      for (let child = root.firstChild; child !== null; child = child.nextSibling) {
-        if (child.nodeType === 3) full += child.nodeValue || '';
-        else if (child.nodeType === 1) full += domTextOf(child);
+      for (let child = firstChildOf(root); child !== null; child = nextSiblingOf(child)) {
+        if (nodeTypeOf(child) === 3) full += child.nodeValue || '';
+        else if (nodeTypeOf(child) === 1) full += domTextOf(child);
       }
-      if (root.shadowRoot) full += domTextOf(root.shadowRoot);
+      const open = nodeTypeOf(root) === 1 ? openShadowOf(root) : null;
+      if (open) full += domTextOf(open);
     }
     domTexts.set(root, full);
     return full;
@@ -335,7 +356,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
     const tests = textPatterns.map(compilePageText);
     const skipForText = (element) => {
       const name = nodeNameOf(element);
-      const head = element.ownerDocument.head;
+      const head = ownerDocOf(element).head;
       return name === 'SCRIPT' || name === 'NOSCRIPT' || name === 'STYLE' || (head !== null && head.contains(element));
     };
     textMatches = textPatterns.map(() => []);
@@ -349,7 +370,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
               if (!textPatterns[index].innermost && tests[index](full)) textMatches[index].push(id);
             }
           }
-          const shadow = element.shadowRoot ?? closedRoots?.get(element) ?? null;
+          const shadow = openShadowOf(element) ?? closedRoots?.get(element) ?? null;
           if (shadow !== null) visit(shadow);
         }
       };
@@ -361,17 +382,18 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
       const results = textMatches[index];
       const walkText = (root) => {
         let anyChild = false;
-        for (let child = root.firstElementChild; child !== null; child = child.nextElementSibling) {
+        for (let child = firstElChild(root); child !== null; child = nextElSibling(child)) {
           if (walkText(child)) anyChild = true;
         }
-        if (root.shadowRoot) {
-          for (let child = root.shadowRoot.firstElementChild; child !== null; child = child.nextElementSibling) {
+        const open = openShadowOf(root);
+        if (open) {
+          for (let child = open.firstElementChild; child !== null; child = nextElSibling(child)) {
             if (walkText(child)) anyChild = true;
           }
         }
         const closed = closedRoots?.get(root);
         if (closed) {
-          for (let child = closed.firstElementChild; child !== null; child = child.nextElementSibling) {
+          for (let child = closed.firstElementChild; child !== null; child = nextElSibling(child)) {
             walkText(child);
           }
         }
@@ -388,15 +410,38 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
   let labelMatches;
   if (Array.isArray(labelPatterns) && labelPatterns.length > 0) {
     const normalizeLabel = (text) => text.replace(/[\\u200b\\u00ad]/g, '').trim().replace(/\\s+/g, ' ');
+    // Each tree's controls with their labels, read once from the labels' built-in \`control\` getter: reading \`labels\`
+    // element by element walks the whole document for each one, and the browser gives only a labelable control a label.
+    const labelsByRoot = new Map();
+    const controlOf = Object.getOwnPropertyDescriptor(HTMLLabelElement.prototype, 'control')?.get;
+    const labelsOf = (element) => {
+      const root = rootNodeOf(element);
+      let byControl = labelsByRoot.get(root);
+      if (byControl === undefined) {
+        byControl = new Map();
+        labelsByRoot.set(root, byControl);
+        if (controlOf !== undefined && typeof root.querySelectorAll === 'function') {
+          for (const label of root.querySelectorAll('label')) {
+            if (label.namespaceURI !== 'http://www.w3.org/1999/xhtml') continue;
+            const control = controlOf.call(label);
+            if (control === null) continue;
+            const labels = byControl.get(control);
+            if (labels === undefined) byControl.set(control, [label]);
+            else labels.push(label);
+          }
+        }
+      }
+      return byControl.get(element) ?? [];
+    };
     const primaryLabelsOf = (element) => {
       const labelledByElements = element.ariaLabelledByElements;
       if (labelledByElements && labelledByElements.length > 0) {
         return Array.from(labelledByElements, (target) => domTextOf(target));
       }
-      const labelledBy = element.getAttribute('aria-labelledby');
+      const labelledBy = getAttr(element, 'aria-labelledby');
       if (labelledBy !== null && labelledBy.trim() !== '') {
         const root = rootNodeOf(element);
-        const byId = typeof root.getElementById === 'function' ? root : element.ownerDocument;
+        const byId = typeof root.getElementById === 'function' ? root : ownerDocOf(element);
         const parts = [];
         for (const token of labelledBy.trim().split(/\\s+/)) {
           const target = byId.getElementById(token);
@@ -404,10 +449,10 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
         }
         if (parts.length > 0) return parts;
       }
-      const ariaLabel = element.getAttribute('aria-label');
+      const ariaLabel = getAttr(element, 'aria-label');
       if (ariaLabel !== null && ariaLabel.trim() !== '') return [ariaLabel];
-      const associated = element.labels;
-      if (associated && associated.length > 0) {
+      const associated = labelsOf(element);
+      if (associated.length > 0) {
         const out = [];
         for (const label of associated) out.push(domTextOf(label));
         return out;

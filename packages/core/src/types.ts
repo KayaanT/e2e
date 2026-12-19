@@ -961,7 +961,7 @@ export interface RecordedVideoLink {
  * The `request` fixture: HTTP calls from a test. A path resolves against the
  * app URL; an absolute http(s) URL goes where it names. Each call is a step,
  * bounded by the action timeout and the running test's or hook's budget.
- * It resolves at headers with a Fetch Response. Read the body once, or
+ * It resolves at headers unless Fetch must verify `integrity`. Read the body once, or
  * clone it before reading. The fixture neither sends the browser's cookies
  * nor keeps cookies between calls.
  */
@@ -999,20 +999,46 @@ export interface APIRequestOptions {
   readonly json?: unknown;
   /**
    * A body sent as is: text, a form (`URLSearchParams`), a multipart form (`FormData`), or
-   * bytes (a `Blob`, an `ArrayBuffer`, a `DataView`, or a typed array such as a `Buffer`). Not with `json`.
+   * bytes (a `Blob`, an `ArrayBuffer`, a `DataView`, or a typed array such as a `Buffer`).
+   * To stream bytes or text, set `duplex` to `'half'`. Mutually exclusive with `json`.
    */
-  readonly body?: string | URLSearchParams | FormData | Blob | ArrayBuffer | ArrayBufferView;
-  /** Milliseconds to wait for headers. Defaults to `actionTimeout`. Use 0 for only the test or hook budget. */
+  readonly body?: string | URLSearchParams | FormData | Blob | ArrayBuffer | ArrayBufferView
+    | ReadableStream<Uint8Array | string> | AsyncIterable<Uint8Array | string>;
+  /** Milliseconds to wait for headers and any `integrity` check of the full body. Defaults to `actionTimeout`. Use 0 for only the test or hook budget. */
   readonly timeout?: number;
-  /** How redirects are handled; `'follow'` by default. `'manual'` returns the 3xx response as is; `'error'` fails the call with `ACTION_FAILED`. */
+  /**
+   * Defaults to `'follow'`. Streamed uploads fail on 301, 302, 307, and 308. Only 303 redirects to GET.
+   * `'manual'` returns the 3xx response as is. `'error'` fails the call with `ACTION_FAILED`.
+   */
   readonly redirect?: 'follow' | 'manual' | 'error';
   /** Cancels the request, including reading the body after the headers arrive. */
   readonly signal?: AbortSignal;
+  /** Stream uploads require `'half'`. */
+  readonly duplex?: 'half';
+  /** An absolute URL, `'about:client'`, or an empty string to omit the referrer. */
+  readonly referrer?: string;
+  /** How much of the referrer Fetch sends. */
+  readonly referrerPolicy?: NonNullable<RequestInit['referrerPolicy']>;
+  /** Fetch cache behavior. The `'only-if-cached'` mode requires a same-origin client. */
+  readonly cache?: Exclude<RequestInit['cache'], 'only-if-cached' | undefined>;
+  /** A digest such as `sha256-<base64>` that the response must match. */
+  readonly integrity?: string;
+  /** Passed to Fetch. Incompatible with a streaming body. */
+  readonly keepalive?: boolean;
+  /** Fetch's request priority hint. */
+  readonly priority?: 'high' | 'low' | 'auto';
+}
+
+/** A request that failed after validation, including a failed integrity check. */
+export interface APIRequestError extends Error {
+  readonly code: 'ACTION_FAILED';
+  /** When `kind` is `'aborted'`, `cause` holds the original `signal.reason`. e2e omits it when formatting the failure. */
+  readonly kind: 'network' | 'redirect' | 'timeout' | 'aborted';
 }
 
 /** `request.fetch` options: the method beside the rest. */
 export interface APIRequestFetchOptions extends APIRequestOptions {
-  /** The HTTP method; GET by default. */
+  /** Defaults to GET. Fetch uppercases DELETE, GET, HEAD, OPTIONS, POST, and PUT and preserves the case of other methods. */
   readonly method?: string;
 }
 

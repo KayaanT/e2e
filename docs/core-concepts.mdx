@@ -139,6 +139,17 @@ times out. See the [screen reference](/reference/screen) and the
 [expect reference](/reference/expect#locator-matchers), and the
 [web reference](/reference/web) for routes, cookies, dialogs, and downloads.
 
+A submit button can stay enabled while the form loads. If choosing a contact
+unlocks the appointment time, wait for that field before submitting.
+
+```ts
+await screen.getByRole('option', 'Ada Lovelace').tap();
+const time = screen.getByLabel('Appointment time');
+await expect(time).toBeEnabled();
+await expect(time).not.toHaveAttribute('readonly');
+await screen.getByRole('button', 'Submit').tap();
+```
+
 ## Combine them
 
 Choose actions and assertions independently. Let the agent find its way

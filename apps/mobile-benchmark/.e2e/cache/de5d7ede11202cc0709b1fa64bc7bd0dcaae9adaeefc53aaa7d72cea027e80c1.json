@@ -41,8 +41,8 @@
       "model": "openai/gpt-6-luna-fast"
     },
     "summary": "The Actions tab is selected and the screen displays “Action completed,” confirming the action took effect.",
-    "startPath": "dev.e2e.benchmark",
-    "endPath": "dev.e2e.benchmark",
+    "startPath": "dev.e2e.benchmark-ios",
+    "endPath": "dev.e2e.benchmark-ios",
     "endAnchors": [
       {
         "role": "button",

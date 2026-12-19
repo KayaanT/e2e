@@ -302,9 +302,28 @@ function resultMessage(result: ReportResult, status: CtrfStatus, final: AttemptV
   return undefined;
 }
 
+/**
+ * mergeSetups appends histories in shard order. The first matching shard
+ * explains the verdict without counting independent runs as retries.
+ */
+function setupHistory(result: ReportResult): ReportResult {
+  if (result.kind !== 'setup' || result.attempts[0]?.shard === undefined) return result;
+  let start = 0;
+  for (const [index, attempt] of result.attempts.entries()) {
+    if (attempt.shard === result.attempts[index + 1]?.shard) continue;
+    const attempts = result.attempts.slice(start, index + 1);
+    // A folded shard can include several runs, even after an earlier pass.
+    const last = attempts.findLast(({ status }) => status !== 'interrupted')?.status ?? 'interrupted';
+    const flaky = last === 'passed' && attempts.some(({ status }) => status === 'failed' || status === 'timed-out');
+    if ((flaky ? 'flaky' : last) === result.status) return { ...result, attempts };
+    start = index + 1;
+  }
+  return { ...result, attempts: [] };
+}
+
 /** A result as one CTRF test standing for its verdict attempt, with the attempts it ran before that as `retryAttempts`. */
 function renderResult(result: ReportResult, groups: ReadonlyMap<string, ReportSerialGroup>, options: CtrfReportOptions, clean: Clean): CtrfTest {
-  const view = outcome(result, groups);
+  const view = outcome(setupHistory(result), groups);
   const { before, represented, after } = representedAttempts(view.attempts, view.verdict);
   const agent = result.agent === 'default' ? '' : ` [${result.agent}]`;
   const status = resultStatus(result.status);

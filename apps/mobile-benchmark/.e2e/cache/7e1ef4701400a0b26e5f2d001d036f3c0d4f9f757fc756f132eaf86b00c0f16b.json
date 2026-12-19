@@ -38,8 +38,8 @@
       "agent": "default"
     },
     "summary": "Requested microphone access and allowed it using “While using the app” in the system dialog. The app now displays “Microphone enabled.”",
-    "startPath": "dev.e2e.benchmark",
-    "endPath": "dev.e2e.benchmark",
+    "startPath": "dev.e2e.benchmark-android",
+    "endPath": "dev.e2e.benchmark-android",
     "endAnchors": [
       {
         "role": "text",

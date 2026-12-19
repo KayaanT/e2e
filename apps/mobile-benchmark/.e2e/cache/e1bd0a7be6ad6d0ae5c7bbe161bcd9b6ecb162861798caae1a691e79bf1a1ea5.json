@@ -37,8 +37,8 @@
       "model": "openai/gpt-6-luna-fast"
     },
     "summary": "The screen shows “Found item 137,” confirming the list item was tapped and the scenario completed.",
-    "startPath": "dev.e2e.benchmark / Infinite Scroll List",
-    "endPath": "dev.e2e.benchmark / Infinite Scroll List",
+    "startPath": "dev.e2e.benchmark-ios / Infinite Scroll List",
+    "endPath": "dev.e2e.benchmark-ios / Infinite Scroll List",
     "endAnchors": [
       {
         "role": "text",

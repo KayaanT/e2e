@@ -321,7 +321,7 @@ await screen.tapAt({ x: '50%', y: '50%' });
 ```
 
 - 每个坐标是以视口左上角为原点的 CSS 像素值（与 `boundingBox()` 报告的坐标空间相同），或从 `'0%'` 到 `'100%'` 的视口百分比，四舍五入到最近的像素（`'100%'` 是最后一个像素）。两者可以混用：`{ x: '50%', y: 120 }`。
-- 不会解析或等待任何元素；点击落在何处由页面决定。
+- 不会解析任何元素；点击落在何处由页面决定。在移动端目标上，以数值给出的点如果在上一次操作之后没有读取过屏幕，会先在 `actionTimeout` 内等待剩余的 `transition` 预算耗尽（[移动端参考](/reference/mobile)）。
 - 使用 `config.actionTimeout`。
 - 如果语义树列出了控件，优先使用定位器，因为坐标会随布局变化。对于节点内部的点，`tap({ position })` 会为你读取节点的边界框。
 
@@ -740,6 +740,8 @@ await screen.getByLabel('Password').fill(credentials.user('member').password);
 
 `Secret` 绝不会写入日志、报告或发送给模型。
 
+在网页端，对复选框调用 `fill()` 或 `clear()`，或向数字输入框填入非数字文本时，会报 `ACTION_FAILED`。
+
 <Note>
 `fill` 直接设置值，不触发按键事件。绑定到 `keydown` 或 `keyup` 的自动补全、即时搜索框或输入掩码控件不会对它作出响应。这些情况请使用 [`pressSequentially`](#presssequentially)。
 </Note>
@@ -889,7 +891,7 @@ await screen.getByLabel('Receipt').setInputFiles([]);
 
 | 抛出的错误 | 触发条件 |
 | --- | --- |
-| `INVALID_ARGUMENT` | 路径为空或缺失、路径位于运行器无法搜索的目录下、无效的 payload、混用路径和 payload，或 payload 总大小达到或超过 50 MiB。 |
+| `INVALID_ARGUMENT` | 路径为空或缺失、路径位于运行器无法搜索的目录下、无效的 payload、混用路径和 payload，或 payload 总大小达到或超过 50 MiB。向没有 `multiple` 属性的文件输入框传入多个文件时也会报此错误。 |
 | `UNSUPPORTED_CAPABILITY` | 在设备上调用，或在未声明 `setInputFilePayloads` 的引擎上使用 payload。 |
 | `ACTION_FAILED` | 按钮没有打开文件选择器。 |
 
@@ -979,6 +981,7 @@ const message = await screen.getByRole('alert').textContent();
 
 - 在网页端，读取的是 `innerText` 的内容，而非 DOM 的 `textContent`：会应用 CSS `text-transform`，忽略 `display: none` 后代，并将 `<br>` 读取为空格。
 - 本身未渲染的节点（例如 `display: none` 节点）会读取其 DOM 文本，与 `innerText` 一样。
+- 开放的 Shadow Root 渲染的文本也包含在内，位于宿主自身子节点之后，与 Playwright 的 `toHaveText` 一致。封闭的 Shadow Root 中的文本不包含在内。
 
 #### `inputValue`
 

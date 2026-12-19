@@ -36,8 +36,8 @@
       "agent": "default"
     },
     "summary": "Used the screenshot hint to log in with tester@tester.army and password <secret:benchmark.password>. The screen confirms “Logged in successfully.”",
-    "startPath": "dev.e2e.benchmark",
-    "endPath": "dev.e2e.benchmark",
+    "startPath": "dev.e2e.benchmark-android",
+    "endPath": "dev.e2e.benchmark-android",
     "endAnchors": [
       {
         "role": "text",

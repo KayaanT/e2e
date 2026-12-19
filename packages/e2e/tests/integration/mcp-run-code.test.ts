@@ -8,7 +8,9 @@
  * comes back. The lines that pass join `test_lines`.
  */
 
+import { execFile } from 'node:child_process';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
@@ -778,6 +780,57 @@ return reads;`);
     const draft = (await call('test_lines')).text;
     expect(draft).toContain("throw new Error('run_code passed custom headers here: build them in the test')");
     expect(draft).toContain('headers: { "x-n": undefined }');
+  });
+
+  it.each([
+    ['clone', `const copy = source.clone();
+await request.post(url, { body: source.body, duplex: 'half' });
+await request.post(url, { body: copy.body, duplex: 'half' });`, ['POST', 'POST']],
+    ['tee', `const [a, b] = source.body.tee();
+await Promise.all([a.cancel(), request.put(url, { body: b, duplex: 'half' })]);`, ['PUT']],
+  ] as const)('replays forwarded %s bodies as JavaScript and typechecks the draft', async (kind, forward, methods) => {
+    const payload = 'chunk'.repeat(64 * 1024);
+    const server = await startServer((incoming, response) => { response.end(incoming.method === 'GET' ? payload : 'ok'); });
+    try {
+      const url = `${server.url}/${kind}-upload`;
+      const live = await runCode(`const url = '${url}'; const source = await request.get(url); ${forward}`);
+      expect(live.isError, live.text).toBe(false);
+      const received = () => server.requests.map(({ method, body }) => [method, body]);
+      const expected = [['GET', ''], ...methods.map((method) => [method, payload])];
+      expect(received()).toEqual(expected);
+      const draft = await requestDraft(url);
+      if (kind === 'tee') expect(draft).toContain('.cancel()');
+      const replay = await runCode(draft, 3000);
+      expect(replay.isError, draft + replay.text).toBe(false);
+      expect(received()).toEqual([...expected, ...expected]);
+
+      const probe = createProject({ 'draft.ts': `import { test } from 'e2e';
+test('replay', async ({ request }) => {
+${draft}
+});` });
+      try {
+        const tsc = path.join(PACKAGE_ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
+        await promisify(execFile)(process.execPath, [tsc, '--ignoreConfig', '--strict', '--noEmit', '--module', 'NodeNext',
+          '--noUncheckedIndexedAccess', '--types', 'node', '--skipLibCheck', 'draft.ts'], { cwd: probe.dir });
+      } finally {
+        probe.cleanup();
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('sends a streamed upload once and asks for the stream in the saved test', async () => {
+    const result = await runCode(`const body = {
+  label: 'not the upload',
+  async *[Symbol.asyncIterator]() { yield 'one'; yield 'two'; }
+};
+const response = await request.post('/api/todos', { body, duplex: 'half' });
+return (await response.text()).includes('onetwo');`);
+    expect(result.isError, result.text).toBe(false);
+    expect(result.text).toContain('Returned: true');
+    expect(result.text).toContain("throw new Error('run_code passed a custom body here: build it in the test')");
+    expect(result.text).not.toContain('not the upload');
   });
 
   it('fails a refused request with the code a test gets, and drafts an argument it cannot write as one that throws', async () => {

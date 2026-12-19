@@ -52,8 +52,8 @@
       "model": "openai/gpt-6-luna-fast"
     },
     "summary": "Accept terms was already selected on the current screen. Tapped Continue in the sticky footer, and the screen now confirms “Terms accepted.”",
-    "startPath": "dev.e2e.benchmark / Sticky Chrome Target",
-    "endPath": "dev.e2e.benchmark / Sticky Chrome Target",
+    "startPath": "dev.e2e.benchmark-ios / Sticky Chrome Target",
+    "endPath": "dev.e2e.benchmark-ios / Sticky Chrome Target",
     "endAnchors": [
       {
         "role": "text",

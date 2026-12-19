@@ -530,6 +530,21 @@ describe('screens', () => {
     });
   });
 
+  it('a popup gets the size its window.open features ask for, and a later popup the context viewport', async () => {
+    await withHandle(async ({ handle, members }) => {
+      // A wallet or OAuth popup lays out at the size it asked for, not at the opener's.
+      await members(FIRST_SCREEN).evaluate("void window.open('/other', 'wallet', 'popup,width=480,height=640')");
+      let wallet: EngineScreen | undefined;
+      await expect.poll(async () => {
+        wallet = (await list(handle)).find((screen) => screen.title === 'Other');
+        return wallet;
+      }, { timeout: 10_000 }).toBeDefined();
+      expect(await members(wallet!.id).evaluate('JSON.stringify([innerWidth, innerHeight])')).toBe('[480,640]');
+      const popup = await openPopup(handle);
+      expect(await members(popup.id).evaluate('JSON.stringify([innerWidth, innerHeight])')).toBe('[1280,720]');
+    });
+  });
+
   it('sends no key to a background tab whose setup outlasted the call', async () => {
     await withHandle(async ({ handle, browser, members }) => {
       const popup = await openPopup(handle);

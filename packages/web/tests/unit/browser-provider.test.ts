@@ -1164,10 +1164,10 @@ it('accepts endpoint and handshake headers together from a connect resolver', as
   await worker.dispose(cleanup());
 });
 
-it.each([false, true])('retains per-handle CDP credentials on reconnect, dedicated endpoint %s', async (reconnect) => {
+it.each([false, true])('retains per-handle CDP credentials on reconnect, for the lease\'s attempt, dedicated endpoint %s', async (reconnect) => {
   const toy = provider({ scope: 'attempt', reconnect });
   const headers = { Authorization: 'synthetic-reconnect-token' };
-  const cdpHeaders = vi.fn(async () => headers);
+  const cdpHeaders = vi.fn(async (_lease: BrowserLease, _request: BrowserRequest) => headers);
   const cloud = { ...toy.impl, cdpHeaders };
   const browsers: ReturnType<typeof fakeBrowser>[] = [];
   vi.mocked(connectChromium).mockImplementation(async () => {
@@ -1181,7 +1181,10 @@ it.each([false, true])('retains per-handle CDP credentials on reconnect, dedicat
   browsers[0]!.drop();
   await expect(handle.guard(call(), 'probe', async () => 'recovered')).resolves.toBe('recovered');
   expect(connectChromium).toHaveBeenNthCalledWith(2, { endpoint: reconnect ? 'wss://0.example/reconnect' : 'wss://0.example', headers }, expect.objectContaining({ timeoutMs: expect.any(Number), signal: expect.any(AbortSignal) }));
-  expect(cdpHeaders).toHaveBeenCalledTimes(2);
+  // Per-attempt credentials are picked by the attempt the lease was acquired for.
+  const attemptId = toy.acquired[0]?.attemptId;
+  expect(attemptId).toEqual(expect.any(String));
+  expect(cdpHeaders.mock.calls.map(([, request]) => request.attemptId)).toEqual([attemptId, attemptId]);
   // Recovery is the same browser: no second lease, and one release.
   expect(toy.acquired).toHaveLength(1);
   await worker.dispose(cleanup());

@@ -50,8 +50,8 @@
       "model": "openai/gpt-6-luna-fast"
     },
     "summary": "The current screen shows “Flow completed,” confirming the modal flow completed after continuing and confirming the alert.",
-    "startPath": "dev.e2e.benchmark / Modal Flow",
-    "endPath": "dev.e2e.benchmark / Modal Flow",
+    "startPath": "dev.e2e.benchmark-ios / Modal Flow",
+    "endPath": "dev.e2e.benchmark-ios / Modal Flow",
     "endAnchors": [
       {
         "role": "text",

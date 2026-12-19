@@ -26,8 +26,9 @@ test('GET /api/users returns the seeded users', async ({ request }) => {
 ```
 
 Each call appears as a step in the report, such as `GET /api/users`, and ends when
-the response headers arrive. Read the body once, or call `response.clone()` before
-reading to get a second copy.
+the response headers arrive. With `integrity`, the step and its timeout also cover
+reading and verifying the full response body. Read the body once, or call
+`response.clone()` before reading to get a second copy.
 
 [`toBeOK`](/reference/expect#tobeok) requires a 2xx status. When it fails, it
 names the status and the response's origin and path.
@@ -51,8 +52,12 @@ matcher passes.
 
 ## Query parameters, forms, and uploads
 
-`params` adds query parameters to the URL. `body` takes text, a multipart
-form, a form, a `Blob`, or bytes. Forms set their own content type.
+`params` appends query parameters to the URL. `body` accepts text, multipart or
+URL-encoded forms, a `Blob`, bytes, or a stream. Set `duplex: 'half'` when
+passing a stream. Streamed uploads fail on 301, 302, 307, and 308 redirects.
+Only a 303 redirects the upload to a GET without a body.
+
+Form bodies set their own content type.
 Text uses `text/plain;charset=UTF-8` unless you set a content type.
 A `Blob` sends its `type`. Bytes have no content type unless you set one in `headers`.
 

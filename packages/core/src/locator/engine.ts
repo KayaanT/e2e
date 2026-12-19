@@ -19,11 +19,14 @@ import {
   ConfigurationError,
   E2EError,
   isE2EError,
+  redactDiagnostic,
   TestError,
   translateEngineError,
   withHint,
   type ErrorDetails,
 } from '../internal/errors.ts';
+import { isTypoOf } from '../internal/suggest.ts';
+import { bound, collapseText } from '../internal/text.ts';
 import { keyLabel, requireKey } from '../internal/keys.ts';
 import { isPixelPoint, resolveScreenPoint } from '../internal/geometry.ts';
 import { describeExpression, expressionHints, filterSpine } from './expression.ts';
@@ -382,7 +385,7 @@ export class LocatorEngine {
       // deadline counts it from the step's start; a deadline borrowed from
       // elsewhere, such as an assertion's, has only this resolve's.
       const waitedMs = deadline instanceof StepDeadline ? deadline.elapsed() : Date.now() - startedMs;
-      const lines = await this.candidateCounts(expression);
+      const lines = await this.candidateDiagnostics(expression, 'missing');
       return new TestError('LOCATOR_NOT_FOUND', withHint(`locator matched no nodes within ${describeExpression(expression)}${lines}`, await this.missHint()), {
         details: locatorDetails(expression, waitedMs),
         ...(cause === undefined ? {} : { cause }),
@@ -416,9 +419,14 @@ export class LocatorEngine {
    * after the failure, so a page that changed since can disagree with the
    * failing attempt, and the message says so.
    */
-  private async candidateCounts(expression: LocatorExpression): Promise<string> {
+  private async candidateDiagnostics(expression: LocatorExpression, failure: 'missing' | 'ambiguous'): Promise<string> {
     const spine = filterSpine(expression);
-    if (spine.length === 0) return '';
+    const base = spine[0] ?? expression;
+    const named = failure === 'missing' && base.kind === 'query' && base.query.kind === 'role' ? base : undefined;
+    if (named?.query.name?.kind !== 'string' && spine.length === 0) return '';
+    let baseMissing = spine.length === 0;
+    let previous: readonly SemanticNode[] = [];
+    let hint = '';
     const deadline = Deadline.min(new Deadline(STEP_COUNT_BUDGET_MS), this.options.budget.deadline);
     const lines: string[] = [];
     try {
@@ -426,23 +434,57 @@ export class LocatorEngine {
         if (deadline.expired()) break;
         // Diagnostic: a failure an engine reported stays for the step's next read or the settle, not swallowed with a count.
         const nodes = await this.resolveOnce(prefix, new ReadWindow(deadline), 'empty', true);
+        if (prefix === base) baseMissing = nodes.length === 0;
         lines.push(`${describeExpression(prefix)}: ${nodes.length}`);
+        const droppedAll = previous.length > 0 && nodes.length === 0;
+        if (failure === 'missing' && droppedAll && prefix.kind === 'filter') {
+          // A combined filter's count can't tell us which predicate rejected the candidates.
+          const { hasText, hasNotText, has, hasNot } = prefix;
+          if (hasText?.kind === 'string' && hasNotText === undefined && has === undefined && hasNot === undefined) {
+            hint = this.nearMisses(previous, hasText.value);
+          }
+        }
+        previous = nodes;
+      }
+      // A plain role query has no filter spine. Relax only its name, keeping scope and state.
+      if (named?.query.name?.kind === 'string' && baseMissing && !deadline.expired()) {
+        const { name, ...query } = named.query;
+        const nodes = await this.resolveOnce({ ...named, query }, new ReadWindow(deadline), 'empty', true);
+        hint = this.nearMisses(nodes, name.value);
       }
     } catch {
       if (this.signal.aborted) throw abortError(this.signal, () => cancelledError());
       // A diagnostic read failure must not fail the failure: partial counts
       // must not read as a completed walk, so return nothing.
-      return '';
+      if (lines.length !== spine.length) return '';
     }
-    if (lines.length === 0) return '';
+    if (lines.length === 0) return hint;
     const stopped = lines.length < spine.length ? `, walk stopped after ${lines.length} of ${spine.length} steps` : '';
-    return `; candidates left after each filter step${stopped}, counted after the failure:\n${lines.join('\n')}`;
+    return `; candidates left after each filter step${stopped}, counted after the failure:\n${lines.join('\n')}${hint}`;
+  }
+
+  /** Compare only safe names, before shortening them for the error. */
+  private nearMisses(nodes: readonly SemanticNode[], requested: string): string {
+    const wanted = collapseText(requested);
+    const needle = wanted.toLowerCase();
+    if (!needle) return '';
+    const redact = (text: string) => redactDiagnostic(this.redact(text));
+    const names = new Set<string>();
+    for (const node of nodes) {
+      if (node.states?.secure || !node.name) continue;
+      const name = redact(collapseText(redact(node.name)));
+      if (!name || name === wanted) continue;
+      if (!name.toLowerCase().includes(needle) && (needle.length > 80 || !isTypoOf(needle, name))) continue;
+      names.add(JSON.stringify(bound(name, 60)));
+      if (names.size === 3) break;
+    }
+    return names.size === 0 ? '' : `; did you mean ${[...names].join(', ')}?`;
   }
 
   /** Zero matches -> null; one -> the node; many -> LOCATOR_AMBIGUOUS with the per-step counts. */
   private async singleOf(nodes: readonly SemanticNode[], expression: LocatorExpression): Promise<SemanticNode | null> {
     if (nodes.length <= 1) return nodes[0] ?? null;
-    const lines = await this.candidateCounts(expression);
+    const lines = await this.candidateDiagnostics(expression, 'ambiguous');
     throw new TestError('LOCATOR_AMBIGUOUS', `locator matched ${nodes.length} nodes, expected exactly one: ${describeExpression(expression)}${lines}`, {
       details: { ...locatorDetails(expression), matches: nodes.length },
     });

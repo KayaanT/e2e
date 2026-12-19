@@ -68,6 +68,87 @@ function declined(): never {
   throw new PaymentError('card declined');
 }
 
+describe('unordered collection equality', () => {
+  it('requires distinct matches for structurally equal Set entries and Map keys', () => {
+    const a = { sku: 'A' };
+    const copy = { ...a };
+    const missing = { sku: 'B' };
+    for (const [left, right] of [
+      [new Set([a, copy]), new Set([a, missing])],
+      [new Map([[a, 1], [copy, 1]]), new Map([[a, 1], [missing, 1]])],
+    ] as const) {
+      e2eExpect(left).not.toEqual(right);
+      e2eExpect(right).not.toEqual(left);
+      e2eExpect({ lines: left }).not.toMatchObject({ lines: right });
+      e2eExpect({ lines: left }).not.toStrictEqual({ lines: right });
+      e2eExpect(() => {
+        throw Object.assign(new Error('rejected'), { lines: left });
+      }).not.toThrow(e2eExpect.objectContaining({ lines: right }));
+    }
+  });
+
+  it('preserves shared iterator entries and reads an iterator the same on every comparison', () => {
+    const shared = [1, 2].values();
+    e2eExpect(new Set([shared, {}])).toEqual(new Set([shared, {}]));
+    e2eExpect(new Map<object, number>([[shared, 1], [{}, 2]])).toEqual(new Map<object, number>([[shared, 1], [{}, 2]]));
+    vexpect([...shared]).toEqual([1, 2]);
+    // A second comparison of the same pair must not see two drained iterators and call them equal.
+    const key = {};
+    e2eExpect(new Map([[key, [1, 2].values()]])).not.toEqual(new Map([[key, [3, 4].values()]]));
+    // Separate iterators are tried against several candidates, so each must read the same on every try.
+    const iterators = (...items: number[]): Set<unknown> => new Set(items.map((item) => [item].values()));
+    e2eExpect(iterators(1, 2, 3)).toEqual(iterators(3, 1, 2));
+    e2eExpect(iterators(1, 2)).not.toEqual(iterators(1, 3));
+    e2eExpect(new Set([{ rows: [1].values() }, { rows: [2].values() }])).toEqual(new Set([{ rows: [2].values() }, { rows: [1].values() }]));
+  });
+
+  it('reads an iterator entry to its end once, own properties and a self-reference included, and refuses an endless one', () => {
+    let closed = 0;
+    const rows = function* (first: unknown): Generator<unknown> {
+      try {
+        yield first;
+        yield 2;
+      } finally {
+        closed += 1;
+      }
+    };
+    e2eExpect(new Set([rows(1)])).not.toEqual(new Set([rows(9)]));
+    vexpect(closed).toBe(2);
+    const tagged = (tag: string): object => Object.assign(rows(1), { tag });
+    e2eExpect(new Set([tagged('a')])).toEqual(new Set([tagged('a')]));
+    e2eExpect(new Set([tagged('a')])).not.toEqual(new Set([tagged('b')]));
+    const looped = (): object => {
+      const holder: { self?: object } = {};
+      holder.self = (function* () {
+        yield holder.self;
+      })();
+      return holder.self;
+    };
+    e2eExpect(new Set([looped()])).toEqual(new Set([looped()]));
+    const endless = function* (): Generator<number> {
+      for (;;) yield 1;
+    };
+    vexpect(thrownBy(() => e2eExpect(new Set([endless()])).toEqual(new Set([endless()]))).code).toBe('INVALID_ARGUMENT');
+  });
+
+  it('can move an earlier match to accommodate a more specific expectation', () => {
+    e2eExpect(new Set([{ id: 1 }, { id: 2 }])).toEqual(new Set([e2eExpect.any(Object), { id: 1 }]));
+    e2eExpect(new Map([[{ id: 1 }, 'a'], [{ id: 1 }, 'b']]))
+      .toEqual(new Map([[{ id: 1 }, 'b'], [{ id: 1 }, 'a']]));
+  });
+
+  it('compares entries that refer back to their collections', () => {
+    const left = new Set<unknown>();
+    const right = new Set<unknown>();
+    left.add({ parent: left });
+    right.add({ parent: right });
+    e2eExpect(left).toEqual(right);
+    right.clear();
+    right.add({ parent: new Set() });
+    e2eExpect(left).not.toEqual(right);
+  });
+});
+
 describe('toStrictEqual', () => {
   it('tells an undefined property, an array hole, and a class from what toEqual accepts', () => {
     e2eExpect(new Order(1)).toStrictEqual(new Order(1));
@@ -321,7 +402,14 @@ describe('toThrow', () => {
     );
   });
 
-  it('an asymmetric matcher is asked about the thrown value', () => {
+  it('an asymmetric matcher is asked about the thrown value, collection entries included', async () => {
+    const invalid = Object.assign(new Error('invalid form'), { fields: new Set(['email']), codes: new Map([['email', 'required']]) });
+    const submit = (): never => {
+      throw invalid;
+    };
+    e2eExpect(submit).toThrow(e2eExpect.objectContaining({ fields: new Set(['email']) }));
+    e2eExpect(submit).not.toThrow(e2eExpect.objectContaining({ fields: new Set(['name']) }));
+    await e2eExpect(Promise.reject(invalid)).rejects.not.toThrow(e2eExpect.objectContaining({ codes: new Map([['email', 'invalid']]) }));
     const coded = (): never => {
       throw Object.assign(new Error('no'), { code: 'E_DECLINED' });
     };

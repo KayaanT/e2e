@@ -71,8 +71,8 @@
       "model": "openai/gpt-6-luna-fast"
     },
     "summary": "Long-pressed the first target, swiped the card left, and double-tapped the last target. The app displays “All gestures completed.”",
-    "startPath": "dev.e2e.benchmark",
-    "endPath": "dev.e2e.benchmark",
+    "startPath": "dev.e2e.benchmark-android",
+    "endPath": "dev.e2e.benchmark-android",
     "endAnchors": [
       {
         "role": "text",

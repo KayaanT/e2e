@@ -469,7 +469,8 @@ await browser.goto('/dashboard', { waitUntil: 'networkidle' }); // default: 'loa
 | --- | --- |
 | `POLICY_DENIED` | URL のスキームが `http:` または `https:` 以外の場合。`about:blank` は許可されます。[`app.url` がファイル](/reference/config#a-file-as-the-app)のターゲットでは、そのファイルのディレクトリ外の `file:` URL、またはディレクトリの URL。 |
 | `APP_URL_REQUIRED` | `app.url` のないターゲットで相対 URL を指定した場合。 |
-| `ACTION_FAILED` | ページ遷移が失敗した場合。 |
+| `APP_UNREACHABLE` | ブラウザがサーバーに接続できなかった場合。 |
+| `ACTION_FAILED` | レスポンスが `204 No Content` の場合、ダウンロードが始まる場合、またはその他の理由でページ遷移に失敗した場合。 |
 
 #### `reload`、`back`、`forward`
 

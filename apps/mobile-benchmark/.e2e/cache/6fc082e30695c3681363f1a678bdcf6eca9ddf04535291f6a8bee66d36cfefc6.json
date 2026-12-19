@@ -57,8 +57,8 @@
       "agent": "default"
     },
     "summary": "Opened the exact Trail Mix 500 g product, increased its quantity to 2, added it to the cart, and opened the cart. The cart shows “2 × Trail Mix 500 g” and “Order ready: 2 × Trail Mix 500 g”.",
-    "startPath": "dev.e2e.benchmark / Product Catalog",
-    "endPath": "dev.e2e.benchmark / Product Catalog",
+    "startPath": "dev.e2e.benchmark-ios / Product Catalog",
+    "endPath": "dev.e2e.benchmark-ios / Product Catalog",
     "endAnchors": [
       {
         "role": "text",

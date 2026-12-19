@@ -775,7 +775,8 @@ identity: 'checkout-web', // default: the URL's origin and base path (a file: UR
 ```
 
 A `file:` URL has no origin, so its default is the whole URL. Set a stable
-value to reuse entries across preview URLs or versioned build paths. With a
+value to reuse entries across preview URLs, versioned build paths, or
+builds with a per-branch bundle id. With a
 [free port](#free-ports), the default derives from the declared `:0`, not the
 port the run picks.
 

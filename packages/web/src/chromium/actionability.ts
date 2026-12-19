@@ -81,10 +81,19 @@ export async function waitReady<K extends ReadinessCheck>(target: NodeTarget, ch
     negated: false,
     evaluate: async () => {
       const state = (await op(target, check, ...args)) as Readiness;
-      if (state.ok) return true;
-      if (state.final === true) throw notActionable(`the element cannot take the action: ${state.reason}`);
-      reason = state.reason;
-      return false;
+      if (!state.ok) {
+        if (state.final === true) throw notActionable(`the element cannot take the action: ${state.reason}`);
+        reason = state.reason;
+        return false;
+      }
+      if (target.frameId !== target.page.mainFrame && (check === 'checkEditable' || check === 'checkSelect')) {
+        const ancestor = await target.page.checkFrameAncestors(target.frameId);
+        if (!ancestor.ok) {
+          reason = ancestor.reason;
+          return false;
+        }
+      }
+      return true;
     },
     onTimeout: () => notActionable(`the element cannot take the action: ${reason}`),
   });
@@ -257,15 +266,18 @@ export async function confirmUnderPointer(target: NodeTarget, found: ActionableT
 
 /**
  * The focused element of a frame's document, through open and recorded
- * closed shadow roots; none when focus is on the page itself or in a frame
- * inside it, whose own document answers, or when the document does not hold
- * focus at all: a sibling frame focus left keeps its `activeElement`.
+ * closed shadow roots; none when focus is on the page itself (unless its
+ * body is editable, as an iframe editor's is) or in a frame inside it, whose
+ * own document answers, or when the document does not hold focus at all: a
+ * sibling frame focus left keeps its `activeElement`.
  */
 const FOCUSED = `function () {
   if (!document.hasFocus()) return undefined;
   const activeUnder = ${activeUnder.toString()};
   const active = activeUnder(document);
-  if (active === null || active === document.body || active === document.documentElement) return undefined;
+  if (active === null) return undefined;
+  // Keys to the page itself are lost, unless the page is being edited: the body of an iframe editor is its editing host.
+  if ((active === document.body || active === document.documentElement) && active.isContentEditable !== true) return undefined;
   if (active.tagName === 'IFRAME' || active.tagName === 'FRAME') return undefined;
   return active;
 }`;

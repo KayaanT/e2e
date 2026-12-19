@@ -544,7 +544,7 @@ linkBase: 'shopapp://', // app.open('/orders/42') opens shopapp://orders/42
 identity: 'checkout-web', // default: the URL's origin and base path, else bundleId, else appPath
 ```
 
-设置稳定值，可以在不同预览 URL 或带版本的构建路径之间复用条目。使用[空闲端口](#free-ports)时，默认值根据声明中的 `:0` 推导，因此缓存和会话条目不会随端口变化。
+设置稳定值，可以在不同预览 URL、带版本的构建路径或各分支 bundle ID 不同的构建之间复用条目。使用[空闲端口](#free-ports)时，默认值根据声明中的 `:0` 推导，因此缓存和会话条目不会随端口变化。
 
 <Note>
 不同应用必须使用不同标识。共享标识会让它们互相回放录制内容。

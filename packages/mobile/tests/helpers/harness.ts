@@ -103,6 +103,7 @@ export type HarnessOptions = Partial<MobileOptions> & {
   readonly launchArguments?: ResolvedLaunchArguments | undefined;
   readonly permissions?: LaunchPermissions | undefined;
   readonly linkBase?: string | undefined;
+  readonly identity?: string | undefined;
 };
 
 /** What `prepare` would bind for the first worker slot, without its inventory: the first device the `device` option names. */
@@ -147,7 +148,7 @@ export function harness(options: HarnessOptions = {}, pinned = true, stateRunner
   const sessions: string[] = [];
   const connections: (DeviceConnection | undefined)[] = [];
   const events: EngineEvent[] = [];
-  const { bundleId, appPath, launchArguments, permissions, linkBase, ...engineOptions } = options;
+  const { bundleId, appPath, launchArguments, permissions, linkBase, identity, ...engineOptions } = options;
   const runtime = {
     ...mobileRuntime({ platform: 'ios', ...engineOptions }, (session, connection) => {
       sessions.push(session);
@@ -157,7 +158,7 @@ export function harness(options: HarnessOptions = {}, pinned = true, stateRunner
     stateRunner,
   };
   const engine = buildEngine(runtime);
-  const app: EngineApp = { declared: obj({ bundleId: bundleId ?? (pinned ? 'Settings' : undefined), appPath, launchArguments, permissions, linkBase }) };
+  const app: EngineApp = { declared: obj({ bundleId: bundleId ?? (pinned ? 'Settings' : undefined), appPath, launchArguments, permissions, linkBase, identity }) };
   let worker: EngineRuntime<MobileExtension> | undefined;
   let handle: MobileHandle | undefined;
   const h: Harness = {

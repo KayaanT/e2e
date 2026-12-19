@@ -62,8 +62,8 @@
       "model": "openai/gpt-6-luna-fast"
     },
     "summary": "Entered notes (43 characters) with the existing username and 4-digit PIN, then submitted. The screen shows “Form submitted.”",
-    "startPath": "dev.e2e.benchmark / Text Input Variations",
-    "endPath": "dev.e2e.benchmark / Text Input Variations",
+    "startPath": "dev.e2e.benchmark-ios / Text Input Variations",
+    "endPath": "dev.e2e.benchmark-ios / Text Input Variations",
     "endAnchors": [
       {
         "role": "text",

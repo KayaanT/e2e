@@ -584,9 +584,13 @@ export class WorkerLeases {
     return this.cdpTarget(lease, signal);
   }
 
-  /** Resolves connection credentials inside the worker, separately from the lease handoff. */
-  async cdpTarget(lease: BrowserLease, signal: AbortSignal, endpoint = lease.cdpEndpoint, log = this.log): Promise<CdpTarget> {
-    const headers = await this.provider.cdpHeaders?.(lease, this.request(signal, undefined, log));
+  /**
+   * Resolves connection credentials inside the worker, separately from the
+   * lease handoff. `attemptId` names the attempt a per-attempt lease belongs
+   * to, as `acquire` saw it.
+   */
+  async cdpTarget(lease: BrowserLease, signal: AbortSignal, endpoint = lease.cdpEndpoint, log = this.log, attemptId?: string): Promise<CdpTarget> {
+    const headers = await this.provider.cdpHeaders?.(lease, this.request(signal, attemptId, log));
     return { endpoint, ...(headers === undefined ? {} : { headers }) };
   }
 

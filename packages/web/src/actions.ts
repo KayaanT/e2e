@@ -201,6 +201,10 @@ async function setChecked(target: ActionTarget, checked: boolean, operation: Con
       });
     };
     try {
+      // The app can set the state while the control waits to become actionable, as a settings page that enables a box
+      // once it loaded the saved value does: a click then would reverse it. A trial click waits as the click does.
+      await clickControl({ kind: 'element', element }, verb, { timeout: remaining(), signal: operation.signal, trial: true });
+      if ((await read()).checked === checked) return;
       await clickControl({ kind: 'element', element }, verb, { timeout: remaining(), signal: operation.signal });
     } catch (cause) {
       // A page that closed before the click went out, as while its box was still disabled, says nothing of a
@@ -429,12 +433,12 @@ function controlPoint(label: HTMLLabelElement): { x: number; y: number } | null 
  * label when `pickStandIn` names one. The checks then run on the label, so
  * anything else on top, such as a modal, still fails NOT_ACTIONABLE. The
  * choice is read again until the control or a label renders, within the
- * deadline.
+ * deadline. With `trial`, it waits for the checks alone and clicks nothing.
  */
 async function clickControl(
   target: ActionTarget,
   verb: 'tap' | 'check' | 'uncheck',
-  options: { timeout: number; signal: AbortSignal; modifiers?: KeyModifier[] },
+  options: { timeout: number; signal: AbortSignal; modifiers?: KeyModifier[]; trial?: boolean },
 ): Promise<void> {
   const { signal, ...click } = options;
   const deadline = new Deadline(options.timeout);
@@ -838,7 +842,11 @@ export function classifyActionError(rawCause: unknown, action: LocatorAction): E
     const shown = isPwTimeout(rawCause) ? roundTimeoutHeadline(text) : text;
     return new EngineError('NOT_ACTIONABLE', actionabilitySummary(shown, action), { retryable: false, cause });
   }
-  if (/not an? <?(input|checkbox|radio|select)|not editable|not checkable/i.test(text)) {
+  if ((action.kind === 'setInputFiles' || action.kind === 'setInputFilePayloads') && text.includes('Non-multiple file input can only accept single file')) {
+    return new TestError('INVALID_ARGUMENT', text, { cause });
+  }
+  if (/not an? <?(input|checkbox|radio|select)|not editable|not checkable/i.test(text)
+    || ((action.kind === 'fill' || action.kind === 'clear') && /Input of type "[^"]+" cannot be filled|Cannot type text into input\[type=number\]/.test(message(rawCause)))) {
     return new EngineError('NOT_ACTIONABLE', text, { retryable: false, cause });
   }
   return new EngineError('ENGINE_FAILURE', text, { retryable: false, cause });

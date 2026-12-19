@@ -55,8 +55,8 @@
       "agent": "default"
     },
     "summary": "Logged in with tester@tester.army and the provided password. The screen shows “Logged in successfully” and a Log out control.",
-    "startPath": "dev.e2e.benchmark",
-    "endPath": "dev.e2e.benchmark",
+    "startPath": "dev.e2e.benchmark-android",
+    "endPath": "dev.e2e.benchmark-android",
     "endAnchors": [
       {
         "role": "text",

@@ -218,6 +218,8 @@ reporters: ['list', 'ctrf'],
   The attempts before it are `retryAttempts`, and a retry the run cut after
   it is only counted, in `extra`. A test that failed and then passed has
   `flaky: true`.
+- For a merged setup, CTRF uses the lowest-numbered shard that reached
+  the merged verdict. `report.json` keeps every shard's attempts.
 - In a [serial group](/reference/test#serial), a test runs again when the
   group retries, so it has `retries` even when it passed every time; a tool
   that reads `retries` as flakiness counts it as flaky, while `flaky` stays

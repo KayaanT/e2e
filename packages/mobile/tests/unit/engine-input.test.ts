@@ -384,6 +384,89 @@ describe('deterministic actions', () => {
     expect(h.fake.lastArgs('interactions.pan')).toMatchObject({ dx: 0, dy: expect.any(Number), durationMs: 400, settle: true, settleQuietMs: 150 });
   });
 
+  it.each([
+    ['tap', { kind: 'tap' }, 'interactions.press'],
+    ['doubleTap', { kind: 'doubleTap' }, 'interactions.press'],
+    ['swipeTo', { kind: 'swipeTo', target: { x: 10, y: 300 } }, 'interactions.swipe'],
+  ] as const)('waits out the remaining transition budget before a test %s at a point', async (_name, action, method) => {
+    const h = harness({ transition: 120 });
+    await openHandle(h);
+    await sleep(150);
+    const about = await observed(h, 'About');
+    await h.handle.perform!(about.ref, { kind: 'tap' }, test());
+    const tappedAt = Date.now();
+    await sleep(30);
+
+    await h.handle.performAt!({ x: 10, y: 20 }, action, test());
+
+    expect(Date.now() - tappedAt).toBe(120);
+    expect(h.fake.calls.filter((call) => call.method === method)).toHaveLength(method === 'interactions.press' ? 2 : 1);
+  });
+
+  it('sends no point tap when its timeout covers only the rest of the transition', async () => {
+    const h = harness({ transition: 120 });
+    await openHandle(h);
+    await sleep(150);
+    const about = await observed(h, 'About');
+    await h.handle.perform!(about.ref, { kind: 'tap' }, test());
+    const tappedAt = Date.now();
+    await sleep(30);
+
+    await expect(h.handle.performAt!({ x: 10, y: 20 }, { kind: 'tap' }, { ...test(), timeoutMs: 90 })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+
+    expect(Date.now() - tappedAt).toBe(120);
+    expect(h.fake.calls.filter((call) => call.method === 'interactions.press')).toHaveLength(1);
+  });
+
+  it('sends a point at once when the screen was read after the last action', async () => {
+    const h = harness({ transition: 120 });
+    await openHandle(h);
+    await sleep(150);
+    const about = await observed(h, 'About');
+    await h.handle.perform!(about.ref, { kind: 'tap' }, test());
+    await observed(h, 'About');
+    const readAt = Date.now();
+
+    await h.handle.performAt!({ x: 10, y: 20 }, { kind: 'tap' }, test());
+
+    expect(Date.now() - readAt).toBeLessThan(60);
+    expect(h.fake.calls.filter((call) => call.method === 'interactions.press')).toHaveLength(2);
+  });
+
+  it('keeps agent-origin point actions immediate', async () => {
+    const h = harness({ transition: 120 });
+    await openHandle(h);
+    const startedAt = Date.now();
+
+    await h.handle.performAt!({ x: 10, y: 20 }, { kind: 'tap' }, operation());
+
+    expect(Date.now()).toBe(startedAt);
+    expect(h.fake.lastArgs('interactions.press')).toEqual({ x: 10, y: 20, settle: true, settleQuietMs: 150 });
+  });
+
+  it('does not tap at a point whose transition wait was cancelled', async () => {
+    const h = harness({ transition: 300 });
+    await openHandle(h);
+    const controller = new AbortController();
+    const pending = h.handle.performAt!({ x: 10, y: 20 }, { kind: 'tap' }, { ...test(), signal: controller.signal });
+    setTimeout(() => controller.abort(), 20);
+
+    await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(h.fake.methods()).not.toContain('interactions.press');
+  });
+
+  it('ends a point tap transition at its action budget without tapping', async () => {
+    const h = harness({ transition: 160 });
+    await openHandle(h);
+    const startedAt = Date.now();
+
+    await expect(h.handle.performAt!({ x: 10, y: 20 }, { kind: 'tap' }, { ...test(), timeoutMs: 20 })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+
+    expect(Date.now() - startedAt).toBe(20);
+    await sleep(200);
+    expect(h.fake.methods()).not.toContain('interactions.press');
+  });
+
   it('counts captures between consecutive screen swipes toward the transition budget', async () => {
     const h = harness({ transition: 120 });
     await openHandle(h);

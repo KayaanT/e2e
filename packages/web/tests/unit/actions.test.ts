@@ -85,6 +85,20 @@ describe('classifyActionError', () => {
     expect(classifyActionError(new Error(text), TAP)).toMatchObject({ code, retryable });
   });
 
+  it.each([
+    ['fill', 'locator.fill: Error: Input of type "checkbox" cannot be filled'],
+    ['fill', 'locator.fill: Error: Cannot type text into input[type=number]'],
+    ['clear', 'locator.fill: Error: Input of type "checkbox" cannot be filled'],
+  ] as const)('rejects an incompatible %s: %s', (kind, text) => {
+    const action = kind === 'clear' ? { kind } : { kind, value: 'abc', sensitive: false };
+    expect(classifyActionError(new Error(text), action)).toMatchObject({ code: 'NOT_ACTIONABLE', retryable: false });
+  });
+
+  it('rejects multiple files for a single-file input', () => {
+    const cause = new Error('elementHandle.setInputFiles: Error: Non-multiple file input can only accept single file');
+    expect(classifyActionError(cause, { kind: 'setInputFiles', paths: ['a', 'b'] })).toMatchObject({ code: 'INVALID_ARGUMENT', category: 'test' });
+  });
+
   it('decides an unparsable selector before the message-shaped branches that would call it stale', () => {
     const raw = new Error('locator.click: Unknown engine "nope" while parsing selector "nope=not found"');
     expect(classifyActionError(raw, TAP)).toMatchObject({ code: 'INVALID_LOCATOR', category: 'test', cause: raw });

@@ -176,6 +176,9 @@ mobile({ platform: 'ios', transition: 800 }); // default: 500
 
 - 未移动的控件仅在键盘可见性未变化时才会立即操作。打开或关闭键盘同样使用剩余的过渡预算。
 - 测试中的屏幕滑动会等待剩余预算耗尽后再滚动。
+- 测试中在屏幕某个点上的操作（`screen.tapAt`、`screen.doubleTapAt`、`screen.swipe({ from, to })`），如果上一次操作之后没有读取过屏幕，同样会等待剩余预算耗尽：测试是盲选的这个点，而点没有可用于检查是否移动的控件，因此连续的盲点操作即使在静止的屏幕上也会在彼此之间等待。
+- 根据上一次操作之后的读取确定的点会立即执行：百分比（它会读取视口）、`tap({ position })`、`click({ position })`，以及回放的 `tap_at` 或 `swipe_at`。
+- 这段等待计入操作的超时。超时不足以容纳剩余预算，或不足以容纳其后滑动的 `duration` 时，操作以 `ACTION_FAILED` 失败，且不发送任何输入。
 
 如果控件在等待期间变化，操作会在自身超时范围内重新查找控件，再执行操作。
 
@@ -210,7 +213,7 @@ export default {
 - 测试目标声明 [`app.linkBase`](/reference/config#linkbase) 时，`app.open(path)` 会将路径作为链接在应用中打开；否则 `app.open` 不接受路径，链接通过 [`device.openLink`](#openlink) 打开。
 - `app.appPath` 是测试套件使用的构建产物。引擎不会自动安装任何内容：由测试套件在指定位置调用 [`device.installApp()`](#installapp) 安装。设备提供方会将其安装到租用的设备上。
 - 未设置 `bundleId` 时，已安装的 bundle ID 或包名会成为 `app.open()` 启动的应用标识。
-- 如果构建路径每次运行都会变化（例如包含版本号），声明 `identity`，让录制内容在重命名后仍然有效。
+- 如果构建路径或 bundle ID 随构建变化（例如路径中包含版本号，或每个分支使用不同的 bundle ID 后缀），声明 `identity`，让录制内容在重命名后仍然有效。
 
 | 抛出错误 | 发生条件 |
 | --- | --- |
@@ -1139,6 +1142,7 @@ await agent.act('Open About and read the iOS version');
 - 声明 `app.bundleId` 并先调用 `app.open()`，让步骤从同一屏幕开始。
 - 通过 `device` 测试夹具在步骤之间切换应用，不要在单个步骤内部切换。
 - 在 [`device.openLink`](#openlink) 之后记录的步骤，会在链接再次到达相同屏幕时回放。
+- 声明 [`app.identity`](/reference/config#identity) 后，location 会用该标识而不是 bundle ID 来表示被测应用，因此录制内容可以在 bundle ID 不同的构建（例如 `com.example.app.pr123`）上回放。其他应用仍使用自己的 bundle ID。
 
 ## 相关内容
 

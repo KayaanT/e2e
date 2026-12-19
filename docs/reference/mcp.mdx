@@ -347,7 +347,7 @@ Test lines: 2, 1 failed.
   Add those calls to the test yourself. Any subscription the code creates ends
   when the call returns. An object a call resolves with, such as a new tab or
   a `request` response, gets a `const` line that names it.
-- The request step ends at headers. The draft keeps calls such as `json()`
+- The request step ends at headers unless you set `integrity`. The draft keeps calls such as `json()`
   and `text()` so the test fails if the transfer stops early. If you read
   chunks with `getReader()` or `for await`, restore the loop where the draft
   leaves a comment. Before the first call on `response.body`, the draft
@@ -358,9 +358,10 @@ Test lines: 2, 1 failed.
   awaits both with `Promise.all`. If other lines run between the calls, the
   draft starts the first cancellation in place and awaits both at the second
   call. Read or cancel unfinished bodies to free connections before the
-  session closes.
+  session closes. You can forward a response body, a clone, or a branch from
+  `tee()` as an upload with `duplex: 'half'`.
 - An argument a line can't write, such as a `FormData`,
-  bytes, a `Map`, or a one-shot header iterator, is drafted as an expression
+  bytes, a custom upload stream, a `Map`, or a one-shot header iterator, is drafted as an expression
   that throws when the test runs and names what to build. A line that
   passes a function the server calls, such as a route handler, is drafted with
   the function's text and a comment: declare the variables it

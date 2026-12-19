@@ -93,8 +93,8 @@
       "model": "openai/gpt-6-luna-fast"
     },
     "summary": "Tapped the square, then circle, then diamond as instructed. The screen now displays “Sequence complete.”",
-    "startPath": "dev.e2e.benchmark",
-    "endPath": "dev.e2e.benchmark",
+    "startPath": "dev.e2e.benchmark-android",
+    "endPath": "dev.e2e.benchmark-android",
     "endAnchors": [
       {
         "role": "text",

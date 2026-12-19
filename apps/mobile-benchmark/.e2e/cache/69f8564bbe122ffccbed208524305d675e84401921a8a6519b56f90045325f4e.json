@@ -125,8 +125,8 @@
       "agent": "default"
     },
     "summary": "Entered the hinted email and password, submitted the login, and verified the screen shows “Logged in successfully.”",
-    "startPath": "dev.e2e.benchmark / Flattened Login",
-    "endPath": "dev.e2e.benchmark / Flattened Login",
+    "startPath": "dev.e2e.benchmark-ios / Flattened Login",
+    "endPath": "dev.e2e.benchmark-ios / Flattened Login",
     "endAnchors": [
       {
         "role": "other",

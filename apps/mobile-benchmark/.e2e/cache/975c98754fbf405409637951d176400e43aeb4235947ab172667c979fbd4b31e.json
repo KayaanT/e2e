@@ -153,8 +153,8 @@
       "agent": "default"
     },
     "summary": "Filled the registration form with Ada Lovelace, ada@example.com, and the requested password; dismissed the system password-save prompt. The screen now displays “Account created.”",
-    "startPath": "dev.e2e.benchmark / Flattened Registration Form",
-    "endPath": "dev.e2e.benchmark / Flattened Registration Form",
+    "startPath": "dev.e2e.benchmark-ios / Flattened Registration Form",
+    "endPath": "dev.e2e.benchmark-ios / Flattened Registration Form",
     "endAnchors": [
       {
         "role": "other",

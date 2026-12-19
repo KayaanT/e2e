@@ -135,6 +135,16 @@ describe('registration', () => {
     expect(() => registry.describe('late', () => {})).toThrow(/describe\(\) can only be called while a test module is being collected/);
   });
 
+  it('rejects a describe body that returns a callable thenable, as it does a Promise', async () => {
+    // oxlint-disable-next-line unicorn/no-thenable -- a function that is a thenable is the case under test
+    const thenable = Object.assign(() => {}, { then: () => {} });
+    await expect(
+      collectModule(async () => {
+        test.describe('bad', (() => thenable) as never);
+      }),
+    ).rejects.toThrow(/synchronously/);
+  });
+
   it('records skip modes, and test.only as the only option', async () => {
     const registration = await collectModule(async () => {
       test.skip('skipped', noop);
@@ -529,6 +539,12 @@ describe('registration', () => {
   it('validates title length and retries bounds', async () => {
     await expect(collectModule(async () => { test('', noop); })).rejects.toThrow(/1 through 512/);
     await expect(collectModule(async () => { test('x', { retries: 11 }, noop); })).rejects.toThrow(/0 through 10/);
+  });
+
+  it('points a Promise condition outside a test body at the body, not at the await', async () => {
+    const pending = Promise.resolve(false) as unknown as boolean;
+    expect(() => test.skip(pending, 'not here')).toThrow(/must be called inside a test body/);
+    expect(() => test.fail(pending, 'not here')).toThrow(/must be called inside a test body/);
   });
 
   it('accepts trace and video modes on tests, groups, and setups, and rejects invalid or legacy spellings', async () => {

@@ -417,6 +417,42 @@ export function isShortLivedClaim(error: unknown): boolean {
   return typeof session === 'string' && session.startsWith(TRANSIENT_HOLDER);
 }
 
+/**
+ * The `details.reason` the client's transport fails a request with after
+ * sending it, when the daemon's reply could not be read or parsed. agent-device
+ * 0.22.0 leaves `details.daemonRequestSent` off both.
+ */
+const UNREAD_REPLY_REASONS: ReadonlySet<string> = new Set(['daemon_response_read_failure', 'daemon_response_invalid']);
+
+/**
+ * Whether a translated command reached the agent-device daemon, as the
+ * client's transport reports it: `false` when the request never left this
+ * process, `true` when it was sent and no usable answer came back, so the
+ * command may still take effect. Sent is `details.daemonRequestSent: true`, a
+ * reply the transport could not read or parse, or `details.dispatched:
+ * 'unknown'`. `undefined` for any other failure, the daemon's own answer
+ * included. `dispatched: 'no'` proves nothing here: the client stamps it on a
+ * sent `record`, a command that does not act on the app.
+ */
+export function daemonRequestSent(error: unknown): boolean | undefined {
+  if (!(error instanceof Error)) return undefined;
+  const { daemonRequestSent: sent, reason, dispatched } = details(error.cause);
+  if (typeof sent === 'boolean') return sent;
+  return dispatched === 'unknown' || (typeof reason === 'string' && UNREAD_REPLY_REASONS.has(reason)) ? true : undefined;
+}
+
+/**
+ * True for a translated `record` stop the agent-device daemon refused because
+ * it holds no recording for the session: `INVALID_ARGS` with the message
+ * `no active recording` (0.22.0), which carries no `details.reason` to read
+ * instead.
+ */
+export function isNoActiveRecording(error: unknown): boolean {
+  if (!(error instanceof Error) || !isAgentDeviceError(error.cause)) return false;
+  const { code, message: text } = normalizeAgentDeviceError(error.cause);
+  return code === 'INVALID_ARGS' && /\bno active recording\b/i.test(text);
+}
+
 /** Whether agent-device refused a command (an `open`, or the `settings.update` of a permission or clear-state wrap) because no installed app matches: `APP_NOT_INSTALLED`. */
 function notInstalledCause(cause: unknown): boolean {
   return isAgentDeviceError(cause) && normalizeAgentDeviceError(cause).code === 'APP_NOT_INSTALLED';

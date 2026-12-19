@@ -18,7 +18,7 @@ import { LocatorEngine, translateLocatorError } from '@e2e-dev/core/lib/locator/
 import { E2EError } from '@e2e-dev/core/lib/internal/errors';
 import { Deadline, sleep, withTimeout } from '@e2e-dev/core/lib/internal/time';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
-import { defineEngine, LOCATOR_ACTION_KINDS } from '@e2e-dev/core/lib/engine/index';
+import { defineEngine, LOCATOR_ACTION_KINDS, resolveExpression } from '@e2e-dev/core/lib/engine/index';
 import { describeExpression, filterExpression, indexExpression, roleQuery, testIdQuery, textQuery } from '@e2e-dev/core/lib/locator/expression';
 import { openEngineSession } from '../helpers/engine-session.ts';
 import { startWith } from '../helpers/fake-engine.ts';
@@ -725,6 +725,36 @@ describe('locator failure candidate counts', () => {
   function answersFor(...entries: Array<[LocatorExpression, readonly NodeRef[] | Error]>): ReadonlyMap<string, readonly NodeRef[] | Error> {
     return new Map(entries.map(([expression, answer]) => [describeExpression(expression), answer]));
   }
+
+  it('suggests only nearby, safe names on a role or text miss', async () => {
+    const nodes: SemanticNode[] = [
+      { role: 'link', name: 'Smooth Collie details' },
+      { role: 'textbox', name: 'Smooth Collie password', states: { secure: true } },
+      { role: 'textbox', name: 'Border Terrier' },
+      { role: 'textbox', name: 'Ajouter « Smooth Collie »' },
+      { role: 'textbox', name: 'Smooth Collie private-token' },
+      { role: 'textbox', name: 'Smooth Collie ' + 'x'.repeat(60) },
+      { role: 'textbox', name: 'Smooth Collie owner' },
+    ].map((node, id) => ({ ...node, ref: { id: String(id), revision: 'rev-1' } }));
+    const { engine } = await screenOver({
+      locate: (expression) => resolveExpression(expression, nodes),
+      observe: () => snapshot(nodes),
+      timeoutMs: 20,
+    });
+    vi.spyOn(engine, 'redact').mockImplementation((text) => text.replace('private-token', '<secret:key>'));
+    const message = await engine.read(roleQuery('textbox', { name: 'Smooth Collie' }, undefined)).catch((error: E2EError) => error.message);
+    expect(message).toContain('"Ajouter « Smooth Collie »", "Smooth Collie <secret:key>", "Smooth Collie ');
+    expect(message).toContain('…');
+    expect(message).not.toMatch(/password|private-token|details|owner|Border/);
+    const textboxes = roleQuery('textbox', undefined, undefined);
+    const filtered = filterExpression(textboxes, { hasText: 'Border Terirer' });
+    await expect(engine.read(filtered)).rejects.toThrow('"Border Terrier"');
+    const excluded = filterExpression(textboxes, { hasText: 'Border', hasNotText: 'Terrier' });
+    await expect(engine.read(excluded)).rejects.toMatchObject({
+      code: 'LOCATOR_NOT_FOUND',
+      message: expect.not.stringContaining('Border Terrier'),
+    });
+  });
 
   it('lists how many candidates each filter step left, counted after the failure', async () => {
     const { engine, resolved, resolveTimeouts } = makeCountingEngine(

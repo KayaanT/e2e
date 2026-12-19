@@ -328,6 +328,8 @@ and `waitFor()`: what renders, as Playwright reads it.
 - A child that sets `visibility: visible` under a hidden parent is visible.
 - On the web, text directly under a `display: contents` element with
   `visibility: hidden` is hidden, where Playwright calls it visible.
+- On the web, a `display: contents` element around a `<slot>` is visible when
+  an element assigned to the slot is, where Playwright calls it hidden.
 - On the web, everything inside a hidden `<iframe>` is hidden, cross-origin
   frames included.
 - It works with scopes, `filter`, `first`, `last`, and `nth`:
@@ -543,7 +545,8 @@ const header = await screen.screenshot({ clip: { x: 0, y: 0, width: 1280, height
 | --- | --- |
 | `INVALID_ARGUMENT` | An unknown option, a `clip` that is not a rectangle with a positive size, or a `clip` with nothing inside the viewport or page. |
 | `UNSUPPORTED_CAPABILITY` | The engine takes no screenshots, `fullPage` on an engine that can't capture beyond the viewport, `clip` on an engine without `observe` or whose screenshot is not a PNG, or on Electron a full page more than 16384 image pixels on a side (clip it). |
-| `POLICY_DENIED` | On iOS and Android, a secure field on screen has no bounds to mask. In Chromium, a frame on the page can't be masked, such as a third-party widget that stays busy, or the page changed while the screenshot was taken. The whole screenshot is withheld. |
+| `ACTION_FAILED` | In Chromium, the page stayed too busy to mask, such as in a long script or a third-party widget that never answers, until the action timeout. |
+| `POLICY_DENIED` | On iOS and Android, a secure field on screen has no bounds to mask. In Chromium, a frame on the page can't be masked, or the page changed while the screenshot was taken. The whole screenshot is withheld. |
 | `ENGINE_FAILURE` | The capture failed. |
 
 <Note>
@@ -640,7 +643,10 @@ await screen.tapAt({ x: '50%', y: '50%' });
   same unit as [`boundingBox()`](#boundingbox), or a percentage of the
   viewport from `'0%'` through `'100%'`, rounded to a whole unit (`'100%'`
   is the last one). They may mix: `{ x: '50%', y: 120 }`.
-- Nothing is resolved or waited for; the page decides what the tap lands on.
+- Nothing is resolved; the page decides what the tap lands on. On a mobile
+  target a point given as numbers, with no read of the screen since the last
+  action, first waits out the remaining `transition` budget
+  ([mobile reference](/reference/mobile)), within `actionTimeout`.
 - Uses `config.actionTimeout`.
 - Prefer a locator when the tree lists the control, since a point moves with
   the layout. For a point inside a node, `tap({ position })` reads the node's
@@ -1071,7 +1077,7 @@ action takes only the options its signature names.
 | --- | --- |
 | `UNSUPPORTED_CAPABILITY` | The engine does not list the action's kind in `actions`; thrown before reaching the engine. |
 | `INVALID_ARGUMENT` | An option key the action does not take, Playwright's `trial`, `force`, or `noWaitAfter` included, or a negative, `NaN`, or infinite `timeout`. Thrown before the node is resolved, so the control is never touched. |
-| `LOCATOR_NOT_FOUND` | No match before the timeout. |
+| `LOCATOR_NOT_FOUND` | No match before the timeout. For a string role name or `hasText` filter, the error can suggest up to three similar accessible names. |
 | `LOCATOR_AMBIGUOUS` | More than one match. |
 | `ACTION_FAILED` | The action may already have committed; it is never repeated. |
 
@@ -1219,6 +1225,8 @@ await expect(phone).toHaveValue('(555) 123-4567');
 
 If the formatter needs more time, use `clear()` followed by
 [`pressSequentially`](#presssequentially) with a longer `delay`.
+
+On the web, calling `fill()` or `clear()` on a checkbox or entering nonnumeric text in a number input fails with `ACTION_FAILED`.
 
 <Note>
 On the web, `fill` sets the value directly and fires no key events. An autocomplete, a
@@ -1388,7 +1396,7 @@ Web only. A path resolves from the project root. Pass a plain object with only t
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | A blank or missing path, a path under a directory the runner cannot search, an invalid payload, mixed paths and payloads, or payloads totaling 50 MiB or more. |
+| `INVALID_ARGUMENT` | A blank or missing path, a path under a directory the runner cannot search, an invalid payload, mixed paths and payloads, or payloads totaling 50 MiB or more. Passing several files to an input without `multiple` also fails with this code. |
 | `UNSUPPORTED_CAPABILITY` | On a device, or for payloads on an engine that does not declare `setInputFilePayloads`. |
 | `ACTION_FAILED` | A button that opens no file chooser. |
 
@@ -1503,6 +1511,9 @@ const message = await screen.getByRole('alert').textContent();
   a `<br>` reads as a space.
 - A node that is not rendered itself, such as a `display: none` one, reads
   its DOM text, as `innerText` does.
+- Text an open shadow root renders is included, after the host's own
+  children, as Playwright's `toHaveText` reads it. A closed root's text is
+  not.
 
 #### `inputValue`
 
@@ -1698,7 +1709,7 @@ const card = await screen.getByTestId('order-summary').screenshot('summary');
 | `LOCATOR_AMBIGUOUS` | More than one match. |
 | `ACTION_FAILED`, `ENGINE_FAILURE` | The scroll or the capture failed or timed out, as on a web match that never stops animating. |
 | `UNSUPPORTED_CAPABILITY` | The engine takes no screenshots, or writes one that is not a PNG. |
-| `POLICY_DENIED` | On iOS and Android, a secure field on screen has no bounds to mask. In Chromium, a frame on the page can't be masked, such as a third-party widget that stays busy, or the page changed while the screenshot was taken. The whole screenshot is withheld. |
+| `POLICY_DENIED` | On iOS and Android, a secure field on screen has no bounds to mask. In Chromium, a frame on the page can't be masked, or the page changed while the screenshot was taken. The whole screenshot is withheld. |
 
 #### `count`
 

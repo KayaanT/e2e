@@ -236,7 +236,7 @@ test('redirect error on redirect', async ({ request }) => {
     expect(modes.status, JSON.stringify(modes.attempts[0]?.error)).toBe('passed');
     expect(resultByTitle(outcome, 'redirect error on redirect').attempts[0]!.error).toMatchObject({
       code: 'ACTION_FAILED',
-      message: expect.stringContaining('GET /api/redirect failed: fetch failed:'),
+      message: 'GET /api/redirect refused a redirect (HTTP 302)',
     });
   });
 
@@ -449,7 +449,7 @@ test('a bigint in json', async ({ request }) => {
     expect(errorOf('a refused connection on localhost')?.message).toMatch(new RegExp(`^GET http://localhost:${closed}/api/ok failed: fetch failed: .*ECONNREFUSED`));
     expect(errorOf('an option request does not take')).toMatchObject({
       code: 'INVALID_ARGUMENT',
-      message: 'request.post options has no keys "data", "multipart", "failOnStatusCode"; it takes headers, params, json, body, timeout, redirect, signal',
+      message: 'request.post options has no keys "data", "multipart", "failOnStatusCode"; it takes headers, params, json, body, timeout, redirect, signal, duplex, referrer, referrerPolicy, cache, integrity, keepalive, priority',
     });
     // V8's own message would quote the start of the body ("ok"), which can be part of a secret.
     expect(errorOf('a body that is not JSON')?.message).toBe('the response body of GET /api/ok is not valid JSON');
@@ -531,7 +531,7 @@ test('bodies', async ({ request }) => {
   expect(bytesOf(await sent(runInNewContext('new Uint8Array([3, 4]).buffer') as ArrayBuffer))).toEqual([3, 4]);
   // A tag alone does not make bytes.
   const tagged = await sent({ [Symbol.toStringTag]: 'ArrayBuffer', slice: () => new Uint8Array([1]).buffer } as never).then(() => 'sent', (error: Error) => error.message);
-  expect(tagged).toBe('request: body must be a string, a URLSearchParams, a FormData, a Blob, an ArrayBuffer, a typed array, or a DataView');
+  expect(tagged).toBe('request: body must be a string, URLSearchParams, FormData, Blob, ArrayBuffer, typed array, DataView, ReadableStream, or async iterable');
   const blob = await sent(new Blob(['png'], { type: 'image/png' }));
   expect([textOf(blob), blob.contentType]).toEqual(['png', 'image/png']);
   expect((await sent(new Blob(['x']))).contentType).toBeNull();
@@ -682,7 +682,7 @@ test('ok and statusText', async ({ request }) => {
   });
 
   it("ends a call at the caller's signal, and lets the timeout and the budget still bound it", async () => {
-    // Not a configured secret: the reason is the caller's own, and the failure carries it nowhere.
+    // The caller's own reason is available in code but must stay out of every report.
     const REASON = 'caller-reason-5512';
     const file = `import { test, expect } from 'e2e';
 import { log } from './log.ts';
@@ -724,7 +724,13 @@ test('a signal aborted while the body arrives', async ({ request }) => {
   const clone = response.clone();
   const reads = [response.text(), clone.text()];
   controller.abort(new Error('${REASON}'));
-  for (const read of reads) await expect(read).rejects.toMatchObject({ name: 'AbortError' });
+  for (const result of await Promise.allSettled(reads)) {
+    expect(result.status).toBe('rejected');
+    if (result.status === 'rejected') {
+      expect(result.reason.name).toBe('AbortError');
+      expect(result.reason.cause).toBe(controller.signal.reason);
+    }
+  }
 });
 
 test('an uncaught abort on a cloned body', async ({ request }) => {
@@ -738,12 +744,15 @@ test('an uncaught abort on a cloned body', async ({ request }) => {
 test('a signal that never aborts', async ({ request }) => {
   const controller = new AbortController();
   expect(await (await request.get('/api/ok', { signal: controller.signal })).text()).toBe('ok');
-  const settled = await request.get('/api/hang?who=caught', { signal: AbortSignal.timeout(150) }).then(() => 'sent', (error: { code?: string }) => error.code);
-  expect(settled).toBe('ACTION_FAILED');
+  const signal = AbortSignal.timeout(150);
+  const settled = await request.get('/api/hang?who=caught', { signal }).catch(error => error);
+  expect(settled).toMatchObject({ code: 'ACTION_FAILED', kind: 'aborted' });
+  expect(settled.cause).toBe(signal.reason);
   const reasoned = new AbortController();
   reasoned.abort(new Error('${REASON}'));
   const failure = await request.get('/api/never-asked', { signal: reasoned.signal }).then(() => undefined, (error: Error) => error);
-  expect([failure?.message, failure?.cause]).toEqual(['GET /api/never-asked was aborted by its signal', undefined]);
+  expect(failure?.message).toBe('GET /api/never-asked was aborted by its signal');
+  expect(failure?.cause).toBe(reasoned.signal.reason);
 });
 
 test('the timeout with a signal that never aborts', async ({ request }) => {
@@ -784,7 +793,12 @@ test('the timeout and a signal that abort together', async ({ request }) => {
 });
 
 test('a signal that is not one', async ({ request }) => {
-  await request.get('/api/never-asked', { signal: { aborted: false } as never });
+  try {
+    await request.get('/api/never-asked', { signal: { aborted: false } as never });
+  } catch (error) {
+    expect(error).not.toHaveProperty('kind');
+    throw error;
+  }
 });
 `;
     const log = hookLog('request-signal');
@@ -877,8 +891,8 @@ test('a body that is an object', async ({ request }) => {
   await request.post('/api/refused-shapes', { body: { sku: '${PLACEHOLDER}' } as never });
 });
 
-test('a body that is a stream', async ({ request }) => {
-  await request.post('/api/refused-shapes', { body: new Blob(['x']).stream() as never });
+test('a stream without duplex', async ({ request }) => {
+  await request.post('/api/refused-shapes', { body: new Blob(['x']).stream() });
 });
 
 test('a detached buffer', async ({ request }) => {
@@ -957,9 +971,9 @@ test('a secret as the body', async ({ request }) => {
       code: 'INVALID_ARGUMENT',
       message: 'request: header "content-type" cannot be set with a FormData body; fetch writes it with the multipart boundary',
     });
-    const body = 'request: body must be a string, a URLSearchParams, a FormData, a Blob, an ArrayBuffer, a typed array, or a DataView';
+    const body = 'request: body must be a string, URLSearchParams, FormData, Blob, ArrayBuffer, typed array, DataView, ReadableStream, or async iterable';
     expect(errorOf('a body that is an object')).toMatchObject({ code: 'INVALID_ARGUMENT', message: body });
-    expect(errorOf('a body that is a stream')).toMatchObject({ code: 'INVALID_ARGUMENT', message: body });
+    expect(errorOf('a stream without duplex')).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'request: a streamed body requires duplex: "half"' });
     expect(errorOf('a detached buffer')).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'request: body bytes cannot be read; their buffer was detached' });
     expect(errorOf('a GET with a multipart form')).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'request: a GET request takes no body' });
     expect(errorOf('json and a multipart form')).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'request: pass json or body, not both' });

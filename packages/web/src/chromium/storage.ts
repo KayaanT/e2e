@@ -344,6 +344,9 @@ function storageWorld(session: Session, frameId: string): Promise<Protocol.Page.
   return world;
 }
 
+/** The frame showed another origin by the time its storage was read: it navigated after it was picked for its origin. */
+class StorageOriginChanged extends Error {}
+
 /** Passes saved data as protocol arguments so no saved string becomes JavaScript source. */
 async function storageForFrame(session: Session, frameId: string, origin: string, seed?: Origin): Promise<unknown> {
   const { executionContextId } = await storageWorld(session, frameId);
@@ -352,7 +355,13 @@ async function storageForFrame(session: Session, frameId: string, origin: string
     arguments: [{ value: origin }, ...(seed === undefined ? [] : [{ value: seed }])],
     awaitPromise: true, returnByValue: true,
   });
-  if (exceptionDetails) throw new Error('the browser could not access origin storage');
+  if (exceptionDetails) {
+    // `originStorage` runs from its source text, so its own words are the only way it can name this case.
+    if ((exceptionDetails.exception?.description ?? exceptionDetails.text).includes('storage origin changed')) {
+      throw new StorageOriginChanged('the frame left the origin before its storage was read');
+    }
+    throw new Error('the browser could not access origin storage');
+  }
   return result.value;
 }
 
@@ -373,8 +382,9 @@ export async function exportStorageState(
     }
     for (const child of childFrames ?? []) await visit(session, child);
   };
+  // A frame that closed or navigated away leaves its origin to the background read.
   const ignoreClosedFrame = (cause: unknown) => {
-    if (connection.isClosed() || (!isDisconnectedError(cause) && !isNavigationRaceError(cause))) throw cause;
+    if (connection.isClosed() || (!isDisconnectedError(cause) && !isNavigationRaceError(cause) && !(cause instanceof StorageOriginChanged))) throw cause;
   };
   for (const session of openSessions) {
     await session.send('Page.getFrameTree').then(({ frameTree }) => visit(session, frameTree)).catch(ignoreClosedFrame);

@@ -1140,6 +1140,11 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
         }
       }
     };
+    // A walk its deadline cut short left frames unread: it timed out, as a read of the main document does, and a frame
+    // or match missing from it says nothing about the page. A missing frame here would end a wait as not found.
+    if (read.truncated && !read.truncatedByLimit && Date.now() >= deadline) {
+      throw new EngineError('OPERATION_TIMEOUT', 'reading the page timed out', { retryable: false });
+    }
     let resolved: LocatorExpression;
     const hasFilter = allParts(expression).some((part) => part.kind === 'filter' && (part.has !== undefined || part.hasNot !== undefined));
     const hasWebRawQuery = allParts(expression).some((part) =>

@@ -662,6 +662,9 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       const failed = (reason: string) => new TestError('ACTION_FAILED', `navigation failed: ${reason}: ${message(cause)}`, { cause });
       if (watch.url !== undefined) throw failed(`a route aborted the request for ${watch.url}`);
       if (this.session?.navigatedOffline() === true) throw failed("the browser is offline (context.setNetwork('offline'))");
+      if (/^page\.goto: (?:NS_BINDING_ABORTED\b|Aborted: 204 No Content|Download is starting)/.test(message(cause))) {
+        throw new TestError('ACTION_FAILED', `navigation failed: ${message(cause)}`, { cause });
+      }
       if (options.openPage === true) {
         const unreachable = unreachableReason(cause);
         if (unreachable !== undefined) throw new EngineError('APP_UNREACHABLE', unreachable, { retryable: false, cause });
@@ -1037,8 +1040,9 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
    * any frame of the page. Text fields and contenteditable hosts take them;
    * so does any other focusable element the app made focusable (a canvas, a
    * widget with a tabindex and its own key handling), because focusing it is
-   * how the app opted into keys. Focus on the body, a button, a link, a
-   * select, or a non-text input means the keystrokes would be discarded.
+   * how the app opted into keys. Focus on the body (unless it is editable,
+   * as an iframe editor's is), a button, a link, a select, or a non-text
+   * input means the keystrokes would be discarded.
    */
   private async requireEditableFocus(page: Page): Promise<void> {
     const editable = await Promise.all(
@@ -1053,7 +1057,11 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
               if (leaf === undefined || leaf === null) break;
               active = leaf;
             }
-            if (active === null || active === document.body || active === document.documentElement) return false;
+            if (active === null) return false;
+            // Keys to the page itself are lost, unless the page is being edited: the body of an iframe editor is its editing host.
+            // A frame focus never entered, or has left, keeps its body as its active element, so the body counts only while
+            // the frame's document holds focus.
+            if (active === document.body || active === document.documentElement) return active instanceof HTMLElement && active.isContentEditable && document.hasFocus();
             if (active instanceof HTMLInputElement) {
               return !active.disabled && !active.readOnly && !['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image', 'range', 'color'].includes(active.type);
             }

@@ -100,8 +100,8 @@
       "agent": "default"
     },
     "summary": "Selected Medium, Cheese, and Olives, enabled rush delivery, opened the notes field and dismissed the keyboard, then placed the order. The app confirms: “Order placed: Medium with Cheese, Olives (rush).”",
-    "startPath": "dev.e2e.benchmark / Choice Controls",
-    "endPath": "dev.e2e.benchmark / Choice Controls",
+    "startPath": "dev.e2e.benchmark-ios / Choice Controls",
+    "endPath": "dev.e2e.benchmark-ios / Choice Controls",
     "endAnchors": [
       {
         "role": "other",

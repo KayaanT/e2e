@@ -59,8 +59,8 @@
       "model": "openai/gpt-6-luna-fast"
     },
     "summary": "Tapped the green circle, entered code 7291, and pressed the arrow. The screen now displays “Access granted.”",
-    "startPath": "dev.e2e.benchmark",
-    "endPath": "dev.e2e.benchmark",
+    "startPath": "dev.e2e.benchmark-android",
+    "endPath": "dev.e2e.benchmark-android",
     "endAnchors": [
       {
         "role": "text",

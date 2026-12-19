@@ -18,8 +18,10 @@ function argumentText(arg: Protocol.Runtime.RemoteObject): string {
   if (arg.type === 'undefined') return 'undefined';
   if (arg.type !== 'object' && arg.type !== 'function') return String(arg.value);
   if (arg.subtype === 'null') return 'null';
-  // An error prints as its stack does; a plain object or array as the preview the protocol sends with it.
-  if (arg.subtype === 'error' || arg.preview === undefined) return arg.description ?? arg.type;
+  // A plain object or array prints as the preview the protocol sends with it. Anything else (an error, a date,
+  // a map, a node, a class instance) prints as V8 describes it, since its preview lists internals, not its value.
+  const plain = arg.subtype === 'array' || (arg.subtype === undefined && arg.className === 'Object');
+  if (!plain || arg.preview === undefined) return arg.description ?? arg.type;
   return previewText(arg.preview);
 }
 

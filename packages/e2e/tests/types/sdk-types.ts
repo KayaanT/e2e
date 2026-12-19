@@ -4,6 +4,7 @@
  * below must stay necessary.
  */
 
+import { createReadStream } from 'node:fs';
 import { z } from 'zod';
 import { ctrf, json, junit, line, list as listReporter, markdown } from '../../src/reporters.ts';
 import {
@@ -21,6 +22,7 @@ import {
   type ActionName,
   type Agent,
   type APIRequest,
+  type APIRequestError,
   type WebResponse,
   type App,
   type ArtifactStore,
@@ -899,6 +901,16 @@ expect.soft.any(Number);
 test.skip(true, 'not today');
 test.skip('not today');
 test.skip('later', async () => {});
+// @ts-expect-error a Promise condition is always truthy; await it first
+test.skip(Promise.resolve(true), 'not today');
+// @ts-expect-error a Promise condition is always truthy; await it first
+test.fail(Promise.resolve(true), 'known gap');
+// @ts-expect-error a function condition is always truthy; call it first
+test.skip(() => true, 'not today');
+// @ts-expect-error a Promise condition is always truthy; await it first
+test.fixme(Promise.resolve(true), 'not today');
+// @ts-expect-error a Promise condition is always truthy; await it first
+test.slow(Promise.resolve(true), 'large import');
 // skipIf and runIf take any condition and return test's two registration forms, typed with the test's fixtures.
 test.skipIf(process.platform === 'win32')('file watcher', async () => {}) satisfies ReturnType<typeof test>;
 test.runIf(process.env['CI'])('inotify', { tags: ['@fs'], skip: 'reason' }, async () => {}) satisfies ReturnType<typeof test>;
@@ -3178,6 +3190,22 @@ test('request', async ({ request }) => {
   await request.put('/api/avatar', { body: new Uint8Array(2) });
   await request.put('/api/avatar', { body: new ArrayBuffer(2) });
   await request.put('/api/avatar', { body: new Blob(['png'], { type: 'image/png' }) });
+  await request.put('/api/upload', { body: new ReadableStream<Uint8Array>(), duplex: 'half' });
+  await request.put('/api/upload', { body: createReadStream('report.csv'), duplex: 'half' });
+  if (created.body !== null) await request.post('/api/upload', { body: created.body, duplex: 'half' });
+  await request.post('/api/upload', { body: (async function* () { yield 'part'; })(), duplex: 'half' });
+  await request.fetch('/api/items', {
+    method: 'pAtCh', cache: 'no-store', referrer: 'https://example.com/', referrerPolicy: 'origin',
+    integrity: 'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', keepalive: true, priority: 'high',
+  });
+  // @ts-expect-error Fetch only accepts half duplex
+  await request.post('/api/upload', { duplex: 'full' });
+  // @ts-expect-error only-if-cached requires mode, which the fixture does not support
+  await request.get('/api/items', { cache: 'only-if-cached' });
+  // @ts-expect-error cookies and credentials are outside the request fixture
+  await request.get('/api/items', { credentials: 'include' });
+  // @ts-expect-error the request fixture does not support mode
+  await request.get('/api/items', { mode: 'cors' });
   await request.get('/api/orders', { params: { page: 2, open: true, q: 'a b' } });
   await request.get('/api/orders', { params: new URLSearchParams([['id', '1'], ['id', '2']]) });
   await request.get('/api/orders', { params: 'page=2&open=true' });
@@ -3203,6 +3231,19 @@ test('request', async ({ request }) => {
   await request.get('/api/orders', { headers: [['accept']] });
   // @ts-expect-error a signal is an AbortSignal, not its controller
   await request.get('/api/orders', { signal: new AbortController() });
+  try {
+    await request.get('/api/export', { signal: AbortSignal.timeout(1_000) });
+  } catch (error) {
+    const failed = error as APIRequestError;
+    void (failed.kind satisfies 'network' | 'redirect' | 'timeout' | 'aborted');
+    void (failed.code satisfies 'ACTION_FAILED');
+    void (failed satisfies Error);
+    void (['network', 'redirect', 'timeout', 'aborted'] satisfies APIRequestError['kind'][]);
+    // @ts-expect-error the request failure kind is read-only
+    failed.kind = 'network';
+    // @ts-expect-error the request failure code is read-only
+    failed.code = 'ACTION_FAILED';
+  }
   // toBeOK takes a response, on every expect form, and not a union that may hold something else.
   const maybe = created as Response | undefined;
   // @ts-expect-error a response or undefined is not a response

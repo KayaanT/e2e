@@ -80,6 +80,18 @@ works (for example `typeSafeAi.decisionModel('jev-latest')` directly via
 `@ai-sdk/typesafe-ai` with `TYPESAFE_AI_API_KEY`). Pass `providerOptions`
 for gateway settings like `{ gateway: { zeroDataRetention: true } }`.
 
+By default, diffs over 60 kB run every test. Enabling Jev's long context
+raises the diff limit to 450 kB and the combined limit for the diff and
+test files per call from 80 kB to 600 kB. TypeSafe says this mode is slower
+and less accurate.
+
+```ts
+decisionFilter({
+  model: typeSafeAi.decisionModel('jev-latest'),
+  providerOptions: { typesafe: { longContext: true } },
+});
+```
+
 ## Preview locally
 
 <CodeGroup>

@@ -26,6 +26,8 @@ export interface MobileAppDeclaration {
   readonly permissions?: LaunchPermissions | undefined;
   /** The link base a path `navigate` opens joins: `screen.navigate('/orders/42')` opens `shopapp://orders/42` under `shopapp://`. */
   readonly linkBase?: string | undefined;
+  /** The declared `identity`, which names the pinned app in a screen's location in place of its bundle id. */
+  readonly identity?: string | undefined;
 }
 
 /** What reaching this machine from the device will take once a device target can open a URL. */
@@ -38,9 +40,8 @@ const LOOPBACK_NOTES: Readonly<Record<MobilePlatform, string>> = {
 const APP_KEYS: readonly string[] = [
   'url',
   'basicAuth',
-  'identity',
   'environment',
-  ...Object.keys({ bundleId: true, appPath: true, launchArguments: true, permissions: true, linkBase: true } satisfies Record<keyof MobileAppDeclaration, true>),
+  ...Object.keys({ identity: true, bundleId: true, appPath: true, launchArguments: true, permissions: true, linkBase: true } satisfies Record<keyof MobileAppDeclaration, true>),
 ];
 
 function optionalString(value: unknown): string | undefined {
@@ -73,6 +74,7 @@ export function mobileApp(declared: EngineAppDeclaration): MobileAppDeclaration 
     bundleId: optionalString(declared['bundleId']),
     appPath: optionalString(declared['appPath']),
     linkBase: optionalString(declared['linkBase']),
+    identity: optionalString(declared['identity']),
     launchArguments: checkLaunchArguments('app.launchArguments', declared['launchArguments']),
     permissions: launchPermissions(declared['permissions']),
   };

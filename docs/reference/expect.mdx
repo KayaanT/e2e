@@ -548,7 +548,7 @@ expect(status).toBe('paid');
 
 #### `toEqual`
 
-Performs recursive structural equality the way Jest's does.
+Compares values recursively.
 
 ```ts
 expect(payload).toEqual({ ok: true, items: [{ sku: 'a' }] });
@@ -557,7 +557,8 @@ expect(payload).toEqual({ ok: true, items: [{ sku: 'a' }] });
 - Primitives compare with `Object.is`, so `NaN` equals `NaN` and `0` does not
   equal `-0`.
 - Arrays and plain objects compare by their contents, `Date` by time,
-  `RegExp` by source and flags, `Map` and `Set` by their entries.
+  `RegExp` by source and flags, `Map` and `Set` by their entries. Each entry must match
+  a distinct entry in the other collection, in any order.
 - A property whose value is `undefined` is treated as absent, and a sparse
   array equals one holding `undefined`.
 - Class types are not compared: a class instance equals a plain object with

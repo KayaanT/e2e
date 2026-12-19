@@ -61,8 +61,8 @@
       "model": "openai/gpt-6-luna-fast"
     },
     "summary": "Waited for the reward area to load, pulled down on the reward area to refresh and reveal the reward, then tapped Claim reward. The screen confirms “Reward claimed.”",
-    "startPath": "dev.e2e.benchmark",
-    "endPath": "dev.e2e.benchmark",
+    "startPath": "dev.e2e.benchmark-android",
+    "endPath": "dev.e2e.benchmark-android",
     "endAnchors": [
       {
         "role": "text",
