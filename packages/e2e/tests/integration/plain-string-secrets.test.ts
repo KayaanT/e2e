@@ -1,16 +1,3 @@
-/**
- * A registered secret value the test passes as a plain string, not as a
- * `secrets.get()` handle: spelled into test and describe titles, an
- * `app.open` URL, a locator, a `fill`, an `agent.act` instruction and its
- * params, and the test's agent context, and logged by the test itself.
- * Through the worker path, so the runner's collection and the worker's agree
- * on the redacted ids: it reaches no executor input, no step label, no
- * report, reporter file, artifact, or file name under `.e2e`, and no
- * output event. A secret handle in the same run still types the real value.
- * Through the built-in agent in process: neither the act loop's prompt nor a
- * judgment's carries it.
- */
-
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -23,7 +10,6 @@ import { contentsUnder, resultByTitle, runProject, runProjectWithConfigFile, typ
 
 const SECRET = 'plain-Zr8Kq2Wm5Tx9';
 const MARKER = '<secret:probe>';
-/** The value as written and base64 encoded, lowercased: any form a file under `.e2e` could spell it in. */
 const SECRET_FORMS = [SECRET, Buffer.from(SECRET).toString('base64'), Buffer.from(SECRET).toString('base64url')].map((form) => form.toLowerCase());
 
 const CONFIG = `import type { E2EConfig, StepExecutor } from 'e2e';
@@ -60,10 +46,10 @@ const SUITE = `import { describe, expect, secrets, test } from 'e2e';
 const S = ${JSON.stringify(SECRET)};
 
 describe(\`suite \${S}\`, () => {
-  test(\`title holds \${S}\`, { agentContext: \`context \${S}\` }, async ({ app, agent, screen }) => {
+  test(\`title holds \${S}\`, { agentContext: \`context \${S}\` }, async ({ agent, screen }) => {
     console.log(\`stdout carries \${S}\`);
     console.error(\`stderr carries \${S}\`);
-    await app.open(\`/?token=\${S}\`);
+    await screen.navigate(\`/?token=\${S}\`);
     await screen.getByLabel('Focus target').fill(S);
     await agent.act(\`inspect \${S} with {note}\`, { params: { note: S, [\`key \${S}\`]: [S] } });
     await expect(screen.getByText(\`missing \${S}\`)).toBeVisible({ timeout: 500 });
@@ -77,7 +63,6 @@ test('types the secret through its handle', async ({ app, agent, screen }) => {
 });
 `;
 
-/** Every path under `dir`, files and directories, relative to it. */
 function pathsUnder(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
     const entry = path.join(dir, name);

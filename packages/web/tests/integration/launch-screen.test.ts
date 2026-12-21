@@ -1,0 +1,289 @@
+import { existsSync, mkdtempSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { firefox, webkit } from 'playwright-core';
+import { launch, prepare } from '@e2e-dev/core';
+import { missingBrowserLibraries } from '../../src/install.ts';
+import { ChromiumWorker } from '../../src/chromium/worker.ts';
+import { surfaceOf, web } from '../../src/engine.ts';
+
+let hasWebKit = existsSync(webkit.executablePath());
+if (hasWebKit && process.platform === 'linux') {
+  const missing = await missingBrowserLibraries('webkit', process.env, false);
+  const browser = missing.length === 0 ? await webkit.launch({ timeout: 10_000 }).catch(() => undefined) : undefined;
+  hasWebKit = browser !== undefined;
+  await browser?.close();
+}
+
+const TIMEOUT_MS = 1_500;
+
+describe('a web context launch() opened', { timeout: 60_000 }, () => {
+  let server: Server;
+  let url = '';
+
+  beforeAll(async () => {
+    let loaded = false;
+    server = createServer((request, response) => {
+      if (request.url === '/empty') return void response.writeHead(204).end();
+      if (request.url === '/download') return void response.writeHead(200, { 'Content-Disposition': 'attachment; filename="report.csv"' }).end('a,b');
+      if (request.url === '/hangs') return;
+      if (request.url === '/hangs-on-reload') {
+        if (loaded) return;
+        loaded = true;
+      }
+      response.setHeader('content-type', 'text/html; charset=utf-8');
+      if (request.url === '/stalled') {
+        response.end('<title>Ready</title><img src="/hangs">');
+        return;
+      }
+      if (request.url === '/lazy-editor') {
+        response.end(`<!doctype html><label>Formula bar <input value="Total"></label><script>
+          const original = document.querySelector('input');
+          original.addEventListener('focus', () => {
+            const upgraded = original.cloneNode();
+            upgraded.value = original.value;
+            original.replaceWith(upgraded);
+            upgraded.focus();
+          }, { once: true });
+        </script>`);
+        return;
+      }
+      response.end('<!doctype html><title>Form</title><input aria-label="Name">');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+
+  afterAll(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  const open = (timeout?: number) => launch(web(), { app: { url }, cwd: mkdtempSync(path.join(tmpdir(), 'e2e-web-launch-')), ...(timeout === undefined ? {} : { timeout }) });
+
+  it('shares a browser while keeping viewport, locale and time zone local to each launch', async () => {
+    const defaults = { locale: 'en-US', timezoneId: 'UTC', viewport: { width: 1024, height: 768 } };
+    const options = { locale: 'pl-PL', timezoneId: 'Europe/Warsaw', viewport: { width: 390, height: 844 } };
+    const engine = web(defaults);
+    await using prepared = prepare(engine, { app: { url } });
+    using acquire = vi.spyOn(ChromiumWorker.prototype, 'acquireBrowser');
+    await using alice = await launch(prepared, { name: 'alice', overrides: options });
+    const browser = await acquire.mock.results.at(-1)!.value;
+    await expect(launch(prepared, { overrides: { locale: '!!' } })).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT', message: expect.stringContaining('web launch overrides'),
+    });
+    await using bob = await launch(prepared, { name: 'bob' });
+    expect(await acquire.mock.results.at(-1)!.value).toBe(browser);
+    await Promise.all([alice.app.open(), bob.app.open()]);
+    const profile = () => ({
+      viewport: { width: innerWidth, height: innerHeight },
+      locale: navigator.language,
+      timezoneId: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    });
+    expect(await alice.screen.evaluate(profile)).toEqual(options);
+    expect(() => surfaceOf(engine)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('surfaceOf(context)') }));
+    expect(surfaceOf({ ...engine, name: 'mobile' })).toBeUndefined();
+    expect(surfaceOf(prepared)).toBeUndefined();
+    expect(surfaceOf(alice)).toBeUndefined();
+    expect(surfaceOf(bob)).toBeUndefined();
+    await alice.dispose();
+    expect(await bob.screen.evaluate(profile)).toEqual(defaults);
+  });
+
+  it.runIf(hasWebKit)('exposes the live Playwright page and context until the client closes', async () => {
+    await using client = await launch(web({ browser: 'webkit' }), { app: { url } });
+    await client.app.open();
+    const live = surfaceOf(client)!;
+    expect(live.page().context()).toBe(live.context());
+    expect(await live.page().title()).toBe('Form');
+    await client.dispose();
+    expect(() => live.context()).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
+    expect(() => live.page()).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
+  });
+
+  it('redacts configured secrets in override validation errors', async () => {
+    const token = 'not_a_locale_12345';
+    const client = launch(web(), { app: { url }, secrets: { TOKEN: token }, overrides: { locale: token } });
+    await expect(client).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.not.stringContaining(token) });
+  });
+
+  it.each([true, false])('closes only the dedicated browser with its client (dedicatedProcess default %s)', async (dedicatedProcess) => {
+    await using prepared = prepare(web({ dedicatedProcess }), { app: { url } });
+    using acquire = vi.spyOn(ChromiumWorker.prototype, 'acquireBrowser');
+    await using first = await launch(prepared);
+    const firstBrowser = await acquire.mock.results.at(-1)!.value;
+    await using second = await launch(prepared, { overrides: { dedicatedProcess: !dedicatedProcess } });
+    const [privateClient, sharedClient] = dedicatedProcess ? [first, second] : [second, first];
+    const secondBrowser = await acquire.mock.results.at(-1)!.value;
+    const [browser, shared] = dedicatedProcess ? [firstBrowser, secondBrowser] : [secondBrowser, firstBrowser];
+    expect(browser).not.toBe(shared);
+    await privateClient.dispose();
+    expect(browser.isConnected()).toBe(false);
+    await sharedClient.dispose();
+    expect(shared.isConnected()).toBe(true);
+  });
+
+  it('distinguishes a closed app from a closed popup when reading the title or URL', async () => {
+    await using context = await open();
+    await context.app.open();
+    const popup = await context.newScreen();
+    await context.app.close();
+    await expect(popup.title()).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });
+    await expect(popup.url()).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });
+    await context.app.open();
+    await expect(popup.title()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    await expect(popup.url()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+  });
+
+  for (const browser of ['chromium', 'firefox', 'webkit'] as const) {
+    const available = browser === 'chromium' || (browser === 'webkit' ? hasWebKit : existsSync(firefox.executablePath()));
+    it.runIf(available)(`reports navigations without a document as test failures in ${browser}`, async () => {
+      await using context = await launch(web({ browser }), { app: { url } });
+      await context.app.open();
+      await expect(context.screen.navigate('/empty')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+      await expect(context.screen.navigate('/download')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    });
+  }
+
+  it('retries the app URL after a failed first navigation and respects an explicit blank page', async () => {
+    const context = await open();
+    try {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await expect(context.app.open()).rejects.toMatchObject({ code: 'APP_UNREACHABLE' });
+      await expect(context.screen.title()).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });
+      expect(await context.screens()).toHaveLength(0);
+      await new Promise<void>((resolve) => server.listen(Number(new URL(url).port), '127.0.0.1', resolve));
+      await context.app.open();
+      expect(await context.screen.url()).toBe(`${url}/`);
+      await context.app.close();
+      await context.screen.navigate('about:blank');
+      await context.app.open();
+      expect(await context.screen.url()).toBe('about:blank');
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  it('opens and navigates past a stalled image and hides unrecognized key text', async () => {
+    await using context = await launch(web(), { app: { url: `${url}/stalled` } });
+    await context.app.open({ timeout: 5_000 });
+    expect(await context.screen.title()).toBe('Ready');
+    await context.screen.navigate('/stalled', { timeout: 5_000 });
+    expect(await context.screen.title()).toBe('Ready');
+    const failure = context.screen.keyboard.press('Hunter22');
+    await expect(failure).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.not.stringContaining('Hunter22') });
+    await expect(failure).rejects.not.toHaveProperty('cause');
+  });
+
+  it('keeps the page of a first screen.navigate() whose load wait timed out after the document committed', async () => {
+    await using context = await open();
+    await expect(context.screen.navigate('/stalled', { waitUntil: 'load', timeout: 2_000 })).rejects.toMatchObject({ category: 'test' });
+    expect(await context.screen.title()).toBe('Ready');
+    expect(await context.screen.url()).toBe(`${url}/stalled`);
+  });
+
+  it('keeps the original screen extension pointed at the new first tab after restart', async () => {
+    await using context = await open();
+    const { screen } = context;
+    await screen.navigate('/before');
+    const [original] = await context.screens();
+    expect(await screen.url()).toBe(`${url}/before`);
+    await context.app.open({ restart: true });
+    expect(await original!.isClosed()).toBe(true);
+    expect(await screen.isClosed()).toBe(false);
+    expect(await screen.url()).toBe(`${url}/`);
+    expect(await screen.evaluate(() => location.pathname)).toBe('/');
+  });
+
+  it('waits for the requested load event and leaves the first screen on its own tab', async () => {
+    await using context = await open();
+    const { screen } = context;
+    await screen.navigate('/stalled', { waitUntil: 'domcontentloaded' });
+    await expect(screen.navigate('/stalled', { waitUntil: 'load', timeout: 500 })).rejects.toMatchObject({ category: 'test' });
+    await screen.navigate('/', { waitUntil: 'networkidle' });
+    const popup = await context.waitForScreen(async () => { await screen.evaluate(() => { window.open('/popup'); return null; }); });
+    expect(await popup.isActive()).toBe(false);
+    await popup.activate();
+    expect(await popup.isActive()).toBe(true);
+    expect(await screen.url()).toBe(`${url}/`);
+    await popup.close();
+    expect(await screen.isActive()).toBe(true);
+    await expect(context.waitForScreen(async () => {}, { timeout: 100 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+  });
+
+  it('fails screen.navigate() and the history steps at the launch timeout', async () => {
+    const context = await open(TIMEOUT_MS);
+    try {
+      await context.screen.navigate('/other', { waitUntil: 'load' });
+      await expect(context.screen.navigate('/other', { waitUntil: 'invalid' } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+      const started = Date.now();
+      await expect(context.screen.navigate('/hangs')).rejects.toMatchObject({ category: 'test' });
+      expect(Date.now() - started).toBeLessThan(TIMEOUT_MS + 2_000);
+
+      await context.screen.navigate('/hangs-on-reload', { waitUntil: 'load' });
+      const reloading = Date.now();
+      await expect(context.screen.reload()).rejects.toBeInstanceOf(Error);
+      expect(Date.now() - reloading).toBeLessThan(TIMEOUT_MS + 2_000);
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  it('fails screen.waitForURL() with no timeout of its own at the launch timeout', async () => {
+    await using context = await open(TIMEOUT_MS);
+    await context.screen.navigate('/');
+
+    const started = Date.now();
+    await expect(context.screen.waitForURL(/\/never$/)).rejects.toMatchObject({ code: 'ASSERTION_FAILED' });
+    const elapsed = Date.now() - started;
+    expect(elapsed).toBeGreaterThanOrEqual(1_000);
+    expect(elapsed).toBeLessThan(TIMEOUT_MS + 2_000);
+  });
+
+  it('matches in screen.waitForURL() a URL the tab shows for less than one read', async () => {
+    await using context = await open();
+    await context.screen.navigate('/');
+    await Promise.all([
+      context.screen.waitForURL(/\?step=review$/, { timeout: 5_000 }),
+      context.screen.evaluate(() => {
+        history.pushState({}, '', '?step=review');
+        history.replaceState({}, '', '?step=pay');
+        return null;
+      }),
+    ]);
+    expect(await context.screen.url()).toBe(`${url}/?step=pay`);
+  });
+
+  it('locates again a field the app replaces as it takes focus, for focus() and press()', async () => {
+    await using context = await open();
+    const formula = context.screen.getByRole('textbox', { name: 'Formula bar' });
+    const focusedSelection = () => context.screen.evaluate(() => {
+      const input = document.querySelector('input')!;
+      return [document.activeElement === input, input.selectionStart, input.selectionEnd];
+    });
+    await context.screen.navigate('/lazy-editor');
+    await formula.focus();
+    expect(await focusedSelection()).toEqual([true, 0, 0]);
+    await context.screen.navigate('/lazy-editor');
+    await formula.press('ControlOrMeta+a');
+    expect(await focusedSelection()).toEqual([true, 0, 5]);
+  });
+
+  it('presses Playwright key names and a character off the US layout on screen.keyboard', async () => {
+    const context = await open();
+    try {
+      await context.screen.navigate('/');
+      await context.screen.getByRole('textbox', { name: 'Name' }).tap();
+      await context.screen.keyboard.press('ł');
+      await context.screen.keyboard.press('Digit5');
+      await context.screen.keyboard.press('Shift+KeyA');
+      expect(await context.screen.evaluate(() => document.querySelector('input')!.value)).toBe('ł5A');
+    } finally {
+      await context.dispose();
+    }
+  });
+});

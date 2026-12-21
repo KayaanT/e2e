@@ -13,8 +13,8 @@ description: "Teste um app web no Chromium, Firefox ou WebKit com @e2e-dev/web, 
 
 ## Iniciar seu app
 
-Defina a URL do seu app no `app` do alvo. `app.open('/path')` é resolvido em
-relação a ela:
+Defina a URL do seu app no `app` do alvo. `screen.navigate('/path')` é resolvido
+em relação a ela:
 
 ```ts title="Target fragment"
 engine: web(),
@@ -127,11 +127,11 @@ Definir `headers` desativa o cache HTTP do navegador e bloqueia service
 workers.
 </Note>
 
-Para autenticação HTTP básica, use `basicAuth`. Essa opção responde a um
-`401` vindo de `app.url` e de qualquer origem em `credentialOrigins` (no
-WebKit, de qualquer origem se uma dessas origens usar uma porta padrão ou um host
-IPv6). Declare a senha em `secrets` e passe `secrets.get(name)` para que o e2e
-mantenha a senha fora dos relatórios, dos logs e da entrada do modelo:
+Para autenticação HTTP básica, defina `app.basicAuth`. Essa chave responde a um
+`401` vindo de `app.url` e de qualquer origem em `credentialOrigins` (no WebKit,
+de qualquer origem se uma dessas origens usar uma porta padrão ou um host IPv6).
+Declare a senha em `secrets` e passe `secrets.get(name)` para que o e2e mantenha
+a senha fora dos relatórios, dos logs e da entrada do modelo:
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
@@ -141,23 +141,23 @@ import { web } from '@e2e-dev/web';
 export default {
   targets: [
     {
-      engine: web({
+      engine: web(),
+      app: {
+        url: 'https://staging.example.com',
         basicAuth: { username: 'preview', password: secrets.get('previewPassword') },
-      }),
-      app: { url: 'https://staging.example.com' },
+      },
     },
   ],
   secrets: { previewPassword: () => process.env.PREVIEW_PASSWORD ?? '' },
 } satisfies E2EConfig;
 ```
 
-Senhas em string simples também funcionam, mas apenas as senhas de
-`secrets.get()` são ocultadas.
+Uma senha em string simples também funciona e é ocultada do mesmo jeito.
 
 ## Viewports
 
 Defina um viewport no alvo para rodar uma suíte nesse tamanho, ou chame
-`browser.setViewport()` durante um teste. O agente redimensiona com sua
+`context.setViewport()` durante um teste. O agente redimensiona com sua
 ferramenta [`resize_viewport`](/reference/agent#action-tools).
 
 ### Um tamanho por alvo
@@ -217,31 +217,31 @@ vivo mostraria uma página de 1280 por 720 em um canto:
 ```
 
 Uma inicialização headed local abre uma janela pequena. Um navegador hospedado
-usa o tamanho de janela que você solicitou ao serviço. `browser.setViewport`
+usa o tamanho de janela que você solicitou ao serviço. `context.setViewport`
 continua funcionando.
 
 ### Redimensionar dentro de um teste
 
-`browser.setViewport` redimensiona a página pelo resto da tentativa, inclusive
-depois de `app.restart()` e `app.clearState()`. Use quando um teste verifica um
-layout antes e depois de um redimensionamento:
+`context.setViewport` redimensiona a página pelo resto da tentativa, inclusive
+depois de `app.open({ restart: true })` e `context.storage.clear()`. Use quando
+um teste verifica um layout antes e depois de um redimensionamento:
 
 ```ts
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
-test('the menu collapses on a narrow screen', async ({ app, screen, browser }) => {
-  await app.open('/');
+test('the menu collapses on a narrow screen', async ({ screen, context }) => {
+  await screen.navigate('/');
   await expect(screen.getByRole('navigation')).toBeVisible();
 
-  await browser.setViewport({ width: 390, height: 844 });
+  await context.setViewport({ width: 390, height: 844 });
   await expect(screen.getByRole('button', 'Menu')).toBeVisible();
   await expect(screen.getByRole('navigation')).toBeHidden();
 });
 ```
 
-Chame antes de `app.open` para carregar a primeira página nesse tamanho, sem
-uma renderização de desktop antes.
+Chame antes de `screen.navigate` para carregar a primeira página nesse
+tamanho, sem uma renderização de desktop antes.
 
 ### O que o agente vê
 
@@ -261,12 +261,11 @@ localizadores, verifique esses controles com `toBeChecked()` em vez de
 
 `platforms` não consegue selecionar um viewport, porque todo alvo
 de navegador tem a plataforma `web`. Em vez disso, indique os alvos em
-[`targets`](/reference/test#targets), em um teste ou em um `describe`. Essa
-opção está disponível a partir do `e2e` 0.27.0:
+[`targets`](/reference/test#targets), em um teste ou em um `describe`:
 
 ```ts
-test('the sidebar stays open', { targets: ['desktop'] }, async ({ app, screen }) => {
-  await app.open('/');
+test('the sidebar stays open', { targets: ['desktop'] }, async ({ screen }) => {
+  await screen.navigate('/');
   await expect(screen.getByRole('complementary')).toBeVisible();
 });
 ```
@@ -310,9 +309,6 @@ app usar a área de transferência, conceda-a no alvo:
 
 ## Trabalhar com um popup ou uma nova aba
 
-Disponível a partir do `e2e` 0.27.0 com o `@e2e-dev/web` 0.18.0: versões
-anteriores movem a `screen` para a nova aba.
-
 A `screen` é a primeira aba durante todo o teste. Uma aba que o app abre é
 uma tela própria: `context.waitForScreen()` roda o passo que abre a aba e
 retorna essa tela.
@@ -321,8 +317,8 @@ retorna essa tela.
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
-test('pays in the checkout popup', async ({ app, screen, context }) => {
-  await app.open('/cart');
+test('pays in the checkout popup', async ({ screen, context }) => {
+  await screen.navigate('/cart');
   const checkout = await context.waitForScreen(() => screen.getByRole('button', 'Pay').tap());
   await checkout.getByLabel('Card number').fill('4242 4242 4242 4242');
   await checkout.getByRole('button', 'Confirm').tap();
@@ -332,12 +328,13 @@ test('pays in the checkout popup', async ({ app, screen, context }) => {
 });
 ```
 
-O popup tem todas as consultas e ações da `screen`, além de `title()`,
-`url()`, `goto()`, `evaluate()` e `close()`. Ele roda em segundo plano: nada
-troca de aba. `context.screens()` lista as abas abertas, e
-`context.newScreen()` abre uma aba em branco.
+O popup tem tudo o que a `screen` tem, como `navigate()`, `keyboard` e
+`evaluate()`, além de `title()`, `url()` e `close()`. Ele roda em segundo
+plano: nada troca de aba. `context.screens()` lista as abas abertas, e
+`context.newScreen(url)` abre uma aba, em branco quando não há URL.
 
-O agente e o `browser` agem na aba ativa, que continua sendo a primeira.
+O agente age na aba ativa.
+Aqui, a aba ativa continua sendo a primeira.
 Chame `checkout.activate()` antes de um `agent.act` que deva trabalhar no
 popup. Veja a [referência de `context`](/reference/context).
 

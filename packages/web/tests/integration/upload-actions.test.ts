@@ -1,11 +1,3 @@
-/**
- * `setInputFiles` against a real page, through both kinds of target the
- * engine acts on: a file input and a label for one take the files without a
- * click, a button that opens a hidden input's chooser is clicked and the
- * chooser takes them, an empty list clears either, and a button that opens
- * nothing or a path that does not exist fails.
- */
-
 import { chmodSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -35,7 +27,6 @@ beforeEach(async () => {
 
 const KINDS = ['locator', 'element'] as const;
 
-/** The control as the engine would hold it: a locator, or an element handle pinned by an observation. */
 async function targetOf(kind: (typeof KINDS)[number], selector: string): Promise<ActionTarget> {
   const locator = page.locator(selector);
   if (kind === 'locator') return { kind, locator };
@@ -44,7 +35,6 @@ async function targetOf(kind: (typeof KINDS)[number], selector: string): Promise
   return { kind, element };
 }
 
-/** Uploads `paths`, the fixture file by default, and returns the contract error it failed with, classified as the engine reports it. */
 async function upload(target: ActionTarget, paths: readonly string[] = [file]): Promise<Error | undefined> {
   const action = { kind: 'setInputFiles', paths } as const;
   try {
@@ -57,7 +47,6 @@ async function upload(target: ActionTarget, paths: readonly string[] = [file]): 
   }
 }
 
-/** The page's record of the file the input holds and the clicks it saw. */
 function state(): Promise<{ files: string; clicks: number }> {
   return page.evaluate(() => ({
     files: Array.from(document.querySelector<HTMLInputElement>('#avatar')!.files ?? [], (picked) => picked.name).join(', '),
@@ -67,7 +56,6 @@ function state(): Promise<{ files: string; clicks: number }> {
 
 const COUNT_CLICKS = '<script>window.clicks = 0; document.addEventListener("click", () => window.clicks++, true)</script>';
 
-/** Node's own message for a path that cannot be stat'ed, which the engine reports as is. */
 function statFailure(target: string): string {
   try {
     statSync(target);
@@ -153,7 +141,6 @@ describe.each(KINDS)('through the %s target', (kind) => {
     expect(await state()).toEqual({ files: '', clicks: 0 });
   });
 
-  // Permission bits do not stop a Windows or root process, so only a non-root POSIX runner sees `EACCES`.
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
     'fails a path under a directory it may not search as INVALID_ARGUMENT',
     async () => {

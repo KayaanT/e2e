@@ -10,7 +10,6 @@ function quietIo(out: string[]) {
   return { stdout: { write } as unknown as NodeJS.WritableStream, stderr: { write } as unknown as NodeJS.WritableStream, isTTY: false };
 }
 
-/** Never the developer's own credential file: every test names its logins through the environment store. */
 beforeEach(() => {
   vi.stubEnv('E2E_OAUTH_CREDENTIALS', '{}');
   vi.stubEnv('OPENCODE_API_KEY', '');
@@ -66,7 +65,6 @@ describe('e2e login / logout', () => {
     const printed = out.join('');
     // oxlint-disable-next-line no-control-regex -- the control range is the point
     expect(printed).not.toMatch(/\u001b|\u0007/);
-    // Each value prints on one line, the URL as the browser opener reads it, so a second address can't pass for one of ours.
     expect(printed).toContain('https://auth.example.test/devicehttps://elsewhere.example.test/login\n');
     expect(printed).toContain('Code: ABCD-1234 Or sign in at https://elsewhere.example.test\n');
     expect(printed).toContain('Enter the code. https://elsewhere.example.test\n');

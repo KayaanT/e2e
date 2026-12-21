@@ -1,9 +1,3 @@
-/**
- * A run-level error, such as a test file that throws while it is collected,
- * a suite hook that fails, or an agent tool factory that throws, is redacted with the config's static secrets even
- * when no session ever learned them.
- */
-
 import { describe, expect, it } from 'vitest';
 import { runProjectWithConfigFile } from '../helpers/run-project.ts';
 
@@ -17,9 +11,15 @@ const node = { ref: { id: 'n1', revision: '' }, role: 'button', name: 'Go', stat
 
 export default {
   targets: [{ name: 'fake', engine: defineEngine({ platform: 'custom',
-    name: 'fake', version: '1.0.0', spiVersion: 1,
-    async observe() { return { location: 'app://fake/Home', root: node, viewport: { width: 100, height: 100 } }; },
-    async locate() { return [node]; },
+    name: 'fake', version: '1.0.0',
+    start: async () => ({
+      launch: async () => ({
+        async observe() { return { location: 'app://fake/Home', root: node, viewport: { width: 100, height: 100 } }; },
+        async locate() { return [node]; },
+        dispose: async () => undefined,
+      }),
+      dispose: async () => undefined,
+    }),
   }) }],
   workers: 1,
   cache: 'off',
@@ -43,7 +43,6 @@ test.beforeAll(() => {
 test('never runs', async () => {});
 `;
 
-/** `CONFIG` with an agent whose tool factory throws an error that quotes the secret. */
 const FACTORY_THROWS_CONFIG = CONFIG.replace('  workers: 1,', `  agents: { default: { tools: { lookup: () => { throw new Error('the app echoed ${SECRET}'); } } } },
   workers: 1,`);
 

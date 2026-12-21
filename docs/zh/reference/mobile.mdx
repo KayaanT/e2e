@@ -176,6 +176,9 @@ mobile({ platform: 'ios', transition: 800 }); // default: 500
 
 - 未移动的控件仅在键盘可见性未变化时才会立即操作。打开或关闭键盘同样使用剩余的过渡预算。
 - 测试中的屏幕滑动会等待剩余预算耗尽后再滚动。
+- 测试中在屏幕某个点上的操作（`screen.tapAt`、`screen.doubleTapAt`、`screen.swipe({ from, to })`），如果上一次操作之后没有读取过屏幕，同样会等待剩余预算耗尽：测试是盲选的这个点，而点没有可用于检查是否移动的控件，因此连续的盲点操作即使在静止的屏幕上也会在彼此之间等待。
+- 根据上一次操作之后的读取确定的点会立即执行：百分比（它会读取视口）、`tap({ position })`、`click({ position })`，以及回放的 `tap_at` 或 `swipe_at`。
+- 这段等待计入操作的超时。超时不足以容纳剩余预算，或不足以容纳其后滑动的 `duration` 时，操作以 `ACTION_FAILED` 失败，且不发送任何输入。
 
 如果控件在等待期间变化，操作会在自身超时范围内重新查找控件，再执行操作。
 
@@ -193,7 +196,7 @@ readonly videoTouches?: boolean | undefined;
 mobile({ platform: 'ios', videoTouches: true }); // default: false
 ```
 
-控制引擎通过 agent-device 录制的视频是否在测试点击位置绘制触控指示器。设为 `true` 会在停止录制时增加一次绘制指示器的处理过程。该过程对每次以这种方式录制的尝试都会执行，即使视频随后会被 [`retain-on-failure`](/reference/config#video) 丢弃，且耗时计入尝试的 `cleanupTimeout`。设备提供方自带的录制会忽略此选项。默认值为 `false` 自 `@e2e-dev/mobile` 0.14.0 起生效：更早版本默认为 `true`。
+控制引擎通过 agent-device 录制的视频是否在测试点击位置绘制触控指示器。设为 `true` 会在停止录制时增加一次绘制指示器的处理过程。该过程对每次以这种方式录制的尝试都会执行，即使视频随后会被 [`retain-on-failure`](/reference/config#video) 丢弃，且耗时计入尝试的 `cleanupTimeout`。设备提供方自带的录制会忽略此选项。
 
 #### 被测应用
 
@@ -210,7 +213,7 @@ export default {
 - 测试目标声明 [`app.linkBase`](/reference/config#linkbase) 时，`app.open(path)` 会将路径作为链接在应用中打开；否则 `app.open` 不接受路径，链接通过 [`device.openLink`](#openlink) 打开。
 - `app.appPath` 是测试套件使用的构建产物。引擎不会自动安装任何内容：由测试套件在指定位置调用 [`device.installApp()`](#installapp) 安装。设备提供方会将其安装到租用的设备上。
 - 未设置 `bundleId` 时，已安装的 bundle ID 或包名会成为 `app.open()` 启动的应用标识。
-- 如果构建路径每次运行都会变化（例如包含版本号），声明 `identity`，让录制内容在重命名后仍然有效。
+- 如果构建路径或 bundle ID 随构建变化（例如路径中包含版本号，或每个分支使用不同的 bundle ID 后缀），声明 `identity`，让录制内容在重命名后仍然有效。
 
 | 抛出错误 | 发生条件 |
 | --- | --- |
@@ -352,7 +355,7 @@ test('offline banner', { platforms: ['android'] }, async ({ app, device, screen 
 | [`clipboard`](#clipboard) | `Promise<string>` |
 | [`setClipboard`](#setclipboard) | `Promise<void>` |
 
-每个异步方法都会记录为名为 `device.<method>` 的步骤，受 `config.actionTimeout` 限制。改变屏幕的方法在 [`transition`](#transition) 预算中计为操作，具体列表见该条目。各条目使用的类型见[类型](#device-fixture)。
+每个异步方法都会记录为名为 `device.<method>` 的步骤，受 `config.actionTimeout` 限制。改变屏幕的方法在 [`transition`](#transition) 预算中计为操作，具体列表见该条目。
 
 | 抛出错误 | 发生条件 |
 | --- | --- |
@@ -764,7 +767,7 @@ await device.pressRemote('play-pause');
 
 大多数 Android TV 遥控器只有一个用于切换播放/暂停的播放键，对应 `play-pause`。`play` 是专用的播放键。
 
-[`RemoteKey`](#device-fixture) 列出了所有按键。在 Apple TV 上，`back` 和 `menu` 对应同一个 Siri Remote 按键。
+`RemoteKey` 列出了所有按键。在 Apple TV 上，`back` 和 `menu` 对应同一个 Siri Remote 按键。
 
 | 抛出错误 | 发生条件 |
 | --- | --- |
@@ -942,11 +945,12 @@ await device.keyboard.press('Backspace');
 await device.keyboard.press('Enter');
 ```
 
-`locator.press` 在已列出的字段上接受相同的按键。除选择器 `combobox` 外，对任何 `fill` 可输入的字段，如果该字段尚未获得焦点，它会先点击该字段。它拒绝在非已启用、可编辑的 `textbox`、`searchbox` 或 `combobox` 控件上执行 `Backspace`，因为删除操作会落到当前保持焦点的其他字段中。这包括未分类的 iOS 元素（角色为 `other`，Compose Multiplatform 和 Flutter 字段会读取为此角色），它可能是文本容器而非输入框：对其请改用 `fill` 或 `clear`。
+`locator.press` 在已列出的字段上接受相同的按键。除选择器 `combobox` 外，对任何 `fill` 可输入的字段，如果该字段尚未获得焦点，它会先点击该字段。此类字段被禁用时，点击不会让它获得焦点，因此在未获得焦点的已禁用此类字段上按字符、`Space` 或 `Enter` 会以 `ACTION_FAILED` 失败且不发送任何内容，否则按键会落到当前保持焦点的其他字段中。它拒绝在非已启用、可编辑的 `textbox`、`searchbox` 或 `combobox` 控件上执行 `Backspace`，因为删除操作会落到当前保持焦点的其他字段中。这包括未分类的 iOS 元素（角色为 `other`，Compose Multiplatform 和 Flutter 字段会读取为此角色），它可能是文本容器而非输入框：对其请改用 `fill` 或 `clear`。
 
 | 抛出错误 | 发生条件 |
 | --- | --- |
 | `INVALID_ARGUMENT` | `type` 收到非字符串，或 `press` 收到不符合[按键语法](/reference/engine#keys)的字符串。 |
+| `ACTION_FAILED` | `locator.press` 以字符、`Space` 或 `Enter` 作用于一个会先点击的字段（除选择器 `combobox` 外任何 `fill` 可输入的字段），而该字段已禁用且未获得焦点。不会点击或发送任何内容。在该字段上按 `Backspace` 仍为 `UNSUPPORTED_CAPABILITY`。 |
 | `UNSUPPORTED_CAPABILITY` | `press` 收到修饰键或 `Enter`、`Space`、`Backspace` 以外的具名按键，例如 `Tab`、`Escape` 或方向键。或者在云提供方通过 agent-device 租用的 Android 设备（BrowserStack、TestMu AI、Revyl）上向 `press` 传入 `Backspace`，此时 agent-device 不会发送删除键。不会发送任何输入。在 Revyl iOS 设备上，`type` 以及传入字符、`Space` 或 `Backspace` 的 `press` 也会失败，因为 Revyl 只能在坐标点输入文本；此时 `locator.press` 已先点击该字段使其获得焦点。 |
 
 #### `clipboard`
@@ -1026,7 +1030,7 @@ tools: { ...mobileTools(iphoneDuo), ...foldTools(iphoneDuo) },
 语法动词无需工具包。引擎声明的操作为智能体提供：
 
 - `tap`、`double_tap`、`long_press`、`hover`、`type`、`press`、`check`、`scroll`、`drag`、按 `text` 执行的 `scroll_to`（翻动列表，直到包含该文本的行被绘制）、`back` 和 `dismiss_keyboard`。
-- 像素工具 `screenshot`、`tap_at`、`hover_at`（仅限已列出的控件）、`drag_at`（仅限两个不同的已列出控件之间）、`swipe_at`（在两个裸坐标点之间滑动，支持录制和回放，自 `e2e` 0.27.0 起提供）、`type_at` 和 `press_at`。坐标操作可以点击无障碍树中不存在的控件。
+- 像素工具 `screenshot`、`tap_at`、`hover_at`（仅限已列出的控件）、`drag_at`（仅限两个不同的已列出控件之间）、`swipe_at`（在两个裸坐标点之间滑动，支持录制和回放）、`type_at` 和 `press_at`。坐标操作可以点击无障碍树中不存在的控件。
 - `type_secret`，仅填入步骤声明的机密值。
 
 设备上不支持 `right_click`、`select`、按节点 ID 执行的 `scroll_to`、`upload` 或 `navigate`，也不提供 `select_at`。
@@ -1138,111 +1142,7 @@ await agent.act('Open About and read the iOS version');
 - 声明 `app.bundleId` 并先调用 `app.open()`，让步骤从同一屏幕开始。
 - 通过 `device` 测试夹具在步骤之间切换应用，不要在单个步骤内部切换。
 - 在 [`device.openLink`](#openlink) 之后记录的步骤，会在链接再次到达相同屏幕时回放。
-
-## 类型
-
-### 引擎选项
-
-每个 `MobileOptions` 成员都在相应的[引擎](#engine)条目中声明。
-
-```ts
-export type PermissionState = 'grant' | 'deny' | 'reset';
-
-export type LaunchPermissions = Readonly<Partial<Record<DevicePermission, PermissionState>>> | 'all';
-```
-
-### 设备测试夹具
-
-每个 `Device` 成员都在相应的[设备](#device)条目中声明。
-
-```ts
-export interface OpenAppOptions {
-  readonly relaunch?: boolean;
-  readonly launchArguments?: LaunchArguments;
-  readonly permissions?: LaunchPermissions;
-}
-
-export type DevicePermission =
-  | 'camera'
-  | 'microphone'
-  | 'photos'
-  | 'contacts'
-  | 'notifications'
-  | 'calendar'
-  | 'location'
-  | 'reminders'
-  | 'motion'
-  | 'siri'
-  | 'media-library';
-
-export type RemoteKey =
-  | 'up'
-  | 'down'
-  | 'left'
-  | 'right'
-  | 'select'
-  | 'back'
-  | 'menu'
-  | 'home'
-  | 'play'
-  | 'pause'
-  | 'play-pause'
-  | 'stop'
-  | 'rewind'
-  | 'fast-forward'
-  | 'next'
-  | 'previous';
-
-export type HardwareButton = 'volume-up' | 'volume-down' | 'power';
-
-export type DeviceOrientation = 'portrait' | 'portrait-upside-down' | 'landscape-left' | 'landscape-right';
-
-export type FoldPose = 'closed' | 'half-open' | 'open';
-
-export interface InstallAppOptions {
-  readonly app?: string;
-  readonly reinstall?: boolean;
-}
-
-export interface InstalledApp {
-  readonly app: string;
-  readonly bundleId?: string;
-}
-
-export interface ForegroundApp {
-  readonly name: string;
-  readonly bundleId?: string;
-}
-
-export type BiometricSensor = 'faceid' | 'touchid' | 'fingerprint';
-
-export interface DeviceSession {
-  readonly platform: MobilePlatform;
-  readonly session: string;
-  readonly deviceId: string;
-  readonly deviceName: string;
-  readonly selection: DeviceSelection;
-  readonly client: DeviceSessionClient;
-}
-
-export interface DeviceSelection {
-  readonly platform: MobilePlatform;
-  readonly device?: string;
-  readonly udid?: string;
-  readonly serial?: string;
-}
-```
-
-| 字段 | 说明 |
-| --- | --- |
-| `DeviceSession.session` | `e2e-<target>-<worker slot>`，`launch()` 宿主为 `e2e-<target>-<hostId>-<worker slot>`，设置 [`session`](#session) 选项时为 `<session>-<worker slot>`。 |
-| `DeviceSession.deviceId` | 模拟器 UDID 或 Android 序列号。 |
-| `DeviceSession.selection` | 将其展开到可在 `app.open()` 之前运行的调用中。 |
-| `DeviceSelection` | 平台，以及 `device`（名称）、`udid`（模拟器 UDID）或 `serial`（Android 序列号）之一。 |
-
-### 导出类型
-
-`MobileEngine`、`MobileOptions`、`MobilePlatform`、`DevicePermission`、`LaunchPermissions`、`PermissionState`、`DeviceClientConfig`、`DeviceConnection`、`DeviceDaemon`、`DeviceProvider`、`DeviceLease`、`DeviceReleaseContext`、`DeviceRequest`、`Device`、`DeviceSession`、`DeviceSessionClient`、`DeviceSelection`、`DeviceOrientation`、`BiometricSensor`、`ForegroundApp`、`FoldPose`、`InstallAppOptions`、`InstalledApp`、`OpenAppOptions`、`MobileContext`、`MobileScreen` 和 `MobileKeyboard` 由 `@e2e-dev/mobile` 导出。运行时导出包括 `mobile`，以及带有 `device` 测试夹具类型的 `test`、`describe`、`beforeEach`、`afterEach`、`beforeAll` 和 `afterAll`。设备会在测试之间保留状态，因此 `device`、`app` 和 `screen` 是[工作进程测试夹具](/reference/test#worker-fixtures)，`beforeAll` 和 `afterAll` 也会得到它们。`mobileTools`、`tvTools` 和 `foldTools` 来自 `@e2e-dev/mobile/tools`。
+- 声明 [`app.identity`](/reference/config#identity) 后，location 会用该标识而不是 bundle ID 来表示被测应用，因此录制内容可以在 bundle ID 不同的构建（例如 `com.example.app.pr123`）上回放。其他应用仍使用自己的 bundle ID。
 
 ## 相关内容
 

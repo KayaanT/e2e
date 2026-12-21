@@ -1,16 +1,8 @@
-/**
- * Every deterministic verb, read, and matcher on the Control Inventory
- * scenario: plain controls with every state exposed, so a verb that fails
- * here fails on the device or in the engine, never in the app. Each state
- * assertion pairs with the status line the app prints.
- */
-
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import type { Screen } from 'e2e';
 import { expect, openScenario, test } from './fixtures.ts';
 
-/** What a rejected promise carried, for asserting on its error code. */
 async function rejection(promise: Promise<unknown>): Promise<{ code?: string; message?: string } | undefined> {
   return promise.then(
     () => undefined,
@@ -18,19 +10,15 @@ async function rejection(promise: Promise<unknown>): Promise<{ code?: string; me
   );
 }
 
-/** Shows one of the scenario's three sections; every control of it fits on screen. */
 async function showSection(screen: Screen, name: 'Fields' | 'Toggles' | 'Gestures'): Promise<void> {
   await screen.getByTestId(`tab-${name.toLowerCase()}`).tap();
 }
 
 test.describe('control inventory', () => {
-  test.beforeEach(async ({ app, device, screen }) => {
-    await openScenario({ app, device, screen }, 'Control Inventory');
+  test.beforeEach(async ({ context }) => {
+    await openScenario(context, 'Control Inventory');
   });
 
-  // iOS reports a React Native text input twice, as a host view and the
-  // field inside it, both carrying the label; a label query answers with the
-  // field, the innermost match, as a text query does.
   test('a label query resolves a labeled text field', async ({ screen }) => {
     await expect(screen.getByLabel('Name field')).toHaveValue('Ada Lovelace');
     await expect(screen.getByLabel(/^Name/)).toHaveAccessibleName('Name field');
@@ -47,9 +35,6 @@ test.describe('control inventory', () => {
     await expect(screen.getByTestId('name-echo')).toHaveText('name: Grace Hopper');
 
     await name.clear();
-    // XCTest reports an empty field's placeholder as its value and flags
-    // nothing, so on a host without the simulator's accessibility bridge the
-    // echo is what says the field is empty.
     await expect(screen.getByTestId('name-echo')).toHaveText('name:');
     await name.press('Enter');
   });
@@ -73,9 +58,6 @@ test.describe('control inventory', () => {
     }
   });
 
-  // The keyboard stays up on purpose: Return on a secure field makes iOS
-  // offer to save the password, a sheet the next test never sees because
-  // every attempt relaunches the app.
   test('a secure field takes a fill and denies value reads', async ({ screen }) => {
     const passphrase = screen.getByTestId('passphrase-input');
     await passphrase.fill('correct horse');
@@ -93,16 +75,16 @@ test.describe('control inventory', () => {
     await expect(screen.getByTestId('key-status')).toHaveText('key: Enter');
   });
 
-  test('device.keyboard types into the focused field and Backspace deletes', async ({ device, screen }) => {
+  test('device.keyboard types into the focused field and Backspace deletes', async ({ screen }) => {
     const key = screen.getByTestId('key-input');
     await key.tap();
-    await device.keyboard.type('abc');
+    await screen.keyboard.type('abc');
     await expect(key).toHaveValue('abc');
-    await device.keyboard.press('Backspace');
+    await screen.keyboard.press('Backspace');
     await expect(key).toHaveValue('ab');
     await key.press('Backspace');
     await expect(key).toHaveValue('a');
-    await device.keyboard.press('Enter');
+    await screen.keyboard.press('Enter');
     await expect(screen.getByTestId('key-status')).toHaveText('key: Enter');
   });
 
@@ -120,6 +102,17 @@ test.describe('control inventory', () => {
 
     await screen.getByRole('textbox', 'Autofocus field').press('Enter');
     await expect(status).toHaveText('focus: none');
+  });
+
+  test('press on a disabled field sends no key to the field that kept focus', async ({ screen }) => {
+    await screen.getByRole('button', 'Show focus fields').tap();
+    const first = screen.getByRole('textbox', 'Autofocus field');
+    await expect(first).toBeFocused();
+    for (const key of ['x', 'Enter']) {
+      expect((await rejection(screen.getByTestId('locked-input').press(key)))?.code).toBe('ACTION_FAILED');
+    }
+    await expect(first).toHaveValue('');
+    await expect(screen.getByTestId('focus-status')).toHaveText('focus: Autofocus field');
   });
 
   test('toBeFocused follows the focus', async ({ screen }) => {
@@ -143,7 +136,6 @@ test.describe('control inventory', () => {
     await expect(wifi).toBeChecked();
     expect(await wifi.isChecked()).toBe(true);
     await expect(screen.getByTestId('wifi-status')).toHaveText('wifi: on');
-    // Already on: a second check sends nothing and leaves it on.
     await wifi.check();
     await expect(screen.getByTestId('wifi-status')).toHaveText('wifi: on');
 
@@ -152,9 +144,6 @@ test.describe('control inventory', () => {
     await expect(screen.getByTestId('wifi-status')).toHaveText('wifi: off');
   });
 
-  // React Native gives the checkbox and radio roles no UIKit trait and spells
-  // them into the accessibility value instead ("checkbox, unchecked"); the
-  // engine reads the role back, so a role query finds them on both platforms.
   test('checkbox and radio roles answer getByRole, and a checkbox toggles by tap', async ({ screen }) => {
     await showSection(screen, 'Toggles');
     await expect(screen.getByRole('radio')).toHaveCount(3);
@@ -170,8 +159,6 @@ test.describe('control inventory', () => {
     await expect(screen.getByTestId('newsletter-status')).toHaveText('newsletter: off');
   });
 
-  // The state words after the role ("checked", "unchecked") are the checked
-  // state on iOS.
   test('checkbox and radio roles check, uncheck, and report their state', async ({ screen }) => {
     await showSection(screen, 'Toggles');
     const newsletter = screen.getByRole('checkbox', 'Newsletter');
@@ -182,7 +169,6 @@ test.describe('control inventory', () => {
     await expect(newsletter).toBeChecked();
     expect(await newsletter.isChecked()).toBe(true);
     await expect(screen.getByTestId('newsletter-status')).toHaveText('newsletter: on');
-    // Already on: a second check sends nothing and leaves it on.
     await newsletter.check();
     await expect(screen.getByTestId('newsletter-status')).toHaveText('newsletter: on');
 
@@ -198,21 +184,15 @@ test.describe('control inventory', () => {
     await expect(medium).toBeChecked();
     await expect(small).not.toBeChecked();
     await expect(screen.getByTestId('size-status')).toHaveText('size: Medium');
+    expect((await rejection(medium.uncheck()))?.code).toBe('ACTION_FAILED');
+    await expect(medium).toBeChecked();
+    await expect(screen.getByTestId('size-status')).toHaveText('size: Medium');
   });
 
-  // React Native 0.86 gives the tab role no UIKit trait and, unlike checkbox
-  // and radio, spells nothing into the accessibility value on the new
-  // architecture, so an iOS tab is an Other carrying only the selected trait.
-  // On Android it is a plain View whose role description (`Tab`) agent-device
-  // 0.21.14 carries and the engine reads.
   test('a tab role answers getByRole', { platforms: ['android'] }, async ({ screen }) => {
     await expect(screen.getByRole('tab')).toHaveCount(4);
   });
 
-  // A radio's state is `checked`: React Native spells it into the iOS value.
-  // The `selected` trait beside it only reaches the tree through the
-  // simulator's accessibility bridge, which a CI Mac does not always provide,
-  // so it is not what a radio is read by.
   test('a radio group reports the checked option', async ({ screen }) => {
     await showSection(screen, 'Toggles');
     const sizes = screen.getByLabel(/^(Small|Medium|Large)$/);
@@ -241,9 +221,6 @@ test.describe('control inventory', () => {
     await expect(screen.getByTestId('delayed-status')).toHaveText('delayed: pressed');
   });
 
-  // iOS leaves a `display: none` view out of the accessibility tree rather
-  // than marking it hidden, so the ghost is absent (count 0, not attached)
-  // and its twin the one match.
   test('a display: none element is absent rather than hidden, its visible twin attached', async ({ screen }) => {
     await showSection(screen, 'Toggles');
     const ghost = screen.getByTestId('ghost-text');
@@ -265,10 +242,6 @@ test.describe('control inventory', () => {
     await expect(screen.getByTestId('inventory-header')).toHaveAccessibleName(/heading$/);
   });
 
-  // Which tab is selected shows in the section it reveals. iOS gives a React
-  // Native tab no trait, and its `selected` state only reaches the tree
-  // through the simulator's accessibility bridge, which a CI Mac does not
-  // always provide; the section content is the same fact on every host.
   test('a tab row answers count, all, texts, filters, positions, and switching', async ({ screen }) => {
     const tabs = screen.getByLabel(/^(Fields|Toggles|Gestures)$/);
     await expect(tabs).toHaveCount(3);
@@ -293,9 +266,6 @@ test.describe('control inventory', () => {
     expect(await each[2]!.textContent()).toBe('Gestures');
   });
 
-  // iOS reports React Native views as leaf siblings of their children, so a
-  // row never contains its texts. The scenario's scroll view is a container
-  // the tree does nest on both platforms.
   test('a list answers counts, list-form text, reads, and boxes in order', async ({ screen }) => {
     await showSection(screen, 'Gestures');
     const rows = screen.getByTestId('fruit-row');
@@ -343,15 +313,6 @@ test.describe('control inventory', () => {
     await expect(screen.getByTestId('gesture-status')).toHaveText('gesture: long press');
   });
 
-  // The engine sends a double tap as two presses, since agent-device's own
-  // double-tap gesture reaches a Pressable as one press. The app prints how
-  // many taps arrived and how far apart, so a pair that missed the window
-  // shows what the device delivered.
-  // agent-device 0.21.13's iOS runner lands two presses 284 to 285 ms apart
-  // (its XCTest tap cadence: press --count 2; 401 ms with --interval-ms 120)
-  // and its --double-tap gesture reaches a Pressable as one press, so on iOS
-  // the scenario's 300 ms window has no margin and reads the pair as two
-  // single taps on a loaded machine. Android lands the pair inside it.
   test('a double tap lands inside the 300 ms window', { platforms: ['android'] }, async ({ screen }) => {
     await showSection(screen, 'Gestures');
     await screen.getByRole('button', 'Double-tap me').doubleTap();
@@ -359,26 +320,24 @@ test.describe('control inventory', () => {
     await expect(screen.getByTestId('gesture-status')).toHaveText('gesture: double tap');
   });
 
-  // tap({ count: 3 }) is agent-device's press with count 3: three presses at
-  // the double-tap cadence. The scenario counts what arrives; the 300 ms
-  // window is left alone, since iOS lands presses about 285 ms apart.
   test('tap({ count: 3 }) lands three presses', async ({ screen }) => {
     await showSection(screen, 'Gestures');
     await screen.getByRole('button', 'Double-tap me').tap({ count: 3 });
     await expect(screen.getByTestId('tap-count')).toContainText('3 taps');
   });
 
-  // Android bounds and points are the screen's physical pixels: agent-device
-  // 0.21.15 reports the emulator's display density in its snapshot metadata,
-  // but rects and points stay physical pixels and the engine does not scale
-  // them yet, so the pad's 240 by 100 reads as 630 by 263 on a 2.625x emulator.
-  test('pointer verbs land at the point asked for', { platforms: ['ios'] }, async ({ screen }) => {
+  test('pointer verbs land at the point asked for', async ({ screen, platform }) => {
     await showSection(screen, 'Gestures');
     const pad = screen.getByLabel('Tap pad');
     const box = await pad.boundingBox();
     if (box === null) throw new Error('pad has no box');
-    expect(box.width).toBe(240);
-    expect(box.height).toBe(100);
+    if (platform === 'android') {
+      expect(box.width).toBeCloseTo(240, 0);
+      expect(box.height).toBeCloseTo(100, 0);
+    } else {
+      expect(box.width).toBe(240);
+      expect(box.height).toBe(100);
+    }
 
     await screen.tapAt({ x: box.x + 40, y: box.y + 30 });
     await expect(screen.getByTestId('pad-status')).toHaveText('pad: 40,30');
@@ -392,10 +351,6 @@ test.describe('control inventory', () => {
     const swipePad = screen.getByTestId('swipe-pad');
     const swipeBox = await swipePad.boundingBox();
     if (swipeBox === null) throw new Error('swipe pad has no box');
-    // A left-to-right fling anywhere on the screen pops it (the stack's back
-    // gesture, wherever it starts), so the path runs right to left. The
-    // finger goes down exactly at `from`; agent-device swipes as a fling that
-    // lifts about 10 pt short of `to` (111 for 100 here), hence the tolerance.
     await screen.swipe({
       from: { x: swipeBox.x + 300, y: swipeBox.y + 40 },
       to: { x: swipeBox.x + 100, y: swipeBox.y + 40 },
@@ -404,10 +359,8 @@ test.describe('control inventory', () => {
     await expect(swipeStatus).toContainText('swipe: 300,40 to ');
     const path = /^swipe: 300,40 to (\d+),40$/.exec((await swipeStatus.textContent()) ?? '');
     if (path === null) throw new Error('swipe status has no path');
-    expect(Math.abs(Number(path[1]) - 100)).toBeLessThanOrEqual(15);
+    expect(Math.abs(Number(path[1]) - 100)).toBeLessThanOrEqual(platform === 'android' ? 20 : 15);
 
-    // `direction` is the scroll direction: content to the right comes into
-    // view when the finger moves left, so the end lands left of the start.
     await swipePad.swipe({ direction: 'right' });
     await expect
       .poll(async () => {
@@ -424,44 +377,46 @@ test.describe('control inventory', () => {
     expect(ambiguous?.code).toBe('LOCATOR_AMBIGUOUS');
   });
 
-  test('a clip cuts the screen as a locator screenshot cuts its match, and a full page is refused', async ({ app, screen }) => {
+  test('a clip cuts the screen as a locator screenshot cuts its match, and a full page is refused', async ({ screen }) => {
     const header = screen.getByTestId('inventory-header');
-    // Both are cut from the device's screenshot at its own density, so a still header comes out the same bytes. Right
-    // after the scenario opens, its push transition can still move and repaint the header, so each round measures it again.
     await expect.poll(async () => {
       const box = await header.boundingBox();
       if (box === null) return false;
-      const clipped = await app.screenshot('header-clip', { clip: box });
+      const clipped = await screen.screenshot('header-clip', { clip: box });
       const matched = await header.screenshot('header-match');
       return readFileSync(clipped).equals(readFileSync(matched));
     }, { timeout: 15_000 }).toBe(true);
-    expect(await rejection(app.screenshot({ clip: { x: 0, y: 100_000, width: 10, height: 10 } }))).toMatchObject({ code: 'INVALID_ARGUMENT' });
-    // A device screen has no page past it to capture.
-    expect(await rejection(app.screenshot({ fullPage: true }))).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(await rejection(screen.screenshot({ clip: { x: 0, y: 100_000, width: 10, height: 10 } }))).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(await rejection(screen.screenshot({ fullPage: true }))).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     expect(await rejection(expect(screen).toHaveScreenshot('inventory-page', { fullPage: true }))).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
   });
 
-  test('screenshot, restart, and clearState reopen the app on its home list', async ({ app, screen }) => {
-    const shot = await app.screenshot('inventory');
+  test('screenshot, restart, and clearState reopen the app on its home list', async ({ app, context, screen }) => {
+    const shot = await screen.screenshot('inventory');
     expect(isAbsolute(shot)).toBe(true);
     expect(shot).toMatch(/[\\/]screenshots[\\/]\d{3}-inventory\.png$/);
     expect(existsSync(shot)).toBe(true);
 
-    await app.restart();
+    await app.close();
+    await app.open();
     await expect(screen.getByTestId('Login Form')).toBeVisible();
     await expect(screen.getByTestId('inventory-header')).toBeHidden();
 
-    await app.clearState();
+    await context.storage.clear();
+    await app.open();
     await expect(screen.getByTestId('Login Form')).toBeVisible();
   });
 });
 
 test.describe('refusals', () => {
+  test.beforeEach(async ({ app }) => {
+    await app.open();
+  });
+
   test('verbs a device never declares are refused before the engine', async ({ screen }) => {
     const row = screen.getByTestId('Login Form');
     for (const attempt of [
       () => row.selectOption('Small'),
-      () => row.scrollIntoView(),
       () => row.secondaryTap(),
       () => row.setInputFiles('assets/icon.png'),
     ]) {

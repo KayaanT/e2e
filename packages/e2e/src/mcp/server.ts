@@ -1,26 +1,15 @@
-/**
- * The `e2e mcp` server: a live session on the app for a coding agent, with
- * the skill as resources, served over one stdio transport. The tool list is
- * four tools and never changes. The session's own vocabulary is a catalog
- * behind `call`, so it follows the config the agent opens rather than the
- * config the server started next to. Streams are injected, so the CLI hands
- * it the process's and a test hands it pipes.
- */
-
 import type { Readable, Writable } from 'node:stream';
-import { McpServer, ResourceTemplate } from '@modelcontextprotocol/server';
+import { McpServer } from '@modelcontextprotocol/server';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
-import { readGuide, skillTopics } from '../cli/skill.ts';
-import { ConfigurationError, errorMessage } from '@e2e-dev/core/lib/internal/errors';
+import { readSkillOverview } from '../cli/skill.ts';
+import { errorMessage } from '@e2e-dev/core/lib/internal/errors';
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
-import { loadEngineConfig, loadProjectConfig, locateProjectConfig } from './config.ts';
-import { userEnginesDir } from './default-engine.ts';
-import type { McpOutput } from './output.ts';
-import { READ_WRITING_GUIDE, SessionHost } from './session.ts';
-import { connectHeldTest } from './step-attachment.ts';
-import type { McpSessionSummary } from './usage.ts';
+import { sessionHints } from '../session-tools/surface.ts';
+import type { SessionOutput } from '../session/output.ts';
+import { createProjectSessionHost } from '../session/process.ts';
+import type { McpSessionSummary } from '../session/usage.ts';
+import { mcpToolSpecs } from './tools.ts';
 
-/** The client as it named itself in `initialize`. */
 export interface McpClient {
   readonly name: string;
   readonly version: string;
@@ -28,26 +17,17 @@ export interface McpClient {
 
 export interface ServeOptions {
   readonly cwd: string;
-  /** The config every session loads unless `open_session` names one. */
   readonly configPath?: string | undefined;
-  /** The target every session opens on; otherwise a call names one, or the only one is used. */
   readonly target?: string | undefined;
-  /** Whether a session shows its UI when `open_session` does not set `headed`. */
   readonly headed: boolean;
-  /** How many sessions may be open at once, from `--max-sessions`. */
   readonly maxSessions?: number | undefined;
   readonly env: NodeJS.ProcessEnv;
   readonly version: string;
   readonly stdin: Readable;
-  /** The protocol stream: nothing else may write to it. */
   readonly stdout: Writable;
-  /** Diagnostics for the operator, normally stderr. */
   readonly log: (line: string) => void;
-  /** What user code in this process prints: held while a config loads, and its unfinished lines released once no tool call is in flight. */
-  readonly output?: Pick<McpOutput, 'withholdDuring' | 'duringCall'> | undefined;
-  /** Ends the server from outside: a process signal. */
+  readonly output?: Pick<SessionOutput, 'withholdDuring' | 'duringCall' | 'trackWork'> | undefined;
   readonly signal?: AbortSignal | undefined;
-  /** Told once per `open_session`, when its session closes or its open fails, with the client that asked; undefined before `initialize`. */
   readonly onSessionEnd?: ((summary: McpSessionSummary, client: McpClient | undefined) => void) | undefined;
 }
 
@@ -55,11 +35,10 @@ const INSTRUCTIONS = `e2e is a local-first end-to-end test runner. This server d
 To use a desktop app on this computer for the user (open it, click, type, read a result), no project is needed: open_session {engine: "@e2e-dev/desktop", app: {bundleId: "<app>"}}. The session reads the app's controls as text, so it needs no screenshot, and in most apps it works in the background, leaving the user's pointer and keyboard free.
 open_session returns a session ID and the session's tools. call {tool, args} runs one of those tools; call {tool: "observe"} lists the screen. close_session when done.
 Several sessions can be open at once, so each parallel agent can open its own browser or device. Pass the session ID from open_session to tools, call, and close_session.
-${READ_WRITING_GUIDE} When you write one, write it (tests/*.e2e.ts) while you walk the flow, adding each step to the file as you take it, and run it with npx e2e run tests/x.e2e.ts. To fix a failing test, open_session {test: "tests/x.e2e.ts:12"} runs it in a session and stops on the screen where it failed. Resources e2e://guide and e2e://guide/{topic} hold the guides.`;
+${sessionHints('mcp').writingGuide} When you write one, write it (tests/*.e2e.ts) while you walk the flow, adding each step to the file as you take it, and run it with npx e2e run tests/x.e2e.ts. To fix a failing test, open_session {test: "tests/x.e2e.ts:12"} runs it in a session and stops on the screen where it failed. Resource e2e://guide holds the guide.`;
 
 type LogLevel = 'info' | 'warning' | 'error';
 
-/** Serves until the client disconnects or `signal` aborts; resolves with the exit code. */
 export async function serveMcp(options: ServeOptions): Promise<number> {
   const server = new McpServer(
     { name: 'e2e', title: 'e2e', version: options.version },
@@ -72,17 +51,16 @@ export async function serveMcp(options: ServeOptions): Promise<number> {
   };
 
   const output = options.output;
-  const host = new SessionHost({
-    connectAttachment: (id, sessionId, signal) =>
-      connectHeldTest(options.cwd, options.version, id, sessionId, signal, (text) => log('info', text)),
-    locateConfig: (configPath) => locateProjectConfig({ cwd: options.cwd, configPath: configPath ?? options.configPath }),
-    loadConfig: (configPath, graph) => loadProjectConfig(configPath, options.env, graph),
-    loadEngineConfig: (session) => loadEngineConfig({ cwd: options.cwd, configPath: options.configPath, env: options.env, enginesDir: userEnginesDir() }, session),
-    withholdOutput: output === undefined ? undefined : (load) => output.withholdDuring(load),
-    env: options.env,
+  const host = createProjectSessionHost({
+    cwd: options.cwd,
+    version: options.version,
+    gateway: 'mcp',
+    configPath: options.configPath,
+    defaultTarget: options.target,
     headed: options.headed,
     maxSessions: options.maxSessions,
-    defaultTarget: options.target,
+    env: options.env,
+    output,
     log,
     onSessionEnd: (summary) => {
       const client = server.server.getClientVersion();
@@ -90,7 +68,7 @@ export async function serveMcp(options: ServeOptions): Promise<number> {
     },
   });
 
-  for (const spec of host.toolSpecs()) {
+  for (const spec of mcpToolSpecs(host)) {
     server.registerTool(
       spec.name,
       {
@@ -108,14 +86,9 @@ export async function serveMcp(options: ServeOptions): Promise<number> {
 
   const transport = new StdioServerTransport(options.stdin, options.stdout);
   const closed = new Promise<string>((resolve) => {
-    // The SDK's Server exposes a plain callback property, not an event target.
-    // oxlint-disable-next-line unicorn/prefer-add-event-listener
+    // oxlint-disable-next-line unicorn/prefer-add-event-listener -- the SDK exposes onclose as a callback property
     server.server.onclose = () => resolve('server shutdown');
     options.signal?.addEventListener('abort', () => resolve('server shutdown'), { once: true });
-    // The stdio transport never closes on its own: a client that ends stdin,
-    // or dies and takes both pipes with it, is noticed here. A write to a
-    // stdout nobody reads fails with EPIPE; with no listener that error
-    // would kill the server and leave its app processes running.
     const gone = (): void => {
       disconnected = true;
       resolve('client disconnected');
@@ -138,27 +111,11 @@ export async function serveMcp(options: ServeOptions): Promise<number> {
   return 0;
 }
 
-/** The skill as resources, for clients that read context without a tool call. */
 function registerGuide(server: McpServer): void {
   server.registerResource(
     'guide',
     'e2e://guide',
-    { title: 'e2e guide', description: 'How to set up e2e, write tests, use agent steps, run the CLI, and read a failing run', mimeType: 'text/markdown' },
-    async (uri) => ({ contents: [{ uri: uri.href, mimeType: 'text/markdown', text: readGuide(undefined) ?? 'The skill is not part of this installation.' }] }),
-  );
-  server.registerResource(
-    'guide-topic',
-    new ResourceTemplate('e2e://guide/{topic}', {
-      list: async () => ({
-        resources: skillTopics().map((topic) => ({ uri: `e2e://guide/${topic}`, name: topic, mimeType: 'text/markdown' })),
-      }),
-    }),
-    { title: 'e2e guide topic', description: `One topic of the guide: ${skillTopics().join(', ')}`, mimeType: 'text/markdown' },
-    async (uri, variables) => {
-      const topic = String(variables['topic']);
-      const text = readGuide(topic);
-      if (text === undefined) throw new ConfigurationError('UNKNOWN_TOPIC', `unknown topic "${topic}"; topics: ${skillTopics().join(', ')}`);
-      return { contents: [{ uri: uri.href, mimeType: 'text/markdown', text }] };
-    },
+    { title: 'e2e guide', description: 'Rules for writing, running, and debugging e2e tests, plus where to read the bundled docs', mimeType: 'text/markdown' },
+    async (uri) => ({ contents: [{ uri: uri.href, mimeType: 'text/markdown', text: readSkillOverview() ?? 'The skill is not part of this installation.' }] }),
   );
 }

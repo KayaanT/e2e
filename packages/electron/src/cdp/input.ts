@@ -1,9 +1,3 @@
-/**
- * Trusted input over `Input.*`: a keyboard and a mouse for one page, sharing
- * what `electron.keyboard.down` and `electron.mouse.down` hold across the
- * app's windows while keeping a gesture's own chords and presses on its page.
- */
-
 import type { Session } from './connection.ts';
 import { KEY_LAYOUT, MAC_EDITING_COMMANDS, type KeyDescription } from './keys.ts';
 
@@ -14,9 +8,7 @@ const MODIFIERS: readonly Modifier[] = ['Alt', 'Control', 'Meta', 'Shift'];
 const KEYPAD_LOCATION = 3;
 const IS_MAC = process.platform === 'darwin';
 
-/** The page input is sent to. */
 export interface InputTarget {
-  /** The session of the page's target. */
   readonly session: Session;
 }
 
@@ -24,47 +16,40 @@ function isModifier(key: string): key is Modifier {
   return (MODIFIERS as readonly string[]).includes(key);
 }
 
-/** The `Input.*` modifiers bit mask. */
 function modifiersMask(modifiers: ReadonlySet<Modifier>): number {
   return (modifiers.has('Alt') ? 1 : 0) | (modifiers.has('Control') ? 2 : 0) | (modifiers.has('Meta') ? 4 : 0) | (modifiers.has('Shift') ? 8 : 0);
 }
 
-/** The `Input.dispatchMouseEvent` buttons bit mask. */
 function buttonsMask(buttons: ReadonlySet<MouseButton>): number {
   return (buttons.has('left') ? 1 : 0) | (buttons.has('right') ? 2 : 0) | (buttons.has('middle') ? 4 : 0);
 }
 
-/** `ControlOrMeta` is Meta on macOS and Control elsewhere. */
 function platformKey(key: string): string {
-  return key === 'ControlOrMeta' ? (IS_MAC ? 'Meta' : 'Control') : key;
+  if (key !== 'ControlOrMeta') return key;
+  return IS_MAC ? 'Meta' : 'Control';
 }
 
-/** Whether the keyboard has a key by this name: a key code (`Enter`, `Space`) or a character of the US layout. */
 export function hasKey(key: string): boolean {
   return KEY_LAYOUT.has(platformKey(key));
 }
 
-/** Records `target` as an owner of `key`. */
 function addOwner<K>(map: Map<K, Set<InputTarget>>, key: K, target: InputTarget): void {
   const existing = map.get(key);
   if (existing !== undefined) existing.add(target);
   else map.set(key, new Set([target]));
 }
 
-/** Removes `target` from `map.get(key)`, deleting the key once no owner remains. */
 function removeOwner<K>(map: Map<K, Set<InputTarget>>, key: K, target: InputTarget): void {
   const owners = map.get(key);
   owners?.delete(target);
   if (owners?.size === 0) map.delete(key);
 }
 
-/** The modifier a key code is (`ShiftRight` is `Shift`), if it is one. */
 function modifierOf(code: string): Modifier | undefined {
   const key = KEY_LAYOUT.get(code)?.key;
   return key !== undefined && isModifier(key) ? key : undefined;
 }
 
-/** Keys and mouse buttons `electron.keyboard.down` and `electron.mouse.down` hold across an app's windows. */
 export class HeldInput {
   readonly modifiers = new Map<Modifier, Set<InputTarget>>();
   readonly keys = new Map<string, Set<InputTarget>>();
@@ -72,19 +57,16 @@ export class HeldInput {
   #lastButton: MouseButton | 'none' = 'none';
   #writes = 0;
 
-  /** The button of the newest press, or `none` after a release. */
   get lastButton(): MouseButton | 'none' {
     return this.#lastButton;
   }
 
-  /** Sets the last button and returns the write's number, which a failed press compares to undo only its own write. */
   setLastButton(button: MouseButton | 'none'): number {
     this.#lastButton = button;
     this.#writes += 1;
     return this.#writes;
   }
 
-  /** Whether no write came after the one numbered `write`. */
   isLastWrite(write: number): boolean {
     return this.#writes === write;
   }
@@ -99,30 +81,25 @@ export class Keyboard {
     private readonly shared: HeldInput,
   ) {}
 
-  /** The modifiers held now, across the app and by an in-flight gesture on this page. */
   modifiers(): ReadonlySet<Modifier> {
     return new Set<Modifier>([...this.shared.modifiers.keys(), ...this.localModifiers, ...this.pinnedModifiers]);
   }
 
-  /** Whether a modifier is held now, by any name it is pressed by (`ControlOrMeta` too). */
   holds(modifier: string): boolean {
     const key = platformKey(modifier);
     return isModifier(key) && this.modifiers().has(key);
   }
 
-  /** Keeps an already-held modifier active on this page for the duration of a chord, even if another window closes. */
   pinModifier(modifier: string): void {
     const key = platformKey(modifier);
     if (isModifier(key)) this.pinnedModifiers.add(key);
   }
 
-  /** Releases the chord pin placed by `pinModifier`. */
   unpinModifier(modifier: string): void {
     const key = platformKey(modifier);
     if (isModifier(key)) this.pinnedModifiers.delete(key);
   }
 
-  /** Forgets the keys held on this page once it closes or its renderer crashes. */
   reset(): void {
     this.localModifiers.clear();
     this.localKeys.clear();
@@ -131,7 +108,6 @@ export class Keyboard {
     for (const code of this.shared.keys.keys()) removeOwner(this.shared.keys, code, this.target);
   }
 
-  /** Presses a key down and leaves it held; `local` keeps a gesture's own press on this page alone. */
   async down(key: string, options?: { readonly local?: boolean }): Promise<void> {
     const description = this.describe(key);
     const local = options?.local === true;
@@ -175,11 +151,6 @@ export class Keyboard {
     }
   }
 
-  /**
-   * Releases a key `down` pressed. A shared release commits before its event
-   * is sent, as one keyboard's would: a send that fails on a closing window
-   * still releases the key everywhere, as a send that lands does.
-   */
   async up(key: string, options?: { readonly local?: boolean }): Promise<void> {
     const description = this.describe(key);
     const modifier = isModifier(description.key) ? description.key : undefined;
@@ -200,11 +171,6 @@ export class Keyboard {
     });
   }
 
-  /**
-   * Forgets a shared hold on `code`. A modifier stays held while another key
-   * of it is (`ShiftRight` after `ShiftLeft` goes up), except when released
-   * by its plain name: `up('Shift')` releases both sides, as on `main`.
-   */
   private release(code: string, byModifierName: boolean): void {
     const modifier = modifierOf(code);
     if (modifier === undefined) {
@@ -220,7 +186,11 @@ export class Keyboard {
     else this.shared.modifiers.delete(modifier);
   }
 
-  /** Presses a key down and releases it on this page, releasing a shared hold on that key once the press answers. */
+  forget(key: string): void {
+    const code = KEY_LAYOUT.get(platformKey(key))?.code;
+    if (code !== undefined) this.release(code, false);
+  }
+
   async press(key: string): Promise<void> {
     await this.down(key, { local: true });
     const description = this.describe(key);
@@ -229,13 +199,11 @@ export class Keyboard {
     await this.up(key);
   }
 
-  /** Types one character: its key when the layout has one, else the character inserted as text. */
   async type(character: string): Promise<void> {
     if (KEY_LAYOUT.has(character)) await this.press(character);
     else await this.insertText(character);
   }
 
-  /** Inserts text as an input method's commit would: input events and no key events. */
   async insertText(text: string): Promise<void> {
     await this.target.session.send('Input.insertText', { text });
   }
@@ -246,12 +214,10 @@ export class Keyboard {
     if (description === undefined) throw new Error(`the keyboard has no key ${JSON.stringify(key)}`);
     const modifiers = this.modifiers();
     if (modifiers.has('Shift') && description.shifted !== undefined) description = description.shifted;
-    // A key pressed with Control, Alt, or Meta held types nothing.
     const onlyShift = modifiers.size === 1 && modifiers.has('Shift');
     return modifiers.size > 0 && !onlyShift ? { ...description, text: '' } : description;
   }
 
-  /** The editing commands macOS runs for this key with the held modifiers; text insertion is left to the event's `text`. */
   private editingCommands(code: string, modifiers: ReadonlySet<Modifier>): string[] {
     if (!IS_MAC) return [];
     const chord = [...(['Shift', 'Control', 'Alt', 'Meta'] as const).filter((modifier) => modifiers.has(modifier)), code].join('+');
@@ -259,12 +225,6 @@ export class Keyboard {
   }
 }
 
-/**
- * The page's mouse, in viewport CSS pixels. A press that moves over a
- * draggable element starts an HTML drag, which Chromium carries through from
- * these events alone: the moves after it are its `dragover`, and the release
- * its `drop`.
- */
 export class Mouse {
   private x = 0;
   private y = 0;
@@ -277,7 +237,6 @@ export class Mouse {
     private readonly shared: HeldInput,
   ) {}
 
-  /** Forgets the buttons held on this page once it closes or its renderer crashes. */
   reset(): void {
     this.localButtons.clear();
     this.localLastButton = 'none';
@@ -303,7 +262,6 @@ export class Mouse {
     });
   }
 
-  /** Presses a button where the pointer is; `local` keeps a gesture's own press on this page alone. */
   async down(button: MouseButton = 'left', clickCount = 1, options?: { readonly local?: boolean }): Promise<void> {
     const local = options?.local === true;
     const hadLocal = this.localButtons.has(button);
@@ -334,7 +292,6 @@ export class Mouse {
         this.localLastButton = previousLocalLast;
       } else {
         if (!hadShared) removeOwner(this.shared.buttons, button, this.target);
-        // Only this press's own write is rolled back, and only to a button still held: a later press or release keeps its own.
         if (this.shared.isLastWrite(write)) {
           this.shared.setLastButton(previousSharedLast !== 'none' && this.shared.buttons.has(previousSharedLast) ? previousSharedLast : 'none');
         }
@@ -343,11 +300,6 @@ export class Mouse {
     }
   }
 
-  /**
-   * Releases a button where the pointer is. The release commits before its
-   * event is sent, and a gesture's own (`local`) release also releases the
-   * button the test holds, as a tap does: one mouse serves every window.
-   */
   async up(button: MouseButton = 'left', clickCount = 1, options?: { readonly local?: boolean }): Promise<void> {
     if (options?.local === true) {
       this.localButtons.delete(button);
@@ -366,14 +318,12 @@ export class Mouse {
     });
   }
 
-  /** Moves to a point and clicks `clickCount` times, the events sent back to back as one gesture. */
   async click(x: number, y: number, button: MouseButton = 'left', clickCount = 1): Promise<void> {
     const events: Promise<void>[] = [this.move(x, y)];
     for (let count = 1; count <= clickCount; count += 1) events.push(this.down(button, count), this.up(button, count));
     await Promise.all(events);
   }
 
-  /** A wheel event where the pointer is. */
   async wheel(deltaX: number, deltaY: number): Promise<void> {
     await this.target.session.send('Input.dispatchMouseEvent', {
       type: 'mouseWheel',
@@ -384,5 +334,39 @@ export class Mouse {
       deltaX,
       deltaY,
     });
+  }
+}
+
+export class Touchscreen {
+  private touches = 0;
+
+  constructor(
+    private readonly target: InputTarget,
+    private readonly keyboard: Keyboard,
+  ) {}
+
+  get started(): number {
+    return this.touches;
+  }
+
+  start(x: number, y: number): Promise<void> {
+    this.touches += 1;
+    return this.send('touchStart', [{ x, y }]);
+  }
+
+  async move(x: number, y: number): Promise<void> {
+    await this.send('touchMove', [{ x, y }]);
+  }
+
+  async end(): Promise<void> {
+    await this.send('touchEnd', []);
+  }
+
+  async cancel(): Promise<void> {
+    await this.send('touchCancel', []);
+  }
+
+  private async send(type: 'touchStart' | 'touchMove' | 'touchEnd' | 'touchCancel', touchPoints: { readonly x: number; readonly y: number }[]): Promise<void> {
+    await this.target.session.send('Input.dispatchTouchEvent', { type, touchPoints, modifiers: modifiersMask(this.keyboard.modifiers()) });
   }
 }

@@ -1,9 +1,3 @@
-/**
- * The terminal side of a subscription: `runLogin`, `runLogout`, and
- * `runModels` are what `e2e login`, `e2e logout`, and `e2e models` call with
- * the flags commander parsed.
- */
-
 import * as clack from '@clack/prompts';
 import pc from 'picocolors';
 import { sanitizeText } from '@e2e-dev/core/lib/internal/errors';
@@ -21,11 +15,9 @@ export interface CliIo {
   readonly stdout: NodeJS.WritableStream;
   readonly stderr: NodeJS.WritableStream;
   readonly isTTY: boolean;
-  /** Opens a URL in the user's browser; the default spawns the platform opener. */
   readonly openUrl?: (url: string) => void;
 }
 
-/** The `e2e login` flags as commander parses them; each provider reads the ones meant for it. */
 export interface LoginFlags {
   readonly device?: boolean;
   readonly clientId?: string;
@@ -33,7 +25,6 @@ export interface LoginFlags {
   readonly enterpriseUrl?: string;
 }
 
-/** Signs in to `providerId`; without one, a picker over the providers, marking those already signed in. */
 export async function runLogin(providerId: string | undefined, flags: LoginFlags, io: CliIo = defaultIo()): Promise<number> {
   return report(io, async () => {
     const id = providerId === undefined || providerId === '' ? await pickProvider(io, 'Which subscription do you want to sign in to?', await signedIn()) : requireProvider(providerId);
@@ -54,7 +45,6 @@ export async function runLogin(providerId: string | undefined, flags: LoginFlags
   });
 }
 
-/** Forgets the login of `providerId`; without one, a picker over the stored logins. */
 export async function runLogout(providerId: string | undefined, io: CliIo = defaultIo()): Promise<number> {
   return report(io, async () => {
     let id: ProviderId;
@@ -73,14 +63,6 @@ export async function runLogout(providerId: string | undefined, io: CliIo = defa
   });
 }
 
-/**
- * Lists the models `providerId`'s login or API key serves; without one,
- * every stored login and set API key in turn, one provider's failure leaving
- * the others listed. One line per model: the id a config passes to the
- * constructor, the vendor's name for it, and what the vendor says about it.
- * Vendor text is untrusted and has its terminal controls stripped. `list` is
- * a test seam.
- */
 export async function runModels(providerId: string | undefined, io: CliIo = defaultIo(), list: (id: ProviderId) => Promise<SubscriptionModel[]> = listModels): Promise<number> {
   return report(io, async () => {
     let ids: readonly ProviderId[];
@@ -126,13 +108,11 @@ function printModels(io: CliIo, id: ProviderId, models: readonly SubscriptionMod
   }
 }
 
-/** The API key variables that stand in for a login, as a suffix to the sign-in hint. */
 function apiKeyHint(): string {
   const variables = PROVIDER_IDS.flatMap((id) => getProvider(id).apiKeyEnv ?? []);
   return variables.length === 0 ? '' : `, or set ${variables.join(' or ')}`;
 }
 
-/** The providers with a stored login, and how each one stands. */
 async function signedIn(): Promise<Map<ProviderId, string>> {
   const store = defaultCredentialStore();
   const out = new Map<ProviderId, string>();
@@ -150,7 +130,6 @@ const PROVIDER_HINTS: Record<ProviderId, string> = {
   spacexsi: 'SuperGrok or X Premium+',
 };
 
-/** A terminal picker over providers; without a terminal the provider has to be named. */
 async function pickProvider(io: CliIo, message: string, stored: Map<ProviderId, string>, ids: readonly ProviderId[] = PROVIDER_IDS): Promise<ProviderId> {
   if (!io.isTTY) throw new OAuthError('MISCONFIGURED', `name a provider: ${ids.join(', ')}`);
   const choice = await clack.select<ProviderId>({
@@ -158,10 +137,9 @@ async function pickProvider(io: CliIo, message: string, stored: Map<ProviderId, 
     options: ids.map((id) => ({ value: id, label: getProvider(id).name, hint: stored.has(id) ? `${stored.get(id)}; ${PROVIDER_HINTS[id]}` : PROVIDER_HINTS[id] })),
   });
   if (clack.isCancel(choice)) throw new OAuthError('CANCELLED', 'the login was cancelled');
-  return choice as ProviderId;
+  return choice;
 }
 
-/** One line to the user, styled when there is a terminal. Vendor text can reach it, so terminal controls are stripped. */
 function say(io: CliIo, kind: 'success' | 'info' | 'error', text: string): void {
   const message = sanitizeText(text);
   if (!io.isTTY) {
@@ -171,7 +149,6 @@ function say(io: CliIo, kind: 'success' | 'info' | 'error', text: string): void 
   clack.log[kind](message);
 }
 
-/** Runs a command, printing a failure as one line; cancellation exits like an interrupt. */
 async function report(io: CliIo, run: () => Promise<number | undefined>): Promise<number> {
   try {
     return (await run()) ?? 0;
@@ -194,7 +171,6 @@ function requireProvider(id: string): ProviderId {
   return canonical;
 }
 
-/** The provider's own login options from the shared flags; flags meant for another provider are ignored. */
 function toLoginOptions<Id extends ProviderId>(id: Id, flags: LoginFlags): LoginOptionsById[Id] {
   switch (id) {
     case 'openai':
@@ -206,7 +182,7 @@ function toLoginOptions<Id extends ProviderId>(id: Id, flags: LoginFlags): Login
         ...(flags.enterpriseUrl === undefined ? {} : { enterpriseUrl: flags.enterpriseUrl }),
       } as LoginOptionsById[Id];
     default:
-      return {} as LoginOptionsById[Id];
+      return {};
   }
 }
 
@@ -216,12 +192,10 @@ function describeExpiry(expires: number | undefined): string {
   return expires <= Date.now() ? 'signed in, token expired (refreshes on the next call)' : `signed in, token valid until ${new Date(expires).toLocaleString()}`;
 }
 
-/** Vendor text printed as one line: controls stripped and line breaks folded, so it can't add a line that passes for ours. */
 function oneLine(text: string): string {
   return sanitizeText(text).replace(/\s*\n\s*/g, ' ');
 }
 
-/** Clack prompts around a login flow; plain lines when there is no terminal. */
 function terminalCallbacks(providerName: string, io: CliIo, signal: AbortSignal) {
   const spinner = io.isTTY ? clack.spinner() : undefined;
   if (io.isTTY) clack.intro(`Sign in to ${providerName}`);
@@ -229,11 +203,9 @@ function terminalCallbacks(providerName: string, io: CliIo, signal: AbortSignal)
   const callbacks: OAuthLoginCallbacks = {
     signal,
     onAuth(info) {
-      // A device flow's URL, code, and instructions come from the vendor's answer. The URL is printed as the browser opener reads it, so the two never differ.
       const url = oneLine(URL.parse(info.url)?.href ?? info.url);
       const userCode = info.userCode === undefined ? undefined : oneLine(info.userCode);
       const instructions = oneLine(info.instructions);
-      // The URL gets a line of its own with no guide: clack.note would wrap it and border each piece, and a leading bar rides along with a line copy.
       if (io.isTTY) {
         clack.log.step(`Opening your browser. If it does not open, use this link${userCode === undefined ? '' : ' and enter the code'}:`);
         clack.log.message(url, { withGuide: false, spacing: 0 });
@@ -255,7 +227,7 @@ function terminalCallbacks(providerName: string, io: CliIo, signal: AbortSignal)
       const answer = await clack.text({ message: prompt.message, ...(prompt.placeholder === undefined ? {} : { placeholder: prompt.placeholder }) });
       if (clack.isCancel(answer)) throw new OAuthError('CANCELLED', 'the login was cancelled');
       spinner?.start('Finishing the sign-in');
-      return answer as string;
+      return answer;
     },
   };
   return {
@@ -275,7 +247,6 @@ function defaultIo(): CliIo {
   return { stdout: process.stdout, stderr: process.stderr, isTTY: process.stdout.isTTY === true && process.stdin.isTTY === true };
 }
 
-/** Best effort: the URL is printed regardless, so a failure to open a browser is not an error. */
 function openInBrowser(url: string): void {
   const command = browserCommand(process.platform, url);
   if (command !== undefined) spawnBrowserCommand(command);

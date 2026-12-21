@@ -1,0 +1,231 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdirSync, rmSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import type { EngineStorageData } from '@e2e-dev/core/lib/engine/surface';
+import { writeFileAtomic } from '@e2e-dev/core/lib/internal/atomic-write';
+import { ConfigurationError, E2EError } from '@e2e-dev/core/lib/internal/errors';
+import { timestamp } from '@e2e-dev/core/lib/internal/ids';
+import type { SavedSecrets } from '@e2e-dev/core/lib/run/secrecy';
+import { openSessionPayload, payloadData, sealSessionPayload, type SealedState, type SessionIdentity } from '@e2e-dev/core/lib/run/sessions';
+
+const MAX_SESSION_AGE_MS = 24 * 60 * 60 * 1000;
+
+interface SessionEnvelope {
+  schemaVersion: 'session-1';
+  runId: string;
+  name: string;
+  targetId: string;
+  engine: { name: string; version: string };
+  platform: string;
+  appIdentity: string;
+  createdAt: string;
+  expiresAt: string;
+  secrecy?: { names: string[] };
+  state: SealedState;
+}
+
+export interface SavedSession {
+  readonly state: EngineStorageData;
+  readonly secrets: SavedSecrets;
+}
+
+export class SessionStaging {
+  private readonly staged = new Map<string, SavedSession>();
+
+  constructor(private readonly declared: readonly string[]) {}
+
+  stage(name: string, state: EngineStorageData, secrets: SavedSecrets): void {
+    if (this.staged.has(name)) {
+      throw new E2EError('test', 'SESSION_CONTRACT', `session "${name}" saved twice`);
+    }
+    if (!this.declared.includes(name)) {
+      throw new E2EError(
+        'test',
+        'SESSION_CONTRACT',
+        `session "${name}" was not declared by this setup test`,
+      );
+    }
+    this.staged.set(name, { state, secrets });
+  }
+
+  missing(): string[] {
+    return this.declared.filter((name) => !this.staged.has(name));
+  }
+
+  entries(): IterableIterator<[string, SavedSession]> {
+    return this.staged.entries();
+  }
+}
+
+export class SessionStore {
+  private readonly key: Buffer;
+  private readonly directory: string;
+  private readonly loaded = new Map<string, Promise<SavedSession>>();
+
+  private constructor(
+    private readonly runId: string,
+    sessionsRoot: string,
+    key: Buffer,
+  ) {
+    this.key = key;
+    this.directory = path.join(sessionsRoot, runId);
+  }
+
+  static create(runId: string, sessionsRoot: string): SessionStore {
+    return new SessionStore(runId, sessionsRoot, randomBytes(32));
+  }
+
+  static forWorker(runId: string, sessionsRoot: string, key: Buffer): SessionStore {
+    if (key.length !== 32) {
+      throw new E2EError('infrastructure', 'SESSION_KEY_INVALID', 'session key must be 32 bytes');
+    }
+    return new SessionStore(runId, sessionsRoot, key);
+  }
+
+  exportKeyForWorker(): string {
+    return this.key.toString('base64');
+  }
+
+  private ensureDirectory(): void {
+    mkdirSync(this.directory, { recursive: true, mode: 0o700 });
+  }
+
+  private filePath(targetId: string, name: string): string {
+    const digest = createHash('sha256')
+      .update(`${targetId}\u0000${name}`)
+      .digest('hex')
+      .slice(0, 16);
+    return path.join(
+      this.directory,
+      `${fileNamePart(targetId)}--${fileNamePart(name)}-${digest}.json`,
+    );
+  }
+
+  async save(name: string, identity: SessionIdentity, { state, secrets }: SavedSession): Promise<void> {
+    this.ensureDirectory();
+    const now = Date.now();
+    const createdAt = timestamp(new Date(now));
+    let expiryMs = now + MAX_SESSION_AGE_MS;
+    if (state.expiresAt !== undefined) {
+      const stateExpiry = Date.parse(state.expiresAt);
+      if (Number.isNaN(stateExpiry) || stateExpiry <= now) {
+        throw new E2EError('test', 'SESSION_EXPIRED', 'state expiry is at or before creation');
+      }
+      if (stateExpiry < expiryMs) expiryMs = stateExpiry;
+    }
+    const expiresAt = new Date(expiryMs).toISOString();
+
+    const envelope: SessionEnvelope = sealSessionPayload(
+      {
+        schemaVersion: 'session-1' as const,
+        runId: this.runId,
+        name,
+        targetId: identity.targetId,
+        engine: {
+          name: identity.engineName,
+          version: identity.engineVersion,
+        },
+        platform: identity.platform,
+        appIdentity: identity.appIdentity,
+        createdAt,
+        expiresAt,
+      },
+      new Uint8Array(await state.data.arrayBuffer()),
+      secrets,
+      this.key,
+    );
+
+    const target = this.filePath(identity.targetId, name);
+    await writeFileAtomic(target, `${JSON.stringify(envelope, null, 2)}\n`, { mode: 0o600 });
+  }
+
+  async load(name: string, identity: SessionIdentity): Promise<SavedSession> {
+    const memoKey = `${identity.targetId}\u0000${name}`;
+    const cached = this.loaded.get(memoKey);
+    if (cached !== undefined) {
+      const saved = await cached;
+      assertSessionNotExpired(name, saved.state.expiresAt);
+      return saved;
+    }
+    const loading = this.loadUncached(name, identity);
+    this.loaded.set(memoKey, loading);
+    try {
+      return await loading;
+    } catch (cause) {
+      this.loaded.delete(memoKey);
+      throw cause;
+    }
+  }
+
+  private async loadUncached(name: string, identity: SessionIdentity): Promise<SavedSession> {
+    let rawText: string;
+    try {
+      rawText = await readFile(this.filePath(identity.targetId, name), 'utf8');
+    } catch (cause) {
+      throw new ConfigurationError('SESSION_UNAVAILABLE', `session "${name}" was not produced`, {
+        cause,
+      });
+    }
+    const envelope = parseEnvelope(rawText, name);
+    const sameRun = envelope.schemaVersion === 'session-1' && envelope.runId === this.runId;
+    const sameTarget = envelope.targetId === identity.targetId && envelope.platform === identity.platform && envelope.appIdentity === identity.appIdentity;
+    const sameEngine = envelope.engine.name === identity.engineName && envelope.engine.version === identity.engineVersion;
+    if (!sameRun || !sameTarget || !sameEngine) {
+      throw new ConfigurationError(
+        'SESSION_MISMATCH',
+        `session "${name}" does not match the current run/target/engine identity`,
+      );
+    }
+    assertSessionNotExpired(name, envelope.expiresAt);
+
+    const payload = openSessionPayload(envelope, this.key, {
+      authFailed: `session "${name}" failed authentication`,
+      invalidPayload: `session "${name}" has an unexpected payload`,
+    });
+    return {
+      state: { data: payloadData(payload), expiresAt: envelope.expiresAt },
+      secrets: payload.secrets,
+    };
+  }
+
+  cleanup(): void {
+    rmSync(this.directory, { recursive: true, force: true });
+  }
+}
+
+function assertSessionNotExpired(name: string, expiresAt: string | undefined): void {
+  if (expiresAt !== undefined && Date.parse(expiresAt) <= Date.now()) {
+    throw new ConfigurationError('SESSION_EXPIRED', `session "${name}" is expired`);
+  }
+}
+
+const FILE_NAME_PART_MAX = 40;
+
+function fileNamePart(value: string): string {
+  return Array.from(Buffer.from(value, 'utf8'), (byte) => {
+    const char = String.fromCharCode(byte);
+    return /[A-Za-z0-9_]/.test(char)
+      ? char
+      : `%${byte.toString(16).toUpperCase().padStart(2, '0')}`;
+  })
+    .join('')
+    .slice(0, FILE_NAME_PART_MAX);
+}
+
+function parseEnvelope(rawText: string, name: string): SessionEnvelope {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (cause) {
+    throw new ConfigurationError('SESSION_INVALID', `session "${name}" is not valid JSON`, {
+      cause,
+    });
+  }
+  const isObject = (value: unknown): value is object => typeof value === 'object' && value !== null;
+  const envelope = isObject(parsed) && 'state' in parsed && 'engine' in parsed ? parsed : undefined;
+  if (envelope === undefined || !isObject(envelope.state) || !isObject(envelope.engine)) {
+    throw new ConfigurationError('SESSION_INVALID', `session "${name}" has an unexpected shape`);
+  }
+  return envelope as SessionEnvelope;
+}

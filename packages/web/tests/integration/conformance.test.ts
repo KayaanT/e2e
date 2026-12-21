@@ -1,12 +1,3 @@
-/**
- * The engine's roles and accessible names against the expectations the
- * axe-core test suite states for the same markup (`tests/conformance/axe-core/`).
- * Every target of every case is checked; what the engine reads differently
- * must be listed in `tests/conformance/expected.txt` with a reason, and a
- * listed case that now agrees fails too. `E2E_CROSSCHECK_UPDATE=1` rewrites
- * the file the way it rewrites the cross-check's.
- */
-
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright-core';
@@ -35,14 +26,8 @@ const HEADER = [
 ].join('\n');
 const UPDATE = process.env['E2E_CROSSCHECK_UPDATE'] === '1';
 
-/**
- * The cases are markup without layout, and the tree lists only what has a
- * box: an empty element gets a one-pixel one, as the reader's own role tests
- * do, so a role is read rather than a zero-size element skipped.
- */
 const EMPTY_BOXES = '<style>:empty { min-width: 1px; min-height: 1px }</style>';
 
-/** axe spells an open shadow root as `<template shadow>`; this attaches each one, as Playwright's runner of these cases does. */
 const SHADOW_TEMPLATES = `<script>
   for (const template of document.querySelectorAll('template[shadow]')) {
     template.parentElement.attachShadow({ mode: 'open' }).appendChild(template.content);
@@ -50,7 +35,6 @@ const SHADOW_TEMPLATES = `<script>
   }
 </script>`;
 
-/** Roles the tree spells its own way, and the roles that mean "no role" to axe. */
 const AS_ARIA: Readonly<Record<string, string>> = { image: 'img' };
 const NO_ROLE = new Set(['generic', 'none', 'presentation', 'text']);
 
@@ -98,7 +82,6 @@ describe('axe-core conformance', () => {
               seen.add(keyOf(name, disagreement));
             };
             if (entry.role !== undefined) {
-              // A node the tree does not list has no role to the model either.
               const ours = node?.role === undefined || NO_ROLE.has(node.role) ? 'none' : (AS_ARIA[node.role] ?? node.role);
               const theirs = entry.role === null || entry.role === undefined || NO_ROLE.has(entry.role) ? 'none' : entry.role;
               if (ours !== theirs) push('role', ours, theirs);

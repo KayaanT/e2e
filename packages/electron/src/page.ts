@@ -1,23 +1,50 @@
-/**
- * One page target of the app: a window's or a view's web contents, its
- * DevTools session, the isolated world the engine's page-side code runs in,
- * and its keyboard and mouse.
- */
-
-import type { Deadline } from '@e2e-dev/core/engine';
-import type { Session } from './cdp/connection.ts';
-import { HeldInput, Keyboard, Mouse, type InputTarget } from './cdp/input.ts';
+import { EngineError, sleep, type Deadline } from '@e2e-dev/core/engine';
+import { ProtocolError, type Session } from './cdp/connection.ts';
+import { HeldInput, Keyboard, Mouse, Touchscreen, type InputTarget } from './cdp/input.ts';
 import { callForPlainData } from './evaluate.ts';
 
-/** How long past its operation's end a gesture may still hold the page's input, to release what it pressed. */
 const RELEASE_MS = 1_000;
 
-/** The isolated world the engine's own page-side reads run in, apart from the app's globals. */
+export const MAX_TIMER_MS = 2 ** 31 - 1;
+
+const SKIP_FRAMES = 2 ** 31 - 1;
+
 export const WORLD_NAME = '__e2e_electron__';
 
-type PageEvent = 'close' | 'crash' | 'load' | 'document';
+const COMMITTING_PAGE = /Not attached to an active page/;
+const COMMIT_RETRY_MS = 10;
 
-/** What a page function threw, as the protocol reports it. */
+export async function retryWhileCommitting<T>(
+  send: () => Promise<T>,
+  deadline: Deadline,
+  signal?: AbortSignal,
+  onRefused?: () => void,
+): Promise<T> {
+  let lastCause: unknown;
+  for (let attempt = 0; ; attempt += 1) {
+    if (attempt > 0 && deadline.remaining() <= 0) {
+      throw new EngineError('OPERATION_TIMEOUT', 'timed out waiting for the page to finish committing', {
+        retryable: false,
+        cause: lastCause,
+      });
+    }
+    try {
+      return await send();
+    } catch (cause) {
+      if (!(cause instanceof ProtocolError) || cause.code !== -32000 || !COMMITTING_PAGE.test(cause.message)) throw cause;
+      lastCause = cause;
+      onRefused?.();
+      const remaining = deadline.remaining();
+      if (remaining <= 0) {
+        throw new EngineError('OPERATION_TIMEOUT', 'timed out waiting for the page to finish committing', { retryable: false, cause });
+      }
+      await sleep(Math.min(COMMIT_RETRY_MS, remaining), signal);
+    }
+  }
+}
+
+type PageEvent = 'close' | 'crash' | 'load' | 'document' | 'navigate';
+
 export function thrown(details: { readonly text: string; readonly exception?: { readonly description?: string } }): string {
   return details.exception?.description ?? details.text;
 }
@@ -25,14 +52,21 @@ export function thrown(details: { readonly text: string; readonly exception?: { 
 export class PageTarget implements InputTarget {
   readonly keyboard: Keyboard;
   readonly mouse: Mouse;
+  readonly touchscreen: Touchscreen;
   readonly held: HeldInput;
   private address: string;
   private closed = false;
+  private staysOpen: (() => Promise<boolean>) | undefined;
+  private rendererCrashed = false;
+  private windowTouchFailure: EngineError | undefined;
+  private frameTouchFailure: EngineError | undefined;
   private isolated: Promise<number> | undefined;
+  private readonly bindings = new Map<string, Promise<void>>();
+  private readonly scripts = new Map<string, { contextId: number | undefined; handle: Promise<string> }>();
   private documents = 0;
+  private toDocument = 0;
   private withinDocument = 0;
   private inChildFrames = 0;
-  /** Whether the current document fired its load event. */
   private loaded = false;
   private gestures: Promise<unknown> = Promise.resolve();
   private readonly handlers = new Map<PageEvent, Set<() => void>>();
@@ -41,14 +75,15 @@ export class PageTarget implements InputTarget {
     readonly targetId: string,
     readonly session: Session,
     url: string,
-    /** The window whose page opened this one with `window.open` or a link, when one did. */
     readonly opener?: PageTarget,
     held: HeldInput = opener?.held ?? new HeldInput(),
+    readonly emulatesTouch = false,
   ) {
     this.address = url;
     this.held = held;
     this.keyboard = new Keyboard(this, held);
     this.mouse = new Mouse(this, this.keyboard, held);
+    this.touchscreen = new Touchscreen(this, this.keyboard);
   }
 
   url(): string {
@@ -63,6 +98,29 @@ export class PageTarget implements InputTarget {
     return this.closed;
   }
 
+  destroyed(staysOpen: () => Promise<boolean>): void {
+    if (this.closed) return;
+    this.staysOpen = staysOpen;
+    this.emit('close');
+  }
+
+  async closedAlone(): Promise<boolean> {
+    return this.staysOpen !== undefined && (await this.staysOpen());
+  }
+
+  isCrashed(): boolean {
+    return this.rendererCrashed;
+  }
+
+  get touchEmulationError(): EngineError | undefined {
+    return this.windowTouchFailure ?? this.frameTouchFailure;
+  }
+
+  failTouchEmulation(scope: 'window' | 'frame', error: EngineError): void {
+    if (scope === 'window') this.windowTouchFailure ??= error;
+    else this.frameTouchFailure ??= error;
+  }
+
   on(event: PageEvent, handler: () => void): () => void {
     let handlers = this.handlers.get(event);
     if (handlers === undefined) {
@@ -73,7 +131,6 @@ export class PageTarget implements InputTarget {
     return () => void handlers.delete(handler);
   }
 
-  /** Resolves at the page's next `event`. */
   next(event: PageEvent): Promise<void> {
     return new Promise((resolve) => {
       const stop = this.on(event, () => {
@@ -93,7 +150,6 @@ export class PageTarget implements InputTarget {
     for (const handler of this.handlers.get(event) ?? []) handler();
   }
 
-  /** The document's title; empty while the page has no document to ask. */
   async title(): Promise<string> {
     const { result } = await this.session.send('Runtime.evaluate', { expression: 'document.title', returnByValue: true });
     return typeof result.value === 'string' ? result.value : '';
@@ -103,84 +159,71 @@ export class PageTarget implements InputTarget {
     await this.session.send('Page.bringToFront');
   }
 
-  /**
-   * How many documents the page has left behind. A node id carries it, so a
-   * node of a document the window no longer shows is told from one that left
-   * the document it is in.
-   */
   get generation(): number {
     return this.documents;
   }
 
   private nextNodeId = 1;
 
-  /** Reserves `count` ids for one read's new nodes and returns the first: a read that was abandoned never shares one with a later read. */
   reserveIds(count: number): number {
     const first = this.nextNodeId;
     this.nextNodeId += count;
     return first;
   }
 
-  /** How many times the page went to another history entry of the same document (a fragment, pushState, back to one). */
+  get documentNavigations(): number {
+    return this.toDocument;
+  }
+
+  navigatedToDocument(): void {
+    this.toDocument += 1;
+    this.emit('navigate');
+  }
+
   get sameDocumentNavigations(): number {
     return this.withinDocument;
   }
 
-  /** The page went to another entry of its document. */
   navigatedWithinDocument(): void {
     this.withinDocument += 1;
   }
 
-  /** How many times a frame inside the page navigated, to another document or within its own. */
   get childFrameNavigations(): number {
     return this.inChildFrames;
   }
 
-  /** A frame inside the page navigated. */
   navigatedInChildFrame(): void {
     this.inChildFrames += 1;
   }
 
-  /** Whether the current document has fired its load event. */
   get hasLoaded(): boolean {
     return this.loaded;
   }
 
-  /** The current document fired its load event. */
   markLoaded(): void {
     this.loaded = true;
     this.emit('load');
   }
 
-  /** The page has another document: the isolated world of the last one is dropped, and its nodes are no longer this page's. */
   documentChanged(): void {
     this.isolated = undefined;
+    this.scripts.clear();
+    this.frameTouchFailure = undefined;
+    this.rendererCrashed = false;
     this.documents += 1;
     this.loaded = false;
     this.emit('document');
   }
 
-  /**
-   * The renderer crashed: its document is gone, and so is every answer it
-   * owed. A gesture still waiting for one would hold the next back for good,
-   * and nothing it pressed is held in the renderer that comes next.
-   */
   crashed(): void {
     this.documentChanged();
+    this.bindings.clear();
+    this.rendererCrashed = true;
     this.gestures = Promise.resolve();
     this.keyboard.reset();
     this.mouse.reset();
   }
 
-  /**
-   * Runs one gesture after the ones before it have let go. A gesture its
-   * caller stopped waiting for still has keys and buttons to release once
-   * the page answers; the next one starts with none held. One that never
-   * lets go (a page that stopped drawing frames answers no wait for one)
-   * holds its turn only a moment past `deadline`, its operation's end. Its
-   * turn starts when the one before it ends, however long it waited: a
-   * gesture that gave up waiting lets none past the one still holding input.
-   */
   exclusive<T>(gesture: () => Promise<T>, deadline: Deadline): Promise<T> {
     const before = this.gestures;
     const run = before.then(gesture);
@@ -188,7 +231,7 @@ export class PageTarget implements InputTarget {
     this.gestures = before.then(
       () =>
         new Promise<void>((resolve) => {
-          const lapsed = setTimeout(resolve, Math.max(0, deadline.remaining()) + RELEASE_MS);
+          const lapsed = setTimeout(resolve, Math.min(Math.max(0, deadline.remaining()) + RELEASE_MS, MAX_TIMER_MS));
           lapsed.unref();
           void settled.then(() => {
             clearTimeout(lapsed);
@@ -199,28 +242,39 @@ export class PageTarget implements InputTarget {
     return run;
   }
 
-  /** Set while a recording's screencast runs on the page: a capture then leaves the screencast alone. */
-  recording = false;
+  private recording = false;
   private captures = 0;
 
-  /**
-   * Runs a capture with the page counted as being captured. Chromium draws
-   * nothing of a window that is hidden or minimized, and a screenshot of one
-   * never returns, unless something captures it: a screencast is the
-   * protocol's way to say so. Its frames are not read.
-   */
-  async captured<T>(capture: () => Promise<T>): Promise<T> {
+  setRecording(active: boolean): void {
+    this.recording = active;
+    if (this.captures > 0) this.drawForCapture(!active);
+  }
+
+  private drawForCapture(active: boolean): void {
+    const command = active
+      ? this.session.send('Page.startScreencast', { format: 'jpeg', quality: 1, maxWidth: 16, maxHeight: 16, everyNthFrame: SKIP_FRAMES })
+      : this.session.send('Page.stopScreencast');
+    void command.catch(() => undefined);
+  }
+
+  keepDrawing(): () => void {
     this.captures += 1;
-    if (!this.recording && this.captures === 1) await this.session.send('Page.startScreencast', { format: 'jpeg', quality: 1, maxWidth: 16, maxHeight: 16 }).catch(() => undefined);
+    if (!this.recording && this.captures === 1) this.drawForCapture(true);
+    return () => {
+      this.captures -= 1;
+      if (!this.recording && this.captures === 0) this.drawForCapture(false);
+    };
+  }
+
+  async captured<T>(capture: () => Promise<T>): Promise<T> {
+    const release = this.keepDrawing();
     try {
       return await capture();
     } finally {
-      this.captures -= 1;
-      if (!this.recording && this.captures === 0) await this.session.send('Page.stopScreencast').catch(() => undefined);
+      release();
     }
   }
 
-  /** The execution context of the engine's isolated world in the page's main frame, made once per document. */
   world(): Promise<number> {
     if (this.isolated === undefined) {
       const session = this.session;
@@ -237,11 +291,40 @@ export class PageTarget implements InputTarget {
     return this.isolated;
   }
 
-  /**
-   * Runs test code in the page's own world, where the app's globals are:
-   * `source` is a function expression called with `arg`. Rejects with
-   * `EvaluateError` when the code throws.
-   */
+  currentWorld(): Promise<number> | undefined {
+    return this.isolated;
+  }
+
+  ensureBinding(name: string): Promise<void> {
+    let pending = this.bindings.get(name);
+    if (pending === undefined) {
+      pending = this.session.send('Runtime.addBinding', { name, executionContextName: WORLD_NAME }).then(() => undefined);
+      this.bindings.set(name, pending);
+      pending.catch(() => {
+        if (this.bindings.get(name) === pending) this.bindings.delete(name);
+      });
+    }
+    return pending;
+  }
+
+  script(source: string, contextId?: number): Promise<string> {
+    const cached = this.scripts.get(source);
+    if (cached !== undefined && cached.contextId === contextId) return cached.handle;
+    const installed = this.session.send('Runtime.evaluate', {
+      expression: `(${source})`,
+      ...(contextId === undefined ? {} : { contextId }),
+    }).then(({ result, exceptionDetails }) => {
+      if (exceptionDetails !== undefined) throw new Error(thrown(exceptionDetails));
+      if (result.objectId === undefined) throw new Error('the window could not install the page function');
+      return result.objectId;
+    });
+    this.scripts.set(source, { contextId, handle: installed });
+    installed.catch(() => {
+      if (this.scripts.get(source)?.handle === installed) this.scripts.delete(source);
+    });
+    return installed;
+  }
+
   async evaluateInPage(source: string, arg: unknown): Promise<unknown> {
     const { session } = this;
     const { result: scope } = await session.send('Runtime.evaluate', { expression: 'globalThis' });
@@ -253,30 +336,42 @@ export class PageTarget implements InputTarget {
     }
   }
 
-  /**
-   * Reloads the page's document and resolves once the new one has loaded: a
-   * load the document before it was still finishing does not count. Rejects
-   * when the window closes or its renderer crashes instead.
-   */
-  async reload(): Promise<void> {
-    const before = this.documents;
+  async reload(
+    budget: { readonly send: <T>(input: () => Promise<T>) => Promise<T>; readonly withdraw: () => void; readonly waits: Deadline },
+    signal?: AbortSignal,
+  ): Promise<void> {
+    let before = this.documents;
+    const stopRetry = new AbortController();
+    const onSignalAbort = (): void => stopRetry.abort(signal?.reason);
+    if (signal?.aborted) stopRetry.abort(signal.reason);
+    else signal?.addEventListener('abort', onSignalAbort, { once: true });
     let stop: () => void = () => undefined;
     const ended = new Promise<never>((_resolve, reject) => {
-      const gone = (): void => reject(new Error('the window closed or its renderer crashed while it reloaded (Target closed)'));
+      const gone = (): void => {
+        stopRetry.abort();
+        reject(new Error('the window closed or its renderer crashed while it reloaded (Target closed)'));
+      };
       const stops = [this.on('close', gone), this.on('crash', gone)];
       stop = () => stops.forEach((off) => off());
     });
     ended.catch(() => undefined);
     try {
-      await this.session.send('Page.reload');
+      const sendReload = (): Promise<unknown> => {
+        before = this.documents;
+        return this.session.send('Page.reload');
+      };
+      const reload = retryWhileCommitting(() => budget.send(sendReload), budget.waits, stopRetry.signal, () => budget.withdraw());
+      reload.catch(() => undefined);
+      await Promise.race([reload, ended]);
       while (this.documents === before) await Promise.race([this.next('document'), ended]);
       if (!this.loaded) await Promise.race([this.next('load'), ended]);
     } finally {
       stop();
+      stopRetry.abort();
+      signal?.removeEventListener('abort', onSignalAbort);
     }
   }
 
-  /** Calls a self-contained page function in the isolated world with JSON arguments and returns its JSON result. */
   async evaluate<A extends readonly unknown[], R>(fn: (...args: A) => R | Promise<R>, ...args: A): Promise<R> {
     const session = this.session;
     const contextId = await this.world();

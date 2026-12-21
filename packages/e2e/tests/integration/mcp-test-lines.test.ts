@@ -1,13 +1,3 @@
-/**
- * Test lines end to end: the built `e2e mcp` server on a fixture page, driven
- * by a real MCP client. Every action answers with the line that repeats it,
- * a password by its credential and never its value, a button repeated per
- * row scoped under its row, twins in plain divs by their order, a shadow
- * root's twin by the box it never left, an icon button by its test id, and a
- * bare tap at a point as screen.tapAt;
- * `test_lines` returns them in order. Pasted into a test file, that draft passes a run.
- */
-
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
@@ -51,11 +41,6 @@ describe('e2e mcp test lines', { timeout: 120_000 }, () => {
     return match[1]!;
   };
 
-  /**
-   * Taps a checkbox at its point in the screenshot with `tap_at`, as the bare
-   * point it is on the web, and returns the lines that printed: a probe at the
-   * screenshot's corner first, whose landing point gives the image's scale.
-   */
   const tapAtPoint = async (name: string): Promise<string[]> => {
     const box = JSON.parse(/Returned: (.*)/.exec((await call('run_code', { code: `return await screen.getByRole('checkbox', ${JSON.stringify(name)}).boundingBox();` })).text)![1]!) as {
       x: number; y: number; width: number; height: number;
@@ -78,7 +63,12 @@ describe('e2e mcp test lines', { timeout: 120_000 }, () => {
 
   beforeAll(async () => {
     app = await startFixtureApp();
-    project = createProject({ 'e2e.config.ts': CONFIG });
+    project = createProject({
+      'e2e.config.ts': CONFIG,
+      'fixtures/report.txt': 'A test attachment',
+      'file.config.ts': "import { web } from '@e2e-dev/web';\n\nexport default { targets: [{ name: 'web', engine: web(), app: { url: new URL('./site/index.html', import.meta.url).href } }] };\n",
+      'site/index.html': '<!doctype html><title>Report</title><h1>Report</h1>',
+    });
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: [CLI, 'mcp'],
@@ -102,7 +92,7 @@ describe('e2e mcp test lines', { timeout: 120_000 }, () => {
     expect(opened.isError).not.toBe(true);
 
     const navigated = await call('navigate', { url: `${app.url}/test-lines` });
-    expect(navigated.text.split('\n').slice(0, 2)).toEqual([`Navigated to ${app.url}/test-lines.`, 'Test line: await app.open("/test-lines");']);
+    expect(navigated.text.split('\n').slice(0, 2)).toEqual([`Navigated to ${app.url}/test-lines.`, 'Test line: await screen.navigate("/test-lines");']);
     const screen = (await call('observe')).text;
 
     const steps: [string, Record<string, unknown>, string][] = [
@@ -110,7 +100,6 @@ describe('e2e mcp test lines', { timeout: 120_000 }, () => {
       ['type_secret', { target: nodeId(screen, /textbox "Password"/), name: 'admin.password' }, 'await screen.getByRole("textbox", "Password").fill(credentials.user("admin").password);'],
       ['select', { target: nodeId(screen, /combobox "Plan"/), value: 'Pro' }, 'await screen.getByRole("combobox", "Plan").selectOption("Pro");'],
       ['check', { target: nodeId(screen, /checkbox "Accept terms"/) }, 'await screen.getByRole("checkbox", "Accept terms").check();'],
-      // Tapped twice more at its point with tap_at, a bare point on the web, which prints screen.tapAt: off, then on.
       ['tap_at', { name: 'Accept terms' }, ''],
       ['tap_at', { name: 'Accept terms' }, ''],
       [
@@ -131,7 +120,7 @@ describe('e2e mcp test lines', { timeout: 120_000 }, () => {
       ['tap', { target: nodeId(screen, /button testid="star"/) }, 'await screen.getByTestId("star").tap();'],
       ['tap', { target: nodeId(screen, /button "Sign in"/) }, 'await screen.getByRole("button", "Sign in").tap();'],
     ];
-    const lines = ['await app.open();', 'await app.open("/test-lines");'];
+    const lines = ['await screen.navigate("/");', 'await screen.navigate("/test-lines");'];
     for (const [tool, args, line] of steps) {
       if (tool === 'tap_at') {
         lines.push(...(await tapAtPoint(String(args['name']))));
@@ -153,13 +142,12 @@ describe('e2e mcp test lines', { timeout: 120_000 }, () => {
     expect(body).toEqual(lines);
     await client.callTool({ name: 'close_session', arguments: {} });
 
-    // The real proof: the draft, pasted as is, replays the flow in a run.
     const run = await runProject(
       {
         'tests/draft.e2e.ts': [
           "import { test, expect, credentials } from 'e2e';",
           '',
-          "test('replays the drafted lines', async ({ app, screen }) => {",
+          "test('replays the drafted lines', async ({ screen }) => {",
           ...body.map((line) => `  ${line}`),
           "  await expect(screen.getByRole('status', 'Summary')).toHaveText('user=ada@example.test password=set plan=Pro terms=true offer=B kept=shadow picked=2 starred=true');",
           '});',
@@ -171,5 +159,144 @@ describe('e2e mcp test lines', { timeout: 120_000 }, () => {
     replay = run.project;
     const result = resultByTitle(run.outcome, 'replays the drafted lines');
     expect(result.status, JSON.stringify(result.attempts.at(-1)?.error)).toBe('passed');
+  });
+
+  it('records a navigation that reopens the only tab', async () => {
+    const opened = await client.callTool({ name: 'open_session', arguments: {} });
+    expect(opened.isError).not.toBe(true);
+    try {
+      const closed = await call('run_code', { code: 'await screen.close();' });
+      expect(closed.isError, closed.text).toBe(false);
+      const denied = await call('navigate', { url: 'about:srcdoc' });
+      expect(denied.isError, denied.text).toBe(true);
+      expect(denied.text).not.toContain('Test line:');
+
+      const navigated = await call('navigate', { url: `${app.url}/test-lines` });
+      expect(navigated.isError, navigated.text).toBe(false);
+      const line = 'await screen.navigate("/test-lines");';
+      expect.soft(navigated.text).toContain(`Test line: ${line}`);
+      const tap = await call('tap', { target: nodeId((await call('observe')).text, /button "Sign in"/) });
+      expect(tap.text).toContain('Test line: await screen.getByRole("button", "Sign in").tap();');
+      const draft = await call('test_lines');
+      expect(draft.text).not.toContain('about:srcdoc');
+      expect(draft.text.split('\n')).toContain(line);
+    } finally {
+      await client.callTool({ name: 'close_session', arguments: {} });
+    }
+  });
+
+  it('keeps test lines on the pinned screen when it closes and reopens behind a surviving tab', async () => {
+    const opened = await client.callTool({ name: 'open_session', arguments: {} });
+    expect(opened.isError).not.toBe(true);
+    const act = async (tool: string, args: Record<string, unknown> = {}): Promise<string> => {
+      const result = await call(tool, args);
+      expect(result.isError, result.text).toBe(false);
+      return result.text;
+    };
+    const tap = async (): Promise<string> => act('tap', { target: nodeId(await act('observe'), /button "Sign in"/) });
+    const line = 'await screen.getByRole("button", "Sign in").tap();';
+    try {
+      await act('run_code', { code: "await context.newScreen('/test-lines');" });
+      await act('switch_tab', { tab: 2 });
+      expect(await tap()).toContain('No test line: it ran on tab 2');
+
+      await act('close_tab', { tab: 1 });
+      const elsewhere = "it ran on another screen, not the test's pinned screen";
+      expect(await act('navigate', { url: `${app.url}/test-lines` })).toContain(`No test line: ${elsewhere}`);
+      expect.soft(await tap()).toMatch(/No test line: .*context\.screens\(\)/);
+      const draft = await act('test_lines');
+      expect.soft(draft).not.toContain(line);
+      expect.soft(draft).toContain(`// tap: no test line: ${elsewhere}`);
+
+      await act('run_code', { code: "await screen.navigate('/test-lines');" });
+      expect.soft(await tap()).toContain(`Test line: ${line}`);
+      await act('switch_tab', { tab: 1 });
+      expect.soft(await tap()).toContain('No test line: it ran on tab 1');
+      await act('run_code', { code: 'await screen.close();' });
+      expect.soft(await tap()).toContain(`No test line: ${elsewhere}`);
+      expect((await act('test_lines')).split('\n').filter((entry) => entry === line)).toEqual([line]);
+    } finally {
+      await client.callTool({ name: 'close_session', arguments: {} });
+    }
+  });
+
+  it('attaches a project file in a named iframe without drafting a future upload', async () => {
+    await client.callTool({ name: 'open_session', arguments: {} });
+    try {
+      await call('navigate', { url: '/frame-upload' });
+      const target = nodeId((await call('observe')).text, /button "Attach"/);
+      const uploaded = await call('upload', { target, files: ['fixtures/report.txt'] });
+      expect(uploaded.isError, uploaded.text).toBe(false);
+      expect((await call('observe')).text).toContain('status "report.txt"');
+      expect(uploaded.text).toContain('No test line: replay cannot verify the destination of an upload inside a frame');
+      const draft = (await call('test_lines')).text;
+      expect(draft).toContain('// upload: no test line');
+      expect(draft).not.toContain('setInputFiles');
+      expect(draft).not.toContain('report.txt');
+    } finally {
+      await client.callTool({ name: 'close_session', arguments: {} });
+    }
+  });
+
+  it('fills an iframe login without drafting credentials for a future document', async () => {
+    await client.callTool({ name: 'open_session', arguments: {} });
+    try {
+      await call('navigate', { url: '/frame-login' });
+      const user = nodeId((await call('observe')).text, /textbox "Username"/);
+      const typed = await call('type', { target: user, value: USERNAME });
+      expect(typed.isError, typed.text).toBe(false);
+      expect((await call('observe')).text).toContain('Username entered');
+      expect(typed.text).toContain('No test line: replay cannot verify the destination of a credential username inside a frame');
+      const target = nodeId((await call('observe')).text, /textbox "Password"/);
+      const filled = await call('type_secret', { target, name: 'admin.password' });
+      expect(filled.isError, filled.text).toBe(false);
+      expect((await call('observe')).text).toContain('Password entered');
+      expect(filled.text).toContain('No test line: replay cannot verify the destination of a secret inside a frame');
+      const draft = (await call('test_lines')).text;
+      expect(draft).toContain('// type: no test line');
+      expect(draft).toContain('// type_secret: no test line');
+      expect(draft).not.toContain('credentials.user');
+      expect(draft).not.toContain(USERNAME);
+      expect(draft).not.toContain(PASSWORD);
+    } finally {
+      await client.callTool({ name: 'close_session', arguments: {} });
+    }
+  });
+
+  it('replays the recorded tap through two same-origin frames', async () => {
+    await client.callTool({ name: 'open_session', arguments: {} });
+    try {
+      await call('navigate', { url: '/frame-nested' });
+      expect((await call('locate', { role: 'button', name: 'Frame button' })).text).toContain('0 nodes match');
+      const target = nodeId((await call('observe')).text, /button "Frame button"/);
+      const tapped = await call('tap', { target });
+      expect(tapped.text).toContain('Frame clicked');
+      const draft = (await call('test_lines')).text;
+      const line = draft.split('\n').find((entry) => entry.startsWith('await screen.frameLocator('));
+      expect(line, draft).toMatch(/^await screen\.frameLocator\(.+checkout.+\)\.frameLocator\(.+nth-child.+\)\.getByRole\("button", "Frame button"\)\.tap\(\); \/\/ frame selected by position$/);
+      expect(tapped.text).toContain(`Test line: ${line}`);
+      await call('navigate', { url: '/frame-nested' });
+      expect((await call('observe')).text).toContain('button "Frame button"');
+      const replayed = await call('run_code', { code: line });
+      expect(replayed.isError, replayed.text).toBe(false);
+      expect((await call('observe')).text).toContain('button "Frame clicked"');
+    } finally {
+      await client.callTool({ name: 'close_session', arguments: {} });
+    }
+  });
+
+  it('opens a file app at a path relative to its file, so the draft names no directory of this machine', async () => {
+    const opened = (await client.callTool({ name: 'open_session', arguments: { config: 'file.config.ts' } })) as { content: { text?: string }[]; isError?: boolean };
+    expect(opened.isError, JSON.stringify(opened.content)).not.toBe(true);
+    const session = /^Session (\S+) open/.exec(opened.content[0]?.text ?? '')?.[1];
+    expect(session).toBeDefined();
+    try {
+      const drafted = (await client.callTool({ name: 'call', arguments: { tool: 'test_lines', args: {}, session } })) as { content: { text?: string }[] };
+      const text = drafted.content.map((part) => part.text ?? '').join('\n');
+      expect(text).toContain('\nawait screen.navigate("./index.html");');
+      expect(text).not.toContain(project.dir);
+    } finally {
+      await client.callTool({ name: 'close_session', arguments: { session } });
+    }
   });
 });

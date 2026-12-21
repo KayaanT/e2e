@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// Assembles review.html from body.html in a workspace made by init.mjs. Code and logs are
-// pulled from the checkout and the logs directory, never typed by hand, so a
-// quoted line that does not exist fails the build. Usage: build.mjs <dir>
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -23,10 +20,8 @@ const REQUIRED_SECTIONS = ['api', 'why', 'flow', 'crucial', 'proof'];
 const STATUSES = ['verified', 'ci', 'claimed', 'unverified', 'failed'];
 const MAX_CRUCIAL = 7;
 const MAX_LOG_LINES = 40;
-// Above this the page is too big to paste inline into a chat thread.
 const MAX_BYTES = 45_000;
 
-// Quotes too: the result also lands inside attribute values, and a file name is the PR author's to choose.
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 const unesc = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
 const git = (...args) =>
@@ -78,7 +73,6 @@ function fileDiff(path) {
       const oldCount = hunk[2] === undefined ? 1 : Number(hunk[2]);
       const newStart = Number(hunk[3]);
       const newCount = hunk[4] === undefined ? 1 : Number(hunk[4]);
-      // A pure deletion sits after line `newStart`, so it is shown before the next one.
       at = newCount === 0 ? newStart + 1 : newStart;
       hunks.push({ at, oldStart: oldCount === 0 ? oldStart + 1 : oldStart, oldCount, newCount });
       for (let i = 0; i < newCount; i++) added.add(newStart + i);
@@ -92,11 +86,9 @@ function fileDiff(path) {
   return result;
 }
 
-/** The old-file line that lines up with new-file line `n`, for the hunk header. */
 function oldLineFor(diff, n) {
   let shift = 0;
   for (const h of diff.hunks) {
-    // The lines a pure deletion took are shown in front of `n`, so the header starts at them.
     if (h.newCount === 0 && h.at === n) return h.oldStart;
     if (h.at + h.newCount <= n) shift += h.newCount - h.oldCount;
     else if (h.at <= n) return h.oldStart + (h.at === n ? 0 : h.oldCount);
@@ -107,12 +99,6 @@ function oldLineFor(diff, n) {
 const blobUrl = (rev, path, start, end) =>
   `https://github.com/${meta.owner}/${meta.repo}/blob/${rev}/${path.split('/').map(encodeURIComponent).join('/')}#L${start}${end > start ? `-L${end}` : ''}`;
 
-/**
- * A unified patch for the excerpt. In the page it shows as plain text until the
- * diffs.com renderer loads and replaces it with a highlighted view. `data-code`
- * sends every line as context, so new code reads as code and not as a wall of
- * additions; `data-diff` keeps the signs and the deleted lines.
- */
 function renderCode(tag) {
   const a = attrs(tag);
   const asDiff = 'diff' in a;
@@ -148,8 +134,6 @@ function renderCode(tag) {
       oldCount++;
     }
   }
-  // Lines deleted from the end of the file have no line after them to be shown in front of.
-  // `lines` ends with the empty piece after the file's last newline.
   if (range.end === (lines.at(-1) === '' ? lines.length - 1 : lines.length)) {
     for (const gone of diff.deletedBefore.get(range.end + 1) ?? []) {
       rows.push(`-${gone}`);
@@ -157,7 +141,6 @@ function renderCode(tag) {
     }
   }
   const newCount = range.end - range.start + 1;
-  // Shown without the indentation every line shares, so deep code does not start mid-box.
   const indent = Math.min(...rows.filter((row) => row.slice(1).trim() !== '').map((row) => row.slice(1).match(/^[ \t]*/)[0].length));
   if (Number.isFinite(indent) && indent > 0) rows.forEach((row, i) => (rows[i] = row[0] + row.slice(1 + Math.min(indent, row.length - 1))));
   const oldStart = oldLineFor(diff, range.start);
@@ -176,7 +159,6 @@ function renderCode(tag) {
   );
 }
 
-/** Title and byline from the PR itself: who, and which branch into which. */
 function renderPr() {
   const pr = JSON.parse(readFileSync(join(dir, 'pr.json'), 'utf8'));
   const login = pr.author.login;
@@ -194,7 +176,6 @@ const SPLIT = [
   ['Documentation', /\.(mdx?|rst|txt)$|(^|\/)docs?\//i],
 ];
 
-/** Added and deleted lines by kind of file, counted from the diff so the page cannot misstate them. */
 function renderSplit() {
   const totals = new Map([['Implementation', [0, 0]], ['Tests', [0, 0]], ['Documentation', [0, 0]], ['Generated', [0, 0]]]);
   for (const line of git('diff', '--numstat', meta.base, meta.head).split('\n')) {
@@ -223,11 +204,9 @@ function renderLog(tag) {
     return '';
   }
   const all = readFileSync(path, 'utf8')
-    // Real escapes, and the caret form `gh run view --log` writes them in.
-    // oxlint-disable-next-line no-control-regex
+    // oxlint-disable-next-line no-control-regex -- strips real ESC bytes and caret-form escapes from gh run logs
     .replace(/(?:\x1b|\^\[)\[[0-9;?]*[A-Za-z]/g, '')
     .replace(/\r/g, '')
-    // `gh run view --log` prefixes every line with job, step and timestamp.
     .replace(/^[^\t\n]+\t[^\t\n]+\t\d{4}-\d\d-\d\dT[\d:.]+Z /gm, '')
     .trimEnd()
     .split('\n');
@@ -243,8 +222,8 @@ function renderLog(tag) {
     picked = picked.filter((l) => re.test(l));
     notes.push(`lines matching /${a.grep}/`);
   }
-  // Without a selector the end of a long log is shown, where the result usually is.
-  const tail = a.tail ? Number(a.tail) : a.lines || a.grep ? null : MAX_LOG_LINES;
+  const defaultTail = a.lines || a.grep ? null : MAX_LOG_LINES;
+  const tail = a.tail ? Number(a.tail) : defaultTail;
   if (tail !== null && picked.length > tail) {
     notes.push(`last ${tail} of ${picked.length}`);
     picked = picked.slice(-tail);

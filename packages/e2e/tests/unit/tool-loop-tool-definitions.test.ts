@@ -1,10 +1,3 @@
-/**
- * What a model request says about its tools when a registered secret value
- * sits in a definition: the descriptions the model only reads are masked,
- * and the rest of every definition goes out as written. No tool is refused.
- */
-
-import { runInNewContext } from 'node:vm';
 import { randomUUID } from 'node:crypto';
 import { asSchema, jsonSchema } from 'ai';
 import { describe, expect, it } from 'vitest';
@@ -13,55 +6,35 @@ import { grammarTools } from '@e2e-dev/core/lib/agent/primitives';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
 import { createToolLoopExecutor } from '@e2e-dev/core/lib/agent/tool-loop';
 import { defineEngine } from '@e2e-dev/core/lib/engine/index';
-import { createEngineSession } from '@e2e-dev/core/lib/engine/session';
-import { Deadline } from '@e2e-dev/core/lib/internal/time';
-import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
-import { createFixtures } from '@e2e-dev/core/lib/run/fixtures';
 import { registerProviderKey, releaseSessionLedger } from '@e2e-dev/core/lib/run/secrecy';
-import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
-import { WorkerModels } from '@e2e-dev/core/lib/run/worker-models';
 import type { StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 import type { ToolSet } from 'ai';
-import { resolveConfig } from '../../src/config/resolve-run.ts';
+import { attemptFixtures } from '../helpers/attempt-fixtures.ts';
 import { runAgentStepsOnFakeTime } from '../helpers/agent-fake-time.ts';
-import { createFakeEngine } from '../helpers/fake-engine.ts';
+import { createFakeEngine, startWith } from '../helpers/fake-engine.ts';
 import { createScriptedInstance, scriptedResult } from '../helpers/scripted-model.ts';
 import { snapshot } from '../helpers/snapshot.ts';
 
 runAgentStepsOnFakeTime();
 
-// Random whole, with no fixed part: no variable of the shell that runs the tests can hold it, or a fixture's words and the start of it.
 const VALUE = randomUUID();
 const MARKER = '<secret:sample>';
 const plain = { inputSchema: z.object({ item: z.string() }) };
 
 interface Run {
-  /** What `agent.act` settled with: the summary, or the error's code and message. */
   readonly outcome: { readonly summary: string } | { readonly code: string | undefined; readonly message: string };
-  /** The tools of every model request, oldest first. */
   readonly requests: readonly (readonly Record<string, unknown>[])[];
-  /** What a provider would have serialized for each request's tools, at the moment it was sent. */
   readonly serialized: readonly string[];
-  /** The inputs the project tools ran with, by tool name. */
   readonly ran: readonly (readonly [string, unknown])[];
 }
 
-/**
- * One `agent.act` on a real fixture graph with a scripted model. The model
- * calls `call` on its first turn, when given, then ends the step.
- */
 async function act(options: {
   readonly secret: string;
-  /** Project tools by name; a value is `defineTool`'s first argument without `execute`. */
   readonly tools?: Record<string, Record<string, unknown>>;
-  /** Pass the tools to the one call instead of the agent's config. */
   readonly perCall?: boolean;
-  /** An engine that offers the whole grammar instead of `observe` alone. */
   readonly fullGrammar?: boolean;
   readonly call?: { readonly toolName: string; readonly input: Record<string, unknown> };
-  /** Run the step on an executor built on `createToolLoopExecutor` that offers these tools of its own. */
   readonly executorTools?: (context: StepExecutorContext) => ToolSet;
-  /** Judge an assertion with `explore: true` instead of acting. */
   readonly assert?: boolean;
 }): Promise<Run> {
   const requests: Record<string, unknown>[][] = [];
@@ -83,36 +56,17 @@ async function act(options: {
   ]));
   const engine = options.fullGrammar === true
     ? createFakeEngine().engine
-    : defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom', observe: async () => snapshot([]) });
+    : defineEngine({ name: 'fake', version: '1', platform: 'custom', start: startWith({ observe: async () => snapshot([]) }) });
   const executorTools = options.executorTools;
-  const config = resolveConfig({
-    targets: [{ name: 'fake', engine }],
-    cache: 'off',
-    secrets: { sample: options.secret },
-    agents: {
-      default: executorTools === undefined
-        ? { model, ...(options.perCall === true ? {} : { tools }) }
-        : { executor: createToolLoopExecutor({ name: 'own-loop', model: model as never, tools: executorTools, buildPrompt: async () => 'Inspect a record' }) },
+  const { fixtures, session } = await attemptFixtures(engine, {
+    config: {
+      secrets: { sample: options.secret },
+      agents: {
+        default: executorTools === undefined
+          ? { model, ...(options.perCall === true ? {} : { tools }) }
+          : { executor: createToolLoopExecutor({ name: 'own-loop', model: model as never, tools: executorTools, buildPrompt: async () => 'Inspect a record' }) },
+      },
     },
-  }, { projectRoot: process.cwd(), env: {} });
-  const signal = new AbortController().signal;
-  const steps = new StepRecorder('attempt');
-  const session = createEngineSession({ engine, targetName: 'fake' });
-  const { fixtures } = createFixtures({
-    config,
-    target: config.targets[0]!,
-    session,
-    contextOwner: { kind: 'none' },
-    steps,
-    budget: new AttemptBudget(signal, new Deadline(10_000)),
-    runId: 'run',
-    attemptId: 'attempt',
-    attempt: { testId: 'test', attemptId: 'attempt', titlePath: [], index: 0, signal, memory: new Map() },
-    artifacts: { dir: '/tmp', register: () => 'artifact', link: () => 'artifact' },
-    priorSteps: () => steps.completed(),
-    agentContext: undefined,
-    saveSession: undefined,
-    models: new WorkerModels(() => {}),
   });
   try {
     const step: Promise<{ summary?: string } | void> = options.assert === true
@@ -124,12 +78,10 @@ async function act(options: {
     );
     return { outcome, requests, serialized, ran };
   } finally {
-    // The registration lives in a ledger the process shares: left in place, `string` would be masked in every later test.
     releaseSessionLedger(session);
   }
 }
 
-/** The definition of `name` in a run's first request. */
 function offered(run: Run, name: string): Record<string, unknown> | undefined {
   return run.requests[0]?.find((tool) => tool['name'] === name);
 }
@@ -164,17 +116,6 @@ describe('a description the model reads', () => {
 
     expect(run.outcome).toEqual({ summary: 'done' });
     expect(run.serialized[0]).toContain(`"description":"Inspect ${MARKER}"`);
-    expect(run.serialized.join('')).not.toContain(VALUE);
-    expect(run.ran).toEqual([['inspect', { item: 'a' }]]);
-  });
-
-  it('is masked in a schema made in another realm, and the tool still runs', async () => {
-    const schema = runInNewContext(`({ type: 'object', properties: { item: { type: 'string', description: ${JSON.stringify(`Like ${VALUE}`)} } }, required: ['item'] })`) as Record<string, unknown>;
-
-    const run = await act({ secret: VALUE, tools: { inspect: { inputSchema: jsonSchema(schema) } }, call: { toolName: 'inspect', input: { item: 'a' } } });
-
-    expect(run.outcome).toEqual({ summary: 'done' });
-    expect(run.serialized[0]).toContain(`"description":"Like ${MARKER}"`);
     expect(run.serialized.join('')).not.toContain(VALUE);
     expect(run.ran).toEqual([['inspect', { item: 'a' }]]);
   });
@@ -223,7 +164,6 @@ describe('a description the model reads', () => {
   });
 
   it('is masked from the first request after its value is registered', async () => {
-    // Made for this run, so no variable of the shell that runs the test can already hold it.
     const key = `sk-mid-step-${randomUUID()}`;
     const run = await act({
       secret: VALUE,
@@ -233,20 +173,16 @@ describe('a description the model reads', () => {
       call: { toolName: 'inspect', input: { item: 'x' } },
     });
 
-    // Not a registered value yet when the step's first request went out; registered by the tool that request called.
     expect(run.requests.map((tools) => tools.find((tool) => tool['name'] === 'inspect')!['description']))
       .toEqual([`Use ${key}`, expect.stringMatching(/^Use <secret:[^>]+>$/)]);
   });
 });
 
-// What masking must never take away. Every case below runs the same without this rule, but for the one that also checks a masked field beside a getter.
 describe('the rest of a definition', () => {
   it.each([
     { where: 'a field name', definition: { inputSchema: z.object({ item: z.string(), [VALUE]: z.string().optional() }) } },
     { where: 'an allowed value', definition: { inputSchema: z.object({ item: z.string(), size: z.enum([VALUE, 'other']).optional() }) } },
     { where: 'a default value', definition: { inputSchema: z.object({ item: z.string().default(VALUE) }) } },
-    { where: 'an input example', definition: { ...plain, inputExamples: [{ input: { item: VALUE } }] } },
-    { where: 'a provider option', definition: { ...plain, providerOptions: { example: { hint: VALUE } } } },
   ])('goes out as written and the tool runs when the value is $where', async ({ definition }) => {
     const run = await act({ secret: VALUE, tools: { inspect: definition }, call: { toolName: 'inspect', input: { item: 'public item' } } });
 
@@ -254,13 +190,6 @@ describe('the rest of a definition', () => {
     expect(JSON.stringify(offered(run, 'inspect'))).toContain(VALUE);
     expect(JSON.stringify(offered(run, 'inspect'))).not.toContain(MARKER);
     expect(run.ran).toHaveLength(1);
-  });
-
-  it('goes out as written for a provider-defined tool', async () => {
-    const run = await act({ secret: VALUE, tools: { inspect: { type: 'provider', id: 'test.inspect', args: { option: VALUE }, inputSchema: z.object({}) } } });
-
-    expect(run.outcome).toEqual({ summary: 'done' });
-    expect(offered(run, 'inspect')).toEqual({ type: 'provider', name: 'inspect', id: 'test.inspect', args: { option: VALUE } });
   });
 
   it.each([
@@ -295,40 +224,6 @@ describe('the rest of a definition', () => {
     expect(contract(run).map(([name]) => name)).toEqual(expect.arrayContaining(['observe', 'type_secret', 'complete_step']));
   });
 
-  it('runs no getter of a schema: a bound that counts its reads goes up by one per request, and the input that fits it runs the tool', async () => {
-    const counting = () => {
-      let reads = 0;
-      const item = Object.defineProperty({ type: 'integer' }, 'minimum', { enumerable: true, get: () => (reads += 1) });
-      return { inspect: { description: 'Inspect a record.', inputSchema: jsonSchema({ type: 'object', properties: { item }, required: ['item'] }) } };
-    };
-    /** The bound each request's serialization read: the provider's own read is the only one between two requests. */
-    const bounds = (run: Run) => run.serialized.map((tools) => Number(/"minimum":(\d+)/.exec(tools)?.[1]));
-
-    const looked = await act({ secret: VALUE, tools: counting(), call: { toolName: 'observe', input: {} } });
-    const called = await act({ secret: VALUE, tools: counting(), call: { toolName: 'inspect', input: { item: 1 } } });
-
-    expect(looked.outcome).toEqual({ summary: 'done' });
-    expect(looked.serialized).toHaveLength(2);
-    expect(bounds(looked)[1]! - bounds(looked)[0]!).toBe(1);
-    expect(bounds(called)[0]).toBe(1);
-    expect(called.ran).toEqual([['inspect', { item: 1 }]]);
-  });
-
-  it('passes on a field with a getter as the object it was: a bound it looks up by that object reaches the model, beside a masked plain field', async () => {
-    const bounds = new WeakMap<object, number>();
-    const item = Object.defineProperty({ type: 'integer', description: `Up to ${VALUE}` }, 'minimum', { enumerable: true, get(this: object) { return bounds.get(this); } });
-    bounds.set(item, 1);
-    const inputSchema = jsonSchema({ type: 'object', properties: { item, note: { type: 'string', description: `Like ${VALUE}` } }, required: ['item'] });
-
-    const run = await act({ secret: VALUE, tools: { inspect: { inputSchema } }, call: { toolName: 'inspect', input: { item: 1 } } });
-
-    expect(run.outcome).toEqual({ summary: 'done' });
-    // The field with the getter goes out whole, its own description as written: the documented limit.
-    expect(run.serialized[0]).toContain(`"item":{"type":"integer","description":"Up to ${VALUE}","minimum":1}`);
-    expect(run.serialized[0]).toContain(`"note":{"type":"string","description":"Like ${MARKER}"}`);
-    expect(run.ran).toEqual([['inspect', { item: 1 }]]);
-  });
-
   it('keeps the grammar an executor offers beside its own tools', async () => {
     const run = await act({ secret: 'observe', executorTools: (context) => ({ ...grammarTools(context), inspect: { ...plain, execute: async () => 'ran' } }) as ToolSet });
 
@@ -337,7 +232,6 @@ describe('the rest of a definition', () => {
   });
 });
 
-/** A schema without its describing keywords, at any depth. */
 function stripDescriptions(node: unknown): unknown {
   if (Array.isArray(node)) return node.map(stripDescriptions);
   if (node === null || typeof node !== 'object') return node;

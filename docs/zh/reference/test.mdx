@@ -55,7 +55,7 @@ describe('checkout', { tags: ['billing'] }, () => {
 - `@e2e-dev/web`、`@e2e-dev/mobile`、`@e2e-dev/desktop` 和 `@e2e-dev/electron` 导出 `test`、`describe` 和全部四个钩子，类型包含各自的 `browser`、`device`、`desktop` 或 `electron` 测试夹具，因此测试文件通过一次导入即可注册。
 - 使用自己的测试夹具扩展的 `test`，可通过 `test.beforeEach` 注册能访问这些测试夹具的钩子。
 
-在模块求值之外注册测试、分组或钩子会抛出 `COLLECTION_ERROR`。完整声明见[类型](#types)。
+在模块求值之外注册测试、分组或钩子会抛出 `COLLECTION_ERROR`。
 
 #### `test`
 
@@ -108,6 +108,7 @@ test.skip('not on this tenant'); // inside a body, always
 | 抛出 | 条件 |
 | --- | --- |
 | `INVALID_ARGUMENT` | 在准备测试中调用，且条件为真或未给出条件。准备测试不能跳过，因为其他测试依赖它的会话。 |
+| `INVALID_ARGUMENT` | 在未跳过的测试之后，于 `afterEach` 钩子或测试作用域的测试夹具清理中使用真条件或未给出条件，此时测试结果已经确定。Playwright 则会把通过的测试标记为跳过；失败后会保留该失败，但仍把预期状态改为跳过，因此 `test.fail()` 预期的失败会变成意外失败。在已跳过且此前没有错误（例如失败的软断言或清理）的测试之后，该调用不记录错误，但该钩子或清理中其后的代码不会运行。 |
 | `COLLECTION_ERROR` | 在测试主体之外使用条件形式。 |
 | `COLLECTION_ERROR` | 在串行分组内使用注册形式。请改为在串行 `describe` 上设置 [`skip`](#skip)。 |
 
@@ -146,6 +147,7 @@ test.fixme(); // inside a body, always
 | 抛出 | 条件 |
 | --- | --- |
 | `INVALID_ARGUMENT` | 在准备测试中调用，且条件为真或未给出条件。准备测试不能跳过，因为其他测试依赖它的会话。 |
+| `INVALID_ARGUMENT` | 在未跳过的测试之后，于 `afterEach` 钩子或测试作用域的测试夹具清理中调用，且条件为真或未给出条件，与 `test.skip` 相同。 |
 | `COLLECTION_ERROR` | 在测试主体之外使用条件形式。在收集阶段请使用 `test.fixme(title, fn)`。 |
 | `COLLECTION_ERROR` | 在串行分组内使用注册形式。请改为在串行 `describe` 上设置 [`skip`](#skip)。 |
 
@@ -274,12 +276,11 @@ test('imports a large file', async ({ app }) => {
 - 如果超时短于已经花费的时间，测试会立即超时。
 - 在 `beforeAll` 钩子中，它替换该钩子的超时（配置中的 `timeout`），从钩子开始时计算。测试保留各自的超时。
 - `afterEach` 钩子、`afterAll` 钩子和夹具清理按 `cleanupTimeout` 运行，因此不能更改超时。
-- [`host.openSession`](/reference/runner#host-opensession) 的会话不运行 e2e 测试，因此也不能更改。请把 `timeout` 传给 `host.openSession`。
 - 没有表示不限时的 `0`。请改为传入一个较大的值。
 
 | 错误 | 触发条件 |
 | --- | --- |
-| `INVALID_ARGUMENT` | 超时不是以毫秒为单位的正安全整数、大于 2147483647，或从 `afterEach` 钩子、`afterAll` 钩子、夹具清理或托管会话中调用；或从测试或钩子结束后仍在运行的代码中调用。 |
+| `INVALID_ARGUMENT` | 超时不是以毫秒为单位的正安全整数、大于 2147483647，或从 `afterEach` 钩子、`afterAll` 钩子、夹具清理中调用；或从测试或钩子结束后仍在运行的代码中调用。 |
 | `COLLECTION_ERROR` | 在正在运行的测试或钩子之外调用。此时请使用 `timeout` 选项。 |
 
 #### `test.slow`
@@ -303,7 +304,7 @@ test('renders the report', async ({ platform }) => {
 
 | 抛出 | 条件 |
 | --- | --- |
-| `INVALID_ARGUMENT` | 从 `afterEach` 钩子、`afterAll` 钩子、测试夹具清理或托管会话中调用；或从测试或钩子结束后仍在运行的代码中调用。 |
+| `INVALID_ARGUMENT` | 从 `afterEach` 钩子、`afterAll` 钩子、测试夹具清理中调用；或从测试或钩子结束后仍在运行的代码中调用。 |
 | `COLLECTION_ERROR` | 在正在运行的测试或钩子之外调用（即使条件为假），或使用 `test.slow(title, fn)`。此时请使用 `timeout` 选项。 |
 
 #### `test.step`
@@ -323,7 +324,7 @@ test('buys a ticket', async ({ screen }) => {
 - 返回该函数的返回值。
 - 步骤支持嵌套：在一个 `test.step` 内部调用另一个 `test.step` 时，后者会列在前者下方。
 - 当函数抛出错误时，该步骤会失败，错误继续向上抛给测试。捕获该错误即可继续执行。
-- 可在测试主体、`beforeEach` 或 `afterEach` 钩子、或测试夹具中调用。在 `beforeAll` 或 `afterAll` 钩子、工作进程测试夹具或 `openHost()` 会话中，函数仍会运行，但报告中不会记录该步骤。
+- 可在测试主体、`beforeEach` 或 `afterEach` 钩子、或测试夹具中调用。在 `beforeAll` 或 `afterAll` 钩子或工作进程测试夹具中，函数仍会运行，但报告中不会记录该步骤。
 - 在测试夹具中，请在 `use()` 之前或之后调用。在测试作用域的测试夹具中，将 `use()` 包裹在 `test.step` 内会导致测试以 `STEP_NOT_AWAITED` 失败。
 - 内部失败的 [`expect.soft`](/reference/expect#soft-assertions) 不会导致该步骤失败。在内部调用 `test.skip()` 会跳过测试，该步骤则通过。
 - [`e2e run --step`](/reference/cli#e2e-run) 会在其内部的每次调用之前暂停，而不是在 `test.step` 本身之前暂停。
@@ -332,7 +333,7 @@ test('buys a ticket', async ({ screen }) => {
 | --- | --- |
 | `INVALID_ARGUMENT` | 标题不是非空字符串，或未提供函数。 |
 | `CANCELLED` | 在所属阶段结束后仍在运行的工作中调用，例如已超时的测试主体或钩子。 |
-| `COLLECTION_ERROR` | 在正在运行的测试、钩子、测试夹具或 `openHost()` 会话之外的其他调用，例如在收集阶段调用。 |
+| `COLLECTION_ERROR` | 在正在运行的测试、钩子或测试夹具之外的其他调用，例如在收集阶段调用。 |
 
 #### `test.only`
 
@@ -364,7 +365,7 @@ test.setup('authenticate', { sessions: ['member'] }, async ({ app, screen, sessi
 
 - `test.setup` 必须位于顶层，不能放在 `describe` 内。
 - [`sessions`](#sessions) 选项声明名称。
-- 测试通过 [`session`](#session) 选项使用已保存的会话。
+- 测试通过 `session` 选项使用已保存的会话。
 - 准备测试主体会获得一个额外测试夹具 `session`：
 
 ```ts
@@ -592,7 +593,7 @@ afterAll(async () => {
 | [`only`](#only) | `boolean` | - |
 | [`platforms`](#platforms) | `readonly string[]` | - |
 | [`targets`](#targets) | `readonly string[]` | 所有测试目标 |
-| [`session`](#session) | `string` | - |
+| `session` | `string` | - |
 | [`agentContext`](#agentcontext) | `string` | - |
 | [`agent`](#agent) | `string \| readonly string[]` | 运行使用的智能体 |
 | [`trace`](#trace) | `RecordingMode` | 运行的设置 |
@@ -674,8 +675,6 @@ test('uses Face ID', { platforms: ['ios'] }, async ({ app }) => {});
 ```
 
 #### `targets`
-
-自 `e2e` 0.27.0 起提供。
 
 测试运行的配置中[测试目标](/reference/config#targets)的名称。其他测试目标跳过该测试。最内层设置优先。当 `platforms` 无法区分两个测试目标时使用，例如两个浏览器或同一个应用的两个构建版本。
 
@@ -808,9 +807,7 @@ describe('reports', { parallel: true }, () => {
 
 同一个名称，两种用途：在 `test` 上用于列出测试从中启动上下文的会话，在 `test.setup` 上用于列出准备测试要保存的会话。
 
-在 `test` 和 `describe` 上使用 `sessions` 自 `e2e` 0.27.0 起提供：更早的版本仅在 `test.setup` 上支持该选项。
-
-在 `test` 和 `describe` 上：测试通过 [`context.create({ name, session })`](/reference/context#create) 从中启动更多上下文的已保存会话。对应的准备测试会先运行，与 [`session`](#session) 相同。最内层的列表优先。
+在 `test` 和 `describe` 上：测试通过 [`context.create({ name, session })`](/reference/context#create) 从中启动更多上下文的已保存会话。对应的准备测试会先运行，与 `session` 相同。最内层的列表优先。
 
 ```ts
 test('reviews a draft', { session: 'author', sessions: ['reviewer'] }, async ({ context }) => {
@@ -852,9 +849,9 @@ test.setup('authenticate', { sessions: ['member', 'admin'] }, async ({ session }
 - 测试作用域的测试夹具属于一次测试尝试。测试主体、`beforeEach` 和 `afterEach` 可以得到它。
 - 工作进程测试夹具比测试存在得更久。`beforeAll`、`afterAll` 和[工作进程测试夹具](#worker-fixtures)也可以得到它。
 
-你自己的引擎通过 [`isolation`](/reference/engine#fixture-isolation) 设置作用域。
+你自己的引擎通过 [`isolation`](/reference/engine#lifecycle) 设置作用域。
 
-`session` 仅用于 `test.setup` 主体。[`TestFixtures`](#testfixtures) 描述了每个核心测试夹具。其余测试夹具都是[你自己的测试夹具](#your-own-fixtures)。
+`session` 仅用于 `test.setup` 主体。其余测试夹具都是[你自己的测试夹具](#your-own-fixtures)。
 
 在引擎没有该测试夹具的测试目标上，引擎测试夹具为 `undefined`。参阅[跨测试目标的引擎测试夹具](#engine-fixtures-across-targets)。
 
@@ -871,7 +868,7 @@ test.setup('authenticate', { sessions: ['member', 'admin'] }, async ({ session }
 
 #### `services`
 
-由配置中的 [`services`](/reference/config#services) 产出的值，按名称索引。每个工作进程、`e2e mcp` 会话或 `openHost` 宿主都会收到一份数据副本。每个产出的函数都会变成一个异步函数，在启动这些服务的进程（运行器、`e2e mcp` 服务器或 `openHost` 宿主）中调用原函数，并解析为结果的一份副本。
+由配置中的 [`services`](/reference/config#services) 产出的值，按名称索引。每个工作进程或 `e2e mcp` 会话都会收到一份数据副本。每个产出的函数都会变成一个异步函数，在启动这些服务的进程（运行器或 `e2e mcp` 服务器）中调用原函数，并解析为结果的一份副本。
 
 ```ts
 import { expect, test as base } from 'e2e';
@@ -1031,243 +1028,3 @@ export const test = base.extend({
 - 如果只有部分测试目标拥有该测试夹具，该函数在其他测试目标上仍会被调用，对应测试夹具名称的值为 `undefined`。
 - 在同时添加新测试夹具的 `extend` 调用中，工作进程测试夹具的覆盖需要声明 `{ scope: 'worker' }`。
 - 带选项时，无论其作用域如何，工作进程测试夹具的覆盖在类型上都只能访问工作进程测试夹具。不带选项时，它可以访问所有测试夹具。
-
-## 类型
-
-### `TestAPI`
-
-```ts
-export interface DescribeRegistrar<Options = DescribeOptions> {
-  <Result>(title: string, body: SynchronousBody<Result>): void;
-  <Result>(title: string, options: Options, body: SynchronousBody<Result>): void;
-}
-
-export interface DescribeAPI extends DescribeRegistrar {
-  fail: DescribeRegistrar<Omit<DescribeOptions, 'fail'>>;
-  configure(options: DescribeConfigureOptions): void;
-  only: DescribeRegistrar<Omit<DescribeOptions, 'only'>>;
-}
-
-export interface TestRegistrar<Fixtures = TestFixtures & WorkerFixtures> {
-  (title: string, fn: TestFn<Fixtures>): TestCase;
-  <const Platform extends string = string>(
-    title: string,
-    options: TestOptions & { readonly platforms?: readonly Platform[] },
-    fn: TestFn<SelectedFixtures<Fixtures, Platform>>,
-  ): TestCase;
-}
-
-export interface EachRegistrar<Args extends readonly unknown[]> {
-  (title: string, fn: EachFn<Args>): readonly TestCase[];
-  (title: string, options: TestOptions, fn: EachFn<Args>): readonly TestCase[];
-}
-
-export interface TestAPI<Fixtures = TestFixtures, Worker = WorkerFixtures> extends TestRegistrar<Fixtures & Worker> {
-  skip(title: string, fn: TestFn<Fixtures & Worker>): TestCase;
-  skip(condition: boolean, reason?: string): void;
-  skip(reason?: string): void;
-  todo(title: string): TestCase;
-  fixme(title: string, fn: TestFn<Fixtures & Worker>): TestCase;
-  fixme(condition: boolean, reason?: string): void;
-  fixme(reason?: string): void;
-  skipIf<Condition>(condition: SynchronousCondition<Condition>): TestRegistrar<Fixtures & Worker>;
-  runIf<Condition>(condition: SynchronousCondition<Condition>): TestRegistrar<Fixtures & Worker>;
-  each<Row extends readonly unknown[] | [unknown]>(rows: readonly Row[]): EachRegistrar<[...Row, Fixtures & Worker]>;
-  each<Row>(rows: readonly Row[]): EachRegistrar<EachArgs<Row, Fixtures & Worker>>;
-  for<Row extends readonly unknown[] | [unknown]>(rows: readonly Row[]): EachRegistrar<[Row, Fixtures & Worker]>;
-  for<Row>(rows: readonly Row[]): EachRegistrar<[Row, Fixtures & Worker]>;
-  fail(title: string, fn: TestFn<Fixtures & Worker>): TestCase;
-  fail(condition: boolean, reason?: string): void;
-  fail(reason?: string): void;
-  slow(condition: boolean, reason?: string): void;
-  slow(reason?: string): void;
-  setTimeout(timeout: number): void;
-  step<T>(title: string, body: () => T | Promise<T>): Promise<T>;
-  only(title: string, fn: TestFn<Fixtures & Worker>): TestCase;
-  setup(title: string, options: SetupOptions, fn: SetupFn<Fixtures & Worker>): TestCase;
-  extend<Extra = {}, ExtraWorker = {}, Config extends InferredConfig<Config> = {}>(): TestAPI<
-    ConfigBase<Fixtures, Config> & Extra & ConfigFixtures<Config, 'test'>,
-    ConfigBase<Worker, Config> & ExtraWorker & ConfigFixtures<Config, 'worker'>
-  >;
-  extend<const Overrides extends FixtureOverrides<Fixtures & Worker, Worker>>(
-    overrides: Overrides,
-  ): TestAPI<Fixtures & PickEach<Worker, TestOverrides<Overrides>>, OmitEach<Worker, TestOverrides<Overrides>>>;
-  extend<Extra = {}, ExtraWorker = {}, Config extends InferredConfig<Config> = {}>(
-    fixtures: FixtureDefinitions<
-      ConfigBase<Fixtures, Config> & ConfigBase<Worker, Config> & ConfigFixtures<Config, 'test'> & ConfigFixtures<Config, 'worker'>,
-      Extra,
-      ConfigBase<Worker, Config> & ConfigFixtures<Config, 'worker'>,
-      ExtraWorker
-    >,
-  ): TestAPI<
-    ConfigBase<Fixtures, Config> & Extra & ConfigFixtures<Config, 'test'>,
-    ConfigBase<Worker, Config> & ExtraWorker & ConfigFixtures<Config, 'worker'>
-  >;
-  describe: DescribeAPI;
-  beforeEach(fn: TestHookFn<Fixtures & Worker>): void;
-  afterEach(fn: TestHookFn<Fixtures & Worker>): void;
-  beforeAll(fn: TestHookFn<Worker>): void;
-  afterAll(fn: TestHookFn<Worker>): void;
-}
-
-export const test: TestAPI;
-export const describe: TestAPI['describe'];
-export const beforeEach: TestAPI['beforeEach'];
-export const afterEach: TestAPI['afterEach'];
-export const beforeAll: TestAPI['beforeAll'];
-export const afterAll: TestAPI['afterAll'];
-```
-
-### `TestOptions`
-
-```ts
-export interface TestOptions {
-  timeout?: number;
-  retries?: number;
-  tags?: readonly string[];
-  skip?: boolean | string;
-  fail?: boolean | string;
-  only?: boolean;
-  platforms?: readonly string[];
-  targets?: readonly string[];
-  session?: string;
-  sessions?: readonly string[];
-  agentContext?: string;
-  agent?: string | readonly string[];
-  trace?: RecordingMode;
-  video?: RecordingMode;
-}
-
-export interface DescribeOptions extends TestOptions {
-  serial?: boolean;
-  parallel?: boolean;
-}
-
-export interface DescribeConfigureOptions {
-  parallel?: boolean;
-}
-
-export interface SetupOptions extends Omit<TestOptions, 'session' | 'sessions' | 'only' | 'skip' | 'fail' | 'agent'> {
-  sessions: readonly string[];
-  agent?: string;
-}
-```
-
-### `TestFixtures`
-
-```ts
-export interface TestFixtures {
-  readonly agent: Agent;
-  readonly app: App;
-  readonly screen: Screen;
-  readonly context: Context;
-  readonly platform: string;
-  readonly request: APIRequest;
-  readonly services: Readonly<Record<string, unknown>>;
-}
-
-export interface SetupFixtures extends TestFixtures {
-  readonly session: SetupSession;
-}
-
-export type FixtureScope = 'test' | 'worker';
-
-export interface WorkerFixtures {
-  readonly platform: string;
-  readonly services: Readonly<Record<string, unknown>>;
-}
-
-export type SuiteFixtures = WorkerFixtures;
-```
-
-| 字段 | 说明 |
-| --- | --- |
-| `agent` | 智能体步骤。在未配置模型的情况下获取内置智能体会抛出 `MODEL_UNAVAILABLE`。 |
-| `app` | 应用生命周期：打开、重启、清除状态、返回、截图、录制。 |
-| `screen` | 语义查询及对匹配结果的操作，在整个测试期间始终指向测试上下文的第一个屏幕。 |
-| `context` | 测试自身的[上下文](/reference/context)：包含其 `app`、`screen` 和 `agent`，以及在支持标签页或窗口的引擎上的其他屏幕。 |
-| `platform` | 测试目标的平台标签：`web`、`ios`、`android`，或引擎自己的字符串。 |
-| `request` | HTTP 调用，每次调用都是一个步骤。路径相对于应用 URL 解析。 |
-| `services` | 参阅 [`services`](#services)。同一个 `openHost` 宿主上的会话共享同一份副本。 |
-
-`SuiteFixtures` 已弃用：请改用 `WorkerFixtures`。
-
-### `FixtureDefinitions`
-
-```ts
-export type FixtureFn<Fixtures, Value> = (
-  fixtures: Fixtures,
-  use: (value: Value) => Promise<void>,
-) => Promise<void>;
-
-export type TestFixtureDefinition<Fixtures, Value> =
-  | FixtureFn<Fixtures, Value>
-  | readonly [FixtureFn<Fixtures, Value>, { readonly scope?: 'test'; readonly auto?: boolean }];
-export type WorkerFixtureDefinition<Worker, Value> = readonly [
-  FixtureFn<Worker, Value>,
-  { readonly scope: 'worker'; readonly auto?: boolean },
-];
-export type FixtureDefinitions<Base, Extra, Worker = {}, ExtraWorker = {}> = {
-  readonly [K in keyof Extra]: K extends keyof Base
-    ? never
-    : TestFixtureDefinition<Base & NoInfer<Extra> & NoInfer<ExtraWorker>, Extra[K]>;
-} & {
-  // Not inferred: an `extend({ ... })` without type arguments infers its test
-  // fixtures from the definitions, as before worker fixtures; a worker
-  // fixture is declared through the second type argument.
-  readonly [K in keyof NoInfer<ExtraWorker>]: K extends keyof Base | keyof Extra
-    ? never
-    : WorkerFixtureDefinition<Worker & NoInfer<ExtraWorker>, NoInfer<ExtraWorker>[K]>;
-} & {
-  readonly [K in Extract<keyof Base, PropertyKey>]?: K extends keyof Worker
-    ? WorkerFixtureDefinition<Worker & NoInfer<ExtraWorker>, Base[K]>
-    : TestFixtureDefinition<Base & NoInfer<Extra> & NoInfer<ExtraWorker>, Base[K]>;
-};
-export type FixtureOverrides<Sees, WorkerSees, Base = Sees, Worker = WorkerSees> = {
-  readonly [K in Extract<keyof Base, PropertyKey>]?: FixtureOverride<Base, Worker, K, Sees, WorkerSees>;
-};
-export type FixtureOverride<Base, Worker, K extends keyof Base, Sees, WorkerSees> = K extends keyof Worker
-  ? FixtureFn<Sees, Base[K]> | readonly [FixtureFn<WorkerSees, Base[K]>, { readonly scope?: FixtureScope; readonly auto?: boolean }]
-  : TestFixtureDefinition<Sees, Base[K]>;
-export type TestOverrides<Overrides> = {
-  [K in keyof Overrides]-?: Overrides[K] extends readonly [unknown, { readonly scope: 'worker' }] ? never : K;
-}[keyof Overrides];
-export type OmitEach<Worker, Names extends PropertyKey> = Worker extends unknown ? Omit<Worker, Names> : never;
-export type PickEach<Worker, Names extends PropertyKey> = Worker extends unknown ? Pick<Worker, Extract<Names | 'platform', keyof Worker>> : never;
-```
-
-### 函数类型
-
-```ts
-export type TestFn<Fixtures = TestFixtures> = (fixtures: Fixtures) => void | Promise<void>;
-
-export type SetupFn<Fixtures = TestFixtures> = (
-  fixtures: Fixtures & SetupFixtures,
-) => void | Promise<void>;
-
-export type TestHookFn<Fixtures = TestFixtures> = (fixtures: Fixtures) => void | Promise<void>;
-
-export type SuiteHookFn = TestHookFn<WorkerFixtures>;
-
-export type SynchronousBody<Result> = Extract<Result, PromiseLike<unknown>> extends never
-  ? () => Result
-  : never;
-
-export type EachArgs<Row, Fixtures> = [Row] extends [readonly unknown[]]
-  ? [...Row, Fixtures]
-  : unknown extends Row
-    ? [...unknown[], Fixtures]
-    : [Row, Fixtures];
-
-export type EachFn<Args extends readonly unknown[]> = (...args: Args) => void | Promise<void>;
-
-export type SynchronousCondition<Condition> = Extract<Condition, PromiseLike<unknown>> extends never
-  ? Condition
-  : never;
-
-export interface TestCase {
-  readonly [testCaseBrand]: true;
-}
-```
-
-`SuiteHookFn` 已弃用：请改用 `TestHookFn<WorkerFixtures>`。

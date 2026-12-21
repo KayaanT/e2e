@@ -1,5 +1,3 @@
-/** Text-mode model replies: one JSON value, optionally inside a code fence, read in linear time. */
-
 import { describe, expect, it } from 'vitest';
 import { parseValidated } from '@e2e-dev/core/lib/agent/model/adapter';
 
@@ -29,6 +27,8 @@ describe('parseValidated', () => {
     ['jsoncfalse', '```jsoncfalse```'],
     ['json5', '```json5\n{"total": 3}\n```'],
     ['json, with text after the fence', '```json\n{"total": 3}\n```\nDone.'],
+    ['jsonc, with a comment', '```jsonc\n// the sum\n{"total": 3}\n```'],
+    ['json after a space', '``` json\n{"total": 3}\n```'],
   ])('refuses a fence tagged %s', (_name, text) => {
     expect(() => parseValidated(ANY, text)).toThrow(expect.objectContaining({ code: 'MODEL_OUTPUT_INVALID' }));
   });

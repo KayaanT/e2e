@@ -1,33 +1,23 @@
-/**
- * BrowserStack App Automate's real Android and iOS devices as a
- * `DeviceProvider` for the mobile engine, through agent-device's built-in
- * `browserstack` provider: each lease comes from its own agent-device daemon,
- * which runs the session over BrowserStack's Appium hub.
- */
-
 import { isAbsolute, resolve } from 'node:path';
-import type { DeviceLease, DeviceProvider, DeviceRequest } from '@e2e-dev/mobile';
-import { agentDeviceLeases, type LeaseSelectors } from '@e2e-dev/mobile/lease';
-import { ConfigurationError, rejectUnknownKeys, type ProviderRecordContext, type ProviderRecording } from 'e2e/engine';
+import type { DeviceLease, DeviceProvider, DeviceRequest, ProviderRecordContext, ProviderRecording } from '@e2e-dev/mobile';
+import { agentDeviceLeases, agentDevicePlugin, type LeaseSelectors } from '@e2e-dev/mobile/lease';
+import { ConfigurationError, rejectUnknownKeys } from 'e2e/engine';
 import { browserstackCredentials, type BrowserStackCredentials } from './credentials.ts';
 import { browserstackApiEndpoint, findSession, uploadAppFromUrl, type SessionRef } from './sessions.ts';
 
-/** agent-device's name for BrowserStack, as the lease provider and the tenant. */
 const PROVIDER = 'browserstack';
 
-/** The dashboard project sessions are grouped under when `project` is absent. */
+const plugin = agentDevicePlugin(import.meta.resolve('@agent-device/browserstack'));
+
 const DEFAULT_PROJECT = 'e2e';
 
 const ORIENTATIONS: ReadonlySet<string> = new Set(['portrait', 'landscape']);
 
-/** How config load checks one option, and the agent-device lease key it is allocated under when it is a device feature. */
 interface OptionSpec {
-  /** A string that must be given, a string when given, or a boolean when given. */
   readonly kind: 'required' | 'string' | 'boolean';
   readonly leaseKey?: Exclude<keyof LeaseSelectors, 'device'>;
 }
 
-/** Every option `browserstack()` takes, kept equal to `BrowserStackOptions` by the compiler. */
 const OPTIONS: Readonly<Record<keyof BrowserStackOptions, OptionSpec>> = {
   device: { kind: 'required' },
   osVersion: { kind: 'required' },
@@ -111,7 +101,6 @@ export function browserstack(options: BrowserStackOptions): DeviceProvider {
   for (const [key, { kind, leaseKey }] of Object.entries(OPTIONS)) {
     const value: unknown = options[key as keyof BrowserStackOptions];
     checkOption(key, kind, value);
-    // A flag is allocated only when set.
     if (leaseKey !== undefined && value !== undefined && value !== false) deviceFeatures[leaseKey] = value;
   }
   if (options.orientation !== undefined && !ORIENTATIONS.has(options.orientation)) {
@@ -126,12 +115,6 @@ export function browserstack(options: BrowserStackOptions): DeviceProvider {
   const noResignApp = options.noResignApp === true;
   const { device, osVersion, app, project, build, sessionName } = options;
   const leases = agentDeviceLeases({ provider: PROVIDER, label: 'BrowserStack' });
-  /**
-   * The `https` build's upload for one run, API endpoint, and account, whose
-   * `bs://` id every slot of that run shares. Anything else uploads again,
-   * so a later run never installs an earlier run's build, and a failed upload
-   * may be tried again.
-   */
   let uploaded: { key: string; id: Promise<string> } | undefined;
 
   function providerApp(request: DeviceRequest, credentials: BrowserStackCredentials): Promise<string> {
@@ -141,12 +124,10 @@ export function browserstack(options: BrowserStackOptions): DeviceProvider {
     if (uploaded?.key === key) return uploaded.id;
     const upload = { key, id: uploadAppFromUrl(endpoint, credentials, app, request.signal) };
     uploaded = upload;
-    // The URL may carry a signed token, so the log names the upload by its id only.
     upload.id.then((id) => {
       try {
         request.log(`uploaded the app URL as ${id}`);
       } catch {
-        // The run's log may be closed by now.
       }
     }, () => { if (uploaded === upload) uploaded = undefined; });
     return upload.id;
@@ -155,6 +136,7 @@ export function browserstack(options: BrowserStackOptions): DeviceProvider {
   return {
     name: PROVIDER,
     async acquire(request: DeviceRequest): Promise<DeviceLease> {
+      plugin.assertVersion(request.agentDeviceVersion);
       if (request.appPath !== undefined) throw new Error("BrowserStack installs the app from `app`; leave the target's `app.appPath` out");
       if (noResignApp && request.platform !== 'ios') throw new ConfigurationError('INVALID_CONFIG', 'browserstack: `noResignApp` applies to iOS only');
       const credentials = browserstackCredentials(request.env);
@@ -174,10 +156,10 @@ export function browserstack(options: BrowserStackOptions): DeviceProvider {
         env: { BROWSERSTACK_USERNAME: credentials.username, BROWSERSTACK_ACCESS_KEY: credentials.accessKey },
         selectors,
         summary: `${device}, ${request.platform} ${osVersion}; session ${selectors.providerSessionName} reserved`,
+        prepareHome: plugin.prepareHome,
       });
     },
     release: (lease, context) => leases.release(lease, context),
-    // Runs in the worker, from the lease alone. BrowserStack records the whole session, so its video starts when the session did.
     async record(lease: DeviceLease, context: ProviderRecordContext): Promise<ProviderRecording> {
       const calledAt = new Date().toISOString();
       const session = sessionRef(lease);
@@ -186,7 +168,6 @@ export function browserstack(options: BrowserStackOptions): DeviceProvider {
       const endpoint = browserstackApiEndpoint(context.env);
       const found = await findSession(endpoint, credentials, session, context.signal);
       return {
-        // Without a usable start time from BrowserStack, the moment recording was asked for is the closest known bound.
         startedAt: found.startedAt ?? calledAt,
         stop: async ({ signal }) => {
           const ended = await findSession(endpoint, credentials, session, signal);
@@ -198,7 +179,6 @@ export function browserstack(options: BrowserStackOptions): DeviceProvider {
   };
 }
 
-/** Throws `INVALID_CONFIG` unless `value` is what an option of `kind` takes. */
 function checkOption(key: string, kind: OptionSpec['kind'], value: unknown): asserts value is string | boolean | undefined {
   if (kind === 'required' && (typeof value !== 'string' || value.trim() === '')) {
     throw new ConfigurationError('INVALID_CONFIG', `browserstack: \`${key}\` is required, as a non-empty string`);
@@ -212,22 +192,16 @@ function checkOption(key: string, kind: OptionSpec['kind'], value: unknown): ass
   }
 }
 
-/**
- * The dashboard name of a slot's session, unique among the run's slots of the
- * target so `record` can find the session by it within its build.
- */
 function slotSessionName(sessionName: string | undefined, { runId, targetName, slot, slots }: DeviceRequest): string {
   if (sessionName === undefined) return `e2e-${runId}-${targetName}-${slot + 1}`;
   return slots > 1 ? `${sessionName}-${slot + 1}` : sessionName;
 }
 
-/** `app` as the daemon reads it: a `bs://` id as written, a local path resolved against the project root, never the daemon's working directory. */
 function appSource(app: string, projectRoot: string): string {
   if (isAbsolute(app) || /^[a-z][a-z0-9+.-]*:\/\//i.test(app)) return app;
   return resolve(projectRoot, app);
 }
 
-/** The build and session name `acquire` put on a lease's `client`, when they are there. */
 function sessionRef({ client }: DeviceLease): SessionRef | undefined {
   const build = client?.providerBuild;
   const sessionName = client?.providerSessionName;

@@ -1,8 +1,3 @@
-/**
- * `locator.screenshot()` in a real run: the step links the artifact it
- * wrote, the report it lands in is valid, and the file is the match alone.
- */
-
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';

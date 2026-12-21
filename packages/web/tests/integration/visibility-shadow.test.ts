@@ -1,12 +1,3 @@
-/**
- * The reader's `hidden` state across shadow boundaries, which `isVisible()`,
- * `toBeVisible()`, and `toBeHidden()` read: content a closed `<details>`
- * folds away and content under `content-visibility: hidden` are hidden in the
- * flat tree, so a shadow tree under a closed `<details>` and an element
- * slotted into one, or into a closed root, read hidden the way Playwright
- * reads them. The agent's tree leaves the same buttons out.
- */
-
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { SemanticNode } from '@e2e-dev/core/engine';
@@ -150,7 +141,6 @@ const PAGE = `
 beforeAll(async () => {
   browser = await chromium.launch();
   context = await browser.newContext();
-  // The engine opens closed roots the same way, so the reader can walk them.
   await context.addInitScript(CLOSED_SHADOW_ROOTS_INIT_SCRIPT);
   page = await context.newPage();
   await page.setContent(PAGE);
@@ -160,7 +150,6 @@ afterAll(async () => {
   await browser.close();
 });
 
-/** The reader's `hidden` state for `selector` on `on`, next to what Playwright says of the same element. */
 async function hiddenOf(on: Page, selector: string): Promise<{ reader: boolean; playwright: boolean }> {
   const locator = on.locator(selector);
   const raw = await locator.evaluate(readSemanticsFunction<typeof READ_OPTIONS.mode>, READ_OPTIONS);
@@ -235,7 +224,7 @@ describe('visibility across shadow boundaries, in the flat tree', () => {
     let nextId = 1;
     const { tree } = await captureDocument(
       {
-        testIdAttribute: 'data-testid',
+        testIdAttribute: 'data-testid', base64Transfer: true,
         site: undefined,
         reserveIds: (count) => { const first = nextId; nextId += count; return first; },
         commit: () => undefined,
@@ -285,7 +274,7 @@ describe('visibility across shadow boundaries, in the flat tree', () => {
     let nextId = 1;
     await captureDocument(
       {
-        testIdAttribute: 'data-testid',
+        testIdAttribute: 'data-testid', base64Transfer: true,
         site: undefined,
         reserveIds: (count) => { const first = nextId; nextId += count; return first; },
         commit: () => undefined,
@@ -293,7 +282,6 @@ describe('visibility across shadow boundaries, in the flat tree', () => {
       other,
       { framePath: [], budget: 200, deadline: Date.now() + 10_000, signal: new AbortController().signal },
     );
-    // One listing of the root's 1,001 slots, not one per slotted child, and a root that assigns by name never lists what a slot holds.
     expect(await other.evaluate(() => (globalThis as unknown as { counts: { scans: number; lists: number } }).counts)).toEqual({ scans: 0, lists: 1 });
     await other.close();
   });
@@ -323,20 +311,16 @@ describe('visibility across shadow boundaries, in the flat tree', () => {
         if (selectors === 'slot') counts.lists += 1;
         return list.call(this, selectors);
       } as typeof list;
-      // eslint-disable-next-line no-new-func
       const engine = (new Function(`return (${engineSource})()`) as () => { queryAll: (root: Element, selector: string) => Element[] })();
-      // The `visible: true` engine, called once per candidate the way a locator reads its matches.
       for (const button of Array.from(document.querySelectorAll('many-host > button'))) counts.shown += engine.queryAll(button, '').length;
       return counts;
     }, SHOWN_SELECTOR_ENGINE_SOURCE);
-    // Every match shown, one listing of the slots per match, and nothing a slot holds read: the slot comes from the button's name.
     expect(work).toEqual({ held: 0, lists: count, shown: count });
     await other.close();
   });
 
   it('looks for the summary of a wide closed details once per read', async () => {
     const other = await context.newPage();
-    // No summary, so every look walks all 2,000 children.
     await other.setContent(`<details>${'<span>Row</span>'.repeat(2000)}</details>`);
     await other.evaluate(() => {
       const counter = { reads: 0 };
@@ -355,7 +339,7 @@ describe('visibility across shadow boundaries, in the flat tree', () => {
     let nextId = 1;
     await captureDocument(
       {
-        testIdAttribute: 'data-testid',
+        testIdAttribute: 'data-testid', base64Transfer: true,
         site: undefined,
         reserveIds: (count) => { const first = nextId; nextId += count; return first; },
         commit: () => undefined,
@@ -363,14 +347,12 @@ describe('visibility across shadow boundaries, in the flat tree', () => {
       other,
       { framePath: [], budget: 3000, deadline: Date.now() + 10_000, signal: new AbortController().signal },
     );
-    // One walk of the children, plus whatever else of the read steps through them; never one walk per child.
     expect(await other.evaluate(() => (globalThis as unknown as { counter: { reads: number } }).counter.reads)).toBeLessThanOrEqual(3 * 2000);
     await other.close();
   });
 
   it('never looks for the summary of an open details, so reading its children one call each stays linear', async () => {
     const other = await context.newPage();
-    // No summary, so a look would walk all 100 children, once per reader call.
     await other.setContent(`<details open>${'<button>Row</button>'.repeat(100)}</details>`);
     await other.addScriptTag({ content: `globalThis.read = ${readSemanticsFunction.toString()};` });
     await other.evaluate(() => {
@@ -387,31 +369,26 @@ describe('visibility across shadow boundaries, in the flat tree', () => {
         });
       }
     });
-    // A locator reads each match in its own reader call.
     await other.evaluate((options) => {
       const read = (globalThis as unknown as { read: (el: Element, opts: typeof options) => unknown }).read;
       for (const button of Array.from(document.querySelectorAll('details > button'))) read(button, options);
     }, READ_OPTIONS);
-    // A look per call would be 100 x 100 steps; each call's own work on its button is a few.
     expect(await other.evaluate(() => (globalThis as unknown as { counter: { reads: number } }).counter.reads)).toBeLessThanOrEqual(5 * 100);
     await other.close();
   });
 
   it('reads a table cell with content-visibility: hidden as skipping what is in it', async () => {
-    // Chromium skips a table cell's contents, as checkVisibility() reports; Firefox and WebKit paint them.
     const raw = await page.locator('#cv-td').evaluate(readSemanticsFunction<typeof READ_OPTIONS.mode>, READ_OPTIONS);
     expect(raw.states.hidden).toBe(true);
   });
 
   it('reads an inline fieldset with content-visibility: hidden as skipping what is in it', async () => {
-    // A fieldset makes a box of its own whatever its display; Chromium and Firefox skip its contents, WebKit paints them.
     expect(await hiddenOf(page, '#cv-fieldset-inline')).toEqual({ reader: true, playwright: true });
-    // Its own text renders no more than its button does, so the agent's tree does not carry it.
     expect(await page.locator('#cv-fieldset').evaluate((el) => (el as HTMLElement).innerText)).toBe('');
     let nextId = 1;
     const { tree } = await captureDocument(
       {
-        testIdAttribute: 'data-testid',
+        testIdAttribute: 'data-testid', base64Transfer: true,
         site: undefined,
         reserveIds: (count) => { const first = nextId; nextId += count; return first; },
         commit: () => undefined,
@@ -438,7 +415,7 @@ describe('visibility across shadow boundaries, in the flat tree', () => {
     let nextId = 1;
     await captureDocument(
       {
-        testIdAttribute: 'data-testid',
+        testIdAttribute: 'data-testid', base64Transfer: true,
         site: undefined,
         reserveIds: (count) => { const first = nextId; nextId += count; return first; },
         commit: () => undefined,
@@ -446,7 +423,6 @@ describe('visibility across shadow boundaries, in the flat tree', () => {
       other,
       { framePath: [], budget: 500, deadline: Date.now() + 10_000, signal: new AbortController().signal },
     );
-    // Nothing under the fieldset renders, so the walk stops at it rather than reading each of its 200 buttons.
     expect(await other.evaluate(() => (globalThis as unknown as { counter: { styled: number } }).counter.styled)).toBe(0);
     await other.close();
   });

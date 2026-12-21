@@ -2,14 +2,13 @@ import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 import type { Locator, Screen } from 'e2e';
 
-/** The segmented input at `index`, zero-based. */
 function box(screen: Screen, index: number): Locator {
   return screen.getByTestId(`otp-input-${index}`);
 }
 
 test.describe('otp auto-advance', () => {
-  test.beforeEach(async ({ app }) => {
-    await app.open('/e/otp-auto-advance');
+  test.beforeEach(async ({ screen }) => {
+    await screen.navigate('/e/otp-auto-advance');
   });
 
   test('focus advances with each digit and the full code verifies', async ({ screen }) => {

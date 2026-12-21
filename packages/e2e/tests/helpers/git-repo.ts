@@ -1,12 +1,9 @@
-/** Throwaway git repositories for tests that read what git says about a checkout. */
-
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach } from 'vitest';
 
-/** Runs git in `cwd` with the user's config shut out, returning trimmed stdout. */
 export function runGit(cwd: string, ...args: string[]): string {
   return execFileSync('git', ['-c', 'commit.gpgsign=false', '-c', 'init.defaultBranch=main', ...args], {
     cwd,
@@ -23,7 +20,6 @@ export function runGit(cwd: string, ...args: string[]): string {
   }).trim();
 }
 
-/** Initializes `dir` as a repository on `main` with one commit of `file.txt`, and returns that commit. */
 export function initRepo(dir: string): string {
   runGit(dir, 'init', '--quiet');
   writeFileSync(path.join(dir, 'file.txt'), 'one\n');
@@ -32,7 +28,6 @@ export function initRepo(dir: string): string {
   return runGit(dir, 'rev-parse', 'HEAD');
 }
 
-/** Writes `files` under `dir` (an empty string removes the file), commits every change as `message`, and returns the commit. */
 export function commitFiles(dir: string, files: Readonly<Record<string, string>>, message = 'change'): string {
   for (const [relative, content] of Object.entries(files)) {
     const absolute = path.join(dir, relative);
@@ -48,11 +43,6 @@ export function commitFiles(dir: string, files: Readonly<Record<string, string>>
   return runGit(dir, 'rev-parse', 'HEAD');
 }
 
-/**
- * Makes fresh empty directories under the system temp directory, resolved
- * so a test crosses no symlink it did not make (macOS keeps it behind
- * `/var`), and removes them after each test in the calling file.
- */
 export function useTempDirs(): () => string {
   const dirs: string[] = [];
   afterEach(() => {

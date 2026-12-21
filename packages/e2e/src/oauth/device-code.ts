@@ -1,11 +1,3 @@
-/**
- * RFC 8628 device authorization: the server hands out a user code, the user
- * enters it on any device, and the client polls the token endpoint until the
- * grant lands. `runDeviceFlow` owns the timing for any vendor's shape;
- * `rfc8628Flow` is the standard shape itself, which GitHub and SpaceXSI both
- * speak apart from the status code they answer "pending" with.
- */
-
 import { z } from 'zod';
 import { OAuthError, describeResponse, readJsonBody, vendorText } from './errors.ts';
 import { parseTokens, positiveSeconds, postForm, type TokenResponse } from './token-endpoint.ts';
@@ -16,16 +8,13 @@ export interface DeviceAuthorization {
   readonly userCode: string;
   readonly verificationUri: string;
   readonly verificationUriComplete?: string;
-  /** Seconds until the code expires. */
   readonly expiresIn: number;
-  /** Seconds between polls. */
   readonly interval: number;
 }
 
 export type DevicePoll<T> =
   | { readonly status: 'granted'; readonly value: T }
   | { readonly status: 'pending' }
-  /** RFC 8628 §3.5: add five seconds to the interval, or take the interval the server named. */
   | { readonly status: 'slow_down'; readonly intervalSeconds?: number }
   | { readonly status: 'denied' }
   | { readonly status: 'expired' };
@@ -35,7 +24,6 @@ export interface DeviceFlowOptions<T> {
   poll(authorization: DeviceAuthorization, signal: AbortSignal | undefined): Promise<DevicePoll<T>>;
   instructions?(authorization: DeviceAuthorization): string;
   readonly callbacks: OAuthLoginCallbacks;
-  /** Test seam. */
   readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   readonly now?: () => number;
 }
@@ -77,7 +65,6 @@ export async function runDeviceFlow<T>(options: DeviceFlowOptions<T>): Promise<T
       throwIfCancelled(callbacks.signal);
       throw cause;
     }
-    // A grant that lands after the user cancelled is not a login.
     throwIfCancelled(callbacks.signal);
     switch (result.status) {
       case 'granted':
@@ -99,12 +86,10 @@ export async function runDeviceFlow<T>(options: DeviceFlowOptions<T>): Promise<T
   throw new OAuthError('TIMEOUT', 'the device code expired before the login finished; run the login again');
 }
 
-/** Keeps interrupted device requests and late grants under the login cancellation code. */
 function throwIfCancelled(signal: AbortSignal | undefined): void {
   if (signal?.aborted) throw new OAuthError('CANCELLED', 'the login was cancelled');
 }
 
-/** The device authorization response, as far as the flow reads it; the timing values stay raw for `positiveSeconds`. */
 const DeviceCodeSchema = z.object({
   device_code: z.string(),
   user_code: z.string(),
@@ -114,7 +99,6 @@ const DeviceCodeSchema = z.object({
   interval: z.unknown().optional(),
 });
 
-/** The error fields of a poll that granted nothing; a field of another type, or a body that is not an object, names nothing. */
 const DevicePollErrorSchema = z
   .object({
     error: z.string().optional().catch(undefined),
@@ -128,12 +112,10 @@ export interface Rfc8628Options {
   readonly deviceCodeUrl: string;
   readonly tokenUrl: string;
   readonly clientId: string;
-  /** The device request's body besides `client_id`: scope, and whatever the vendor adds. */
   readonly request: Record<string, string>;
   readonly callbacks: OAuthLoginCallbacks;
 }
 
-/** The standard device flow; the poll reads the body before the status, since vendors disagree on the status for "pending". */
 export function rfc8628Flow(options: Rfc8628Options): Promise<TokenResponse> {
   const { vendor, clientId, callbacks } = options;
   return runDeviceFlow<TokenResponse>({

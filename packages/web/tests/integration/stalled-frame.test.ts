@@ -1,12 +1,6 @@
-/**
- * A frame whose first request is held shows its initial empty document. An
- * observation reads and screenshots the page around it without waiting for
- * that navigation to commit.
- */
-
 import type { Browser, BrowserContext, Page, Route } from 'playwright-core';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import type { OperationContext } from '@e2e-dev/core/engine';
+import type { EngineCall } from '@e2e-dev/core/engine';
 import { BrowserConnection, defaultChromiumSandbox } from '../../src/browser-connection.ts';
 import { CLOSED_SHADOW_ROOTS_INIT_SCRIPT } from '../../src/closed-shadow.ts';
 import { captureObservation } from '../../src/observation-capture.ts';
@@ -20,11 +14,9 @@ let context: BrowserContext;
 let opened: Page | undefined;
 const held: Route[] = [];
 
-const operation: OperationContext = {
+const operation: EngineCall = {
   signal: new AbortController().signal,
   timeoutMs: 5_000,
-  runId: 'run',
-  attemptId: 'attempt',
   origin: 'agent',
 };
 
@@ -46,7 +38,6 @@ afterAll(async () => {
   await app?.close();
 });
 
-/** Opens a page holding an iframe whose request for `/held.html` never gets an answer. */
 async function pageWithHeldFrame(attributes = ''): Promise<Page> {
   const page = await context.newPage();
   opened = page;
@@ -69,12 +60,12 @@ describe('a frame whose navigation is held', () => {
   it('leaves the observation whole and its pixels proven masked', async () => {
     const page = await pageWithHeldFrame();
 
-    const { snapshot } = await captureObservation(page, new RefRegistry(), { testIdAttribute: 'data-testid', site: app.url }, operation, { pixels: true });
+    const { snapshot } = await captureObservation(page, new RefRegistry(), { testIdAttribute: 'data-testid', base64Transfer: true, site: app.url }, operation, { pixels: true });
 
-    expect(snapshot.pixels?.width).toBe(320);
+    expect(new DataView(snapshot.pixels!.data.buffer, snapshot.pixels!.data.byteOffset).getUint32(16)).toBe(320);
     expect(snapshot.truncated).toBeUndefined();
     expect(snapshot.maskedRegionCount).toBe(0);
-    const pixels = await capturePixels(page, operation, { width: 320, height: 200 });
+    const pixels = await capturePixels(page, operation);
     expect(pixels.maskingProven).toBe(true);
   });
 
@@ -84,7 +75,7 @@ describe('a frame whose navigation is held', () => {
       document.querySelector('iframe')!.contentDocument!.body.innerHTML = '<input type="password" value="hunter2">';
     });
 
-    const pixels = await capturePixels(page, operation, { width: 320, height: 200 });
+    const pixels = await capturePixels(page, operation);
 
     expect(pixels.maskedRegionCount).toBe(1);
     expect(pixels.maskingProven).toBe(true);
@@ -93,7 +84,7 @@ describe('a frame whose navigation is held', () => {
   it('captures past a sandboxed frame no script can reach', async () => {
     const page = await pageWithHeldFrame('sandbox');
 
-    const pixels = await capturePixels(page, operation, { width: 320, height: 200 });
+    const pixels = await capturePixels(page, operation);
 
     expect(pixels.maskedRegionCount).toBe(0);
     expect(pixels.maskingProven).toBe(true);

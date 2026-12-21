@@ -1,19 +1,3 @@
-/**
- * Checks one community pull request against the policy in CONTRIBUTING.md
- * (`.github/workflows/pr-policy.yml`, on every open, edit, and push, and
- * when the `maintainer takeover` label goes on or off).
- *
- * A PR that falls short gets the `needs:compliance` label and one comment
- * listing what to fix, edited in place as the PR changes; `sweep.ts` closes it
- * once the grace period ends. A PR that is fixed, or that a maintainer took
- * over, loses both.
- *
- * Finds the PR and its author from the `workflow_run` event
- * (`../workflow-run/pull-request.ts`) and reads the title, body, and labels
- * live. Never checks out or runs the PR's code. `--dry-run` prints the
- * verdict and changes nothing.
- */
-
 import { triggeringPullRequest } from '../workflow-run/pull-request.ts';
 import { clear, flag, livePullRequest, policyComment } from './github.ts';
 import { COMPLIANCE_LABEL, POLICY_START, isCommunity, outstanding, payloadAuthor } from './rules.ts';

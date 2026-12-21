@@ -1,12 +1,3 @@
-/**
- * ChatGPT Plus/Pro through the Codex OAuth client. The login is the one the
- * Codex CLI runs: PKCE authorization code against auth.openai.com with a
- * local callback on port 1455, or OpenAI's own user-code flow for a machine
- * without a browser. Requests then go to the Codex backend, which speaks the
- * Responses API, requires `store: false`, and answers only as a stream; the
- * stream is folded back into JSON when the SDK asked for a single response.
- */
-
 import { z } from 'zod';
 import { startCallbackServer, type CallbackAnswer, type CallbackServer } from '../callback-server.ts';
 import { runDeviceFlow } from '../device-code.ts';
@@ -17,7 +8,6 @@ import { foldResponsesStream } from '../sse.ts';
 import { expiryFrom, postCredential, requestTokens, type TokenResponse } from '../token-endpoint.ts';
 import type { FetchFunction, OAuthCredentials, OAuthLoginCallbacks, OAuthProvider, SubscriptionModel } from '../types.ts';
 
-/** The public OAuth client of the Codex CLI, which every third-party harness signs in through. */
 const CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann';
 const ISSUER = 'https://auth.openai.com';
 const API_URL = 'https://chatgpt.com/backend-api/codex/responses';
@@ -26,31 +16,20 @@ const CALLBACK_PATH = '/auth/callback';
 const SCOPE = 'openid profile email offline_access';
 const DEVICE_POLL_MARGIN_S = 3;
 const LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
-/** The backend rejects a request without instructions; this is the least it accepts when the SDK sent no system prompt. */
 const REQUIRED_INSTRUCTIONS = 'Follow the user request.';
-/**
- * The model list is served per Codex CLI version: the backend hides models a
- * client is too old for. This is the Codex CLI release current when the list
- * was last checked; bump it when a model the ChatGPT app shows is missing.
- */
 const CODEX_CLIENT_VERSION = '0.160.0';
 
 export interface CodexCredentials extends OAuthCredentials {
-  /** The ChatGPT account the requests bill to. */
   readonly accountId?: string;
-  /** The compute residency the token pins, sent back so the backend routes accordingly. */
   readonly residency?: string;
 }
 
 export interface CodexLoginOptions {
-  /** `browser` (default) opens the authorization page; `device` prints a code for another device. */
   readonly method?: 'browser' | 'device';
 }
 
 export interface CodexProviderOptions {
-  /** The `originator` the authorization page and requests carry: your product's name. */
   readonly originator?: string;
-  /** Test seams. */
   readonly issuer?: string;
   readonly apiUrl?: string;
   readonly callbackPort?: number;
@@ -91,7 +70,6 @@ export function createCodexProvider(options: CodexProviderOptions = {}): OAuthPr
   };
 }
 
-/** Credentials from a token response; a refresh that returns no new refresh token or account keeps the previous ones. */
 function toCredentials(tokens: TokenResponse, previous?: CodexCredentials): CodexCredentials {
   const accountId = extractAccountId(tokens) ?? previous?.accountId;
   const residency = extractResidency(tokens.access_token) ?? previous?.residency;
@@ -130,7 +108,6 @@ function extractResidency(accessToken: string): string | undefined {
   return typeof residency === 'string' && residency !== '' && residency !== 'no_constraint' ? residency : undefined;
 }
 
-/** The code from what the user pasted: a full redirect URL, `code#state`, a query string, or the bare code. */
 export function parseAuthorizationInput(input: string): { code: string | undefined; state: string | undefined } {
   const value = input.trim();
   if (value === '') return { code: undefined, state: undefined };
@@ -138,7 +115,6 @@ export function parseAuthorizationInput(input: string): { code: string | undefin
     const url = new URL(value);
     return { code: url.searchParams.get('code') ?? undefined, state: url.searchParams.get('state') ?? undefined };
   } catch {
-    // Not a URL.
   }
   if (value.includes('#')) {
     const [code, state] = value.split('#', 2);
@@ -191,7 +167,6 @@ async function browserLogin(callbacks: OAuthLoginCallbacks, flow: BrowserLogin):
     state,
     originator: flow.originator,
   }).toString();
-  // Inside the try, so the server closes whatever the callback throws.
   try {
     callbacks.onAuth({
       url: url.toString(),
@@ -209,7 +184,6 @@ async function browserLogin(callbacks: OAuthLoginCallbacks, flow: BrowserLogin):
   }
 }
 
-/** The browser's answer; when it never comes back in time, the user pastes what it shows instead. */
 async function answerOrPaste(server: CallbackServer, callbacks: OAuthLoginCallbacks, state: string, timeoutMs: number): Promise<string | undefined> {
   let answer: CallbackAnswer;
   try {
@@ -234,20 +208,17 @@ async function pasteCode(callbacks: OAuthLoginCallbacks, state: string): Promise
   return pasted.code;
 }
 
-/** OpenAI's user-code answer: the code to show and the id the poll names it by. */
 const UserCodeSchema = z.object({
   device_auth_id: z.string(),
   user_code: z.string(),
   interval: z.unknown().optional(),
 });
 
-/** OpenAI's answer once the user entered the code: an authorization code and the PKCE verifier to exchange it with. */
 const DeviceGrantSchema = z.object({
   authorization_code: z.string(),
   code_verifier: z.string(),
 });
 
-/** The Codex CLI's device login: OpenAI's own user-code endpoints, pending until the user enters the code. */
 function deviceLogin(callbacks: OAuthLoginCallbacks, issuer: string, timeoutMs: number): Promise<TokenResponse> {
   const json = (url: string, body: unknown, signal?: AbortSignal) => postCredential(url, 'application/json', JSON.stringify(body), signal);
   return runDeviceFlow<TokenResponse>({
@@ -270,7 +241,6 @@ function deviceLogin(callbacks: OAuthLoginCallbacks, issuer: string, timeoutMs: 
         const grant = await readJsonBody(response, DeviceGrantSchema, 'the ChatGPT device grant', 'is missing fields');
         return { status: 'granted', value: await exchangeCode(issuer, grant.authorization_code, `${issuer}/deviceauth/callback`, grant.code_verifier, signal) };
       }
-      // Pending shows as 403 or 404 until the user enters the code.
       if (response.status === 403 || response.status === 404) {
         await response.body?.cancel();
         return { status: 'pending' };
@@ -280,7 +250,6 @@ function deviceLogin(callbacks: OAuthLoginCallbacks, issuer: string, timeoutMs: 
   });
 }
 
-/** A Responses API body, as far as the Codex backend needs it changed; every other field passes through. */
 const CodexBodySchema = z.looseObject({
   stream: z.unknown().optional(),
   store: z.unknown().optional(),
@@ -289,12 +258,6 @@ const CodexBodySchema = z.looseObject({
   max_output_tokens: z.unknown().optional(),
 });
 
-/**
- * Routes a Responses API request at the Codex backend with the body the
- * Codex CLI sends: no server-side storage, encrypted reasoning carried
- * between turns, always streamed. A caller that did not ask for a stream gets
- * the completed response folded back into one JSON body.
- */
 export async function sendCodexRequest(
   request: Request,
   credentials: CodexCredentials,
@@ -314,19 +277,16 @@ export async function sendCodexRequest(
   if (body.instructions === undefined || body.instructions === '') body.instructions = REQUIRED_INSTRUCTIONS;
   const include = body.include ?? [];
   if (!include.includes('reasoning.encrypted_content')) body.include = [...include, 'reasoning.encrypted_content'];
-  // The Codex backend sizes output itself; the Codex CLI sends no cap and the backend rejects some.
   delete body.max_output_tokens;
   const response = await upstream(new Request(options.apiUrl, { method: request.method, headers, body: JSON.stringify(body), signal: request.signal }));
   return wantedStream ? response : foldResponsesStream(response);
 }
 
-/** A reasoning level the Codex backend names bare or as `{ effort }`; one of another shape reads as absent. */
 const ReasoningLevelSchema = z
   .union([z.string(), z.object({ effort: z.string() }).transform(({ effort }) => effort)])
   .optional()
   .catch(undefined);
 
-/** One entry of the Codex backend's model list, as far as the listing reads it; a field of another type reads as absent. */
 const CodexModelSchema = z.object({
   slug: z.string().min(1),
   display_name: z.string().optional().catch(undefined),
@@ -336,16 +296,10 @@ const CodexModelSchema = z.object({
   priority: z.number().optional().catch(undefined),
 });
 
-/** The models in the Codex backend's `/models` body; a body that names none has none, and an entry without a slug is left out. */
 const CodexModelListSchema = z
   .object({ models: z.array(CodexModelSchema.optional().catch(undefined)).nullish() })
   .transform(({ models }) => (models ?? []).filter((model) => model !== undefined));
 
-/**
- * The models the Codex backend serves this subscription, `/models` next to
- * `/responses`. Hidden ones are listed too, marked, because the backend
- * still serves them.
- */
 async function listCodexModels(fetch: FetchFunction, apiUrl: string): Promise<SubscriptionModel[]> {
   if (!apiUrl.endsWith('/responses')) throw new OAuthError('MISCONFIGURED', `the Codex API URL must end in /responses to list models next to it; got ${apiUrl}`);
   const url = new URL(`${apiUrl.slice(0, -'/responses'.length)}/models`);

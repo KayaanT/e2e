@@ -1,43 +1,24 @@
 import type { ExecutorPixels } from 'e2e';
 import { fnv1a } from './hash.ts';
 import { decodeRgba, encodeRgba, type Rgba } from './png.ts';
-/** Pixels as the decision model receives them: the runner's capture without its masking count. */
 export type Screenshot = Omit<ExecutorPixels, 'maskedRegionCount'>;
-/** A viewport point in CSS pixels. */
 export interface Point {
   readonly x: number;
   readonly y: number;
 }
-/**
- * A grid over an image: at most ten columns and rows, one score level per
- * column and row. Sizes are in the CSS pixels of the image's coordinates.
- */
 export interface Grid {
   readonly columns: number;
   readonly rows: number;
   readonly cellWidth: number;
   readonly cellHeight: number;
 }
-/** The Decisions API scores at most ten levels per question. */
 const MAX_LEVELS = 10;
-/**
- * Target cell size of a first look in CSS pixels. A 1280 by 720 viewport
- * gets 10 columns of 128px and 9 rows of 80px; measured on gpt-6-luna over
- * a drawn keypad, the probability-weighted column and row land within a
- * column of every key.
- */
 export const CELL_TARGET = 80;
-/**
- * The grid for an image: as close to `cellTarget` CSS pixels per cell as
- * the level cap allows. A 1280 by 720 viewport with an 80px target gets 10
- * columns of 128px and 9 rows of 80px.
- */
 export function gridFor(width: number, height: number, cellTarget: number): Grid {
   const columns = Math.min(MAX_LEVELS, Math.max(1, Math.round(width / cellTarget)));
   const rows = Math.min(MAX_LEVELS, Math.max(1, Math.round(height / cellTarget)));
   return { columns, rows, cellWidth: width / columns, cellHeight: height / rows };
 }
-/** The point a column and row score name on a grid: the center of the scored position, inside the image. */
 export function pointOf(grid: Grid, column: number, row: number): Point {
   const clamp = (value: number, max: number): number => Math.min(max - 1, Math.max(0, Math.round(value)));
   return {
@@ -45,18 +26,11 @@ export function pointOf(grid: Grid, column: number, row: number): Point {
     y: clamp((row + 0.5) * grid.cellHeight, grid.rows * grid.cellHeight),
   };
 }
-/** A zoomed crop: the image, and where its top-left corner sits in the screenshot's CSS pixels. */
 export interface Zoom {
   readonly screenshot: Screenshot;
   readonly origin: Point;
   readonly factor: number;
 }
-/**
- * The `box` by `box` CSS-pixel region around `center`, kept inside the
- * screenshot and enlarged `factor` times (nearest neighbor), for a finer
- * closer look at a drawn control. Undefined when the pixels cannot be
- * decoded or the region comes out under one pixel, which no PNG can hold.
- */
 export async function zoomAround(screenshot: Screenshot, center: Point, box: number, factor: number): Promise<Zoom | undefined> {
   const png = await decode(screenshot);
   if (png === undefined) return undefined;
@@ -85,23 +59,11 @@ export async function zoomAround(screenshot: Screenshot, center: Point, box: num
   }
   return { screenshot: { mediaType: 'image/png', data: await encodeRgba(out), width: size, height: size, scale: 1 }, origin, factor };
 }
-/**
- * A hash of the `box` by `box` CSS-pixel region around `center`: what a tap
- * there changed, read without the rest of the page. Undefined without
- * pixels or when they cannot be decoded.
- */
 export async function regionHash(screenshot: Screenshot | undefined, center: Point, box: number): Promise<string | undefined> {
   if (screenshot === undefined) return undefined;
   const zoom = await zoomAround(screenshot, center, box, 1);
   return zoom === undefined ? undefined : fnv1a([zoom.screenshot.data]);
 }
-/**
- * The screenshot with the grid's cell borders drawn on it. Measured on
- * gpt-6-luna over a drawn keypad at the runner's 768px capture, the zoomed
- * look lands within 30px of every key with the lines, and a cell number
- * drawn in each corner only covered the glyphs it was meant to help find.
- * Returns the input untouched when it cannot be decoded.
- */
 export async function withGrid(screenshot: Screenshot, grid: Grid): Promise<Screenshot> {
   const png = await decode(screenshot);
   if (png === undefined) return screenshot;

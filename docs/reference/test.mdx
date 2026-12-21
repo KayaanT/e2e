@@ -13,8 +13,8 @@ fixtures and `test.skip` to skip a test at registration or during its body.
 import { beforeEach, describe, expect, test } from 'e2e';
 
 describe('checkout', { tags: ['billing'] }, () => {
-  beforeEach(async ({ app }) => {
-    await app.open('/checkout');
+  beforeEach(async ({ screen }) => {
+    await screen.navigate('/checkout');
   });
 
   test('pays with a saved card', { retries: 2 }, async ({ screen }) => {
@@ -27,6 +27,25 @@ describe('checkout', { tags: ['billing'] }, () => {
 ## Reference
 
 ### Members
+
+`describe` and the four hooks are also top-level exports, the same functions
+as `test.describe`, `test.beforeEach`, and the rest:
+`import { describe, beforeEach, test } from 'e2e'`.
+
+- A per-test hook imported from `e2e` is typed with the [built-in fixtures](#fixtures)
+  every engine has.
+- `@e2e-dev/web`, `@e2e-dev/mobile`, `@e2e-dev/desktop`, and
+  `@e2e-dev/electron` export `test`, `describe`, and all four hooks typed
+  with their `context` (such as `context.cookies()` on the web or
+  `context.setLocale()` on a device) and `screen`, so a test file registers
+  from one import.
+- A `test` you extended with your own fixtures registers hooks that see them
+  through `test.beforeEach`.
+
+Registering a test, group, or hook outside module evaluation throws
+`COLLECTION_ERROR`.
+
+<Fold>
 
 | Member | Returns |
 | --- | --- |
@@ -45,27 +64,12 @@ describe('checkout', { tags: ['billing'] }, () => {
 | [`test.only`](#test-only) | `TestCase` |
 | [`test.setup`](#test-setup) | `TestCase` |
 | [`test.extend`](#test-extend) | `TestAPI` |
+| [`createTest`](#createtest) | `TestAPI` |
 | [`describe`](#describe) | `void` |
 | [`describe.fail`](#describe-fail) | `void` |
 | [`describe.configure`](#describe-configure) | `void` |
 | [`describe.only`](#describe-only) | `void` |
 | [Hooks](#hooks) | `void` |
-
-`describe` and the four hooks are also top-level exports, the same functions
-as `test.describe`, `test.beforeEach`, and the rest:
-`import { describe, beforeEach, test } from 'e2e'`.
-
-- A per-test hook imported from `e2e` is typed with the [built-in fixtures](#fixtures)
-  every engine has.
-- `@e2e-dev/web`, `@e2e-dev/mobile`, `@e2e-dev/desktop`, and
-  `@e2e-dev/electron` export `test`, `describe`, and all four hooks typed
-  with their `browser`, `device`, `desktop`, or `electron` fixture, so a test
-  file registers from one import.
-- A `test` you extended with your own fixtures registers hooks that see them
-  through `test.beforeEach`.
-
-Registering a test, group, or hook outside module evaluation throws
-`COLLECTION_ERROR`. The full declarations are under [Types](#types).
 
 #### `test`
 
@@ -75,13 +79,13 @@ Registers one test, with or without [options](#options).
 import { describe, test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
-test('app opens', async ({ app, browser }) => {
-  await app.open();
-  await expect(browser).toHaveURL('/');
+test('app opens', async ({ screen }) => {
+  await screen.navigate('/');
+  await expect(screen).toHaveURL('/');
 });
 
-test('checks out', { tags: ['billing'], retries: 2, timeout: 60_000 }, async ({ app }) => {
-  await app.open('/checkout');
+test('checks out', { tags: ['billing'], retries: 2, timeout: 60_000 }, async ({ screen }) => {
+  await screen.navigate('/checkout');
 });
 ```
 
@@ -90,14 +94,14 @@ with no NUL character.
 
 | Throws | When |
 | --- | --- |
-| `COLLECTION_ERROR` | Two tests in one file share a title path: the group titles, then the test's own. |
+| `COLLECTION_ERROR` | Two tests in one file share a title path (the group titles, then the test's own) unless their effective [`platforms`](#platforms) or [`targets`](#targets) lists are disjoint. Collection compares matching option lists without resolving target platforms. |
 
 #### `test.skip`
 
 Registers a skipped test, or skips the running test.
 
 ```ts
-test.skip('exports a PDF', async ({ app }) => {}); // at registration
+test.skip('exports a PDF', async ({ screen }) => {}); // at registration
 test.skip(organizations.length < 2, 'a single organization'); // inside a body
 test.skip('not on this tenant'); // inside a body, always
 ```
@@ -106,10 +110,16 @@ test.skip('not on this tenant'); // inside a body, always
 - To skip at collection by option, use the [`skip`](#skip) option.
 - At registration it returns a `TestCase`; inside a body, `void`.
 
-Inside a body, for a condition you learn at runtime:
+`test.skip`, `test.fixme`, `test.fail`, and `test.slow` check whether a
+runtime condition is truthy.
 
-- When the condition is true, the call throws, as Playwright's does. Nothing
-  after the call runs.
+- With a truthy condition, `test.skip` throws to skip the test.
+  Nothing after the call runs.
+- A falsy condition does nothing. TypeScript requires a `boolean`, but
+  JavaScript also accepts values such as `0` or an unset environment variable.
+- A lone string or `undefined` is always a reason, so the call skips.
+  Playwright treats `test.skip(undefined)` and `test.skip('')` as no-ops.
+- Await a Promise or call a function before passing its result as a condition.
 - With no failure before it, the test is reported `skipped` with `reason`,
   with no retry.
 - Steps before it stay in the report as they ran.
@@ -125,7 +135,9 @@ Inside a body, for a condition you learn at runtime:
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | Called in a setup test with a true condition, or none. A setup test cannot skip because other tests depend on its sessions. |
+| `INVALID_ARGUMENT` | Called in a setup test with a truthy condition, or none. A setup test cannot skip because other tests depend on its sessions. |
+| `INVALID_ARGUMENT` | A Promise or function condition inside a running test, its hooks, or its fixtures. |
+| `INVALID_ARGUMENT` | A truthy condition, or none, in an `afterEach` hook or a test-scoped fixture teardown after a test that did not skip, where its verdict is already reached. Playwright instead marks a passed test skipped. After a failure, Playwright keeps the failure but still changes the expected status to skipped, so a failure that `test.fail()` expected becomes unexpected. After a skipped test with no earlier error, such as a failed soft assertion or teardown, the call records no error, and the rest of that hook or teardown does not run. |
 | `COLLECTION_ERROR` | The conditional form, outside a test body. |
 | `COLLECTION_ERROR` | The registration form, inside a serial group. Set [`skip`](#skip) on the serial `describe` instead. |
 
@@ -153,7 +165,7 @@ test.todo('add checkout coverage');
 Registers a skipped test marked fixme, or skips the running test as fixme.
 
 ```ts
-test.fixme('exports a PDF', async ({ app }) => {}); // at registration
+test.fixme('exports a PDF', async ({ screen }) => {}); // at registration
 test.fixme(platform === 'android', 'crashes on Android'); // inside a body
 test.fixme(); // inside a body, always
 ```
@@ -169,7 +181,9 @@ test.fixme(); // inside a body, always
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | Called in a setup test with a true condition, or none. A setup test cannot skip because other tests depend on its sessions. |
+| `INVALID_ARGUMENT` | Called in a setup test with a truthy condition, or none. A setup test cannot skip because other tests depend on its sessions. |
+| `INVALID_ARGUMENT` | A Promise or function condition inside a running test, its hooks, or its fixtures. |
+| `INVALID_ARGUMENT` | A truthy condition, or none, in an `afterEach` hook or a test-scoped fixture teardown after a test that did not skip, as for `test.skip`. |
 | `COLLECTION_ERROR` | The conditional form, outside a test body. Use `test.fixme(title, fn)` at collection. |
 | `COLLECTION_ERROR` | The registration form, inside a serial group. Set [`skip`](#skip) on the serial `describe` instead. |
 
@@ -179,8 +193,8 @@ Returns a function that registers one test, like `test(title, fn)`, skipped
 when the condition is truthy.
 
 ```ts
-test.skipIf(process.platform === 'win32')('watches files', async ({ app }) => {});
-test.skipIf(process.env.CI)('opens the system dialog', async ({ app }) => {});
+test.skipIf(process.platform === 'win32')('watches files', async ({ screen }) => {});
+test.skipIf(process.env.CI)('opens the system dialog', async ({ screen }) => {});
 ```
 
 - The condition is read once, at the call, while the file is collected.
@@ -206,7 +220,7 @@ Returns a function that registers one test, like `test(title, fn)`, skipped
 when the condition is falsy.
 
 ```ts
-test.runIf(process.platform === 'linux')('reads inotify events', async ({ app }) => {});
+test.runIf(process.platform === 'linux')('reads inotify events', async ({ screen }) => {});
 ```
 
 `test.runIf(condition)` is `test.skipIf(!condition)`.
@@ -218,8 +232,8 @@ Returns a function that registers one test per row, like `test(title, fn)`,
 in row order. Use it for the same steps with different data.
 
 ```ts
-test.each([{ user: 'Ada' }, { user: 'Grace' }])('signs in as $user', async ({ user }, { app }) => {
-  await app.open();
+test.each([{ user: 'Ada' }, { user: 'Grace' }])('signs in as $user', async ({ user }, { screen }) => {
+  await screen.navigate('/');
   // ...
 });
 
@@ -293,16 +307,18 @@ test.for([
 Registers a test that is expected to fail, or marks the running test.
 
 ```ts
-test.fail('shows the cart badge', async ({ app, screen }) => {}); // at registration
+test.fail('shows the cart badge', async ({ screen }) => {}); // at registration
 test.fail(platform === 'web', 'tap on a display: contents element'); // inside a body
 test.fail('known gap'); // inside a body, always
-test('exports a PDF', { fail: 'PDF export is broken' }, async ({ app }) => {}); // by option
+test('exports a PDF', { fail: 'PDF export is broken' }, async ({ screen }) => {}); // by option
 ```
 
 To mark every test in a group, use [`describe.fail`](#describe-fail).
 
 - The body keeps running after the call. A `beforeEach` hook can mark the
   test too.
+- As with [`test.skip`](#test-skip), a falsy condition does nothing.
+  A lone string or `undefined` always marks the test as expected to fail.
 - A failed assertion, action, thrown error, or timeout makes the test
   `passed`. The report keeps the reason and the error.
 - A pass makes the test `failed` with `UNEXPECTED_PASS`. Remove the mark
@@ -314,7 +330,8 @@ To mark every test in a group, use [`describe.fail`](#describe-fail).
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | A true condition in a setup test, a serial group member, an `afterEach` hook, or a fixture teardown. |
+| `INVALID_ARGUMENT` | A Promise or function condition inside a running test, its hooks, or its fixtures. |
+| `INVALID_ARGUMENT` | A truthy condition in a setup test, a serial group member, an `afterEach` hook, or a fixture teardown. |
 | `COLLECTION_ERROR` | The conditional form, outside a test body, or the `fail` option inside a serial group. |
 
 #### `test.setTimeout`
@@ -323,9 +340,9 @@ Changes the running test's timeout from its body or a `beforeEach` hook, or a
 `beforeAll` hook's own timeout from inside it.
 
 ```ts
-test('imports a large file', async ({ app }) => {
+test('imports a large file', async ({ screen }) => {
   test.setTimeout(180_000);
-  await app.open('/import');
+  await screen.navigate('/import');
 });
 ```
 
@@ -337,13 +354,11 @@ test('imports a large file', async ({ app }) => {
   `timeout`, counted from the hook's start. The tests keep their own.
 - `afterEach` and `afterAll` hooks and fixture teardowns run on
   `cleanupTimeout`, so they cannot change it.
-- A session from [`host.openSession`](/reference/runner#host-opensession) runs
-  no e2e test, so it cannot either. Pass `timeout` to `host.openSession`.
 - There is no `0` for no timeout. Pass a large value instead.
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | A timeout that is not a positive safe integer of milliseconds, one above 2147483647, or a call from an `afterEach` or `afterAll` hook, a fixture teardown, or a hosted session; or from code a test or hook left running after it ended. |
+| `INVALID_ARGUMENT` | A timeout that is not a positive safe integer of milliseconds, one above 2147483647, or a call from an `afterEach` or `afterAll` hook or a fixture teardown; or from code a test or hook left running after it ended. |
 | `COLLECTION_ERROR` | A call outside a running test or hook. Use the `timeout` option there. |
 
 #### `test.slow`
@@ -353,9 +368,9 @@ it from the test body or a `beforeEach` hook, or from a `beforeAll` hook to
 triple that hook's timeout.
 
 ```ts
-test('imports a large file', async ({ app }) => {
+test('imports a large file', async ({ screen }) => {
   test.slow();
-  await app.open('/import');
+  await screen.navigate('/import');
 });
 test('renders the report', async ({ platform }) => {
   test.slow(platform === 'ios', 'the simulator renders slowly');
@@ -369,15 +384,17 @@ test('renders the report', async ({ platform }) => {
 - As in Playwright, it slows an attempt once: a second call, in the body or
   a `beforeEach` hook, does nothing. A later `test.setTimeout` still
   replaces the timeout.
-- With a false condition it does nothing. The reason is for the reader and
-  is not reported.
+- As with [`test.skip`](#test-skip), a falsy condition does nothing.
+  A lone string or `undefined` always triples the timeout on the first call.
+  The report omits the reason.
 - There is no `test.slow(title, fn)`. Call `test.slow()` first in the body,
   or pass `timeout`.
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | A call from an `afterEach` or `afterAll` hook, a fixture teardown, or a hosted session; or from code a test or hook left running after it ended. |
-| `COLLECTION_ERROR` | A call outside a running test or hook, even with a false condition, or `test.slow(title, fn)`. Use the `timeout` option there. |
+| `INVALID_ARGUMENT` | A Promise or function condition inside a test body or hook. |
+| `INVALID_ARGUMENT` | A call from an `afterEach` or `afterAll` hook or a fixture teardown; or from code a test or hook left running after it ended. |
+| `COLLECTION_ERROR` | A call outside a running test or hook, even with a falsy condition, or `test.slow(title, fn)`. Use the `timeout` option there. |
 
 #### `test.step`
 
@@ -385,7 +402,8 @@ Runs a function as one step with a name of your own. Reports show the name,
 with the calls the function makes nested under it.
 
 ```ts
-test('buys a ticket', async ({ screen }) => {
+test('buys a ticket', async ({ app, screen }) => {
+  await app.open();
   await test.step('Log in as test user', async () => {
     await screen.getByLabel('Email').fill('ada@example.com');
     await screen.getByRole('button', 'Log in').tap();
@@ -399,13 +417,14 @@ test('buys a ticket', async ({ screen }) => {
 - When the function throws, the step is failed and the error goes on to the
   test. Catch it to continue.
 - Call it in a test body, a `beforeEach` or `afterEach` hook, or a fixture.
-  In a `beforeAll` or `afterAll` hook, a worker fixture, or an `openHost()`
-  session the function runs, but no report has the step.
+  In a `beforeAll` or `afterAll` hook or a worker fixture the function runs,
+  but no report has the step.
 - In a fixture, call it before or after `use()`. In a test-scoped fixture, a
   `test.step` around `use()` fails the test with `STEP_NOT_AWAITED`.
 - A failed [`expect.soft`](/reference/expect#soft-assertions) inside it does not
-  fail the step. A `test.skip()` inside it skips the test and the step
-  passes.
+  fail the step. A `test.skip()` inside a step ends the step without failing
+  it. The test or hook still follows the [`test.skip()` rules](#test-skip),
+  including the refusal of a skip in teardown after a verdict other than skipped.
 - [`e2e run --step`](/reference/cli#e2e-run) stops before each call inside
   it, not before the `test.step` itself.
 
@@ -413,20 +432,21 @@ test('buys a ticket', async ({ screen }) => {
 | --- | --- |
 | `INVALID_ARGUMENT` | A title that is not a non-empty string, or no function. |
 | `CANCELLED` | A call from work its phase left running, such as a body or hook past its timeout. |
-| `COLLECTION_ERROR` | Any other call outside a running test, hook, fixture, or `openHost()` session, such as one at collection. |
+| `COLLECTION_ERROR` | Any other call outside a running test, hook, or fixture, such as one at collection. |
 
 #### `test.only`
 
 Registers one focused local test.
 
 ```ts
-test.only('pays', async ({ app }) => {
-  await app.open('/checkout');
+test.only('pays', async ({ screen }) => {
+  await screen.navigate('/checkout');
 });
 ```
 
-Other tests are reported as `filtered`. A CI run with a focused test fails
-with `ONLY_IN_CI`. To focus every test in a group, use
+Other tests are reported as `filtered`. File arguments and `--selection`
+limit which tests can take focus. In CI, a focused test within that set
+fails the run with `ONLY_IN_CI`. To focus every test in a group, use
 [`describe.only`](#describe-only).
 
 #### `test.setup`
@@ -437,8 +457,8 @@ each exactly once.
 ```ts
 import { credentials } from 'e2e';
 
-test.setup('authenticate', { sessions: ['member'] }, async ({ app, screen, session }) => {
-  await app.open('/login');
+test.setup('authenticate', { sessions: ['member'] }, async ({ screen, session }) => {
+  await screen.navigate('/login');
   await screen.getByLabel('Email').fill(credentials.user('member').username);
   await screen.getByLabel('Password').fill(credentials.user('member').password);
   await screen.getByRole('button', 'Sign in').tap();
@@ -468,25 +488,63 @@ unchanged.
 
 ```ts
 import { test as base } from 'e2e';
-import type { Device } from '@e2e-dev/mobile';
+import type { MobileFixtures } from '@e2e-dev/mobile';
 
-export const test = base.extend<{ device: Device }>(); // types only
+export const test = base.extend<MobileFixtures>(); // types only
 ```
 
 - With no argument, `extend` refines only the types: it returns the same
-  runtime `test`, typed with the built-in fixtures an engine contributes. They still
-  resolve from the target's engine at runtime. This types a device, desktop,
-  or web surface without a global `declare module` augmentation.
+  runtime `test`. The runner derives `app`, `screen` and `context` from
+  the engine's context type. Engines can also specialize
+  the [`launch`](/reference/context#launch) overloads. Other refinements must
+  stay compatible with the original fixture. Import fixture types from the
+  engine package's main entry. Its `/engine` entry exports the automation types.
 - With definitions, it adds fixtures of your own. See
   [Your own fixtures](#your-own-fixtures).
 - The type arguments, in order:
   1. Test fixtures.
   2. [Worker fixtures](#worker-fixtures), which are available in `beforeAll`
-     and `afterAll`. `device`, `app`, and `screen` from `@e2e-dev/mobile` are
-     typed here.
+     and `afterAll`.
   3. The config's type (`typeof config`), used to type fixtures from the
      config.
      See [Engine fixtures across targets](#engine-fixtures-across-targets).
+
+#### `createTest`
+
+Returns a `test` function tied to `config`, typed with the test and worker
+fixtures of every target and [`services`](/reference/config#services) entry in
+`config`.
+
+```ts title="tests/e2e-fixtures.ts"
+import { createTest } from 'e2e';
+import config from '../e2e.config.js';
+
+export const test = createTest(config);
+export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
+```
+
+- Infers target, platform, and service types directly from `config` without
+  writing `test.extend<{}, {}, typeof config>()`. Write `e2e.config.ts` with
+  [`defineConfig`](/reference/config#defineconfig) or
+  `as const satisfies E2EConfig` so the target types stay inferred.
+- Chain `.extend(...)` on the returned `test` to add custom fixtures on top of
+  the inferred engine and service fixtures.
+- If you publish the fixture from a shared package, list `@e2e-dev/core` in
+  its `dependencies` or `peerDependencies`. TypeScript can then name the
+  engine types in the package's declarations with pnpm.
+- If `--config` loads a different config, collecting tests or hooks from this
+  fixture throws `COLLECTION_ERROR`. This includes a CI config that spreads
+  the original into a new object. Avoid mutating and re-exporting the same
+  object from another file. The runner can't distinguish the two exports,
+  and the fixture types can then disagree with the target that runs.
+  Use `process.env.CI` inside one config for CI overrides.
+- In a long-lived `e2e/runner` process, restart after a mismatch error or a run
+  with an inline config before running with the matching config file (this does
+  not affect the CLI, `--watch`, or `e2e mcp`).
+- Import the config with a plain path, such as
+  `import config from '../e2e.config.js'` (a query string or hash fails the
+  check when running with a config file).
+- See [`e2e init`](/reference/cli#e2e-init) for the generated project layout.
 
 #### `describe`
 
@@ -570,7 +628,7 @@ describe.only('checkout', () => {
     test('refunds a card', async ({ screen }) => {}); // runs
   });
 });
-test('signs in', async ({ app }) => {}); // filtered
+test('signs in', async ({ screen }) => {}); // filtered
 describe('checkout', { only: true }, () => {}); // the same, by option
 ```
 
@@ -580,7 +638,7 @@ describe('checkout', { only: true }, () => {}); // the same, by option
   group, as in Playwright: of its tests, only the inner focused ones run.
 - A skipped test in a focused group stays focused and is reported with its
   own skip cause, `explicit`, `fixme`, or `todo`.
-- A CI run with a focused group fails with `ONLY_IN_CI`.
+- CI checks focused groups in the same scope as [`test.only`](#test-only).
 - A serial group can be focused whole.
 
 | Throws | When |
@@ -588,7 +646,14 @@ describe('checkout', { only: true }, () => {}); // the same, by option
 | `COLLECTION_ERROR` | The group is inside a serial group. |
 | `COLLECTION_ERROR` | An `only` option on `describe.only`. It is also a type error. |
 
+</Fold>
+
 ### Hooks
+
+Hook order follows scope nesting, not position in the file, so a hook
+declared after a test still applies to it.
+
+<Fold>
 
 | Hook | Runs |
 | --- | --- |
@@ -597,16 +662,13 @@ describe('checkout', { only: true }, () => {}); // the same, by option
 | [`beforeAll`](#beforeall) | Once per suite instance |
 | [`afterAll`](#afterall) | After the scope's last test |
 
-Hook order follows scope nesting, not position in the file, so a hook
-declared after a test still applies to it.
-
 #### `beforeEach`
 
 Registers a test-attempt setup hook.
 
 ```ts
-test.beforeEach(async ({ app }) => {
-  await app.open('/');
+test.beforeEach(async ({ screen }) => {
+  await screen.navigate('/');
 });
 ```
 
@@ -620,8 +682,8 @@ test.beforeEach(async ({ app }) => {
 Registers a test-attempt teardown hook.
 
 ```ts
-test.afterEach(async ({ app }) => {
-  await app.screenshot('after');
+test.afterEach(async ({ screen }) => {
+  await screen.screenshot('after');
 });
 ```
 
@@ -639,9 +701,8 @@ Registers a suite-instance setup hook. It runs once per suite instance, on
 first entry into the scope.
 
 ```ts
-test.beforeAll(async ({ database, device }) => {
+test.beforeAll(async ({ database }) => {
   await database.seed();
-  await device.setPermission('camera', 'deny'); // a mobile target
 });
 ```
 
@@ -651,18 +712,14 @@ The module is re-imported for every retry, serial group, and setup test, so
 
 It receives [worker fixtures](#worker-fixtures) only:
 
-- The [built-in fixtures](#fixtures) whose scope is worker on the target:
-  `platform`, `services`, and on a mobile target `device`, `app`, and `screen`.
+- The [built-in fixtures](#fixtures) whose scope is worker: `platform` and
+  `services`.
 - The worker fixtures of the `test` it was registered through. The ones it
   names are set up, and the ones declared with `auto: true`.
 
-On a browser target, `browser`, `app`, and `screen` are test fixtures. Put UI
-setup in `beforeEach`.
-
-On a mobile target, `beforeAll` and `afterAll` hooks launch nothing. When
-the engine cannot open for them, or the run was interrupted, the hooks still
-run. Reading `device`, `app`, or `screen` then throws with the reason. A
-failed open is one run error in phase `launch`.
+`screen` and `context` are test fixtures on every target, so a suite
+hook never opens the app. Put UI setup in `beforeEach`, or save the state it
+builds with [`test.setup`](#test-setup).
 
 The steps a suite hook takes are in no test's record. A failure names the
 hook's scope.
@@ -694,28 +751,23 @@ killed. It receives the same fixtures as
 [`beforeAll`](#beforeall) and has `cleanupTimeout` to finish. A throw is
 `HOOK_FAILED`, as for `beforeAll`.
 
-#### Blocked event loop
-
-A test that blocks its worker's event loop (`while (true) {}` in a fixture,
-`beforeEach`, the body, or `afterEach`) cannot be timed out by that worker.
-
-- When the worker has not responded `cleanupTimeout` (at least 5 s) after the
-  test timeout, the runner kills it.
-- That attempt is reported `timed-out` with `TEST_TIMEOUT` and no artifacts,
-  after the attempts before it, and is not retried.
-- The rest of its file runs on a new worker. In a serial group, the members
-  after it are skipped.
-- A `beforeAll` or `afterAll` that blocks still hangs the run.
-
-<Note>
-A worker with a debugger attached when the test starts (an editor's
-auto-attach, or `NODE_OPTIONS=--inspect=0`) is never killed this way, so a
-breakpoint can stay paused. A programmatic run with an inline config or
-in-memory tests runs in the runner's own process and has no worker to kill: a
-blocked event loop hangs it.
-</Note>
+</Fold>
 
 ### Options
+
+`test` takes every option but `serial` and `parallel`. `describe` takes
+every option. `test.setup` requires `sessions`, where it lists the sessions
+to save, and takes no `session`, `only`, `skip`, or `fail`.
+
+Resolution order: test, nearest group, outer groups, config, built-in
+default. Inside a [serial group](#serial), the group's `retries`, `trace`, and
+`video` apply.
+
+| Throws | When |
+| --- | --- |
+| `COLLECTION_ERROR` | An option key the call does not take (`{ timout: 1000 }`). The error names the nearest known key when it is a likely typo, and every key the call takes otherwise. |
+
+<Fold>
 
 | Option | Type | Default |
 | --- | --- | --- |
@@ -732,28 +784,17 @@ blocked event loop hangs it.
 | [`agent`](#agent) | `string \| readonly string[]` | the run's agents |
 | [`trace`](#trace) | `RecordingMode` | the run's |
 | [`video`](#video) | `RecordingMode` | the run's |
+| [`failOnAppError`](#failonapperror) | `boolean` | the target's |
 | [`serial`](#serial) | `boolean` | - |
 | [`parallel`](#parallel) | `boolean` | - |
 | [`sessions`](#sessions) | `readonly string[]` | - |
-
-`test` takes every option but `serial` and `parallel`. `describe` takes
-every option. `test.setup` requires `sessions`, where it lists the sessions
-to save, and takes no `session`, `only`, `skip`, or `fail`.
-
-Resolution order: test, nearest group, outer groups, config, built-in
-default. Inside a [serial group](#serial), the group's `retries`, `trace`, and
-`video` apply.
-
-| Throws | When |
-| --- | --- |
-| `COLLECTION_ERROR` | An option key the call does not take (`{ timout: 1000 }`). The error names the nearest known key when it is a likely typo, and every key the call takes otherwise. |
 
 #### `timeout`
 
 The attempt deadline in milliseconds. Innermost wins.
 
 ```ts
-test('imports a large file', { timeout: 300_000 }, async ({ app }) => {}); // default: config.timeout
+test('imports a large file', { timeout: 300_000 }, async ({ screen }) => {}); // default: config.timeout
 ```
 
 `timeout` must be a positive safe integer, at most 2147483647 (about 24 days).
@@ -763,7 +804,7 @@ test('imports a large file', { timeout: 300_000 }, async ({ app }) => {}); // de
 How many times a failed test is retried.
 
 ```ts
-test('checks out', { retries: 2 }, async ({ app }) => {}); // default: config.retries
+test('checks out', { retries: 2 }, async ({ screen }) => {}); // default: config.retries
 ```
 
 An integer from 0 through 10. See [`retries`](/reference/config#retries) for
@@ -787,7 +828,7 @@ Skip reasons, including runtime `test.skip` reasons, are secret-redacted,
 sanitized, and limited to 8,192 UTF-8 bytes before reporting.
 
 ```ts
-test('exports a PDF', { skip: 'PDF export is off on staging' }, async ({ app }) => {});
+test('exports a PDF', { skip: 'PDF export is off on staging' }, async ({ screen }) => {});
 ```
 
 #### `fail`
@@ -797,7 +838,7 @@ reason. A layer with `true` or any string marks, and the innermost reason
 wins. Not allowed on, inside, or around a serial group.
 
 ```ts
-test('exports a PDF', { fail: 'PDF export is broken' }, async ({ app }) => {});
+test('exports a PDF', { fail: 'PDF export is broken' }, async ({ screen }) => {});
 describe('legacy checkout', { fail: 'old payment form' }, () => {});
 ```
 
@@ -807,7 +848,7 @@ Focuses the test locally, or every test in a group; see
 [`describe.only`](#describe-only). CI rejects it with `ONLY_IN_CI`.
 
 ```ts
-test('pays', { only: true }, async ({ app }) => {});
+test('pays', { only: true }, async ({ screen }) => {});
 describe('checkout', { only: true }, () => {});
 ```
 
@@ -816,12 +857,12 @@ describe('checkout', { only: true }, () => {});
 Platforms the test runs on. Other targets skip it. Innermost wins.
 
 ```ts
-test('uses Face ID', { platforms: ['ios'] }, async ({ app }) => {});
+test('uses Face ID', { platforms: ['ios'] }, async ({ screen }) => {});
 ```
 
-#### `targets`
+- Tests in one file with disjoint `platforms` can share a title path.
 
-Available from `e2e` 0.27.0.
+#### `targets`
 
 Names of the config's [targets](/reference/config#targets) the test runs on.
 Other targets skip it. Innermost wins. Use it when `platforms` can't tell two
@@ -833,20 +874,23 @@ describe('developer tools', { targets: ['devtools'] }, () => {});
 ```
 
 - With `platforms` too, the test runs on the targets that match both.
-- `targets` doesn't change the fixture types. Add `platforms` for that.
+- On a test, `targets` [narrows the fixture types](#engine-fixtures-across-targets),
+  [`services`](#services) included, to the selected targets. This works on
+  `test.each`, `test.for`, `test.skipIf`, `test.runIf`, and `test.setup` as
+  well. A target without a `name` matches by its engine's platform.
 - A `test.setup` that a selected test depends on must run on that test's
   targets.
 
 | Throws | When |
 | --- | --- |
-| `COLLECTION_ERROR` | The list is empty, repeats a name, or names a target that the config doesn't declare. |
+| `COLLECTION_ERROR` | The list is empty, repeats a name, or names a target not declared in the config. |
 
 #### `session`
 
 The session a setup test saved, restored before the body runs.
 
 ```ts
-test('sees the dashboard', { session: 'member' }, async ({ app }) => {});
+test('sees the dashboard', { session: 'member' }, async ({ screen }) => {});
 ```
 
 See [`test.setup`](#test-setup).
@@ -898,7 +942,8 @@ test('checkout', { trace: 'retain-on-failure' }, async ({ agent }) => {});
 Which of the test's attempts record a video, in place of the run's.
 
 ```ts
-test('checkout', { video: 'on' }, async ({ agent }) => {
+test('checkout', { video: 'on' }, async ({ app, agent }) => {
+  await app.open();
   await agent.act('Buy the first product in the catalog');
 });
 ```
@@ -910,7 +955,28 @@ test('checkout', { video: 'on' }, async ({ agent }) => {
 
 | Throws | When |
 | --- | --- |
-| `UNSUPPORTED_ARTIFACT` | Before any test starts, naming the test: the mode records on some attempt and the target's engine cannot record video. |
+| `UNSUPPORTED_CAPABILITY` | When an attempt opens that would record video and the handle does not implement `artifacts.startVideo`. |
+
+#### `failOnAppError`
+
+Whether the test fails when the app threw an error nothing caught, in place
+of the run's [`failOnAppError`](/reference/config#failonapperror).
+
+```ts
+test.describe('checkout', { failOnAppError: true }, () => {
+  test('pays', async ({ app }) => {});
+
+  test('shows the planted bug', { failOnAppError: false }, async ({ app }) => {});
+});
+```
+
+- The innermost value wins, over the target's and the config's.
+- Each member of a serial group keeps its own value.
+
+| Throws | When |
+| --- | --- |
+| `COLLECTION_ERROR` | The value isn't `true` or `false`. |
+| `UNSUPPORTED_CAPABILITY` | It's `true` and the target's session doesn't report errors. Turn it off, or keep the test off the target with [`targets`](#targets) or [`platforms`](#platforms). Also from [`launch`](/reference/context#launch) when it's `true` and the client's session doesn't report errors. |
 
 #### `serial`
 
@@ -938,7 +1004,7 @@ describe('checkout', { serial: true }, () => {
 | Throws | When |
 | --- | --- |
 | `COLLECTION_ERROR` | A member sets `retries`, `trace`, `video`, `session`, `sessions`, `platforms`, `targets`, `skip`, `only`, or a nested `serial`. |
-| `COLLECTION_ERROR` | A `describe` inside the group sets `targets`. |
+| `COLLECTION_ERROR` | A `describe` inside the group sets `trace`, `video`, `session`, `sessions`, `platforms`, `targets`, `skip`, `only`, or `fail`. |
 | `COLLECTION_ERROR` | A member registers through `test.skip(title, fn)`, `test.todo(title)`, `test.skipIf`, `test.runIf`, or `test.fixme(title, fn)`. |
 
 #### `parallel`
@@ -991,17 +1057,14 @@ describe('reports', { parallel: true }, () => {
 One name, two options: on `test` it lists the sessions a test starts
 contexts from, and on `test.setup` the ones a setup saves.
 
-`sessions` on `test` and `describe` is available from `e2e` 0.27.0: earlier
-releases take it on `test.setup` only.
-
 On `test` and `describe`: the saved sessions the test starts more contexts
-from, with [`context.create({ name, session })`](/reference/context#create).
+from, with [`launch({ name, session })`](/reference/context#launch).
 Their setup tests run first, as the one of [`session`](#session) does. The
 innermost list wins.
 
 ```ts
-test('reviews a draft', { session: 'author', sessions: ['reviewer'] }, async ({ context }) => {
-  const reviewer = await context.create({ name: 'reviewer', session: 'reviewer' });
+test('reviews a draft', { session: 'author', sessions: ['reviewer'] }, async ({ launch }) => {
+  const reviewer = await launch({ name: 'reviewer', session: 'reviewer' });
 });
 ```
 
@@ -1019,24 +1082,39 @@ A static array of unique names. Each name matches
 | --- | --- |
 | `COLLECTION_ERROR` | A value that is not a list of session names, a repeated name, or a name no setup test saves. |
 
+</Fold>
+
 ### Fixtures
 
-Built-in fixtures are the fixtures a `test` has without `test.extend`: seven
-on every engine, and the ones the target's engine contributes. Each has a
-scope on each engine.
+Every engine provides these built-in fixtures without `test.extend`.
+Engines add methods to `context`, `screen` and `app`. For example, web adds
+`context.cookies()` and `screen.evaluate()`, mobile adds `context.setLocale()`,
+and Electron adds `app.evaluate()`.
 
-| Built-in fixture | Type | Web | Mobile |
-| --- | --- | --- | --- |
-| [`agent`](/reference/agent) | `Agent` | test | test |
-| [`app`](/reference/app) | `App` | test | worker |
-| [`screen`](/reference/screen) | `Screen` | test | worker |
-| [`context`](/reference/context) | `Context` | test | test |
-| `platform` | `string` | worker | worker |
-| [`request`](/reference/request) | `APIRequest` | test | test |
-| [`services`](#services) | `Record<string, unknown>` | worker | worker |
-| [`session`](#test-setup) | `SetupSession` | test | test |
-| [`browser`](/reference/web) | `Browser` | test | - |
-| [`device`](/reference/mobile#device) | `Device` | - | worker |
+| Built-in fixture | Type | Scope |
+| --- | --- | --- |
+| [`agent`](/reference/agent) | `Agent` | test |
+| [`screen`](/reference/screen) | `Screen` | test |
+| [`app`](/reference/app) | `App` | test |
+| [`context`](/reference/context) | `Context` | test |
+| [`launch`](/reference/context#launch) | `LaunchFixture` | test |
+| `platform` | `string` | worker |
+| [`request`](/reference/request) | `APIRequest` | test |
+| [`services`](#services) | `Record<string, unknown>` | worker |
+| [`session`](#test-setup) | `SetupSession` | test |
+
+- `screen` is the first screen of the test's context for the whole test.
+- `platform` is the target's platform label: `web`, `ios`, `android`, or an
+  engine's own string.
+- A `request` path resolves against the app URL.
+
+`app` opens and closes the app: a test calls `app.open()`, or
+`screen.navigate()`, before its first screen read or action. See the
+[app migration table](/reference/app#migration) for calls removed in 0.27.0.
+
+Use `app`, `context`, and `screen` on all engines,
+including mobile. Engines no longer provide `browser`, `device`, `electron`
+or `desktop` fixtures. You can define those names with `test.extend()`.
 
 The scope decides which code can use a built-in fixture:
 
@@ -1045,39 +1123,39 @@ The scope decides which code can use a built-in fixture:
 - A worker fixture outlives a test. `beforeAll`, `afterAll`, and
   [worker fixtures](#worker-fixtures) get it too.
 
-An engine of your own sets the scope with
-[`isolation`](/reference/engine#fixture-isolation).
-
-`session` reaches only `test.setup` bodies. [`TestFixtures`](#testfixtures)
-describes each core one. Every other fixture is one of
+`session` reaches only `test.setup` bodies. Every other fixture is one of
 [your own](#your-own-fixtures).
 
-An engine fixture is `undefined` on a target whose engine doesn't have it.
+Check `context.platform` before using a method specific to one platform.
 See [Engine fixtures across targets](#engine-fixtures-across-targets).
 
 A test body, a hook, and a fixture function name the fixtures they use by
-destructuring their first parameter: `async ({ app, screen }) => {}`. A
+destructuring their first parameter: `async ({ screen, context }) => {}`. A
 [`test.each`](#test-each) or
 [`test.for`](#test-for) body names them in the parameter after its row.
 
 | Throws | When |
 | --- | --- |
-| `COLLECTION_ERROR` | A test that runs on a target, or one of its hooks, names a fixture that isn't on any target in the config. No test runs. |
-| `COLLECTION_ERROR` | A test body, a hook, or a fixture function takes the whole object (`async (fixtures) => {}`), a rest property (`{ app, ...rest }`), or a computed property, or is a bound function (`fn.bind()`), whose parameters cannot be read. |
+| `COLLECTION_ERROR` | A `beforeAll` or `afterAll` hook, or a worker fixture, names a test fixture (such as `screen` or `context`). Or anything names a fixture that is neither a built-in nor one of [your own](#your-own-fixtures), such as a typo. No test runs. |
+| `COLLECTION_ERROR` | A test body, a hook, or a fixture function takes the whole object (`async (fixtures) => {}`), a rest property (`{ screen, ...rest }`), or a computed property, or is a bound function (`fn.bind()`), whose parameters cannot be read. |
 
 <Note>
-Built-in fixtures are lazy. Destructuring in the parameter list acquires
-them before the body's first statement. [Your own
+Nothing opens the app on its own: a test calls
+[`app.open()`](/reference/app#open) or `screen.navigate()` first, and a
+screen read or action before that fails with `APP_NOT_OPEN`. A test that
+only calls [`request`](/reference/request) never opens the app. [Your own
 fixtures](#your-own-fixtures) are set up before the first `beforeEach`.
 </Note>
+
+<Fold>
 
 #### `services`
 
 Values yielded by the config's [`services`](/reference/config#services), keyed
-by name. Each worker, `e2e mcp` session, or `openHost` host receives a copy of
-the data. Each yielded function becomes an async function that calls the
-original in the process that started the services (the runner, the `e2e mcp`
-server, or the `openHost` host) and resolves to a copy of the result.
+by name. Each worker or `e2e mcp` session receives a copy of the data. Each
+yielded function becomes an async function that calls the original in the
+process that started the services (the runner or the `e2e mcp` server) and
+resolves to a copy of the result.
 
 ```ts
 import { expect, test as base } from 'e2e';
@@ -1085,10 +1163,10 @@ import type config from '../e2e.config.ts';
 
 const test = base.extend<{}, {}, typeof config>();
 
-test('signing up sends one welcome email', async ({ app, screen, services }) => {
+test('signing up sends one welcome email', async ({ screen, services }) => {
   const inbox = await services.email.createInbox();
 
-  await app.open('/');
+  await screen.navigate('/');
   await screen.getByRole('textbox', { name: 'Email' }).fill(inbox.address);
   await screen.getByRole('button', { name: 'Sign up' }).click();
 
@@ -1101,6 +1179,16 @@ test('signing up sends one welcome email', async ({ app, screen, services }) => 
 
 All workers share one instance of each service, so a test can observe state
 created by other tests.
+
+A service with [`autoStart: false`](/reference/config#services) is only
+available on targets that list it in [`needs`](/reference/config#needs), and
+reads as `undefined` on all other targets.
+
+```ts
+test('charges a card', { targets: ['shop'] }, async ({ services }) => {
+  await services.payments.charge(100);
+});
+```
 
 | Throws | When |
 | --- | --- |
@@ -1120,15 +1208,16 @@ suite, see [Writing fixtures](/fixtures).
 import { test as base } from '@e2e-dev/web';
 
 export const test = base.extend<{ workspace: Workspace }>({
-  workspace: async ({ browser }, use) => {
+  workspace: async ({ context }, use) => {
     const workspace = await createWorkspace();
-    await signIn(browser, workspace);
+    await signIn(context, workspace);
     await use(workspace); // the hooks and the body run here
     await workspace.cleanup(); // teardown, after the body even when it failed
   },
 });
 
 test('renames the workspace', async ({ workspace, screen }) => {
+  await screen.navigate('/settings');
   await screen.getByLabel('Name').fill(`${workspace.name} (renamed)`);
 });
 ```
@@ -1215,13 +1304,9 @@ export const test = base.extend<{}, { database: Database }>({
 - Teardown runs when the worker ends, before the engine is disposed, last set
   up first. Each teardown has `cleanupTimeout`. One that throws is a run error
   in phase `cleanup`.
-- It sees worker fixtures only: the [built-in fixtures](#fixtures) whose
-  scope is worker on the target, the worker fixtures of the `test` it extends,
-  and the ones declared beside it. Naming a test fixture is
-  `COLLECTION_ERROR`.
-- On a mobile target its `device`, `app`, and `screen` act in the test or
-  hook that is running when it calls them. Its teardown can still drive the
-  device when the fixture names one of them.
+- It sees worker fixtures only: `platform`, `services`, the worker fixtures
+  of the `test` it extends, and the ones declared beside it. Naming a test
+  fixture, such as `screen` or `context`, is `COLLECTION_ERROR`.
 - Put shared worker fixtures in a module your test files import. On Node.js,
   keep fixture registration synchronous so the runner can reuse the value
   when the module reloads after a failure or to register hooks. A top-level
@@ -1238,15 +1323,7 @@ export const test = base.extend<{}, { database: Database }>({
   each test gets the client of its own account. Tests whose chains share
   every fixture it names share one instance.
 - On Node.js, imports of the same ES module with different URL queries or
-  fragments each get their own fixture instance. If an older version of e2e
-  in the same process registered the module loader first, worker fixtures go
-  by file path, and those imports can share one instance. The same holds for
-  a fixture declared with `test.extend` from an older version of e2e, 0.25.0
-  or later, whichever version registered the loader. If an older version of
-  e2e, 0.18.0 or later, loads the config while this version's loader is
-  registered, and a module `resolve` hook registered after it answers the
-  config file's import itself (`shortCircuit: true`), a later load of the
-  config keeps the files the config imports as they were at the first load.
+  fragments each get their own fixture instance.
 - On Node.js, another module `resolve` hook that changes a module's URL
   differently from one load to the next can set the fixture up again while
   the earlier instance is still active. Each worker fixture that names it is
@@ -1263,41 +1340,49 @@ export const test = base.extend<{}, { database: Database }>({
 
 #### Engine fixtures across targets
 
-On web, `device` is `undefined`, so a test with `device` can be run there too.
-On web, the scope of `device` is:
+On web, `context.clearKeychain` is `undefined`, so a test that checks for it
+can run there too. The fixtures of every target are inferred from
+`e2e.config.ts` by [`createTest`](#createtest) or
+the third type argument of [`test.extend`](#test-extend):
 
-- `worker` if `isolation: 'worker'` is set on every engine with the fixture.
-- `test` otherwise.
+```ts title="tests/e2e-fixtures.ts"
+import { createTest } from 'e2e';
+import config from '../e2e.config.js';
 
-The fixtures of every target are typed by the third type argument of
-[`test.extend`](#test-extend):
+export const test = createTest(config);
+export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
+```
 
-```ts
-import { test as base } from 'e2e';
-import type config from '../e2e.config.ts';
+```ts title="tests/sign-out.e2e.ts"
+import { test } from './e2e-fixtures.js';
 
-export const test = base.extend<{}, {}, typeof config>();
-
-test('signs out', async ({ app, platform, device }) => {
-  if (platform === 'ios') {
-    await device.clearKeychain();
+test('signs out', async ({ context }) => {
+  if (context.platform === 'ios') {
+    await context.clearKeychain();
   }
 
-  await app.clearState();
+  await context.storage.clear();
 });
 ```
 
-- The fixtures are typed as a union with one member per target, told apart
-  by `platform`. Each member has the fixtures of the target's engine. A
-  fixture that only other targets have is typed as `undefined`.
-- A target's engine fixtures, `app`, and `screen` are worker fixtures if
-  `isolation: 'worker'` is set on its engine, and test fixtures otherwise.
+- The fixtures are typed as a union with one member per target. Each
+  member has the `context` and `screen` of the target's engine. Check
+  `platform` to narrow the fixtures. To narrow just the context, check
+  `context.platform` or `context.target`.
+- [`launch({ name })`](/reference/context#launch) returns a context with the
+  test's engine methods. Pass a configured `target` name to infer the
+  context methods and allowed `overrides` from that target instead. If the
+  test can run on several engines, narrow the fixtures or pass a specific
+  target name before using engine-specific overrides.
 - If a target's platform type is `string`, for example when the engine
   factory types it as `string`, a `platform` check does not narrow
-  fixtures. Check the fixture instead (`device !== undefined`).
-- With `platforms` on a test, its fixtures are typed for the targets that
-  run it. With `platforms: ['ios']`, `device` is typed as `Device`. On a
-  `describe`, `platforms` doesn't change the types.
+  fixtures. Check the member instead (`'clearKeychain' in context`).
+- On a test, `platforms` and `targets` narrow the fixture types to the
+  targets that match both filters. With `platforms: ['ios']`, `context` has
+  the mobile context methods. With `targets: ['shop']`, `launch` can restore
+  a saved session on `target: 'shop'`. A filter that might be absent, such
+  as `flag ? { targets: ['shop'] as const } : {}`, leaves all targets possible.
+  Neither option narrows the types on a `describe`.
 - With a type annotation such as `const config: E2EConfig`, `typeof config` is
   plain `E2EConfig`. Calling `test.extend<{}, {}, typeof config>()` with that
   type fails with a type error because the target types aren't inferred.
@@ -1311,9 +1396,9 @@ It can be a [built-in fixture](#fixtures) or a fixture of an earlier `extend`.
 
 ```ts
 export const test = base.extend({
-  app: async ({ app }, use) => {
-    await app.open('/dashboard');
-    await use(app); // tests, hooks, and other fixtures get this value
+  screen: async ({ screen }, use) => {
+    await screen.navigate('/dashboard');
+    await use(screen); // tests, hooks, and other fixtures get this value
   },
 });
 ```
@@ -1323,13 +1408,17 @@ export const test = base.extend({
   replaces the fixture.
 - Tests, hooks, and other fixtures that name the fixture get the value passed
   to `use`. What the runner does with a built-in fixture does not change.
+- An override of `screen` or `agent` is also what the test's own
+  [`context`](/reference/context#app-screen-agent) holds, and code that names
+  `context` sets it up. When one of these overrides names `context` itself,
+  that context holds only the overrides it names itself, and the built-in
+  fixture for the rest. A fixture that names `context` gets no override that
+  needs it, so it can wrap a member of `context` that a `screen` override uses.
 - Its scope and `auto` come from its options, like any other fixture. Without
   options, it's a test fixture that's set up for code that names it, even if
   the fixture it extends is a worker fixture or `auto`.
-- To run a `device` override once per worker and use it in `beforeAll`,
-  pass `{ scope: 'worker' }`. Like any worker fixture, it can't use test
-  fixtures, so it fails on a target where the fixture it extends is a test
-  fixture, such as `app` on web.
+- An override of a test fixture, such as `screen`, can't be a worker fixture:
+  a worker fixture can't use test fixtures.
 - It keeps the type. Define it with no type argument: the type arguments of
   `extend` are for new fixtures.
 - If only some targets have the fixture, the function is still called on the
@@ -1339,242 +1428,4 @@ export const test = base.extend({
 - With options, the override of a worker fixture is typed with worker
   fixtures only, whatever its scope. Without options it gets every fixture.
 
-## Types
-
-### `TestAPI`
-
-```ts
-export interface DescribeRegistrar<Options = DescribeOptions> {
-  <Result>(title: string, body: SynchronousBody<Result>): void;
-  <Result>(title: string, options: Options, body: SynchronousBody<Result>): void;
-}
-
-export interface DescribeAPI extends DescribeRegistrar {
-  fail: DescribeRegistrar<Omit<DescribeOptions, 'fail'>>;
-  configure(options: DescribeConfigureOptions): void;
-  only: DescribeRegistrar<Omit<DescribeOptions, 'only'>>;
-}
-
-export interface TestRegistrar<Fixtures = TestFixtures & WorkerFixtures> {
-  (title: string, fn: TestFn<Fixtures>): TestCase;
-  <const Platform extends string = string>(
-    title: string,
-    options: TestOptions & { readonly platforms?: readonly Platform[] },
-    fn: TestFn<SelectedFixtures<Fixtures, Platform>>,
-  ): TestCase;
-}
-
-export interface EachRegistrar<Args extends readonly unknown[]> {
-  (title: string, fn: EachFn<Args>): readonly TestCase[];
-  (title: string, options: TestOptions, fn: EachFn<Args>): readonly TestCase[];
-}
-
-export interface TestAPI<Fixtures = TestFixtures, Worker = WorkerFixtures> extends TestRegistrar<Fixtures & Worker> {
-  skip(title: string, fn: TestFn<Fixtures & Worker>): TestCase;
-  skip(condition: boolean, reason?: string): void;
-  skip(reason?: string): void;
-  todo(title: string): TestCase;
-  fixme(title: string, fn: TestFn<Fixtures & Worker>): TestCase;
-  fixme(condition: boolean, reason?: string): void;
-  fixme(reason?: string): void;
-  skipIf<Condition>(condition: SynchronousCondition<Condition>): TestRegistrar<Fixtures & Worker>;
-  runIf<Condition>(condition: SynchronousCondition<Condition>): TestRegistrar<Fixtures & Worker>;
-  each<Row extends readonly unknown[] | [unknown]>(rows: readonly Row[]): EachRegistrar<[...Row, Fixtures & Worker]>;
-  each<Row>(rows: readonly Row[]): EachRegistrar<EachArgs<Row, Fixtures & Worker>>;
-  for<Row extends readonly unknown[] | [unknown]>(rows: readonly Row[]): EachRegistrar<[Row, Fixtures & Worker]>;
-  for<Row>(rows: readonly Row[]): EachRegistrar<[Row, Fixtures & Worker]>;
-  fail(title: string, fn: TestFn<Fixtures & Worker>): TestCase;
-  fail(condition: boolean, reason?: string): void;
-  fail(reason?: string): void;
-  slow(condition: boolean, reason?: string): void;
-  slow(reason?: string): void;
-  setTimeout(timeout: number): void;
-  step<T>(title: string, body: () => T | Promise<T>): Promise<T>;
-  only(title: string, fn: TestFn<Fixtures & Worker>): TestCase;
-  setup(title: string, options: SetupOptions, fn: SetupFn<Fixtures & Worker>): TestCase;
-  extend<Extra = {}, ExtraWorker = {}, Config extends InferredConfig<Config> = {}>(): TestAPI<
-    ConfigBase<Fixtures, Config> & Extra & ConfigFixtures<Config, 'test'>,
-    ConfigBase<Worker, Config> & ExtraWorker & ConfigFixtures<Config, 'worker'>
-  >;
-  extend<const Overrides extends FixtureOverrides<Fixtures & Worker, Worker>>(
-    overrides: Overrides,
-  ): TestAPI<Fixtures & PickEach<Worker, TestOverrides<Overrides>>, OmitEach<Worker, TestOverrides<Overrides>>>;
-  extend<Extra = {}, ExtraWorker = {}, Config extends InferredConfig<Config> = {}>(
-    fixtures: FixtureDefinitions<
-      ConfigBase<Fixtures, Config> & ConfigBase<Worker, Config> & ConfigFixtures<Config, 'test'> & ConfigFixtures<Config, 'worker'>,
-      Extra,
-      ConfigBase<Worker, Config> & ConfigFixtures<Config, 'worker'>,
-      ExtraWorker
-    >,
-  ): TestAPI<
-    ConfigBase<Fixtures, Config> & Extra & ConfigFixtures<Config, 'test'>,
-    ConfigBase<Worker, Config> & ExtraWorker & ConfigFixtures<Config, 'worker'>
-  >;
-  describe: DescribeAPI;
-  beforeEach(fn: TestHookFn<Fixtures & Worker>): void;
-  afterEach(fn: TestHookFn<Fixtures & Worker>): void;
-  beforeAll(fn: TestHookFn<Worker>): void;
-  afterAll(fn: TestHookFn<Worker>): void;
-}
-
-export const test: TestAPI;
-export const describe: TestAPI['describe'];
-export const beforeEach: TestAPI['beforeEach'];
-export const afterEach: TestAPI['afterEach'];
-export const beforeAll: TestAPI['beforeAll'];
-export const afterAll: TestAPI['afterAll'];
-```
-
-### `TestOptions`
-
-```ts
-export interface TestOptions {
-  timeout?: number;
-  retries?: number;
-  tags?: readonly string[];
-  skip?: boolean | string;
-  fail?: boolean | string;
-  only?: boolean;
-  platforms?: readonly string[];
-  targets?: readonly string[];
-  session?: string;
-  sessions?: readonly string[];
-  agentContext?: string;
-  agent?: string | readonly string[];
-  trace?: RecordingMode;
-  video?: RecordingMode;
-}
-
-export interface DescribeOptions extends TestOptions {
-  serial?: boolean;
-  parallel?: boolean;
-}
-
-export interface DescribeConfigureOptions {
-  parallel?: boolean;
-}
-
-export interface SetupOptions extends Omit<TestOptions, 'session' | 'sessions' | 'only' | 'skip' | 'fail' | 'agent'> {
-  sessions: readonly string[];
-  agent?: string;
-}
-```
-
-### `TestFixtures`
-
-```ts
-export interface TestFixtures {
-  readonly agent: Agent;
-  readonly app: App;
-  readonly screen: Screen;
-  readonly context: Context;
-  readonly platform: string;
-  readonly request: APIRequest;
-  readonly services: Readonly<Record<string, unknown>>;
-}
-
-export interface SetupFixtures extends TestFixtures {
-  readonly session: SetupSession;
-}
-
-export type FixtureScope = 'test' | 'worker';
-
-export interface WorkerFixtures {
-  readonly platform: string;
-  readonly services: Readonly<Record<string, unknown>>;
-}
-
-export type SuiteFixtures = WorkerFixtures;
-```
-
-| Field | Description |
-| --- | --- |
-| `agent` | Agent steps. Acquiring the built-in agent without a configured model is `MODEL_UNAVAILABLE`. |
-| `app` | App lifecycle: open, restart, clear state, back, screenshot, recording. |
-| `screen` | Semantic queries and the actions on their matches, on the first screen of the test's context for the whole test. |
-| `context` | The test's own [context](/reference/context): its `app`, `screen`, and `agent`, and on an engine with tabs or windows, its other screens. |
-| `platform` | The target's platform label: `web`, `ios`, `android`, or an engine's own string. |
-| `request` | HTTP calls, each one a step. A path resolves against the app URL. |
-| `services` | See [`services`](#services). Sessions on one `openHost` host share the same copy. |
-
-`SuiteFixtures` is deprecated: use `WorkerFixtures`.
-
-### `FixtureDefinitions`
-
-```ts
-export type FixtureFn<Fixtures, Value> = (
-  fixtures: Fixtures,
-  use: (value: Value) => Promise<void>,
-) => Promise<void>;
-
-export type TestFixtureDefinition<Fixtures, Value> =
-  | FixtureFn<Fixtures, Value>
-  | readonly [FixtureFn<Fixtures, Value>, { readonly scope?: 'test'; readonly auto?: boolean }];
-export type WorkerFixtureDefinition<Worker, Value> = readonly [
-  FixtureFn<Worker, Value>,
-  { readonly scope: 'worker'; readonly auto?: boolean },
-];
-export type FixtureDefinitions<Base, Extra, Worker = {}, ExtraWorker = {}> = {
-  readonly [K in keyof Extra]: K extends keyof Base
-    ? never
-    : TestFixtureDefinition<Base & NoInfer<Extra> & NoInfer<ExtraWorker>, Extra[K]>;
-} & {
-  // Not inferred: an `extend({ ... })` without type arguments infers its test
-  // fixtures from the definitions, as before worker fixtures; a worker
-  // fixture is declared through the second type argument.
-  readonly [K in keyof NoInfer<ExtraWorker>]: K extends keyof Base | keyof Extra
-    ? never
-    : WorkerFixtureDefinition<Worker & NoInfer<ExtraWorker>, NoInfer<ExtraWorker>[K]>;
-} & {
-  readonly [K in Extract<keyof Base, PropertyKey>]?: K extends keyof Worker
-    ? WorkerFixtureDefinition<Worker & NoInfer<ExtraWorker>, Base[K]>
-    : TestFixtureDefinition<Base & NoInfer<Extra> & NoInfer<ExtraWorker>, Base[K]>;
-};
-export type FixtureOverrides<Sees, WorkerSees, Base = Sees, Worker = WorkerSees> = {
-  readonly [K in Extract<keyof Base, PropertyKey>]?: FixtureOverride<Base, Worker, K, Sees, WorkerSees>;
-};
-export type FixtureOverride<Base, Worker, K extends keyof Base, Sees, WorkerSees> = K extends keyof Worker
-  ? FixtureFn<Sees, Base[K]> | readonly [FixtureFn<WorkerSees, Base[K]>, { readonly scope?: FixtureScope; readonly auto?: boolean }]
-  : TestFixtureDefinition<Sees, Base[K]>;
-export type TestOverrides<Overrides> = {
-  [K in keyof Overrides]-?: Overrides[K] extends readonly [unknown, { readonly scope: 'worker' }] ? never : K;
-}[keyof Overrides];
-export type OmitEach<Worker, Names extends PropertyKey> = Worker extends unknown ? Omit<Worker, Names> : never;
-export type PickEach<Worker, Names extends PropertyKey> = Worker extends unknown ? Pick<Worker, Extract<Names | 'platform', keyof Worker>> : never;
-```
-
-### Function types
-
-```ts
-export type TestFn<Fixtures = TestFixtures> = (fixtures: Fixtures) => void | Promise<void>;
-
-export type SetupFn<Fixtures = TestFixtures> = (
-  fixtures: Fixtures & SetupFixtures,
-) => void | Promise<void>;
-
-export type TestHookFn<Fixtures = TestFixtures> = (fixtures: Fixtures) => void | Promise<void>;
-
-export type SuiteHookFn = TestHookFn<WorkerFixtures>;
-
-export type SynchronousBody<Result> = Extract<Result, PromiseLike<unknown>> extends never
-  ? () => Result
-  : never;
-
-export type EachArgs<Row, Fixtures> = [Row] extends [readonly unknown[]]
-  ? [...Row, Fixtures]
-  : unknown extends Row
-    ? [...unknown[], Fixtures]
-    : [Row, Fixtures];
-
-export type EachFn<Args extends readonly unknown[]> = (...args: Args) => void | Promise<void>;
-
-export type SynchronousCondition<Condition> = Extract<Condition, PromiseLike<unknown>> extends never
-  ? Condition
-  : never;
-
-export interface TestCase {
-  readonly [testCaseBrand]: true;
-}
-```
-
-`SuiteHookFn` is deprecated: use `TestHookFn<WorkerFixtures>`.
+</Fold>

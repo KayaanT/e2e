@@ -193,9 +193,8 @@ test('Settings opens', async ({ app, screen }) => {
 
   <ModelProvider show="env" />
 
-  마법사는 Vercel AI Gateway, OpenRouter, OpenAI 호환 엔드포인트용 설정을
-  쓰고, `e2e` 0.27.0부터는
-  [Claude Code와 Codex](/subscriptions#use-your-coding-agent)용 설정도
+  마법사는 Vercel AI Gateway, OpenRouter, OpenAI 호환 엔드포인트 및
+  [Claude Code와 Codex](/subscriptions#use-your-coding-agent)용 설정을
   씁니다. 다른 프로바이더면 `e2e.config.ts`에서 모델 import와 `model` 값을
   바꾸고, `agents.default`에 `agent`를 쓰세요:
 
@@ -244,7 +243,7 @@ test('the agent opens General', async ({ agent, app, device }) => {
 
   `app.open()`은 앱을 새로 실행해 이전 테스트가 남긴 상태 대신 깨끗한
   시작을 만듭니다. `device.locator`는
-  [agent-device 셀렉터](/mobile#the-device-fixture)를 받습니다.
+  [agent-device 셀렉터](/mobile#control-the-device)를 받습니다.
   </Tab>
 </Tabs>
 

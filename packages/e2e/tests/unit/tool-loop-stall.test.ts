@@ -5,22 +5,16 @@ import { z } from 'zod';
 import { withStallGuard } from '@e2e-dev/core/lib/agent/model/stall';
 import { asSdkLanguageModel } from '@e2e-dev/core/lib/agent/ai-sdk';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
-import { resolveConfig } from '../../src/config/resolve-run.ts';
 import { defineEngine } from '@e2e-dev/core/lib/engine/index';
-import { createEngineSession } from '@e2e-dev/core/lib/engine/session';
-import { Deadline } from '@e2e-dev/core/lib/internal/time';
-import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
-import { createFixtures } from '@e2e-dev/core/lib/run/fixtures';
-import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
-import { WorkerModels } from '@e2e-dev/core/lib/run/worker-models';
 import type { E2EConfig } from '../../src/run-types.ts';
+import { attemptFixtures } from '../helpers/attempt-fixtures.ts';
 import { runAgentStepsOnFakeTime } from '../helpers/agent-fake-time.ts';
 import { installFakeLoopModel } from '../helpers/fake-loop-model.ts';
 import { judgment } from '../helpers/fake-model.ts';
 import { createScriptedInstance, scriptedResult } from '../helpers/scripted-model.ts';
 import { snapshot } from '../helpers/snapshot.ts';
+import { startWith } from '../helpers/fake-engine.ts';
 
-// The loop and the judgment adapter take the production bound; a test waits 50 ms for a stall, not 120 s.
 vi.mock(import('@e2e-dev/core/lib/agent/model/stall'), async (importOriginal) => {
   const stall = await importOriginal();
   return { withStallGuard: (sdk, model, onStall, stallMs = 50) => stall.withStallGuard(sdk, model, onStall, stallMs) };
@@ -28,7 +22,6 @@ vi.mock(import('@e2e-dev/core/lib/agent/model/stall'), async (importOriginal) =>
 
 runAgentStepsOnFakeTime();
 
-/** Settles only when `signal` aborts, as a request the provider never answers does. */
 function never(signal: AbortSignal | undefined): Promise<never> {
   return new Promise((_, reject) => {
     signal?.addEventListener('abort', () => reject(signal.reason as Error), { once: true });
@@ -93,33 +86,8 @@ describe('withStallGuard', () => {
 
 const peek = defineTool({ inputSchema: z.object({}), execute: async () => 'looked' }, { mutates: false });
 
-/** A real fixture graph with an in-memory engine and no runner process or model provider. */
-function runtime(overrides: Partial<E2EConfig>) {
-  const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom', observe: async () => snapshot([]) });
-  const config = resolveConfig(
-    { targets: [{ name: 'fake', engine }], cache: 'off', ...overrides },
-    { projectRoot: process.cwd(), env: {} },
-  );
-  const signal = new AbortController().signal;
-  const steps = new StepRecorder('attempt');
-  const { fixtures } = createFixtures({
-    config,
-    target: config.targets[0]!,
-    session: createEngineSession({ engine, targetName: 'fake' }),
-    steps,
-    budget: new AttemptBudget(signal, new Deadline(10_000)),
-    runId: 'run',
-    attemptId: 'attempt',
-    attempt: { testId: 'test', attemptId: 'attempt', titlePath: [], index: 0, signal, memory: new Map() },
-    artifacts: { dir: '/tmp', register: () => 'artifact', link: () => 'artifact' },
-    priorSteps: () => steps.completed(),
-    agentContext: undefined,
-    saveSession: undefined,
-    models: new WorkerModels(() => {}),
-    contextOwner: { kind: 'none' },
-  });
-  return { fixtures, steps };
-}
+const runtime = (config: Partial<E2EConfig>) =>
+  attemptFixtures(defineEngine({ name: 'fake', version: '1', platform: 'custom', start: startWith({ observe: async () => snapshot([]) }) }), { config });
 
 describe('tool loop stall', () => {
   it('sends a stalled turn again and notes it on the turn before', async () => {
@@ -133,7 +101,7 @@ describe('tool loop stall', () => {
         'tool-calls',
       );
     });
-    const { fixtures, steps } = runtime({ agents: { default: { tools: { peek }, model } } });
+    const { fixtures, steps } = await runtime({ agents: { default: { tools: { peek }, model } } });
 
     await fixtures.agent.act('look around');
 
@@ -152,7 +120,7 @@ describe('judgment stall', () => {
       if (sentAt.length === 1) return never(options.abortSignal);
       return scriptedResult([{ type: 'text', text: JSON.stringify(judgment(true, 'the screen is empty')) }], 'stop');
     });
-    const { fixtures, steps } = runtime({ agents: { default: { model } } });
+    const { fixtures, steps } = await runtime({ agents: { default: { model } } });
 
     await fixtures.agent.assert('the screen is empty');
 
@@ -170,7 +138,7 @@ describe('tool loop step timeout', () => {
       if (turns === 1) return scriptedResult([{ type: 'tool-call', toolCallId: 'c1', toolName: 'peek', input: '{}' }], 'tool-calls');
       return never(options.abortSignal);
     });
-    const { fixtures, steps } = runtime({ agents: { default: { tools: { peek }, model } } });
+    const { fixtures, steps } = await runtime({ agents: { default: { tools: { peek }, model } } });
 
     await expect(fixtures.agent.act('look around', { timeout: 300 })).rejects.toMatchObject({ code: 'STEP_TIMEOUT' });
 
@@ -184,7 +152,7 @@ describe('tool loop step timeout', () => {
       if (turn === 1) return [{ toolName: 'read', input: {} }];
       throw new Error('prompt is too long: 300000 tokens > 200000 maximum');
     });
-    const { fixtures, steps } = runtime({ agents: { default: { tools: { read }, model } } });
+    const { fixtures, steps } = await runtime({ agents: { default: { tools: { read }, model } } });
 
     await expect(fixtures.agent.act('read the output')).rejects.toMatchObject({ code: 'CONTEXT_OVERFLOW' });
 
@@ -199,14 +167,12 @@ describe('tool loop step timeout', () => {
       if (turn === 1) return [1, 2, 3, 4, 5, 6].map(() => ({ toolName: 'read', input: {} }));
       return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'done' } }];
     });
-    const { fixtures, steps } = runtime({ agents: { default: { tools: { read }, model } } });
+    const { fixtures, steps } = await runtime({ agents: { default: { tools: { read }, model } } });
 
     await fixtures.agent.act('read the output');
 
     const outcome = steps.all()[0]!.turns![0]!.outcome;
     expect(outcome.length).toBeLessThanOrEqual(2048);
-    // The tool's lookalike lines are clipped with its output; the loop's own
-    // note stopping the repeated calls comes after the clip, whole.
     expect(outcome).toMatch(/…\[truncated\]\n\[loop\] the step was stopped before turn 2: [^\n]+$/u);
   });
 });

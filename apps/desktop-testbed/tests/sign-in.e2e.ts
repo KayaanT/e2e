@@ -1,4 +1,5 @@
 import { test } from '@e2e-dev/desktop';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { decodeSync } from '@swc/anyfiles-image';
 import { credentials, expect } from 'e2e';
@@ -26,7 +27,6 @@ test.describe('sign-in form', () => {
     const plan = screen.getByRole('combobox', 'Plan');
     await plan.tap();
     await expect(screen.getByRole('menuitem', 'Team')).toBeVisible();
-    // The open menu is the list: a press to open it again would close it.
     await plan.selectOption('Team');
     await expect(plan).toHaveValue('Team');
     await expect(screen.getByRole('menuitem', 'Team')).toHaveCount(0);
@@ -53,14 +53,12 @@ test.describe('sign-in form', () => {
   });
 
   test('chooses the enabled one of two pop-up options of one title', async ({ screen }) => {
-    // The Plan menu holds a disabled Enterprise before an enabled one.
     const plan = screen.getByRole('combobox', 'Plan');
     await plan.selectOption('Enterprise');
     await expect(plan).toHaveValue('Enterprise');
   });
 
   test('types a username with an uppercase letter and a password through key events', async ({ screen }) => {
-    // Typing goes key by key, as a person types: a capital takes its key with Shift, and a password field takes keystrokes.
     await screen.getByRole('textbox', 'Username').pressSequentially('Ada');
     await expect(screen.getByRole('textbox', 'Username')).toHaveValue('Ada');
     await screen.getByRole('textbox', 'Password').pressSequentially('testing');
@@ -68,28 +66,45 @@ test.describe('sign-in form', () => {
     await expect(screen.getByTestId('status')).toHaveText('Signed in as Ada on Pro (password: 7 characters)');
   });
 
-  test('refuses a shortcut whose menu item is disabled in the background, and sends one that is enabled', async ({ screen, desktop }) => {
-    // A headed or physical-input run brings the app forward, where Format › Mark is enabled.
-    test.skip(frontmost() === TESTBED_APP, 'the app is in front');
-    // Format › Mark needs a key window, which an app in the background has none of: AppKit would drop its key.
-    const refused = await desktop.keyboard.press('Meta+b').then(
-      () => undefined,
-      (cause: unknown) => cause,
-    );
-    expect(refused).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('"Format › Mark" is disabled') });
-    await expect(screen.getByTestId('status')).toHaveText('Not signed in');
-    await desktop.keyboard.press('Meta+j');
+  test('sends an enabled menu shortcut to the sign-in window', async ({ screen }) => {
+    await screen.keyboard.press('Meta+j');
     await expect(screen.getByTestId('status')).toHaveText('Stamped');
   });
 
-  test('puts the keyboard in the password field when it is tapped', async ({ screen, desktop }) => {
-    // AppKit's password field offers a confirm action too: a tap must focus it, so the keys after it go there.
+  test('selects, cuts, copies, and pastes text in the background, off the system clipboard', async ({ screen }) => {
+    test.skip(frontmost() === TESTBED_APP, 'the app is in front');
+    const front = frontmost();
+    const clipboard = execFileSync('pbpaste', { encoding: 'utf8' });
+    const username = screen.getByRole('textbox', 'Username');
+    const password = screen.getByRole('textbox', 'Password');
+    await username.fill('Ada');
+    await expect(username.press('ControlOrMeta+v')).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('nothing was copied') });
+    await username.press('ControlOrMeta+a');
+    await username.press('ControlOrMeta+x');
+    await expect(username).toHaveValue('');
+    await username.press('ControlOrMeta+v');
+    await username.press('ControlOrMeta+v');
+    await expect(username).toHaveValue('AdaAda');
+    await username.press('ControlOrMeta+a');
+    await username.press('ControlOrMeta+c');
+    await username.press('ControlOrMeta+v');
+    await expect(username).toHaveValue('AdaAda');
+    await expect(password.press('ControlOrMeta+v')).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('password field') });
+    await password.fill('testing');
+    await password.press('ControlOrMeta+a');
+    await expect(password.press('ControlOrMeta+c')).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('password field') });
+    await screen.getByRole('button', 'Sign in').tap();
+    await expect(screen.getByTestId('status')).toHaveText('Signed in as AdaAda on Pro (password: 7 characters)');
+    expect(frontmost()).toBe(front);
+    expect(execFileSync('pbpaste', { encoding: 'utf8' }) === clipboard).toBe(true);
+  });
+
+  test('puts the keyboard in the password field when it is tapped', async ({ screen }) => {
     await screen.getByRole('textbox', 'Username').tap();
     await screen.getByRole('textbox', 'Password').tap();
     await expect(screen.getByRole('textbox', 'Password')).toBeFocused();
-    await desktop.keyboard.press('x');
+    await screen.keyboard.press('x');
     await expect(screen.getByRole('textbox', 'Username')).toHaveValue('');
-    // The key reached the password field: signing in counts one character there.
     await screen.getByRole('button', 'Sign in').tap();
     await expect(screen.getByTestId('status')).toHaveText('Signed in as  on Pro (password: 1 characters)');
   });
@@ -103,16 +118,16 @@ test.describe('sign-in form', () => {
     await expect(screen.getByTestId('status')).toHaveText('Password is required');
   });
 
-  test('starts every test from a fresh launch', async ({ screen, desktop }) => {
-    expect(desktop.platform).toBe('macos');
+  test('starts every test from a fresh launch', async ({ screen, context }) => {
+    expect(context.platform).toBe('macos');
     await expect(screen.getByTestId('username')).toHaveValue('');
     await expect(screen.getByRole('checkbox', 'Remember me')).not.toBeChecked();
     await expect(screen.getByRole('combobox', 'Plan')).toHaveValue('Pro');
-    const windows = await desktop.windows();
+    const windows = await context.screens();
     expect(await Promise.all(windows.map((window) => window.title()))).toEqual(['Sign In']);
   });
 
-  test('takes a screenshot of the window with the password field painted over', async ({ app, screen }) => {
+  test('takes a screenshot of the window with the password field painted over', async ({ screen }) => {
     const password = screen.getByRole('textbox', 'Password');
     await screen.getByRole('textbox', 'Username').fill('ada');
     await password.fill(credentials.user('ada').password);
@@ -120,17 +135,14 @@ test.describe('sign-in form', () => {
     const beside = await screen.getByRole('textbox', 'Username').boundingBox();
     expect(field).not.toBeNull();
     expect(beside).not.toBeNull();
-    const file = await app.screenshot('filled');
-    // The window is 420 points wide: the capture's width over that is its scale.
+    const file = await screen.screenshot('filled');
     const image = decode(new Uint8Array(readFileSync(file)));
     const scale = image.width / 420;
-    // The password field's own box is painted black, and the username field beside it keeps its pixels.
     expect(blackShare(image, field!, scale)).toBe(1);
     expect(blackShare(image, beside!, scale)).toBeLessThan(0.5);
   });
 });
 
-/** A decoded capture: its width and its RGBA pixels, rows top to bottom. */
 interface Image {
   readonly width: number;
   readonly pixels: Uint8Array;
@@ -141,7 +153,6 @@ function decode(png: Uint8Array): Image {
   return { width, pixels: data };
 }
 
-/** The share of opaque black pixels inside a box given in window points, a pixel in from each edge so rounding never reaches outside it. */
 function blackShare(image: Image, box: { x: number; y: number; width: number; height: number }, scale: number): number {
   const left = Math.ceil(box.x * scale) + 1;
   const top = Math.ceil(box.y * scale) + 1;

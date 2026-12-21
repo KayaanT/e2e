@@ -1,14 +1,8 @@
-/**
- * Expo Simulators' sessions through Expo's GraphQL API over `fetch`, the API
- * `eas simulator:*` uses, so the integration installs no SDK.
- */
-
 import type { ExpoCredentials } from './credentials.ts';
 import { isRecord } from './json.ts';
 
 const GRAPHQL_URL = 'https://api.expo.dev/graphql';
 
-/** What the provider asks Expo for: one agent-device session on one platform. */
 export interface EasSessionParams {
   readonly appId: string;
   readonly platform: 'ios' | 'android';
@@ -16,41 +10,31 @@ export interface EasSessionParams {
   readonly tags: readonly string[];
   readonly buildId?: string | undefined;
   readonly applicationArchiveUrl?: string | undefined;
-  /** An iOS device name or UDID, or an Android AVD hardware profile. */
   readonly deviceIdentifier?: string | undefined;
+  readonly systemImagePackage?: string | undefined;
   readonly maxIdleTimeMinutes?: number | undefined;
   readonly maxRunTimeMinutes?: number | undefined;
-  /** The agent-device version Expo starts the daemon at. */
   readonly packageVersion?: string | undefined;
 }
 
-/** Where a session is: `queued` until the account has a free simulator, `starting` while it boots, `ready` once its daemon is reachable. */
 export type EasSessionState =
   | { readonly phase: 'queued' | 'starting' }
   | {
       readonly phase: 'ready';
       readonly daemonUrl: string;
       readonly daemonToken: string;
-      /** The browser preview, when it opens without a token; a gated one is left out so its token stays out of logs. */
       readonly openPreviewUrl: string | undefined;
     }
   | { readonly phase: 'ended'; readonly status: string };
 
 export interface EasCreatedSession {
   readonly id: string;
-  /** The session's page on expo.dev. */
   readonly url: string;
 }
 
 export interface EasSessions {
   create(params: EasSessionParams, signal: AbortSignal): Promise<EasCreatedSession>;
   state(id: string, signal: AbortSignal): Promise<EasSessionState>;
-  /**
-   * Stops the session, and cancels its job when it is still queued: a stopped
-   * session's queued job still starts later and holds one of the account's
-   * concurrent sessions while it does. Stopping one already stopped, or one
-   * Expo no longer knows, succeeds.
-   */
   stop(id: string, signal: AbortSignal): Promise<void>;
 }
 
@@ -74,16 +58,12 @@ const CANCEL_JOB = `mutation ($id: ID!) {
   jobRun { cancelJobRun(jobRunId: $id) { id } }
 }`;
 
-/** Job run states before the job picks the session up: waiting for the account's concurrency. */
 const QUEUED_JOB = new Set(['NEW', 'IN_QUEUE']);
-/** Job run states after which the session never becomes ready. */
 const ENDED_JOB = new Set(['ERRORED', 'CANCELED', 'FINISHED', 'PENDING_CANCEL']);
 
-/** Expo Simulators sessions for one Expo access token or eas-cli session. */
 export function easSessions(credentials: ExpoCredentials): EasSessions {
   const auth: Record<string, string> =
     'accessToken' in credentials ? { Authorization: `Bearer ${credentials.accessToken}` } : { 'expo-session': credentials.sessionSecret };
-  /** Runs one operation and returns its unchecked `data`; a GraphQL error throws with Expo's message and error code. */
   const graphql = async (query: string, variables: Record<string, unknown>, signal: AbortSignal): Promise<unknown> => {
     const response = await fetch(GRAPHQL_URL, {
       method: 'POST',
@@ -110,12 +90,16 @@ export function easSessions(credentials: ExpoCredentials): EasSessions {
     return data;
   };
   return {
-    async create({ platform, deviceIdentifier, ...fields }, signal) {
+    async create({ platform, deviceIdentifier, systemImagePackage, ...fields }, signal) {
+      const device = {
+        ...(deviceIdentifier === undefined ? {} : { deviceIdentifier }),
+        ...(systemImagePackage === undefined ? {} : { systemImagePackage }),
+      };
       const input = {
         ...fields,
         platform: platform.toUpperCase(),
         type: 'AGENT_DEVICE',
-        ...(deviceIdentifier === undefined ? {} : { [platform]: { deviceIdentifier } }),
+        ...(Object.keys(device).length === 0 ? {} : { [platform]: device }),
       };
       const created = field(field(await graphql(CREATE, { input }, signal), 'deviceRunSession'), 'createDeviceRunSession');
       const id = field(created, 'id');
@@ -135,16 +119,15 @@ export function easSessions(credentials: ExpoCredentials): EasSessions {
       const daemonToken = field(config, 'agentDeviceRemoteSessionToken');
       const previewUrl = field(config, 'webPreviewUrl');
       const previewToken = field(config, 'webPreviewToken');
-      if (
-        typeof status !== 'string' ||
-        (jobRun != null && typeof job !== 'string') ||
-        (config != null && !isRecord(config)) ||
-        ![daemonUrl, daemonToken, previewUrl, previewToken].every((value) => value == null || typeof value === 'string')
-      ) {
+      const invalidJob = jobRun != null && typeof job !== 'string';
+      const invalidConfig = config != null && !isRecord(config);
+      const invalidStrings = ![daemonUrl, daemonToken, previewUrl, previewToken].every(
+        (value) => value == null || typeof value === 'string',
+      );
+      if (typeof status !== 'string' || invalidJob || invalidConfig || invalidStrings) {
         throw unexpected('deviceRunSessions.byId');
       }
       if (status === 'STOPPED' || status === 'ERRORED') return { phase: 'ended', status: status.toLowerCase() };
-      // A job that ended keeps the daemon address it had, which no longer answers.
       if (typeof job === 'string' && ENDED_JOB.has(job)) return { phase: 'ended', status: `job ${job.toLowerCase()}` };
       if (typeof daemonUrl === 'string' && typeof daemonToken === 'string') {
         const openPreviewUrl = previewToken == null && typeof previewUrl === 'string' ? previewUrl : undefined;
@@ -172,17 +155,14 @@ export function easSessions(credentials: ExpoCredentials): EasSessions {
   };
 }
 
-/** `key` of a JSON object; `undefined` for a missing key or a value that is not an object. */
 function field(value: unknown, key: string): unknown {
   return isRecord(value) ? value[key] : undefined;
 }
 
-/** The error for an answer without the fields an operation reads; it names no value, since the answer can hold a daemon token. */
 function unexpected(operation: string): Error {
   return new Error(`Expo: unexpected response to ${operation}`);
 }
 
-/** An error Expo answered with, its `errorCode` kept. */
 class EasError extends Error {
   constructor(
     message: string,

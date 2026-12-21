@@ -1,11 +1,3 @@
-/**
- * `e2e mcp` over a pipe whose reader falls behind. The server's stdout is a
- * non-blocking pipe once Node has set `process.stdout` up, so a protocol
- * stream that wrote the descriptor directly died with EAGAIN as soon as
- * responses outgrew the pipe buffer (a screenshot, a guide resource). The
- * server must queue the writes and stay up until the client drains them.
- */
-
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -24,7 +16,6 @@ export default {
 } satisfies E2EConfig;
 `;
 
-/** Well past any pipe buffer: each guide read answers with tens of kilobytes. */
 const READS = 40;
 
 describe('e2e mcp stdout backpressure', { timeout: 60_000 }, () => {

@@ -2,7 +2,6 @@ import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import { Connection, pipeTransport, ProtocolError, type Transport } from '../../src/cdp/connection.ts';
 
-/** A transport whose other end the test plays: what was sent, and a way to answer. */
 function fakeTransport(): { readonly transport: Transport; readonly sent: { id: number; method: string; params: unknown; sessionId?: string }[]; receive(message: object): void; drop(): void } {
   const sent: { id: number; method: string; params: unknown; sessionId?: string }[] = [];
   let onMessage: (message: string) => void = () => undefined;

@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { EngineFixtureContext } from '@e2e-dev/core/engine';
+import type { EngineCall } from '@e2e-dev/core/engine';
 import type { PlaywrightSurface } from '../../src/surface.ts';
 import { createWebMcp, type WebMcp } from '../../src/webmcp.ts';
+import { testStep } from '../helpers/harness.ts';
 
 const cycle: { self?: unknown } = {};
 cycle.self = cycle;
 
-/** What each tool's `execute` resolves with. */
 const RESULTS: Readonly<Record<string, unknown>> = {
   object: { ok: true, detail: undefined, none: null, list: [1, undefined] },
   date: new Date(0),
@@ -24,13 +24,11 @@ const RESULTS: Readonly<Record<string, unknown>> = {
 
 const listed = Object.keys(RESULTS).map((name) => ({ name, description: name }));
 
-/** Firefox's `modelContext`: a call resolves with the value the tool resolved with. */
 const valueContext = {
   getTools: async () => listed,
   invokeTool: async (name: string) => RESULTS[name],
 };
 
-/** Chromium's `modelContext`: a call resolves with text, and rejects with a fixed message when the result has no JSON. */
 const textContext = {
   getTools: async () => listed,
   executeTool: async (tool: { readonly name: string }) => {
@@ -44,33 +42,34 @@ const textContext = {
   },
 };
 
-/** `browser.webmcp` over a page that is this process, with `modelContext` as its WebMCP. */
 function webmcpOver(modelContext: object): WebMcp {
   vi.stubGlobal('document', { modelContext });
   vi.stubGlobal('navigator', {});
   vi.stubGlobal('isSecureContext', true);
-  const page = { evaluate: (ask: (call: unknown) => unknown, call: unknown) => ask(call) };
+  const page = {
+    evaluate: (ask: (call: unknown) => unknown, call: unknown) => ask(call),
+    on: () => page,
+    off: () => page,
+  };
   const surface = {
-    requirePage: () => page,
-    guard: (operation: unknown, _label: string, run: (operation: unknown) => unknown) => run(operation),
-    throughNavigation: (_page: unknown, _operation: unknown, run: () => unknown) => run(),
+    onTab: (_operation: EngineCall, work: (tab: { readonly page: unknown }) => unknown) => work({ page }),
+    guard: (operation: EngineCall, _label: string, run: (operation: EngineCall) => unknown) => run(operation),
   } as unknown as PlaywrightSurface;
-  const context = { operation: () => ({ signal: new AbortController().signal, timeoutMs: 1_000 }) } as unknown as EngineFixtureContext;
-  return createWebMcp(surface, context);
+  return createWebMcp(surface, testStep([], { action: 1_000 }));
 }
 
 describe.each([
   { browser: 'a browser that answers with the value', modelContext: valueContext },
   { browser: 'a browser that answers with text', modelContext: textContext },
-])('browser.webmcp.callTool on $browser', ({ modelContext }) => {
+])('screen.webMcp.callTool on $browser', ({ modelContext }) => {
   afterEach(() => {
     vi.unstubAllGlobals();
   });
 
   it('reads the result from its text', async () => {
-    const webmcp = webmcpOver(modelContext);
+    const webMcp = webmcpOver(modelContext);
     const results: Record<string, unknown> = {};
-    for (const tool of ['object', 'date', 'inside', 'number', 'bigint', 'nan', 'text', 'jsonText', 'nothing', 'function']) results[tool] = await webmcp.callTool(tool);
+    for (const tool of ['object', 'date', 'inside', 'number', 'bigint', 'nan', 'text', 'jsonText', 'nothing', 'function']) results[tool] = await webMcp.callTool(tool);
     expect(results).toStrictEqual({
       object: { ok: true, none: null, list: [1, null] },
       date: '1970-01-01T00:00:00.000Z',
@@ -86,9 +85,9 @@ describe.each([
   });
 
   it('fails a call whose result JSON cannot hold', async () => {
-    const webmcp = webmcpOver(modelContext);
+    const webMcp = webmcpOver(modelContext);
     for (const tool of ['bigintInside', 'cycle']) {
-      await expect(webmcp.callTool(tool)).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+      await expect(webMcp.callTool(tool)).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     }
   });
 });

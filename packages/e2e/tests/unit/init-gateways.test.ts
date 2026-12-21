@@ -1,10 +1,3 @@
-/**
- * Every model gateway `e2e init` offers writes an import line and a model
- * expression into the generated config. Each must name an export that exists
- * at a specifier the project can install, and construct a model the config
- * accepts, or `e2e init` writes a config that fails to load.
- */
-
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { GATEWAYS, renderExpression } from '../../src/cli/init/gateways.ts';
@@ -15,11 +8,6 @@ const EXPORTS = (JSON.parse(readFileSync(new URL('../../package.json', import.me
   exports: Record<string, { default: string }>;
 }).exports;
 
-/**
- * The module a scaffold's import specifier loads: a provider package as
- * installed here, or a published `e2e/...` subpath mapped from its dist file
- * back to the source file it is built from.
- */
 async function importSpecifier(specifier: string): Promise<Record<string, unknown>> {
   if (!specifier.startsWith('e2e/')) return (await import(specifier)) as Record<string, unknown>;
   const published = EXPORTS[`./${specifier.slice('e2e/'.length)}`];
@@ -42,11 +30,11 @@ describe('init gateway scaffolds', () => {
         { projectRoot: '/tmp/e2e-init-gateways', env: {} },
       );
       expect(config.agent.model).toMatchObject({ provider: expect.any(String), id: expect.any(String) });
-      if (!specifier!.startsWith('e2e/') && specifier !== 'ai') expect(Object.keys(gateway.dependencies)).toContain(specifier);
+      const bundled = specifier!.startsWith('e2e/') || specifier === 'ai';
+      expect(Object.keys(gateway.dependencies).includes(specifier!)).toBe(!bundled);
     },
   );
 
-  // `@e2e-dev/acp` builds on this package, so its exports are read from its source instead of imported.
   it.each(GATEWAYS.filter((gateway) => gateway.field === 'executor').map((gateway) => [gateway.id, gateway] as const))(
     '%s imports an executor preset @e2e-dev/acp exports, with the adapter it starts',
     (_id, gateway) => {
@@ -56,7 +44,6 @@ describe('init gateway scaffolds', () => {
       expect(acp('index.ts')).toMatch(new RegExp(`export \\{[^}]*\\b${binding}\\b[^}]*\\} from`, 'u'));
       expect(renderExpression(gateway, {})).toBe(`${binding}()`);
       const adapter = Object.keys(gateway.dependencies).find((name) => name !== '@e2e-dev/acp');
-      // The adapter the preset's own launch starts, not one named anywhere in the file.
       const launch = new RegExp(`export function ${binding}Launch\\b[\\s\\S]*?(?=\\nexport function |$)`, 'u').exec(acp('presets.ts'))?.[0];
       expect(launch).toContain(`'${adapter}'`);
     },

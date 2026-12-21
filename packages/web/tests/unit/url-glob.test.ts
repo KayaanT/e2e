@@ -1,10 +1,9 @@
 import { TestError, toTextPattern } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
-import { urlPattern } from '../../src/url-glob.ts';
+import { urlPattern } from '@e2e-dev/dom';
 
 const BASE = 'http://localhost:3000/';
 
-/** Whether `expected` matches `url`, as `waitForURL`, `route`, `unroute`, and `waitForResponse` read it. */
 function matches(expected: string | RegExp, url: string, base = BASE): boolean {
   return urlPattern(toTextPattern(expected), () => base).matches(url);
 }
@@ -18,6 +17,26 @@ describe('URL globs', () => {
     expect(matches('a/*', 'http://localhost:3000/a/b')).toBe(true);
     expect(matches('https://*.example.com/**', 'https://shop.example.com/a')).toBe(true);
     expect(matches('https://*.example.com/**', 'https://example.com/a')).toBe(false);
+    expect(matches('http://127.*:80/a/*', 'http://127.0.0.1/a/1')).toBe(true);
+    expect(matches('https://*.example.com:443/**', 'https://shop.example.com/a')).toBe(true);
+    expect(matches('http://127.*:80/a/*', 'http://127.0.0.1:8080/a/1')).toBe(false);
+  });
+
+  it('only omits a default port in the alternative that spells it out', () => {
+    const glob = 'http://{127.*:80/a/*,192.168.1.*80/data}';
+    expect(matches(glob, 'http://127.0.0.1/a/1')).toBe(true);
+    expect(matches(glob, 'http://192.168.1.12/data')).toBe(false);
+    expect(matches(glob, 'http://192.168.1.180/data')).toBe(true);
+  });
+
+  it('uses the matched scheme to decide whether the browser omitted a port', () => {
+    const glob = 'http{,s}://*.test:80/**';
+    expect(matches(glob, 'http://a.test/x')).toBe(true);
+    expect(matches(glob, 'https://a.test/x')).toBe(false);
+    expect(matches(glob, 'https://a.test:80/x')).toBe(true);
+    expect(matches('http{,s}://127.*:80/a/*', 'http://127.0.0.1:8080/a/1')).toBe(false);
+    expect(matches('http://*.test:{80,443}/**', 'http://a.test/x')).toBe(true);
+    expect(matches('http://*.test:{80,443}/**', 'http://a.test:8080/x')).toBe(false);
   });
 
   it('keeps * in one segment, lets ** cross /, and reads {a,b} as either', () => {
@@ -36,6 +55,26 @@ describe('URL globs', () => {
     expect(matches('**/v?', 'http://localhost:3000/v1')).toBe(false);
     expect(matches('/x*?q=1/../y', 'http://localhost:3000/xyz?q=1/../y')).toBe(true);
     expect(matches('/x*?q=1/../y', 'http://localhost:3000/y')).toBe(false);
+  });
+
+  it('normalizes literal suffixes and preserves literal host characters', () => {
+    expect(matches('http://*.example.com/x#t\tab ', 'http://a.example.com/x#tab')).toBe(true);
+    expect(matches('https://%2a.example.test?q=*', 'https://shop.example.test/?q=1')).toBe(false);
+    expect(matches('https://%2a.example.test?q=*', 'https://*.example.test/?q=1')).toBe(true);
+  });
+
+  it('matches complete URL alternatives with different schemes and ports', () => {
+    const glob = '{http://a.test:8080/x,https://b.test/y}';
+    expect(matches(glob, 'http://a.test:8080/x')).toBe(true);
+    expect(matches(glob, 'https://b.test/y')).toBe(true);
+    expect(matches(glob, 'http://a.test/x')).toBe(false);
+  });
+
+  it('resolves the literal URL before a query or fragment glob', () => {
+    expect(matches('..?page=*', 'https://shop.test/orders/?page=2', 'https://shop.test/orders/archive/')).toBe(true);
+    expect(matches('/orders/%2e%2e#tab-*', 'http://localhost:3000/#tab-2')).toBe(true);
+    expect(matches('https://bücher.test:443?q=*', 'https://xn--bcher-kva.test/?q=one')).toBe(true);
+    expect(matches('https://shop.test:8443?q=*', 'https://shop.test/?q=one')).toBe(false);
   });
 
   it('keeps a fragment behind its #, so a later .. stays in the fragment and the host keeps its case rules', () => {
@@ -80,30 +119,25 @@ describe('URL globs', () => {
   });
 
   it('encodes an apostrophe in a special URL query and leaves path and fragment apostrophes literal', () => {
-    const path = "/a'b?next=/c'd#e'f";
-    expect(new URL(path, BASE).href).toBe(`${BASE}a'b?next=/c%27d#e'f`);
-    expect(matches("/a'b?next=/c'd*#e'f", new URL(path, BASE).href)).toBe(true);
-    expect(matches("/a'b?next=/c%27d*#e'f", new URL(path, BASE).href)).toBe(true);
+    const url = `${BASE}a'b?next=/c%27d#e'f`;
+    expect(matches("/a'b?next=/c'd*#e'f", url)).toBe(true);
+    expect(matches("/a'b?next=/c%27d*#e'f", url)).toBe(true);
     expect(matches("custom://x.test/a?x='*", "custom://x.test/a?x='1")).toBe(true);
     expect(matches("custom://x.test/a?x='*", 'custom://x.test/a?x=%271')).toBe(false);
     expect(matches("**/a?x='*", 'https://x.test/a?x=%271')).toBe(true);
     expect(matches("**/a?x='*", 'https://x.test/a?x=%25271')).toBe(false);
     for (const scheme of ['http', 'https', 'ws', 'wss', 'ftp', 'file']) {
-      const url = new URL(`${scheme}://x.test/a?x='1`);
-      expect(url.search).toBe('?x=%271');
-      expect(matches("**/a?x='*", url.href), scheme).toBe(true);
+      expect(matches("**/a?x='*", `${scheme}://x.test/a?x=%271`), scheme).toBe(true);
     }
     expect(matches("/{a?x='*,b'c}", `${BASE}b'c`)).toBe(true);
     expect(matches("/{a?x='*,b'c}", `${BASE}b%27c`)).toBe(false);
   });
 
   it('encodes a backtick in a path or fragment while keeping query backticks and escapes literal', () => {
-    const path = '/a`*?x=`1#b`2';
-    const url = new URL(path, BASE).href;
-    expect(url).toBe(`${BASE}a%60*?x=\`1#b%602`);
+    const url = `${BASE}a%60*?x=\`1#b%602`;
     expect(matches('/a`\\*\\?x=`*#b`*', url)).toBe(true);
     expect(matches('/a%60\\*?x=`*#b%60*', url)).toBe(true);
-    expect(matches('/a`\\*?x=`*#b`*', new URL('/a`other?x=`1#b`2', BASE).href)).toBe(false);
+    expect(matches('/a`\\*?x=`*#b`*', `${BASE}a%60other?x=\`1#b%602`)).toBe(false);
     expect(matches('/a`\\*?x=%60*#b`*', url)).toBe(false);
     expect(matches('**/a`*', 'https://x.test/a%601')).toBe(true);
     expect(matches('about:`*', 'about:`a')).toBe(true);
@@ -111,14 +145,12 @@ describe('URL globs', () => {
   });
 
   it.each([
-    ['/p?x="*', '/p?x="1', 'p?x=%221'],
-    ['/a"*', '/a"1', 'a%221'],
-    ['/a<*', '/a<1', 'a%3C1'],
-    ['/p#a>*', '/p#a>1', 'p#a%3E1'],
-  ])('matches %s against the browser serialization of %s', (glob, path, encoded) => {
-    const url = new URL(path, BASE).href;
-    expect(url).toBe(BASE + encoded);
-    expect(matches(glob, url)).toBe(true);
+    ['/p?x="*', 'p?x=%221'],
+    ['/a"*', 'a%221'],
+    ['/a<*', 'a%3C1'],
+    ['/p#a>*', 'p#a%3E1'],
+  ])('matches %s against the browser serialization %s', (glob, encoded) => {
+    expect(matches(glob, BASE + encoded)).toBe(true);
   });
 
   it('matches a raw path caret against the percent-encoded URL Chromium reports', () => {
@@ -126,8 +158,7 @@ describe('URL globs', () => {
   });
 
   it('matches escaped braces against their path encoding and keeps query braces raw', () => {
-    const url = new URL('/a{b}1?x={2', BASE).href;
-    expect(url).toBe(`${BASE}a%7Bb%7D1?x={2`);
+    const url = `${BASE}a%7Bb%7D1?x={2`;
     expect(matches('**/a\\{b\\}*', url)).toBe(true);
     expect(matches('/a\\{b\\}*?x=\\{*', url)).toBe(true);
     expect(matches('**/a?x=\\{*', `${BASE}a?x=%7B1`)).toBe(false);
@@ -201,6 +232,22 @@ describe('URL globs', () => {
   it('holds a globbed scheme while it normalizes the host and the path', () => {
     expect(matches('http{,s}://LOCALHOST:3000/a', 'https://localhost:3000/a')).toBe(true);
     expect(matches('http{,s}://localhost:3000/a/../b', 'https://localhost:3000/b')).toBe(true);
+  });
+
+  it('preserves an explicit port for schemes where it is not the default', () => {
+    for (const path of ['/path', '?q=*']) {
+      const glob = `http{,s}://example.com:80${path}`;
+      const urlPath = path.replace('*', 'value');
+      expect(matches(glob, `http://example.com${urlPath}`)).toBe(true);
+      expect(matches(glob, `https://example.com:80${urlPath}`)).toBe(true);
+      expect(matches(glob, `https://example.com${urlPath}`)).toBe(false);
+    }
+  });
+
+  it('keeps a brace alternative when a dot segment would split the group', () => {
+    expect(matches('/{archive/..?page=*,current}', 'http://localhost:3000/current')).toBe(true);
+    expect(matches('/{archive/%2e%2e#page=*,current}', 'http://localhost:3000/current')).toBe(true);
+    expect(matches('/archive/..?page=*', 'http://localhost:3000/?page=2')).toBe(true);
   });
 
   it('tests a RegExp against the full URL', () => {

@@ -4,15 +4,14 @@ import path from 'node:path';
 import { test } from '@e2e-dev/electron';
 import { credentials, expect } from 'e2e';
 
-/** What a rejected step threw, for checking its code. */
 function failure(promise: Promise<unknown>): Promise<unknown> {
   return promise.then(() => undefined, (error: unknown) => error);
 }
 
 test.describe('controls page', () => {
-  test.beforeEach(async ({ app, electron, screen }) => {
+  test.beforeEach(async ({ app, screen }) => {
     await app.open();
-    await electron.evaluate(() => (globalThis as unknown as { testbedOpen: (page: string) => Promise<void> }).testbedOpen('controls.html'));
+    await app.evaluate(() => (globalThis as unknown as { testbedOpen: (page: string) => Promise<void> }).testbedOpen('controls.html'));
     await expect(screen.getByRole('heading', 'Controls')).toBeVisible();
   });
 
@@ -26,7 +25,6 @@ test.describe('controls page', () => {
     await screen.getByTestId('birthday').fill(' 2026-01-02 ');
     await expect(screen.getByTestId('birthday')).toHaveValue('2026-01-02');
     await expect(screen.getByRole('textbox', 'Birthday')).toHaveCount(1);
-    // The field order follows the OS locale, so the typed digits are checked only for landing in the field.
     await screen.getByTestId('birthday').clear();
     await screen.getByTestId('birthday').pressSequentially('05172026');
     await expect(screen.getByTestId('birthday')).not.toHaveValue('');
@@ -40,7 +38,6 @@ test.describe('controls page', () => {
   test('reads a heading tag\'s level over its aria-level, and a progress element\'s value', async ({ screen }) => {
     await expect(screen.getByRole('heading', { name: 'Levels', level: 2 })).toHaveCount(1);
     await expect(screen.getByRole('progressbar', 'Sync')).toHaveValue('70');
-    // Clamped to its range, as the element's value is; an indeterminate one has no value at all.
     await expect(screen.getByRole('progressbar', 'Overfull')).toHaveValue('10');
     expect(await failure(expect(screen.getByRole('progressbar', 'Waiting')).toHaveValue('', { timeout: 500 }))).toBeDefined();
     expect(await failure(expect(screen.getByRole('progressbar', 'Waiting')).not.toHaveValue('', { timeout: 500 }))).toBeDefined();
@@ -53,8 +50,8 @@ test.describe('controls page', () => {
     await screen.getByRole('heading', 'Levels').focus();
   });
 
-  test('leaves prefers-color-scheme to the app\'s nativeTheme', async ({ screen, electron }) => {
-    await electron.evaluate(({ nativeTheme }) => {
+  test('leaves prefers-color-scheme to the app\'s nativeTheme', async ({ app, screen }) => {
+    await app.evaluate(({ nativeTheme }) => {
       nativeTheme.themeSource = 'dark';
     });
     await expect(screen.getByTestId('scheme')).toHaveText('dark');
@@ -85,17 +82,17 @@ test.describe('controls page', () => {
     expect(await failure(screen.getByTestId('folded-select').selectOption('B', { timeout: 1000 }))).toMatchObject({ code: 'ACTION_FAILED' });
   });
 
-  test('reads table cells apart, text as rendered, the label of a closed select\'s option, and visibility as web() does', async ({ screen, electron }) => {
+  test('reads table cells apart, text as rendered, the label of a closed select\'s option, and visibility as web() does', async ({ screen }) => {
     await expect(screen.getByTestId('ada-row')).toHaveText('Ada 36');
     await expect(screen.getByText('SHOUTY TEXT')).toHaveText('SHOUTY TEXT');
-    await expect(electron.locator('[data-testid="size"] option[value="s"]')).toHaveText('Small');
+    await expect(screen.locator('[data-testid="size"] option[value="s"]')).toHaveText('Small');
     await expect(screen.getByTestId('invisible')).toBeHidden();
-    await expect(electron.locator('[data-testid="invisible"]')).toBeHidden();
+    await expect(screen.locator('[data-testid="invisible"]')).toBeHidden();
   });
 
-  test('refuses to scroll to an element that is not rendered, and an invalid selector as a locator error', async ({ screen, electron }) => {
+  test('refuses to scroll to an element that is not rendered, and an invalid selector as a locator error', async ({ screen }) => {
     expect(await failure(screen.getByTestId('not-rendered').scrollIntoView({ timeout: 1000 }))).toMatchObject({ code: 'ACTION_FAILED' });
-    expect(await failure(electron.locator('div[[').count())).toMatchObject({ code: 'INVALID_LOCATOR' });
+    expect(await failure(screen.locator('div[[').count())).toMatchObject({ code: 'INVALID_LOCATOR' });
   });
 
   test('taps a button the app renders anew while the tap waits', async ({ screen }) => {
@@ -111,21 +108,15 @@ test.describe('controls page', () => {
   });
 
   test('checks a checkbox its label draws, and finds text by text alone, as web() does', async ({ screen }) => {
-    // The input has no box: it reads as shown because its label is, and the click goes to the label.
     const drawn = screen.getByRole('checkbox', 'Drawn by its label');
     await expect(drawn).toBeVisible();
     await drawn.check();
     await expect(drawn).toBeChecked();
-    // A tap on the label's text toggles the checkbox.
     await screen.getByText('Drawn by its label').tap();
     await expect(drawn).not.toBeChecked();
-    // A label with an empty for names no control: a checkbox with no box and no id stays hidden beside it.
     await expect(screen.getByTestId('ghost-box')).toBeHidden();
-    // Nor does one with an empty for that wraps the control: its for names the control it labels, here none.
     await expect(screen.getByTestId('wrapped-ghost')).toBeHidden();
-    // The field a label names is no second match for the label's words.
     await expect(screen.getByText('Tracked')).toHaveCount(1);
-    // A text query scoped to the element that holds the text finds it.
     await expect(screen.getByTestId('toast').getByText('Saved draft')).toHaveCount(1);
   });
 
@@ -144,22 +135,19 @@ test.describe('controls page', () => {
     await expect(screen.getByTestId('tip')).toHaveText('Tip shown');
   });
 
-  test('saves a download in the attempt\'s own directory, never the user\'s', async ({ app, screen, electron }) => {
-    const downloads = await electron.evaluate(({ app: main }) => main.getPath('downloads'));
-    const userData = await electron.evaluate(({ app: main }) => main.getPath('userData'));
+  test('saves a download in the attempt\'s own directory, never the user\'s', async ({ app, context, screen }) => {
+    const downloads = await app.evaluate(({ app: main }) => main.getPath('downloads'));
+    const userData = await app.evaluate(({ app: main }) => main.getPath('userData'));
     expect(realpathSync(path.dirname(downloads))).toBe(realpathSync(userData));
     await screen.getByRole('link', 'Download note').tap();
     await expect.poll(() => existsSync(path.join(downloads, 'note.txt'))).toBe(true);
-    // A second file of the same name is kept beside the first, not over it.
     await screen.getByRole('link', 'Download note').tap();
     await expect.poll(() => existsSync(path.join(downloads, 'note (1).txt'))).toBe(true);
-    // Names are compared without case, as macOS and Windows store them: NOTE.txt is note.txt.
-    // Waited to its end: its name is taken as it starts, and the restart below would lose a download still on its way.
-    await electron.waitForDownload(() => screen.getByRole('link', 'Download shouting note').tap());
+    await context.waitForDownload(() => screen.getByRole('link', 'Download shouting note').tap());
     expect(readdirSync(downloads)).toContain('NOTE (2).txt');
-    // A relaunch in the same attempt keeps what the last launch saved, and numbers past it.
-    await app.restart();
-    await electron.evaluate(() => (globalThis as unknown as { testbedOpen: (page: string) => Promise<void> }).testbedOpen('controls.html'));
+    await app.close();
+    await app.open();
+    await app.evaluate(() => (globalThis as unknown as { testbedOpen: (page: string) => Promise<void> }).testbedOpen('controls.html'));
     await screen.getByRole('link', 'Download note').tap();
     await expect.poll(() => readdirSync(downloads)).toContain('note (3).txt');
   });
@@ -171,7 +159,6 @@ test.describe('controls page', () => {
     await expect(screen.getByText('Ref R77', { exact: true })).toHaveCount(1);
     await expect(screen.getByText('Unlisted directions', { exact: true })).toHaveCount(1);
     await expect(screen.getByText('Background task', { exact: true })).toHaveCount(1);
-    // Each element under it is found by its own text, and the one that hides them by all of it.
     await expect(screen.getByText('North gate', { exact: true })).toHaveCount(1);
     await expect(screen.getByText('North gate', { exact: true })).toHaveAttribute('data-testid', 'north');
     await expect(screen.getByText('North gate South gate', { exact: true })).toHaveCount(1);
@@ -180,7 +167,6 @@ test.describe('controls page', () => {
   test('checks a box its app replaces, unchecks a custom radio, and refuses to fill a field no user reaches', async ({ screen }) => {
     await screen.getByTestId('replace-box').check();
     await expect(screen.getByTestId('replace-box')).toHaveCount(0);
-    // The text the app put in its place has no element of its own: it reads as its container's.
     expect(await screen.tree()).toMatch(/Saved(?! draft)/);
     await screen.getByTestId('aria-radio').uncheck();
     await expect(screen.getByTestId('aria-radio')).toHaveAttribute('aria-checked', 'false');
@@ -192,19 +178,17 @@ test.describe('controls page', () => {
   test('gives files to the chooser a button opens', async ({ screen }) => {
     await screen.getByTestId('upload-button').setInputFiles('app/settings.html');
     await expect(screen.getByTestId('picked-name')).toHaveText('settings.html');
-    // A button that opens no chooser is no place for a file.
     const refused = await failure(screen.getByRole('button', 'Hold').setInputFiles('app/settings.html', { timeout: 500 }));
     expect(refused).toMatchObject({ cause: { message: expect.stringMatching(/opened no file chooser/) } });
   });
 
-  test('withholds a window that left the app for a local file from screenshots and observations', async ({ app, screen, electron }) => {
+  test('withholds a window that left the app for a local file from screenshots and observations', async ({ app, screen }) => {
     const outside = path.join(tmpdir(), `e2e-electron-outside-${process.pid}.txt`);
     writeFileSync(outside, 'outside the app');
     try {
-      await electron.evaluate(({ BrowserWindow }, file) => BrowserWindow.getAllWindows()[0]?.loadFile(file), outside);
-      // A test's own locator still reads what its app shows.
+      await app.evaluate(({ BrowserWindow }, file) => BrowserWindow.getAllWindows()[0]?.loadFile(file), outside);
       await expect(screen.getByText('outside the app')).toBeVisible();
-      const refused = await failure(app.screenshot('outside'));
+      const refused = await failure(screen.screenshot('outside'));
       expect(refused).toMatchObject({ code: 'POLICY_DENIED' });
       expect(String(refused)).toMatch(/left the app's directory/);
     } finally {
@@ -215,7 +199,6 @@ test.describe('controls page', () => {
   test('drags a draggable element onto a drop target, with the data its dragstart set', async ({ screen }) => {
     await screen.getByRole('button', 'Card to move').dragTo(screen.getByRole('region', 'Tray'));
     await expect(screen.getByTestId('tray-status')).toHaveText('Tray holds card');
-    // The drag ended with the drop: the pointer is free for the next action.
     await screen.getByRole('button', 'Hold').tap();
     await expect(screen.getByTestId('hold-state')).toHaveText('up');
   });
@@ -241,7 +224,6 @@ test.describe('controls page', () => {
     await expect(screen.getByTestId('unselect-clicks')).toHaveText('1');
     await screen.getByText('Open row').tap();
     await expect(screen.getByTestId('open-row-clicks')).toHaveText('1');
-    // The query answers with the element that holds the text, as web() does, not the button around it.
     await expect(screen.getByText('Wide save')).not.toHaveRole('button');
     await expect(screen.getByRole('button', 'Wide save')).toBeDisabled();
   });
@@ -253,59 +235,64 @@ test.describe('controls page', () => {
     await expect(screen.getByTestId('row-name')).toHaveValue('abc');
   });
 
-  test('refuses a secret as electron.evaluate\'s argument', async ({ electron }) => {
-    const refused = await failure(electron.evaluate((_main, arg: unknown) => JSON.stringify(arg), { password: credentials.user('ada').password }));
+  test('refuses a secret as app.evaluate\'s argument', async ({ app }) => {
+    const refused = await failure(app.evaluate((_main, arg: unknown) => JSON.stringify(arg), { password: credentials.user('ada').password }));
     expect(refused).toMatchObject({ code: 'POLICY_DENIED' });
   });
 
-  test('says a window\'s renderer crashed, and reads it again once the app reloads it', async ({ screen, electron }) => {
-    await electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.forcefullyCrashRenderer());
-    // The crash is known once the OS lets go of the renderer, which a core dump handler holds for over a second.
+  test('says a window\'s renderer crashed, and reads it again once the app reloads it', async ({ app, context, screen }) => {
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.forcefullyCrashRenderer());
     const crashed = await failure(screen.getByRole('heading', 'Controls').waitFor({ timeout: 5000 }));
     expect(crashed).toMatchObject({ code: 'APP_NOT_OPEN', message: expect.stringContaining('renderer crashed') });
-    // The crashed window is still one of the app's windows; its document cannot answer, so its title is the OS window's.
-    const [crashedWindow] = electron.windows();
-    expect(electron.windows()).toHaveLength(1);
-    expect(crashedWindow?.isActive()).toBe(true);
-    expect(await crashedWindow?.title()).toBe('Controls');
-    await electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.reload());
+    expect(await context.screens()).toHaveLength(1);
+    const [crashedWindow] = await context.screens({ title: 'Controls' });
+    expect(await crashedWindow?.isActive()).toBe(true);
+    expect(await failure(screen.title())).toMatchObject({ code: 'APP_NOT_OPEN', message: expect.stringContaining('renderer crashed') });
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.reload());
     await expect(screen.getByRole('heading', 'Controls')).toBeVisible({ timeout: 5000 });
+    expect(await screen.title()).toBe('Controls');
   });
 
-  test('restarts promptly through a beforeunload guard, and the app runs its quit handlers', async ({ app, screen, electron }) => {
-    const userData = await electron.evaluate(({ app: main }) => main.getPath('userData'));
+  test('restarts promptly through a beforeunload guard, and the app runs its quit handlers', async ({ app, screen }) => {
+    const userData = await app.evaluate(({ app: main }) => main.getPath('userData'));
     await screen.getByRole('button', 'Guard unload').tap();
     const started = Date.now();
-    await app.restart();
+    await app.close();
+    await app.open();
     expect(Date.now() - started).toBeLessThan(4000);
     expect(existsSync(path.join(userData, 'quit-handled'))).toBe(true);
   });
 });
 
 test.describe('a shown window that closes', () => {
-  test('reads the window shown before it at once, though its close event comes later', async ({ app, screen, electron }) => {
+  test('reads the window shown before it at once, though its close event comes later', async ({ app, context, screen }) => {
     await app.open();
-    await electron.waitForWindow(() => screen.getByRole('button', 'Open settings').tap());
-    // `electron.locator` reads the active window, which is what falls back; `screen` stays on the first window throughout.
-    await expect(electron.locator('#dark')).toBeVisible();
-    await electron.evaluate(({ BrowserWindow }) => {
+    const settings = await context.waitForScreen(() => screen.getByRole('button', 'Open settings').tap());
+    await settings.activate();
+    await expect(settings.locator('#dark')).toBeVisible();
+    await app.evaluate(({ BrowserWindow }) => {
       BrowserWindow.getAllWindows().find((window) => window.getTitle() === 'Settings')?.destroy();
     });
-    await expect(electron.locator('[data-testid="status"]')).toHaveText('Not signed in', { timeout: 2000 });
+    await expect.poll(() => screen.isActive()).toBe(true);
+    await expect(screen.locator('[data-testid="status"]')).toHaveText('Not signed in', { timeout: 2000 });
   });
 });
 
 test.describe('an app that quits on its own', () => {
-  test('says so, rather than that it was never opened', async ({ app, screen, electron }) => {
+  test('fails later calls and reports that the app quit with its exit code, not that it was never opened', async ({ app, screen }) => {
     await app.open();
-    await electron.evaluate(({ app: main }) => setTimeout(() => main.quit(), 50));
-    await expect.poll(() => electron.windows().length).toBe(0);
-    expect(await failure(screen.getByRole('button', 'Sign in').tap({ timeout: 1000 }))).toMatchObject({ code: 'APP_NOT_OPEN', message: expect.stringContaining('quit on its own') });
+    await app.evaluate(({ app: main }) => setTimeout(() => main.exit(4), 50));
+    await expect.poll(async () => String(await failure(screen.title())), { timeout: 10_000 }).toMatch(/quit on its own with exit code 4/);
+    expect(await failure(screen.getByRole('button', 'Sign in').tap({ timeout: 1000 }))).toMatchObject({ code: 'APP_NOT_OPEN', message: expect.stringContaining('quit on its own with exit code 4') });
   });
 });
 
 test.describe('the app not running', () => {
-  test('a locator says the app is not open rather than waiting out its timeout', async ({ screen }) => {
+  test('a locator says the app is not open rather than waiting out its timeout', async ({ app, context, screen }) => {
+    expect(await failure(screen.getByRole('button', 'Sign in').tap({ timeout: 5000 }))).toMatchObject({ code: 'APP_NOT_OPEN' });
+    await app.open();
+    await app.evaluate(({ app: main }) => setTimeout(() => main.quit(), 50));
+    await expect.poll(async () => (await context.screens()).length).toBe(0);
     const started = Date.now();
     expect(await failure(screen.getByRole('button', 'Sign in').tap({ timeout: 5000 }))).toMatchObject({ code: 'APP_NOT_OPEN' });
     expect(Date.now() - started).toBeLessThan(2000);

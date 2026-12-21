@@ -1,9 +1,3 @@
-/**
- * `easSessions()` against Expo answers that are JSON but not the shape the
- * sessions API documents: each fails with an `Expo:` error naming the
- * operation, never a `TypeError` or a session state built from wrong types.
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { easSessions } from '../../src/client.ts';
 
@@ -12,7 +6,6 @@ const client = easSessions({ accessToken: 'expo-test' });
 
 const params = { appId: 'p1', platform: 'ios', name: 'e2e ios 1 of 1', tags: [] } as const;
 
-/** Answers every request with `body` as JSON. */
 function answer(body: unknown): void {
   vi.stubGlobal('fetch', async () => Response.json(body));
 }
@@ -30,6 +23,21 @@ describe('easSessions()', () => {
   it('falls back to the status for a GraphQL error that is not an object', async () => {
     answer({ errors: [null], data: null });
     await expect(client.state('s1', signal)).rejects.toThrow(new Error('Expo: HTTP 200'));
+  });
+
+  it('sends the device profile and system image under the platform, and leaves the platform out when neither is set', async () => {
+    const inputs: Record<string, unknown>[] = [];
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      inputs.push((JSON.parse(init.body as string) as { variables: { input: Record<string, unknown> } }).variables.input);
+      return Response.json({ data: { deviceRunSession: { createDeviceRunSession: { id: 's1', app: { slug: 'shop', ownerAccount: { name: 'acme' } } } } } });
+    });
+    const systemImagePackage = 'system-images;android-37.0;google_apis;x86_64';
+    const android = { ...params, platform: 'android' } as const;
+    await client.create({ ...android, deviceIdentifier: 'pixel_9', systemImagePackage }, signal);
+    await client.create({ ...android, systemImagePackage }, signal);
+    await client.create(android, signal);
+    expect(inputs.map(({ android: device }) => device)).toEqual([{ deviceIdentifier: 'pixel_9', systemImagePackage }, { systemImagePackage }, undefined]);
+    expect(inputs.every((input) => !('systemImagePackage' in input) && !('deviceIdentifier' in input))).toBe(true);
   });
 
   it('rejects a created session without its app', async () => {

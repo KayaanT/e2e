@@ -1,10 +1,3 @@
-/**
- * `ai` is an optional peer dependency, and `@e2e-dev/mobile/tools` loads
- * with the project's config. A value import of the package anywhere in `src`
- * turns a project without it into a module-resolution crash at config load;
- * type imports erase and are fine, and the tool pack needs nothing else.
- */
-
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,9 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 const SRC = fileURLToPath(new URL('../../src/', import.meta.url));
 
-/** A top-level static import or re-export from `ai`: the clause is what sits between the keyword and `from`. */
 const STATIC = /^\s*(?:import|export)\s+(type\s+)?(\{[^}]*\}|\*(?:\s+as\s+\w+)?|\w+(?:\s*,\s*\{[^}]*\})?)\s+from\s+['"]ai(?:\/[^'"]*)?['"]/gm;
-/** A dynamic import of `ai`, unless it sits in a `typeof import('ai')` type position. */
 const DYNAMIC = /(typeof\s+)?\bimport\(\s*['"]ai(?:\/[^'"]*)?['"]\s*\)/g;
 
 function isTypeOnly(typeKeyword: string | undefined, clause: string): boolean {

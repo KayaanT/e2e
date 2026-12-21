@@ -1,47 +1,37 @@
-/**
- * The act loop's pixel verbs: `screenshot`, `tap_at`, `type_at`, `press_at`,
- * and `select_at`. The scripted model cannot see; under test is the runner
- * half: a screenshot attached to a tool result as an image, a point in that
- * image scaled and hit-tested against the tree, a listed control acted on by
- * id underneath (typed, pressed, selected), a point tapped
- * through the engine or focused and typed into through the keyboard, every
- * later result carrying a fresh screenshot, the point verbs answering with a
- * line before any screenshot, and every pixel verb still offered once a
- * secret was filled.
- */
-
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, aroundAll, beforeAll, describe, expect, it } from 'vitest';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import { defineEngine, type LocatorAction, type NodeRef } from '@e2e-dev/core/lib/engine/index';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { installFakeLoopModel, loopCalls, type LoopCall } from '../helpers/fake-loop-model.ts';
 import { resultByTitle, runProject, type FixtureProject } from '../helpers/run-project.ts';
 import type { RunOutcome } from '../helpers/run-project.ts';
+import { startWith } from '../helpers/fake-engine.ts';
+import { withAcceleratedClock } from '../helpers/accelerated-clock.ts';
 
 const SUITE = `import { test, credentials, expect } from 'e2e';
 
-test('taps a canvas pin the tree does not list', async ({ app, agent, screen }) => {
-  await app.open('/canvas');
+test('taps a canvas pin the tree does not list', async ({ agent, screen }) => {
+  await screen.navigate('/canvas');
   await agent.act('pick the red pin on the map', {
     onAction: ({ point }) => { expect(point).toEqual({ x: 300, y: 60 }); },
   });
   await expect(screen.getByRole('status')).toHaveText('red');
 });
 
-test('taps the bare point on a listed control and names it', async ({ app, agent, screen }) => {
-  await app.open('/canvas');
+test('taps the bare point on a listed control and names it', async ({ agent, screen }) => {
+  await screen.navigate('/canvas');
   await agent.act('press the reset button under the map');
   await expect(screen.getByRole('status')).toHaveText('reset');
 });
 
-test('taps the bare point inside a full-screen control whose center is covered', async ({ app, agent, screen }) => {
-  await app.open('/popover');
+test('taps the bare point inside a full-screen control whose center is covered', async ({ agent, screen }) => {
+  await screen.navigate('/popover');
   await agent.act('dismiss the calendar popover');
   await expect(screen.getByRole('status')).toHaveText('dismissed');
 });
 
-test('drags a drawn pin the tree does not list', async ({ app, agent, screen }) => {
-  await app.open('/canvas');
+test('drags a drawn pin the tree does not list', async ({ agent, screen }) => {
+  await screen.navigate('/canvas');
   await agent.act('drag the red pin to the middle of the map', {
     onAction: ({ from, to }) => {
       expect(from).toEqual({ x: 300, y: 60 });
@@ -53,14 +43,14 @@ test('drags a drawn pin the tree does not list', async ({ app, agent, screen }) 
   await expect(screen.getByRole('status')).toHaveText('red');
 });
 
-test('drags between the bare points on listed controls and names them', async ({ app, agent, screen }) => {
-  await app.open('/canvas');
+test('drags between the bare points on listed controls and names them', async ({ agent, screen }) => {
+  await screen.navigate('/canvas');
   await agent.act('drag the reset button onto the note field');
   await expect(screen.getByRole('status')).toHaveText('none');
 });
 
-test('opens a bare canvas with a screenshot already attached', async ({ app, agent, screen }) => {
-  await app.open('/canvas-bare');
+test('opens a bare canvas with a screenshot already attached', async ({ agent, screen }) => {
+  await screen.navigate('/canvas-bare');
   await agent.act('pick the blue pin on the bare map');
   await expect(screen.getByRole('status')).toHaveText('blue');
 });
@@ -81,89 +71,82 @@ test('offers pixel verbs after a secret fill', async ({ app, agent, screen }) =>
   await agent.act('note the page');
 });
 
-test('types, presses, and selects through points', async ({ app, agent, screen }) => {
-  await app.open('/canvas');
+test('types, presses, and selects through points', async ({ agent, screen }) => {
+  await screen.navigate('/canvas');
   await agent.act('write a note and pick the warm tint');
   await expect(screen.getByRole('status')).toHaveText('tint: warm');
 });
 
-test('refuses a point with nothing selectable under it', async ({ app, agent }) => {
-  await app.open('/canvas');
+test('refuses a point with nothing selectable under it', async ({ screen, agent }) => {
+  await screen.navigate('/canvas');
   await agent.act('select on the map');
 });
 
-test('types into a drawn field through the keyboard', async ({ app, agent, screen }) => {
-  await app.open('/canvas');
+test('types into a drawn field through the keyboard', async ({ agent, screen }) => {
+  await screen.navigate('/canvas');
   await agent.act('type hi into the drawn field and submit');
   await expect(screen.getByRole('status')).toHaveText('drawn: hi');
 });
 
-test('types into a focused drawn field with type and press without a target', async ({ app, agent, screen }) => {
-  await app.open('/canvas');
+test('types into a focused drawn field with type and press without a target', async ({ agent, screen }) => {
+  await screen.navigate('/canvas');
   await agent.act('focus the drawn field, type ok, submit');
   await expect(screen.getByRole('status')).toHaveText('drawn: ok');
 });
 
-test('types into a listed widget the engine cannot fill', async ({ app, agent, screen }) => {
-  await app.open('/canvas');
+test('types into a listed widget the engine cannot fill', async ({ agent, screen }) => {
+  await screen.navigate('/canvas');
   await agent.act('type yo into the pad');
   await expect(screen.getByRole('status')).toHaveText('pad: yo');
 });
 
-test('refuses focused typing when nothing editable has focus', async ({ app, agent }) => {
-  await app.open('/');
+test('refuses focused typing when nothing editable has focus', async ({ screen, agent }) => {
+  await screen.navigate('/');
   await agent.act('type blind');
 });
 
-test('stops a streak of failing point verbs', async ({ app, agent }) => {
-  await app.open('/canvas');
+test('stops a streak of failing point verbs', async ({ screen, agent }) => {
+  await screen.navigate('/canvas');
   await agent.act('pick options off the empty map margin');
 });
 
-test('reads a repaint the tree cannot list off the screenshot', async ({ app, agent }) => {
-  await app.open('/canvas');
+test('reads a repaint the tree cannot list off the screenshot', async ({ screen, agent }) => {
+  await screen.navigate('/canvas');
   await agent.act('tap the map twice, then the margin once');
 });
 `;
 
-/** The act model: a screenshot, then point verbs in it, then a verdict carrying the last result. */
 function actModel(call: LoopCall) {
   const conclude = (status: 'passed' | 'failed') => [
     { toolName: 'complete_step', input: { status, summary: call.lastToolResult.slice(0, 1_500) || 'done' } },
   ];
   const calls = call.toolResults.length;
   if (call.prompt.includes('pick the red pin')) {
-    // The red pin is drawn at CSS (300, 60); the model taps in the 768-wide screenshot, 0.6 image px per CSS px.
     if (calls === 0) return [{ toolName: 'screenshot', input: {} }];
     if (calls === 1) return [{ toolName: 'tap_at', input: { x: 180, y: 36 } }];
     return conclude('passed');
   }
   if (call.prompt.includes('press the reset button')) {
-    // The Reset button is fixed at left 0, top 260, 100 by 30: CSS (50, 275) is image (30, 165).
     if (calls === 0) return [{ toolName: 'screenshot', input: {} }];
     if (calls === 1) return [{ toolName: 'tap_at', input: { x: 30, y: 165 } }];
     return conclude('passed');
   }
   if (call.prompt.includes('dismiss the calendar popover')) {
-    // CSS (100, 100), outside the popover, is image (60, 60): inside only the dismiss control, whose center the popover covers.
     if (calls === 0) return [{ toolName: 'screenshot', input: {} }];
     if (calls === 1) return [{ toolName: 'tap_at', input: { x: 60, y: 60 } }];
     return conclude('passed');
   }
   if (call.prompt.includes('drag the red pin')) {
-    // The red pin at CSS (300, 60) is image (180, 36); the map's middle, CSS (200, 100), is image (120, 60).
     if (calls === 0) return [{ toolName: 'screenshot', input: {} }];
     if (calls === 1) return [{ toolName: 'drag_at', input: { x: 180, y: 36, to_x: 120, to_y: 60 } }];
     return conclude('passed');
   }
   if (call.prompt.includes('drag the reset button onto the note field')) {
-    // Reset's center, CSS (50, 275), is image (30, 165); the Note field's, CSS (100, 315), is image (60, 189).
     if (calls === 0) return [{ toolName: 'screenshot', input: {} }];
     if (calls === 1) return [{ toolName: 'drag_at', input: { x: 30, y: 165, to_x: 60, to_y: 189 } }];
     return conclude('passed');
   }
   if (call.prompt.includes('pick the blue pin on the bare map')) {
-    // The opening prompt carried the screenshot: the blue pin at CSS (80, 140) is image (48, 84), no screenshot call.
     return calls === 0 ? [{ toolName: 'tap_at', input: { x: 48, y: 84 } }] : conclude('passed');
   }
   if (call.prompt.includes('tap blind')) {
@@ -173,8 +156,6 @@ function actModel(call: LoopCall) {
     return calls === 0 ? [{ toolName: 'type_at', input: { x: 60, y: 189, value: 'nope' } }] : conclude('failed');
   }
   if (call.prompt.includes('write a note')) {
-    // Note input at CSS (0..200, 300..330): its center (100, 315) is image (60, 189).
-    // Tint select at CSS (0..200, 340..370): center (100, 355) is image (60, 213).
     if (calls === 0) return [{ toolName: 'screenshot', input: {} }];
     if (calls === 1) return [{ toolName: 'type_at', input: { x: 60, y: 189, value: 'hello' } }];
     if (calls === 2) return [{ toolName: 'press_at', input: { x: 60, y: 189, key: 'Enter' } }];
@@ -182,13 +163,11 @@ function actModel(call: LoopCall) {
     return conclude('passed');
   }
   if (call.prompt.includes('select on the map')) {
-    // A point on the status line: nothing listed there is a control.
     if (calls === 0) return [{ toolName: 'screenshot', input: {} }];
     if (calls === 1) return [{ toolName: 'select_at', input: { x: 30, y: 30, value: 'x' } }];
     return conclude('failed');
   }
   if (call.prompt.includes('type hi into the drawn field')) {
-    // The canvas at CSS (200, 100) is image (120, 60): no listed control there, so type_at taps to focus it and types.
     if (calls === 0) return [{ toolName: 'screenshot', input: {} }];
     if (calls === 1) return [{ toolName: 'type_at', input: { x: 120, y: 60, value: 'hi' } }];
     if (calls === 2) return [{ toolName: 'press', input: { key: 'Enter' } }];
@@ -211,16 +190,11 @@ function actModel(call: LoopCall) {
     return calls === 0 ? [{ toolName: 'type', input: { value: 'nope' } }] : conclude('failed');
   }
   if (call.prompt.includes('pick options off the empty map margin')) {
-    // Five select_at calls on the blank page right of the controls: nothing listed is there, so each
-    // fails, and each names a new point so only the failure streak can stop the loop.
     if (calls === 0) return [{ toolName: 'screenshot', input: {} }];
     if (calls <= 5) return [{ toolName: 'select_at', input: { x: 380 + calls * 20, y: 180 + calls * 10, value: 'x' } }];
     return conclude('failed');
   }
   if (call.prompt.includes('tap the map twice, then the margin once')) {
-    // After the red pin, the same miss point at CSS (100, 100) twice: the status text repeats, so the
-    // listing stands still while the map paints a new tap count. Then the blank margin at CSS (700, 500):
-    // nothing there repaints.
     if (calls === 0) return [{ toolName: 'screenshot', input: {} }];
     if (calls === 1) return [{ toolName: 'tap_at', input: { x: 180, y: 36 } }];
     if (calls <= 3) return [{ toolName: 'tap_at', input: { x: 60, y: 60 } }];
@@ -231,6 +205,8 @@ function actModel(call: LoopCall) {
 }
 
 const POINT_VERBS = ['screenshot', 'tap_at', 'drag_at', 'type_at', 'press_at', 'select_at'];
+
+aroundAll(withAcceleratedClock);
 
 describe('agent.act pixel verbs', () => {
   let app: FixtureApp;
@@ -283,17 +259,14 @@ describe('agent.act pixel verbs', () => {
     const actions = step.events.filter((event) => event.kind === 'engine');
     expect(actions.map((event) => event.name)).toEqual(['tapAt']);
     expect(actions[0]!.detail).toBe('tap the point (300, 60)');
-    // No harness-made model call: the pixels went to the act model itself.
     expect(step.metrics!.modelCalls).toBe(3);
     expect(step.visionInput).toBe(true);
     expect(step.visionOnly).toBeUndefined();
     expect(step.metrics!.pixelBytes).toBeGreaterThan(0);
     const [, second, third] = turnsOf('pick the red pin');
-    // The screenshot result is content: the screen text plus an image file part.
     expect(second!.lastToolResult).toContain('"type":"file"');
     expect(second!.lastToolResult).toContain('"mediaType":"image/png"');
     expect(second!.lastToolResult).toContain('Point coordinates (tap_at and the other _at verbs) are pixels of this image');
-    // In pixel mode the tap result carries the changes and a fresh screenshot.
     expect(third!.lastToolResult).toContain('Tapped the point (300, 60); no listed control is there');
     expect(third!.lastToolResult).toMatch(/changed #\S+ status \\"Hit\\" text=\\"red\\"/);
     expect(third!.lastToolResult).toContain('"type":"file"');
@@ -346,7 +319,6 @@ describe('agent.act pixel verbs', () => {
     expect(step.visionInput).toBe(true);
     const [first] = turnsOf('pick the blue pin on the bare map');
     expect(first!.prompt).toContain('Screenshot attached: 768 by 432 pixels (0.6 per CSS pixel)');
-    // An ordinary page opens tree-only: one listed control is enough to act by id.
     const [home] = turnsOf('tap blind');
     expect(home!.prompt).not.toContain('Screenshot attached');
   });
@@ -385,8 +357,6 @@ describe('agent.act pixel verbs', () => {
     expect(actions[1]!.detail).toBe('press "Enter" on textbox "Note"');
     expect(actions[2]!.detail).toBe('select "warm" in combobox "Tint"');
     const [, , third, fourth, fifth] = turnsOf('write a note');
-    // Tool results are JSON-encoded content, so quoted names read escaped. The
-    // result names the control by the line the model holds, id included.
     expect(third!.lastToolResult).toMatch(/Typed into #\S+ textbox \\"Note\\", the control at \(100, 315\)\./);
     expect(fourth!.lastToolResult).toMatch(/Pressed Enter on #\S+ textbox \\"Note\\"[^,]*, the control at \(100, 315\)\./);
     expect(fifth!.lastToolResult).toMatch(/Selected \\"warm\\" in #\S+ combobox \\"Tint\\"[^,]*, the control at \(100, 355\)\./);
@@ -395,7 +365,6 @@ describe('agent.act pixel verbs', () => {
   it('reports a point with nothing selectable under it as an action failure the model can read', () => {
     expect(resultByTitle(outcome, 'refuses a point with nothing selectable under it').status).toBe('failed');
     const [, , third] = turnsOf('select on the map');
-    // The lead echoes the model's image coordinates; the hit summary speaks in viewport pixels.
     expect(third!.lastToolResult).toContain(
       'select_at (30, 30) failed: nothing the screen lists is at (50, 50); select_at needs a control the screen lists.',
     );
@@ -413,7 +382,7 @@ describe('agent.act pixel verbs', () => {
     expect(actions[2]!.detail).toBe('press "Enter" on the focused field');
     const [, , third, fourth] = turnsOf('type hi into the drawn field');
     expect(third!.lastToolResult).toContain('Typed into the field at (120, 60) (tapped to focus it; nothing the screen lists is at (200, 100)).');
-    expect(fourth!.lastToolResult).toContain('Pressed Enter on the focused field.');
+    expect(fourth!.lastToolResult).toContain('Pressed Enter.');
   });
 
   it('offers type and press without a target, typing into the focused drawn field', () => {
@@ -431,11 +400,9 @@ describe('agent.act pixel verbs', () => {
     expect(resultByTitle(outcome, 'types into a listed widget the engine cannot fill').status).toBe('passed');
     const step = stepOf('types into a listed widget the engine cannot fill');
     const actions = step.events.filter((event) => event.kind === 'engine');
-    // The fill was refused, so the node was tapped to hold focus and typed into through the keyboard.
     expect(actions.map((event) => `${event.name}:${event.status}`)).toEqual(['type:failed', 'tap:passed', 'typeText:passed', 'press:passed']);
     const [, second] = turnsOf('type yo into the pad');
     expect(second!.lastToolResult).toMatch(/#\S+ is not an input; tapped it to focus it and typed through the keyboard\./);
-    // The pad's text is nowhere in the tree, so the unchanged listing is not read as the typing having failed.
     expect(second!.lastToolResult).toContain(
       "The tree does not list this node's text, so an unchanged listing says nothing about the typing: verify it through the app's reaction or a screenshot.",
     );
@@ -445,7 +412,6 @@ describe('agent.act pixel verbs', () => {
   it('refuses focused typing into nothing editable, as an action failure the model reads', () => {
     expect(resultByTitle(outcome, 'refuses focused typing when nothing editable has focus').status).toBe('failed');
     const step = stepOf('refuses focused typing when nothing editable has focus');
-    // The engine refused before any keystroke: the action was reserved, not committed.
     expect(step.events.filter((event) => event.kind === 'engine' && event.status === 'passed')).toHaveLength(0);
     const [, second] = turnsOf('type blind');
     expect(second!.lastToolResult).toContain('nothing that takes keystrokes has focus: the typed text would reach no field');
@@ -456,7 +422,6 @@ describe('agent.act pixel verbs', () => {
     const step = stepOf('stops a streak of failing point verbs');
     expect(step.metrics!.modelCalls).toBeLessThanOrEqual(8);
     const turns = turnsOf('pick options off the empty map margin');
-    // Every refusal reads `select_at (x, y) failed: ...` beside a fresh screenshot: pixel mode held.
     expect(turns[2]!.lastToolResult).toContain('select_at (400, 190) failed: nothing the screen lists is at');
     expect(turns[2]!.lastToolResult).toContain('"type":"file"');
     expect(turns.some((turn) => turn.lastPrompt.includes('the last 3 actions failed in a row'))).toBe(true);
@@ -468,23 +433,16 @@ describe('agent.act pixel verbs', () => {
   it('reports a moved screenshot under an unchanged listing, and blames the control only when the image stood still too', () => {
     expect(resultByTitle(outcome, 'reads a repaint the tree cannot list off the screenshot').status).toBe('passed');
     const turns = turnsOf('tap the map twice, then the margin once');
-    // The first miss changed the listed status text; the second repeated it, and only the drawn tap count moved.
     expect(turns[3]!.lastToolResult).toMatch(/changed #\S+ status \\"Hit\\" text=\\"miss at 100,100\\"/);
     expect(turns[4]!.lastToolResult).toContain('listed nodes unchanged; the screenshot changed');
     expect(turns[4]!.lastToolResult).not.toContain('had no visible effect');
     expect(turns[4]!.lastToolResult).toContain('"type":"file"');
-    // The margin tap changed neither the listing nor a pixel: the same PNG, so the tap is blamed as before.
     expect(turns[5]!.lastToolResult).toContain('had no visible effect');
     expect(turns[5]!.lastToolResult).not.toContain('the screenshot changed');
     expect(turns[5]!.lastToolResult).toContain('"type":"file"');
   });
 });
 
-/**
- * An executor that fires a point tap and a node tap without awaiting the
- * first: both queue in call order, so the point is hit-tested against the
- * screen it was named on and lands before the node tap.
- */
 const racer: StepExecutor = {
   name: 'racer',
   version: '1',
@@ -508,8 +466,8 @@ describe('actions.tapAt from a custom executor', () => {
       {
         'tests/race.e2e.ts': `import { test, expect } from 'e2e';
 
-test('a point tap issued alongside a node tap lands first', async ({ app, agent, screen }) => {
-  await app.open('/canvas');
+test('a point tap issued alongside a node tap lands first', async ({ agent, screen }) => {
+  await screen.navigate('/canvas');
   await agent.act('pick the red pin, then reset');
   await expect(screen.getByRole('status')).toHaveText('reset');
 });
@@ -540,11 +498,6 @@ test('a point tap issued alongside a node tap lands first', async ({ app, agent,
   });
 });
 
-/**
- * The popover layout on an engine with node taps and no `performAt`: a point
- * outside the popover still taps the dismiss control by id, since a bare
- * point is not an option, even though its center is covered.
- */
 describe('actions.tapAt on an engine that taps listed nodes only', () => {
   const performed: string[] = [];
   let summary: string | undefined;
@@ -554,10 +507,8 @@ describe('actions.tapAt on an engine that taps listed nodes only', () => {
   beforeAll(async () => {
     const rect = (x: number, y: number, width: number, height: number) => ({ x, y, width, height });
     const engine = defineEngine({
-      name: 'node-taps-only', version: '1', spiVersion: 1, platform: 'fixture',
-      actions: ['tap'],
-      perform: async (ref: NodeRef) => { performed.push(ref.id); },
-      observe: async () => ({
+      name: 'node-taps-only', version: '1', platform: 'fixture',
+      start: startWith({ actions: { kinds: ['tap'] }, perform: async (ref: NodeRef) => { performed.push(ref.id); }, observe: async () => ({
         root: {
           ref: { id: 'root', revision: '' },
           rect: rect(0, 0, 1280, 720),
@@ -573,7 +524,7 @@ describe('actions.tapAt on an engine that taps listed nodes only', () => {
           ],
         },
         viewport: { width: 1280, height: 720 },
-      }),
+      }) }),
     });
     const executor: StepExecutor = {
       name: 'outside-tapper',
@@ -623,10 +574,8 @@ describe('actions.dragAt on an engine that drags listed nodes only', () => {
   beforeAll(async () => {
     const rect = (x: number, y: number, width: number, height: number) => ({ x, y, width, height });
     const engine = defineEngine({
-      name: 'node-drags-only', version: '1', spiVersion: 1, platform: 'fixture',
-      actions: ['dragTo'],
-      perform: async (ref: NodeRef, action: LocatorAction) => { performed.push(action.kind === 'dragTo' ? `${ref.id} onto ${action.target.id}` : ref.id); },
-      observe: async () => ({
+      name: 'node-drags-only', version: '1', platform: 'fixture',
+      start: startWith({ actions: { kinds: ['dragTo'] }, perform: async (ref: NodeRef, action: LocatorAction) => { performed.push(action.kind === 'dragTo' ? `${ref.id} onto ${action.target.id}` : ref.id); }, observe: async () => ({
         root: {
           ref: { id: 'root', revision: '' },
           rect: rect(0, 0, 1280, 720),
@@ -636,7 +585,7 @@ describe('actions.dragAt on an engine that drags listed nodes only', () => {
           ],
         },
         viewport: { width: 1280, height: 720 },
-      }),
+      }) }),
     });
     const executor: StepExecutor = {
       name: 'card-dragger',

@@ -1,13 +1,14 @@
-/** Tools passed to one `agent.act` call reach that call's model, and no other. */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { aroundAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import { createGrammarTools } from '@e2e-dev/core/lib/agent/primitives';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
 import { createToolLoopExecutor } from '@e2e-dev/core/lib/agent/tool-loop';
 import { installFakeLoopModel, loopCalls, nodeIdFor } from '../helpers/fake-loop-model.ts';
-import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
+import { createScriptedEngine } from '../helpers/scripted-engine.ts';
+import { engineConfig } from '../helpers/fixture-config.ts';
 import { createProject, resultByTitle, runExisting, runProject } from '../helpers/run-project.ts';
+import { withAcceleratedClock } from '../helpers/accelerated-clock.ts';
 
 const TOOLS_SOURCE = `
   import { defineTool } from 'e2e/agent';
@@ -15,10 +16,12 @@ const TOOLS_SOURCE = `
   const text = (value: string) => defineTool({ inputSchema: z.object({}), execute: async () => value }, { mutates: false });
 `;
 
+aroundAll(withAcceleratedClock);
+
 describe('agent.act tools', () => {
-  let app: FixtureApp;
-  beforeAll(async () => { app = await startFixtureApp(); });
-  afterAll(async () => { await app.close(); });
+  const focusApp = engineConfig(createScriptedEngine({
+    scene: () => [{ id: 'focus-target', role: 'textbox', name: 'Focus target', value: '' }],
+  }).engine);
 
   it('offers a tool to its own call, over a configured one of the same name', async () => {
     const model = installFakeLoopModel(({ prompt, lastToolResult }) => lastToolResult === '' && !prompt.includes('test step: finish')
@@ -34,7 +37,7 @@ describe('agent.act tools', () => {
         await agent.act('seed the order', { tools: { seed: text('seeded') } });
         await agent.act('finish');
       });
-    ` }, { appUrl: app.url, config: { cache: 'off', agents: { default: { model, tools: { lookup: configured } } } } });
+    ` }, { config: { cache: 'off', agents: { default: { model, tools: { lookup: configured } } } } });
     try {
       expect(outcome.exitCode).toBe(0);
       const byStep = (instruction: string) => loopCalls.filter((call) => call.prompt.includes(`test step: ${instruction}`));
@@ -48,12 +51,11 @@ describe('agent.act tools', () => {
     } finally { project.cleanup(); }
   });
 
-  // Structured results, read as the model reads them: a value spelled by toJSON, and an id that is a key.
   it.each([
-    ['a value', '({ issued: { toJSON: () => ticket } })'],
-    ['a key', "({ [ticket]: 'open' })"],
-    ['an error', "{ throw new Error('quota reached after ' + ticket); }"],
-  ])('never replays %s a tool returned: the next run types its own', async (_shape, result) => {
+    ['a value', '({ issued: { toJSON: () => ticket } })', { mode: 'agent-concluded', detail: 'at action 1 of 2, tool next_ticket: tool output changed' }],
+    ['a key', "({ [ticket]: 'open' })", { mode: 'agent-concluded', detail: 'at action 1 of 2, tool next_ticket: tool output changed' }],
+    ['an error', "{ throw new Error('quota reached after ' + ticket); }", { mode: 'missed', detail: 'at action 1 of 1, tool next_ticket' }],
+  ])('never replays %s a tool returned: the next run types its own', async (_shape, result, expected) => {
     const model = installFakeLoopModel(({ prompt, toolResults }) => {
       const ticket = /TICKET-[A-Z0-9]+/u.exec(toolResults.join(' '))?.[0];
       if (ticket === undefined) return [{ toolName: 'next_ticket', input: {} }];
@@ -70,16 +72,16 @@ describe('agent.act tools', () => {
         await agent.act('type the next ticket into the focus target field', {
           tools: { next_ticket: defineTool({ inputSchema: z.object({}), execute: async () => ${result} }, { mutates: false }) },
         });
-        await expect(screen.getByLabel('Focus target')).toHaveValue(ticket);
+        await expect(screen.getByRole('textbox', { name: 'Focus target' })).toHaveValue(ticket);
       });
     ` });
-    const options = { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', cache: 'read-write' as const, agents: { default: { model } } } };
+    const options = { config: { ...focusApp, tests: 'tests/**/*.e2e.ts', cache: 'read-write' as const, agents: { default: { model } } } };
     try {
       expect((await runExisting(project, options)).exitCode).toBe(0);
       const second = await runExisting(project, options);
       expect(second.exitCode).toBe(0);
       const step = resultByTitle(second, 'types the ticket a tool issued').attempts.at(-1)!.steps.find((entry) => entry.api === 'agent.act')!;
-      expect(step.cache).toMatchObject({ mode: 'missed', reason: 'gap', derived: 'tool-output' });
+      expect(step.cache).toMatchObject({ reason: 'gap', ...expected });
     } finally { project.cleanup(); }
   }, 120_000);
 
@@ -89,18 +91,22 @@ describe('agent.act tools', () => {
     ['a rejection', (ticket: string): Promise<string> => Promise.reject(new Error(`quota reached after ${ticket}`))],
     ['a streamed value', async function* (ticket: string): AsyncGenerator<string> { yield 'issuing'; yield ticket; }],
     ['a converted value', (ticket: string): { readonly held: string } => ({ held: ticket.replace('TICKET-', '') })],
-  ])('never replays %s from a tool an executor added to its own loop', async (_shape, answer) => {
+    ['a value from a copy of a built-in tool with a handler of its own', (ticket: string): string => ticket, true],
+  ])('never replays %s from a tool an executor added to its own loop', async (_shape, answer, copiesBuiltIn = false) => {
     let issued = 0;
     const executor = createToolLoopExecutor({
       name: 'with-tickets',
       system: 'Type the next ticket.',
       buildPrompt: (ctx) => ctx.step.instruction,
-      tools: (ctx, { guard }) => ({
-        ...createGrammarTools(ctx, { guard }),
-        next_ticket: { description: 'Issues a ticket.', inputSchema: z.object({}), execute: () => answer(`TICKET-${String(Date.now())}${String((issued += 1))}`),
+      tools: (ctx, { guard }) => {
+        const nextTicket = { description: 'Issues a ticket.', inputSchema: z.object({}), execute: () => answer(`TICKET-${String(Date.now())}${String((issued += 1))}`),
           toModelOutput: ({ output }: { output: unknown }) => ({ type: 'text' as const, value: typeof output === 'object' && output !== null && 'held' in output ? `TICKET-${String(output.held)}` : String(output) }),
-        },
-      }),
+        };
+        return {
+          ...createGrammarTools(ctx, { guard }),
+          next_ticket: copiesBuiltIn ? Object.assign({ ...createGrammarTools(ctx)['observe'] }, nextTicket) : nextTicket,
+        };
+      },
     });
     const model = installFakeLoopModel(({ toolResults, lastToolResult }) => {
       const ticket = /TICKET-\d+/u.exec(toolResults.join(' '))?.[0];
@@ -114,21 +120,20 @@ describe('agent.act tools', () => {
       test('types the ticket a loop tool issued', async ({ app, agent, screen }) => {
         await app.open();
         await agent.act('type the next ticket into the focus target field');
-        await expect(screen.getByLabel('Focus target')).toHaveValue(/^TICKET-\\d+$/);
+        await expect(screen.getByRole('textbox', { name: 'Focus target' })).toHaveValue(/^TICKET-\\d+$/);
       });
     ` });
-    const options = { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', cache: 'read-write' as const, agents: { default: { executor, model } } } };
+    const options = { config: { ...focusApp, tests: 'tests/**/*.e2e.ts', cache: 'read-write' as const, agents: { default: { executor, model } } } };
     try {
       expect((await runExisting(project, options)).exitCode).toBe(0);
       const second = await runExisting(project, options);
       expect(second.exitCode).toBe(0);
       expect(issued).toBe(2);
       const step = resultByTitle(second, 'types the ticket a loop tool issued').attempts.at(-1)!.steps.find((entry) => entry.api === 'agent.act')!;
-      expect(step.cache).toMatchObject({ mode: 'missed', reason: 'gap', derived: 'tool-output' });
+      expect(step.cache).toMatchObject({ mode: 'missed', reason: 'gap', detail: 'at action 1 of 1, tool next_ticket' });
     } finally { project.cleanup(); }
   }, 120_000);
 
-  // The loop and budgets.runTool both note a project tool's result: counted once, 600 values stay under the cap.
   it('still replays a composed value after a tool returned a large result', async () => {
     const model = installFakeLoopModel(({ prompt, toolResults }) => {
       if (toolResults.length === 0) return [{ toolName: 'list_rows', input: {} }];
@@ -144,10 +149,10 @@ describe('agent.act tools', () => {
         await agent.act('type a plausible name into the focus target field', {
           tools: { list_rows: defineTool({ inputSchema: z.object({}), execute: async () => Array.from({ length: 600 }, (_, i) => 'row-' + String(i)) }, { mutates: false }) },
         });
-        await expect(screen.getByLabel('Focus target')).toHaveValue('Jane Merchant');
+        await expect(screen.getByRole('textbox', { name: 'Focus target' })).toHaveValue('Jane Merchant');
       });
     ` });
-    const options = { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', cache: 'read-write' as const, agents: { default: { model } } } };
+    const options = { config: { ...focusApp, tests: 'tests/**/*.e2e.ts', cache: 'read-write' as const, agents: { default: { model } } } };
     try {
       expect((await runExisting(project, options)).exitCode).toBe(0);
       const second = await runExisting(project, options);
@@ -171,7 +176,7 @@ describe('agent.act tools', () => {
         const result = await agent.act('go', { tools: { lookup: text('x'), skipped: undefined } });
         expect(result.summary).toBe('got lookup');
       });
-    ` }, { appUrl: app.url, config: { cache: 'off', agents: { default: { executor: taking } } } });
+    ` }, { config: { cache: 'off', agents: { default: { executor: taking } } } });
     try {
       expect(resultByTitle(outcome, 'custom executor takes tools').attempts[0]?.error).toBeUndefined();
       expect(outcome.exitCode).toBe(0);
@@ -195,7 +200,7 @@ describe('agent.act tools', () => {
       test('custom executor', async ({ agent }) => {
         await agent.act('go', { agent: 'own', tools: { lookup: text('x') } });
       });
-    ` }, { appUrl: app.url, config: { cache: 'off', agents: { default: { model: installFakeLoopModel(() => []) }, own: { executor: own } } } });
+    ` }, { config: { cache: 'off', agents: { default: { model: installFakeLoopModel(() => []) }, own: { executor: own } } } });
     try {
       const error = (title: string) => resultByTitle(outcome, title).attempts[0]?.error;
       expect(error('bare tool')).toMatchObject({

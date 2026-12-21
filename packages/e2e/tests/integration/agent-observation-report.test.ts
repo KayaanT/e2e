@@ -1,11 +1,10 @@
-/** Agent steps report when any semantic observation was truncated. */
-
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { defineEngine, type EngineSnapshot } from '@e2e-dev/core/lib/engine/index';
 import { installFakeLoopModel } from '../helpers/fake-loop-model.ts';
 import { installFakeModel, judgment } from '../helpers/fake-model.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { resultByTitle, runProject, type FixtureProject, type RunOutcome } from '../helpers/run-project.ts';
+import { startWith } from '../helpers/fake-engine.ts';
 
 const SUITE = `import { test } from 'e2e';
 
@@ -18,7 +17,6 @@ test('reports a truncated judgment observation', async ({ agent }) => {
 });
 `;
 
-/** One small tree marked as cut by the engine, as a large page would be. */
 function truncatedSnapshot(): EngineSnapshot {
   return {
     root: {
@@ -39,9 +37,8 @@ describe('agent observation report fields', () => {
     const engine = defineEngine({
       name: 'truncated-observation-fixture',
       version: '1',
-      spiVersion: 1,
+      start: startWith({ observe: async () => truncatedSnapshot() }),
       platform: 'fixture',
-      observe: async () => truncatedSnapshot(),
     });
     const model = installFakeLoopModel(() => [
       { toolName: 'complete_step', input: { status: 'passed', summary: 'the result is visible' } },

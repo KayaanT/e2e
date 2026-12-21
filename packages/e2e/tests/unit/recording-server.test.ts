@@ -4,7 +4,6 @@ import { json, useServers } from '../helpers/recording-server.ts';
 
 const serve = useServers(afterEach);
 
-/** Sends `GET /` to `url` with the `Host` header a local port watcher sends, and resolves its status. */
 function probe(url: string, host: string): Promise<number | undefined> {
   return new Promise((resolve, reject) => {
     const sent = httpRequest(url, { headers: { host } }, (response) => {

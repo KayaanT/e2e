@@ -1,9 +1,3 @@
-/**
- * `agent.assert`, `agent.waitFor` and `agent.extract` refuse an instruction
- * that is not a string or holds only whitespace before the judge is asked
- * anything, and pass every other one on as written.
- */
-
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -26,7 +20,6 @@ const INVALID = [
   ['a number', '5'],
 ] as const;
 
-// A secret written decomposed: NFC would compose it into text the ledger no longer matches.
 const SECRET = 'synthetic-probe-cafe\u0301-777';
 const LONG = 'x'.repeat(9_000);
 

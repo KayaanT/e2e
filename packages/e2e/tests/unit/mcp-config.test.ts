@@ -16,7 +16,6 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-/** Whether this host lets the tests create file symlinks; Windows needs a privilege for them. */
 const symlinks = ((): boolean => {
   const probe = mkdtempSync(path.join(os.tmpdir(), 'e2e-mcp-symlink-'));
   try {
@@ -30,7 +29,6 @@ const symlinks = ((): boolean => {
   }
 })();
 
-// A junction works on Windows without the symlink privilege, and a symlink on POSIX; POSIX needs the privilege.
 const canLinkDir = process.platform === 'win32' || symlinks;
 
 const ENTRY = { command: 'npx', args: ['e2e', 'mcp'] };
@@ -52,7 +50,6 @@ describe('planMcpRegistration', () => {
   it.each([
     ['npm', false, 'npx', ['e2e', 'mcp']],
     ['pnpm', false, 'pnpm', ['exec', 'e2e', 'mcp']],
-    // Never `yarn run`: it would run a package.json script named e2e instead of the binary.
     ['yarn', false, 'yarn', ['--silent', 'exec', '--', 'e2e', 'mcp']],
     ['yarn', true, 'yarn', ['exec', 'e2e', 'mcp']],
     ['bun', false, 'bunx', ['e2e', 'mcp']],
@@ -62,23 +59,19 @@ describe('planMcpRegistration', () => {
     expect(toml!.content).toBe(`[mcp_servers.e2e]\nargs = ${JSON.stringify(args)}\ncommand = ${JSON.stringify(command)}\n`);
   });
 
-  it("moves an npx entry to the project's manager, keeping its other settings", () => {
-    writeFileSync(path.join(dir, '.mcp.json'), JSON.stringify({ mcpServers: { e2e: { command: 'npx', args: ['-y', 'e2e', 'mcp'], env: { APP_ENV: 'staging' } } } }));
+  it('keeps what an entry passes to e2e mcp, and drops what it passed to its old launcher', () => {
+    writeFileSync(path.join(dir, '.mcp.json'), JSON.stringify({ mcpServers: { e2e: { command: 'npx', args: ['-y', 'e2e', 'mcp', '--target', 'web', '--headed'], env: { APP_ENV: 'staging' } } } }));
     mkdirSync(path.join(dir, '.codex'));
-    writeFileSync(path.join(dir, '.codex/config.toml'), '# Keep this comment\n[mcp_servers.e2e]\ncommand = "npx"\nargs = ["e2e", "mcp"]\nstartup_timeout_sec = 30\n');
+    writeFileSync(path.join(dir, '.codex/config.toml'), '# Keep this comment\n[mcp_servers.e2e]\ncommand = "npx"\nargs = ["e2e", "mcp", "--target", "web"]\nstartup_timeout_sec = 30\n');
     const [json, toml] = planMcpRegistration(dir, ['.mcp.json', '.codex/config.toml'], { manager: 'pnpm', yarnBerry: false }).registrations;
     expect(json!.existing).toBe(true);
-    expect(JSON.parse(json!.content)).toEqual({ mcpServers: { e2e: { command: 'pnpm', args: ['exec', 'e2e', 'mcp'], env: { APP_ENV: 'staging' } } } });
-    expect(toml!.content).toBe('# Keep this comment\n[mcp_servers.e2e]\ncommand = "pnpm"\nargs = ["exec","e2e","mcp"]\nstartup_timeout_sec = 30\n');
-  });
-
-  it('keeps what an entry passes to e2e mcp, and drops what it passed to its old launcher', () => {
-    writeFileSync(path.join(dir, '.mcp.json'), JSON.stringify({ mcpServers: { e2e: { command: 'npx', args: ['-y', 'e2e', 'mcp', '--target', 'web', '--headed'] } } }));
-    mkdirSync(path.join(dir, '.codex'));
-    writeFileSync(path.join(dir, '.codex/config.toml'), '[mcp_servers.e2e]\ncommand = "npx"\nargs = ["e2e", "mcp", "--target", "web"]\n');
-    const [json, toml] = planMcpRegistration(dir, ['.mcp.json', '.codex/config.toml'], { manager: 'pnpm', yarnBerry: false }).registrations;
-    expect(JSON.parse(json!.content)).toEqual({ mcpServers: { e2e: { command: 'pnpm', args: ['exec', 'e2e', 'mcp', '--target', 'web', '--headed'] } } });
-    expect(toml!.content).toBe('[mcp_servers.e2e]\ncommand = "pnpm"\nargs = ["exec","e2e","mcp","--target","web"]\n');
+    expect(JSON.parse(json!.content)).toEqual({
+      mcpServers: { e2e: { command: 'pnpm', args: ['exec', 'e2e', 'mcp', '--target', 'web', '--headed'], env: { APP_ENV: 'staging' } } },
+    });
+    expect(getStaticTOMLValue(parseTOML(toml!.content))).toEqual({
+      mcp_servers: { e2e: { command: 'pnpm', args: ['exec', 'e2e', 'mcp', '--target', 'web'], startup_timeout_sec: 30 } },
+    });
+    expect(toml!.content).toContain('# Keep this comment');
     writeFileSync(path.join(dir, '.mcp.json'), json!.content);
     expect(planMcpRegistration(dir, ['.mcp.json'], { manager: 'pnpm', yarnBerry: false }).registrations).toEqual([]);
   });
@@ -121,8 +114,9 @@ describe('planMcpRegistration', () => {
     const after = getStaticTOMLValue(parseTOML(plan!.content));
     const servers = before.mcp_servers as Record<string, object> | undefined;
     expect(after).toEqual({ ...before, mcp_servers: { ...servers, e2e: { ...servers?.e2e, ...ENTRY } } });
-    for (const setting of ['APP_ENV = "staging"', 'command = "other"', 'enabled = false', '# My settings', '# server', '# launch']) {
-      if (original.includes(setting)) expect(plan!.content).toContain(setting);
+    const preserved = ['APP_ENV = "staging"', 'command = "other"', 'enabled = false', '# My settings', '# server', '# launch'].filter((setting) => original.includes(setting));
+    for (const setting of preserved) {
+      expect(plan!.content).toContain(setting);
     }
     expect(plan!.existing).toBe(true);
     writeFileSync(path.join(dir, '.codex/config.toml'), plan!.content);
@@ -170,7 +164,6 @@ describe('planMcpRegistration', () => {
     writeFileSync(path.join(dir, '.cursor', 'mcp.json'), JSON.stringify({ mcpServers: { e2e: ENTRY } }));
     expect(planMcpRegistration(dir, ['.cursor/mcp.json'], NPM).registrations).toEqual([]);
     expect(findRegisteredMcpFiles(dir)).toEqual(['.cursor/mcp.json']);
-    // A stale entry is repaired, not treated as registered.
     writeFileSync(path.join(dir, '.mcp.json'), JSON.stringify({ mcpServers: { e2e: { command: 'e2e', args: ['mcp'] } } }));
     expect(planMcpRegistration(dir, ['.mcp.json'], NPM).registrations).toHaveLength(1);
     expect(findRegisteredMcpFiles(dir)).toEqual(['.mcp.json', '.cursor/mcp.json']);
@@ -201,17 +194,14 @@ describe('planMcpRegistration', () => {
   });
 
   it.skipIf(!canLinkDir).each(['.cursor', '.codex'])('never plans a write through a linked %s directory, and reports the link', (directory) => {
-    // A junction works on Windows without the symlink privilege, and a symlink on POSIX.
     const elsewhere = mkdtempSync(path.join(os.tmpdir(), 'e2e-mcp-elsewhere-'));
     try {
-      // The target already registers e2e: discovery must not follow the link and call it registered.
       const file = directory === '.cursor' ? 'mcp.json' : 'config.toml';
       writeFileSync(path.join(elsewhere, file), file.endsWith('.json') ? JSON.stringify({ mcpServers: { e2e: ENTRY } }) : '[mcp_servers.e2e]\ncommand = "node"\n');
       symlinkSync(elsewhere, path.join(dir, directory), 'junction');
       const { registrations, links } = planMcpRegistration(dir, [`${directory}/${file}`], NPM);
       expect(registrations).toEqual([]);
       expect(links).toEqual([{ relative: directory, target: realpathSync(elsewhere) }]);
-      // Nothing was written through the link, and it is not counted as registered.
       expect(readdirSync(elsewhere)).toEqual([file]);
       expect(findRegisteredMcpFiles(dir)).toEqual([]);
     } finally {
@@ -223,14 +213,12 @@ describe('planMcpRegistration', () => {
     const elsewhere = mkdtempSync(path.join(os.tmpdir(), 'e2e-mcp-elsewhere-'));
     try {
       const target = path.join(elsewhere, 'real.json');
-      // The target already registers e2e: discovery must not follow the link and call it registered.
       const original = JSON.stringify({ mcpServers: { e2e: ENTRY, other: { command: 'x' } } });
       writeFileSync(target, original);
       symlinkSync(target, path.join(dir, '.mcp.json'), 'file');
       const { registrations, links } = planMcpRegistration(dir, ['.mcp.json'], NPM);
       expect(registrations).toEqual([]);
       expect(links).toEqual([{ relative: '.mcp.json', target: realpathSync(target) }]);
-      // The target is untouched: nothing was read or written through the link, and it is not counted as registered.
       expect(readFileSync(target, 'utf8')).toBe(original);
       expect(lstatSync(path.join(dir, '.mcp.json')).isSymbolicLink()).toBe(true);
       expect(findRegisteredMcpFiles(dir)).toEqual([]);

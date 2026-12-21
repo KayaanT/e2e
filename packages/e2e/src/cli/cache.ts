@@ -1,44 +1,19 @@
-/**
- * `e2e cache`: what is in the replay cache, and how to get rid of it.
- *
- * The store is a directory of digest-named files, so a committed cache is
- * unreadable without a reader: `ls` prints each entry's provenance — the test,
- * the target, the instruction digest, its age, and how many actions it would
- * replay — `stats` sizes the store, and `clear` empties it.
- *
- * Every command works on files only. A project that configures `cache.store`
- * replaced the filesystem with its own store, and this CLI has no way to
- * enumerate it, so it says so instead of listing an empty directory.
- */
-
 import { readdir, rm, rmdir } from 'node:fs/promises';
 import path from 'node:path';
-import type { Command } from 'commander';
 import picocolors from 'picocolors';
-import { FileCacheStore, MAX_CACHE_WIRE_BYTES } from '@e2e-dev/core/lib/cache/store';
 import { discoverConfig, loadConfigModule, missingConfigError } from '../config/load.ts';
-import { resolveConfig } from '../config/resolve-run.ts';
 import { errorMessage } from '@e2e-dev/core/lib/internal/errors';
 import { redactError } from '@e2e-dev/core/lib/run/secrecy';
 import { visibleWidth } from '../report/format.ts';
+import type { CacheCommand } from './cache-command.ts';
 import { formatBytes } from './format-bytes.ts';
-import { docsLine, examples } from './help.ts';
-
-type CacheCommand = 'ls' | 'clear' | 'stats';
-
-/** The `--cache-dir` help line `e2e run` and every `e2e cache` command share. */
-export const CACHE_DIR_DESCRIPTION =
-  'replay cache directory, relative to the project root (default: E2E_CACHE_DIR, else cache.dir in the config, else .e2e/cache)';
 
 interface CacheOptions {
-  /** Explicit config path; the nearest config file when absent. */
   readonly config?: string;
-  /** `--cache-dir`: the store directory, over `E2E_CACHE_DIR` and `cache.dir`. */
   readonly cacheDir?: string;
   readonly cwd?: string;
 }
 
-/** One entry as `ls` prints it, or a file that is not a readable entry. */
 interface CacheEntrySummary {
   readonly keyHash: string;
   readonly bytes: number;
@@ -53,26 +28,16 @@ interface CacheEntrySummary {
 interface CacheContents {
   readonly directory: string;
   readonly entries: readonly CacheEntrySummary[];
-  /** Digest-named files the store could not read: a miss to the runner too. */
   readonly unreadable: readonly { readonly name: string; readonly bytes: number }[];
-  /** Files in the directory that are not cache-shaped; never touched. */
   readonly foreign: readonly string[];
 }
 
-/** Store file names: the key digest, as `FileCacheStore` writes them. */
 const ENTRY_FILE = /^([a-f0-9]{64})\.json$/u;
-/** A crashed writer's leftover; a store file for cleanup purposes. */
 const TEMPORARY_FILE = /^[a-f0-9]{64}\.json\.[a-f0-9]{16}\.tmp$/u;
 
-/** Digest prefix printed instead of the full 64 hex characters. */
 const DIGEST_PREFIX_CHARS = 12;
 
-/**
- * Runs one `e2e cache` command against the configured store directory.
- * Returns the process exit code: 2 for a config or filesystem error, 0
- * otherwise — an empty or absent cache is a fact, not a failure.
- */
-async function cache(command: CacheCommand, options: CacheOptions = {}): Promise<number> {
+export async function runCacheCommand(command: CacheCommand, options: CacheOptions = {}): Promise<number> {
   let directory: string;
   try {
     directory = await resolveCacheDirectory(options);
@@ -97,49 +62,12 @@ async function cache(command: CacheCommand, options: CacheOptions = {}): Promise
   }
 }
 
-/** Registers `e2e cache` and its `ls`, `clear`, and `stats` subcommands on `program`. */
-export function registerCacheCommand(program: Command): void {
-  const cacheCommand = program
-    .command('cache')
-    .summary('inspect, measure, and clear the replay cache')
-    .description(
-      'Read the replay cache the runs write, under .e2e/cache by default: what a committed cache holds, how much room it takes, and how to empty it. Reads the same config as e2e run, so --cache-dir, E2E_CACHE_DIR, cache.dir, and --config decide which store is meant.',
-    )
-    .addHelpText(
-      'after',
-      ['', examples(['e2e cache ls', 'e2e cache stats', 'e2e cache clear']), '', docsLine('/reference/cli#e2e-cache')].join('\n'),
-    );
-
-  const cacheSubcommand = (name: CacheCommand, summary: string, description: string): void => {
-    cacheCommand
-      .command(name)
-      .summary(summary)
-      .description(description)
-      .option('--config <path>', 'config file (default: the nearest e2e.config.ts, .mts, .js, or .mjs)')
-      .option('--cache-dir <dir>', CACHE_DIR_DESCRIPTION)
-      .action(async (options: { config?: string; cacheDir?: string }) => {
-        process.exitCode = await cache(name, options);
-      });
-  };
-
-  cacheSubcommand(
-    'ls',
-    'list the cached traces',
-    'Print one row per cached trace: the test and target it was recorded for, the digest of its instruction, its age, and how many actions a replay would run.',
-  );
-  cacheSubcommand('clear', 'delete every cached trace', 'Delete the cache files and the directory itself; files the runner never wrote are left alone.');
-  cacheSubcommand('stats', 'print the entry count and size', 'Print the store directory, how many readable entries it holds, and how many bytes they take.');
-}
-
-/**
- * The store directory from the project's resolved config, so `--cache-dir`,
- * `E2E_CACHE_DIR`, `cache.dir`, and `--config` mean here what they mean to a run.
- */
 async function resolveCacheDirectory(options: CacheOptions): Promise<string> {
   const cwd = options.cwd ?? process.cwd();
   const discovered = discoverConfig(cwd, options.config);
   if (discovered.configPath === undefined) throw missingConfigError(cwd);
   const raw = await loadConfigModule(discovered.configPath);
+  const { resolveConfig } = await import('../config/resolve-run.ts');
   const config = resolveConfig(raw, {
     projectRoot: discovered.projectRoot,
     configPath: discovered.configPath,
@@ -154,13 +82,8 @@ async function resolveCacheDirectory(options: CacheOptions): Promise<string> {
   return config.cache.dir;
 }
 
-/**
- * Every file in the store directory, classified. Reads go through the store
- * itself, so a file this CLI calls an entry is exactly one a run would
- * replay: an oversized or unparseable file is unreadable here and a miss
- * there. A directory that does not exist is an empty store.
- */
 async function readContents(directory: string): Promise<CacheContents> {
+  const { FileCacheStore, MAX_CACHE_WIRE_BYTES } = await import('@e2e-dev/core/lib/cache/store');
   const store = new FileCacheStore({ directory, maxBytes: MAX_CACHE_WIRE_BYTES, writable: false });
   const entries: CacheEntrySummary[] = [];
   const unreadable: { name: string; bytes: number }[] = [];
@@ -202,11 +125,6 @@ async function readContents(directory: string): Promise<CacheContents> {
   return { directory, entries, unreadable, foreign };
 }
 
-/**
- * Prints one row per entry, newest last within a test, so a reviewer reads a
- * committed cache test by test. Provenance an entry does not carry — one
- * recorded before entries described themselves — prints as `-`.
- */
 function list(contents: CacheContents): number {
   if (contents.entries.length === 0) {
     process.stdout.write(`no replay cache entries in ${contents.directory}\n`);
@@ -243,7 +161,6 @@ function list(contents: CacheContents): number {
   return 0;
 }
 
-/** Prints the store's size: where it is, how many entries, how many bytes. */
 function stats(contents: CacheContents): number {
   const bytes = contents.entries.reduce((total, entry) => total + entry.bytes, 0);
   const rows: [string, string][] = [
@@ -260,11 +177,6 @@ function stats(contents: CacheContents): number {
   return 0;
 }
 
-/**
- * Deletes the store's own files and the directory when nothing else is left
- * in it. Files the store never wrote stay: `cache.dir` can point anywhere,
- * and a mistyped one must not take a project's files with it.
- */
 async function clear(contents: CacheContents): Promise<number> {
   const removable = [
     ...contents.entries.map((entry) => `${entry.keyHash}.json`),
@@ -273,7 +185,6 @@ async function clear(contents: CacheContents): Promise<number> {
   for (const name of removable) {
     await rm(path.join(contents.directory, name), { force: true });
   }
-  // Leftover temporaries are neither entries nor foreign files; they go too.
   const temporaries = await removeTemporaries(contents.directory);
   const removed = removable.length + temporaries;
   if (contents.foreign.length === 0) await rmdir(contents.directory).catch(() => undefined);
@@ -302,7 +213,6 @@ async function removeTemporaries(directory: string): Promise<number> {
   return removed;
 }
 
-/** Names what was left alone, so a surprising count has an explanation. */
 function warnAboutSkipped(contents: CacheContents): void {
   if (contents.unreadable.length > 0) {
     process.stderr.write(
@@ -316,11 +226,9 @@ function warnAboutSkipped(contents: CacheContents): void {
   }
 }
 
-/** Coarse age of one entry: the unit a reviewer cares about, nothing finer. */
 function formatAge(createdAt: string, now: number): string {
   const ms = now - Date.parse(createdAt);
   if (!Number.isFinite(ms)) return '-';
-  // A future timestamp is a clock difference between two machines, not an age.
   if (ms < 60_000) return ms < 0 ? '0m' : '<1m';
   const minutes = Math.floor(ms / 60_000);
   if (minutes < 60) return `${minutes}m`;

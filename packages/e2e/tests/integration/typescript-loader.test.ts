@@ -1,11 +1,3 @@
-/**
- * e2e's TypeScript loader through the built CLI, the way a project meets it:
- * the TypeScript features, module formats, and import forms a config and its
- * tests use, in an ES module package and in a package without
- * `"type": "module"` (a Next.js app), with worker processes, plus the source
- * locations a failure reports and a config reloaded after an edit.
- */
-
 import { execFile } from 'node:child_process';
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import os from 'node:os';
@@ -13,9 +5,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify, stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createTypeScriptProject, PACKAGE_ROOT, writeFiles } from '../helpers/typescript-project.ts';
+import { createTypeScriptProject, LOCAL_ENGINE, PACKAGE_ROOT, writeFiles } from '../helpers/typescript-project.ts';
 
-// The built loader, as a project's CLI runs it.
 const loaderModule = '../../dist/config/load.js';
 const { loadConfigModule } = (await import(loaderModule)) as typeof import('../../src/config/load.ts');
 
@@ -24,20 +15,24 @@ const CLI = path.join(PACKAGE_ROOT, 'dist', 'cli', 'bin.js');
 
 let dir: string;
 
-/** Writes `files` into the fixture project. */
 function write(files: Readonly<Record<string, string>>): void {
   writeFiles(dir, files);
 }
 
-/** A project whose package.json is `manifest`, with e2e and a workspace package linked into node_modules. */
 function createProject(manifest: Record<string, unknown>): void {
   createTypeScriptProject(dir, manifest);
 }
 
-/**
- * Runs the CLI in the project, with `env` added to this process's; resolves
- * with its output, colors stripped (CI turns them on), whatever the exit code.
- */
+function withoutBinding(name: string): NodeJS.ProcessEnv {
+  const hook = `import { registerHooks } from 'node:module';
+registerHooks({ resolve(specifier, context, next) {
+  if (specifier === ${JSON.stringify(name)}) throw new Error('Cannot find native binding');
+  return next(specifier, context);
+} });
+`;
+  return { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(hook)}` };
+}
+
 async function runCli(args: readonly string[], env: NodeJS.ProcessEnv = {}): Promise<{ code: number; stdout: string; stderr: string }> {
   try {
     const { stdout, stderr } = await execFileAsync(process.execPath, [CLI, 'run', '--no-cache', ...args], { cwd: dir, env: { ...process.env, ...env } });
@@ -49,7 +44,6 @@ async function runCli(args: readonly string[], env: NodeJS.ProcessEnv = {}): Pro
 }
 
 beforeEach(() => {
-  // Outside the repository, which would lend the fixture its ESM package and tsconfig.json.
   dir = mkdtempSync(path.join(os.tmpdir(), 'e2e-typescript-loader-'));
 });
 
@@ -82,7 +76,6 @@ describe('the TypeScript loader', () => {
     expect(report).toMatch(/"source":\{"file":"tests\/failing\/declared\.e2e\.ts","line":3,"column":\d+\}/);
   });
 
-  // Node.js 24.8.0 to 24.11.0 refuses a load result with no source before e2e's hook sees it.
   const rejectsMissingSource = /^24\.(?:[89]|10)\.|^24\.11\.0$/.test(process.versions.node);
   it.skipIf(rejectsMissingSource)('compiles a .cts a loader earlier in the chain hands on without source, as Yarn PnP does', async () => {
     createProject({ type: 'module' });
@@ -103,7 +96,6 @@ describe('the TypeScript loader', () => {
     const { code, stdout, stderr } = await runCli(['tests/plain.e2e.ts', 'tests/other.e2e.ts', '--workers', '2']);
     expect(stdout).toContain('2 passed');
     expect(code).toBe(0);
-    // Reached by the runner while it collects, so the reporter shows it under `stderr | runner`.
     const output = `${stdout}${stderr}`;
     expect(output.split('e2e ignores').length - 1).toBe(1);
     expect(output).toContain(`e2e ignores ${path.join(realpathSync(dir), 'tsconfig.json')}, which it cannot read`);
@@ -120,7 +112,6 @@ describe('the TypeScript loader', () => {
     const { code, stdout, stderr } = await runCli(['tests/late.e2e.ts']);
     expect(stdout).toContain('1 passed');
     expect(code).toBe(0);
-    // Reached inside a test, so the reporter shows it under that test's output.
     const output = `${stdout}${stderr}`;
     expect(output.split('e2e ignores').length - 1).toBe(1);
     expect(output).toContain(`e2e ignores ${path.join(realpathSync(dir), 'nested', 'tsconfig.json')}`);
@@ -128,9 +119,7 @@ describe('the TypeScript loader', () => {
 
   it('runs --version without oxc, and fails a run with TYPESCRIPT_COMPILER_UNAVAILABLE naming the binding', async () => {
     createProject({ type: 'module' });
-    const hook = "import { registerHooks } from 'node:module';\nregisterHooks({ resolve(specifier, context, nextResolve) {\n  if (specifier === 'oxc-transform') throw new Error('Cannot find native binding. npm has a bug related to optional dependencies');\n  return nextResolve(specifier, context);\n} });\n";
-    write({ 'no-oxc.mjs': hook });
-    const env = { NODE_OPTIONS: `--import ${pathToFileURL(path.join(dir, 'no-oxc.mjs')).href}` };
+    const env = withoutBinding('oxc-transform');
     const version = await execFileAsync(process.execPath, [CLI, '--version'], { cwd: dir, env: { ...process.env, ...env } });
     expect(version.stdout.trim()).toMatch(/^\d+\.\d+\.\d+/);
     const { code, stdout } = await runCli(['tests/features.e2e.ts'], env);
@@ -140,14 +129,25 @@ describe('the TypeScript loader', () => {
     expect(output).toContain(`@oxc-transform/binding-${process.platform}-${process.arch}`);
   });
 
+  it('loads the separate oxc parser only for files that need it', async () => {
+    createProject({ type: 'module' });
+    write({
+      'tests/plain.e2e.ts':
+        "/** @param note Mention @e1 and @e2e-dev/web without triggering oxc-parser. */\nimport { expect, test } from 'e2e';\ntest('plain', () => expect('tap @e1' as string).toContain('@e1'));\n",
+    });
+    const env = withoutBinding('oxc-parser');
+    const plain = await runCli(['tests/plain.e2e.ts'], env);
+    expect(plain.code, plain.stdout).toBe(0);
+    const commonJs = await runCli(['tests/features.e2e.ts'], env);
+    expect(commonJs.code).toBe(3);
+    expect(commonJs.stdout).toContain('TYPESCRIPT_COMPILER_UNAVAILABLE');
+    expect(commonJs.stdout).toContain(`@oxc-parser/binding-${process.platform}-${process.arch}`);
+  });
+
   it('runs --version, --help, and a test that takes no screenshot without @swc/anyfiles-image', async () => {
     createProject({ type: 'module' });
-    const hook = "import { registerHooks } from 'node:module';\nregisterHooks({ resolve(specifier, context, nextResolve) {\n  if (specifier === '@swc/anyfiles-image') throw new Error('Cannot find native binding. npm has a bug related to optional dependencies');\n  return nextResolve(specifier, context);\n} });\n";
-    write({
-      'no-image.mjs': hook,
-      'tests/plain.e2e.ts': "import { expect, test } from 'e2e';\n\ntest('runs', () => {\n  expect(1 as number).toBe(1);\n});\n",
-    });
-    const env = { NODE_OPTIONS: `--import ${pathToFileURL(path.join(dir, 'no-image.mjs')).href}` };
+    write({ 'tests/plain.e2e.ts': "import { expect, test } from 'e2e';\ntest('runs', () => expect(1 as number).toBe(1));\n" });
+    const env = withoutBinding('@swc/anyfiles-image');
     for (const flag of ['--version', '--help']) {
       const { stdout } = await execFileAsync(process.execPath, [CLI, flag], { cwd: dir, env: { ...process.env, ...env } });
       expect(stdout.length).toBeGreaterThan(0);
@@ -180,30 +180,44 @@ describe('the TypeScript loader', () => {
   it('names the file, line, and column of a syntax error in the config', async () => {
     createProject({ type: 'module' });
     write({ 'e2e.config.ts': "const broken: = 1;\nexport default {};\n" });
-    // Node.js names the module by its real path, which the temporary directory's may not be.
     await expect(loadConfigModule(path.join(dir, 'e2e.config.ts'))).rejects.toMatchObject({
       code: 'CONFIG_LOAD_FAILED',
       message: `failed to load config ${path.join(dir, 'e2e.config.ts')}: ${path.join(realpathSync(dir), 'e2e.config.ts')}:1:15: Unexpected token`,
     });
   });
 
+  it('reloads an edited config dependency with a user-written e2e-graph parameter', async () => {
+    createProject({ type: 'module' });
+    write({
+      'e2e.config.ts': `${LOCAL_ENGINE}
+import { name } from './name.mjs?e2e-graph=app';
+export default { targets: [{ name, engine }] };`,
+      'name.mjs': "export const name = 'first-' + new URL(import.meta.url).searchParams.get('e2e-graph');",
+    });
+    const target = async (graph: string) => (await loadConfigModule(path.join(dir, 'e2e.config.ts'), { graph })).targets?.[0]?.name;
+    expect(await target('first')).toBe('first-app');
+    write({ 'name.mjs': "export const name = 'edited-' + new URL(import.meta.url).searchParams.get('e2e-graph');" });
+    expect(await target('first')).toBe('first-app');
+    expect(await target('next')).toBe('edited-app');
+  });
+
   it('reloads an edited config graph and tsconfig.json on a graph load, and only the config file otherwise', async () => {
     createProject({ type: 'module' });
     write({
-      'e2e.config.ts': "import { defineEngine } from 'e2e/engine';\nimport { targetName } from '@lib/config-helper';\nexport default { targets: [{ name: targetName, engine: defineEngine({ name: 'local', version: '1.0.0', spiVersion: 1, platform: 'test' }) }] };\n",
+      'e2e.config.ts': "import { defineEngine } from 'e2e/engine';\nimport { targetName } from '@lib/config-helper';\nexport default { targets: [{ name: targetName, engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n",
       'lib/other.ts': "export const targetName = 'other';\n",
     });
     const configPath = path.join(dir, 'e2e.config.ts');
-    const names = async (graph: boolean) => (await loadConfigModule(configPath, { graph })).targets?.map((target) => target.name);
-    expect(await names(false)).toEqual(['local']);
-    expect(await names(true)).toEqual(['local']);
+    const names = async (graph?: string) => (await loadConfigModule(configPath, { graph })).targets?.map((target) => target.name);
+    expect(await names()).toEqual(['local']);
+    expect(await names('g1')).toEqual(['local']);
 
     write({ 'lib/config-helper.ts': "export const targetName: string = 'edited';\n" });
-    expect(await names(false)).toEqual(['local']);
-    expect(await names(true)).toEqual(['edited']);
+    expect(await names()).toEqual(['local']);
+    expect(await names('g2')).toEqual(['edited']);
 
     write({ 'tsconfig.json': JSON.stringify({ compilerOptions: { paths: { '@lib/config-helper': ['./lib/other.ts'] } } }) });
-    expect(await names(true)).toEqual(['other']);
+    expect(await names('g3')).toEqual(['other']);
   });
 });
 
@@ -214,9 +228,9 @@ describe('nested TypeScript solution loading', () => {
       'tsconfig.json': JSON.stringify({ files: [], references: [{ path: 'configs/solution.json' }] }),
       'configs/solution.json': JSON.stringify({ files: [], references: [{ path: 'app.json' }] }),
       'configs/app.json': JSON.stringify({ compilerOptions: { baseUrl: '..', paths: { '@nested/*': ['lib/*'] } }, include: ['../*.ts', '../lib/*.ts'] }),
-      'e2e.config.ts': "import { defineEngine } from 'e2e/engine'; import { targetName } from '@nested/config-helper'; export default { targets: [{ name: targetName, engine: defineEngine({ name: 'local', version: '1.0.0', spiVersion: 1, platform: 'test' }) }] };\n",
+      'e2e.config.ts': "import { defineEngine } from 'e2e/engine'; import { targetName } from '@nested/config-helper'; export default { targets: [{ name: targetName, engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n",
     });
-    const loaded = await loadConfigModule(path.join(dir, 'e2e.config.ts'), { graph: true });
+    const loaded = await loadConfigModule(path.join(dir, 'e2e.config.ts'), { graph: 'solution-load' });
     expect(loaded.targets?.[0]?.name).toBe('local');
   });
 });

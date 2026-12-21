@@ -1,19 +1,3 @@
-/**
- * The microbenchmark cases `scripts/microbench.ts` measures: small pure-JS
- * functions the runner calls per step, per observation, or per node, run
- * without a browser or a device.
- *
- * A case loads the code under test from `root`, a checkout whose packages are
- * built, so the same case measures a base and a head build. Its inputs come
- * from this checkout (the harness), never from `root`: both builds read the
- * same bytes. Every module a case loads is reached by its `dist` path, so a
- * rename on one side fails that case loudly instead of measuring something
- * else.
- *
- * Plain JavaScript, because `--jitless` turns off WebAssembly and Node's
- * TypeScript stripping needs it.
- */
-
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -22,33 +6,24 @@ import { pathToFileURL } from 'node:url';
 const HARNESS_ROOT = path.resolve(import.meta.dirname, '../..');
 const SNAPSHOTS = path.join(HARNESS_ROOT, 'packages/mobile/tests/fixtures/snapshots');
 
-/** Imports a built module of the checkout under test. */
 function load(root, relative) {
   return import(pathToFileURL(path.join(root, relative)).href);
 }
 
-/** A captured agent-device snapshot of the mobile benchmark. */
 function snapshot(platform, scenario) {
   return JSON.parse(readFileSync(path.join(SNAPSHOTS, platform, `${scenario}.json`), 'utf8'));
 }
 
-/** Values with characters that JSON escapes and URL encoding rewrites, so each spelling below differs from the raw value. */
 const SECRETS = [
   ['password', 'correct horse/battery"staple'],
   ['apiKey', 'sk-live+4f9a/8b7c=6d5e4f3a'],
   ['otp', '482913'],
 ];
 
-/** The spellings each secret is planted in: raw, JSON-escaped, URL-encoded, and upper case. */
 function spellings(value) {
   return [value, JSON.stringify(value).slice(1, -1), encodeURIComponent(value), value.toUpperCase()];
 }
 
-/**
- * About 50 KB of screen text the way a model reads it: every committed tree
- * of the mobile benchmark, with each secret planted once in every spelling
- * redaction has to catch.
- */
 function screenText() {
   const lines = [];
   for (const platform of ['android', 'ios']) {
@@ -66,7 +41,6 @@ function screenText() {
   return lines.join('\n');
 }
 
-/** Checks a redacted text: no spelling of any secret is left, and each planted spelling became a marker. */
 function checkRedacted(result) {
   assert.equal(typeof result, 'string');
   for (const [name, value] of SECRETS) {
@@ -76,11 +50,6 @@ function checkRedacted(result) {
   }
 }
 
-/**
- * A product catalog of `count` cards under one list, the shape a long
- * scrolled screen reads as: each card a list item holding a heading, a price,
- * and two buttons.
- */
 function catalogTree(count) {
   let next = 0;
   const node = (fields, children) => ({
@@ -112,13 +81,6 @@ function catalogTree(count) {
 
 const text = (value, exact = true) => ({ kind: 'string', value, exact });
 
-/**
- * Each case: `name` (`<area>/<input>`, stable across revisions), `warmup`
- * iterations run before the measured loop so tier-up happens there, the
- * smallest measured `iterations` count, and `load(root)`, which builds a
- * workload: `run()` is one iteration, `check(result)` validates the last
- * result outside the measured loop.
- */
 export const CASES = [
   {
     name: 'redact/screen-text',
@@ -152,7 +114,6 @@ export const CASES = [
     async load(root) {
       const { SecretLedger, StreamRedactor } = await load(root, 'packages/core/dist/internal/redact.js');
       const ledger = new SecretLedger(SECRETS);
-      // Output that echoes redacted text, such as a runner log, carries markers the redactor must leave as they are.
       const input = screenText()
         .split('\n')
         .map((line, index) => (index % 20 === 0 ? `<secret:apiKey> ${line}` : line))
@@ -167,6 +128,27 @@ export const CASES = [
           return out + stream.flush();
         },
         check: checkRedacted,
+      };
+    },
+  },
+  {
+    name: 'cache/shared-values',
+    description: 'Record a change between two forms with 1,000 different labels and the same value in every field',
+    warmup: 3,
+    iterations: 4,
+    async load(root) {
+      const { describeDelta } = await load(root, 'packages/core/dist/cache/anchors.js');
+      const { MAX_TRACE_ANCHORS } = await load(root, 'packages/core/dist/cache/trace.js');
+      const fields = (prefix) => Array.from({ length: 1_000 }, (_, i) => {
+        const id = String(i);
+        return [id, { ref: { id, revision: 'r' }, role: 'textbox', name: `${prefix} ${i}`, value: '0' }];
+      });
+      const start = fields('Shipping');
+      const end = fields('Billing');
+      const expected = (rows) => rows.slice(0, MAX_TRACE_ANCHORS).map(([, { role, name, value }]) => ({ role, name, value }));
+      return {
+        run: () => describeDelta(new Map(start), new Map(end), false),
+        check: (delta) => assert.deepEqual(delta, { appeared: expected(end), gone: expected(start) }),
       };
     },
   },
@@ -195,6 +177,32 @@ export const CASES = [
       return {
         run: () => expressions.map((expression) => resolveExpression(expression, tree).length),
         check: (counts) => assert.deepEqual(counts, [1, 22, 1]),
+      };
+    },
+  },
+  {
+    name: 'mobile/row-queries',
+    description: 'Resolve echoed labels, scoped text and a descendant filter over 400 mobile rows',
+    warmup: 10,
+    iterations: 15,
+    async load(root) {
+      const { projectSnapshot } = await load(root, 'packages/mobile/dist/nodes.js');
+      const { resolveExpression } = await load(root, 'packages/mobile/dist/locate.js');
+      const rows = Array.from({ length: 400 }, (_, i) => [
+        { index: 2 * i, type: 'Cell', label: 'Details' },
+        { index: 2 * i + 1, parentIndex: 2 * i, type: 'StaticText', label: 'Details' },
+      ]);
+      let id = 0;
+      const { index } = projectSnapshot(rows.flat(), { mintId: () => String(++id) });
+      const cells = { kind: 'query', query: { kind: 'role', value: text('listitem') } };
+      const expressions = [
+        { kind: 'query', query: { kind: 'label', value: text('Details') } },
+        { kind: 'query', query: { kind: 'role', value: text('text') }, scope: cells },
+        { kind: 'filter', source: cells, hasText: text('Sold out') },
+      ];
+      return {
+        run: () => expressions.map((expression) => resolveExpression(expression, index, 'ios').length),
+        check: (counts) => assert.deepEqual(counts, [400, 400, 0]),
       };
     },
   },

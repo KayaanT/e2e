@@ -1,11 +1,6 @@
 import { test } from '@e2e-dev/desktop';
 import { expect } from 'e2e';
 
-/**
- * TaskBoard, a SwiftUI app, driven in the background. No test pins a window
- * before it needs a second one: on macOS 27 a press inside a sheet adds a
- * system dialog window to the app, which must never become the screen.
- */
 test.describe('TaskBoard (SwiftUI)', () => {
   test.beforeEach(async ({ app }) => {
     await app.open();
@@ -38,7 +33,6 @@ test.describe('TaskBoard (SwiftUI)', () => {
   });
 
   test('checks a toggle and steps a stepper as the first action in a fresh sheet', async ({ screen }) => {
-    // The first press inside a SwiftUI sheet answers with an error although it lands: the driver judges it by the state it led to, so the check passes.
     await screen.getByRole('button', 'New Task').tap();
     const flagged = screen.getByTestId('new-flagged');
     await flagged.check();
@@ -53,7 +47,6 @@ test.describe('TaskBoard (SwiftUI)', () => {
     await screen.getByRole('button', 'New Task').tap();
     const estimate = screen.getByTestId('new-estimate');
     await estimate.fill('3');
-    // 2.5 steps past the value and back. 40 is outside the stepper's range: refused before any step.
     const refusals = [
       ['2.5', 'goes past the value'],
       ['40', 'outside the range'],
@@ -81,7 +74,6 @@ test.describe('TaskBoard (SwiftUI)', () => {
   });
 
   test('keeps reading the app window a while after a press inside a sheet', async ({ screen }) => {
-    // On macOS 27 a system dialog window joins the app a few seconds after such a press; the screen stays the app's.
     await screen.getByRole('button', 'New Task').tap();
     await screen.getByTestId('new-flagged').check();
     await new Promise((resolve) => setTimeout(resolve, 4_000));
@@ -113,7 +105,6 @@ test.describe('TaskBoard (SwiftUI)', () => {
   });
 
   test('filters with the toolbar search field', async ({ screen }) => {
-    // At the window's first size the toolbar has no room for the field, and it collapses into a button that opens it.
     await screen.getByRole('button', 'Search').tap();
     await screen.getByRole('textbox', 'Search tasks').fill('bank');
     await expect(screen.getByTestId('count')).toHaveText('1 shown');
@@ -123,11 +114,9 @@ test.describe('TaskBoard (SwiftUI)', () => {
   });
 
   test('chooses from a toolbar menu button', async ({ screen }) => {
-    // Work lists "Write release notes" (High) before "Review pull request" (Medium), the order they were added in.
     await screen.getByRole('tree', 'Sidebar').selectOption('Work, 2');
     const firstTask = screen.getByTestId('tasks').getByRole('checkbox').first();
     await screen.getByRole('button', 'Sort').tap();
-    // An open SwiftUI menu lists each of its items twice.
     await screen.getByRole('menuitem', 'By Title').first().tap();
     await expect(screen.getByTestId('status')).toHaveText('Sorted by title');
     await expect(firstTask).toHaveAccessibleName('Review pull request');
@@ -178,16 +167,15 @@ test.describe('TaskBoard (SwiftUI)', () => {
     await expect(screen.getByRole('checkbox', 'Buy milk')).toBeHidden();
   });
 
-  test('sends keys to a window with no control that takes keyboard focus', async ({ screen, context, desktop }) => {
-    const keypad = await desktop.waitForWindow(() => screen.getByRole('button', 'Keypad').tap());
+  test('sends keys to a window with no control that takes keyboard focus', async ({ screen, context }) => {
+    const keypad = await context.waitForScreen(() => screen.getByRole('button', 'Keypad').tap());
     expect(await keypad.title()).toBe('Keypad');
-    const [keypadScreen] = await context.screens({ title: 'Keypad' });
-    const display = keypadScreen!.getByTestId('keypad-display');
+    const display = keypad.getByTestId('keypad-display');
     await expect(display).toHaveText('Empty');
-    await desktop.keyboard.press('4');
-    await desktop.keyboard.press('2');
+    await keypad.keyboard.press('4');
+    await keypad.keyboard.press('2');
     await expect(display).toHaveText('42');
-    await desktop.keyboard.press('Backspace');
+    await keypad.keyboard.press('Backspace');
     await expect(display).toHaveText('4');
   });
 

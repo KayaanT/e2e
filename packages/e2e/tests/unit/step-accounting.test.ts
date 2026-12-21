@@ -1,22 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import type { OperationContext } from '@e2e-dev/core/lib/engine/surface';
+import type { EngineCall } from '@e2e-dev/core/lib/engine/surface';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
 import type { AgentContext } from '@e2e-dev/core/lib/agent/invocation';
 import { StepAccounting } from '@e2e-dev/core/lib/agent/step-accounting';
 import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 import { MAX_REASONING_CHARS } from '@e2e-dev/core/lib/agent/usage';
 
-/** The slice of a runtime accounting reads: an engine that mints operation contexts and a config with an action timeout. */
 function runtime(): AgentContext & { steps: StepRecorder } {
   const signal = new AbortController().signal;
   const engine = {
     signal,
     deadline: (timeoutMs: number) => new Deadline(timeoutMs),
-    operation: (timeoutMs?: number): OperationContext => ({
+    operation: (timeoutMs?: number): EngineCall => ({
       signal,
       timeoutMs: timeoutMs ?? 1_000,
-      runId: 'run-1',
-      attemptId: 'a1',
       origin: 'test',
     }),
   };
@@ -38,7 +35,6 @@ describe('step accounting operation contexts', () => {
     expect(accounting.actionOperation().origin).toBe('agent');
     expect(accounting.operation().origin).toBe('agent');
     accounting.replaying(true);
-    // Both contexts: targeted actions take actionOperation(), navigation takes operation().
     expect(accounting.replayingTrace).toBe(true);
     expect(accounting.actionOperation().origin).toBe('test');
     expect(accounting.operation().origin).toBe('test');

@@ -1,23 +1,3 @@
-/**
- * `e2e feedback`: one report about e2e itself, from a person or the coding
- * agent in their shell, sent to the e2e team as a single PostHog event.
- *
- * Feedback is not telemetry: it leaves the machine only when asked for, so a
- * saved `e2e telemetry disable` does not stop it, and it carries the words
- * someone typed. `E2E_TELEMETRY_DISABLED` and `DO_NOT_TRACK` do stop it: an
- * operator sets those on a CI job or a fleet to send nothing at all, and an
- * agent there may run the command without a person asking. What it attaches on its own is the anonymous machine facts every
- * telemetry event carries. Before anything is sent, the value of every
- * secret-named environment variable and every well-known token shape is
- * rewritten, so an error message pasted whole does not carry a key along.
- * `--dry-run` prints the event and sends nothing.
- *
- * A report from a version older than the latest release is refused, since the
- * problem may already be fixed. A bug without a deterministic reproduction
- * goes to GitHub instead, where the team can ask the reporter for one: the
- * command prints a prefilled issue link and sends nothing.
- */
-
 import { uuidv7, timestamp } from '@e2e-dev/core/lib/internal/ids';
 import { createRedactor } from '@e2e-dev/core/lib/internal/redact';
 import { latestRelease, olderThan } from '../internal/release.ts';
@@ -25,40 +5,18 @@ import { MIN_SECRET_LENGTH, secretLength } from '@e2e-dev/core/lib/config/secret
 import { collectEnvironment, type TelemetryEnvironment } from '../telemetry/environment.ts';
 import { postBatch, type PostHogEvent } from '../telemetry/posthog.ts';
 import type { Telemetry, TelemetryDisabledBy } from '../telemetry/telemetry.ts';
-
-export const FEEDBACK_TYPES = ['bug', 'docs', 'feature', 'other'] as const;
-export type FeedbackType = (typeof FEEDBACK_TYPES)[number];
-
-/** The most characters each text field may hold. */
-export const FEEDBACK_LIMITS = {
-  message: 2000,
-  task: 1500,
-  expected: 1500,
-  actual: 1500,
-  approach: 1500,
-  repro: 1500,
-  command: 200,
-  agent: 200,
-} as const;
-
-export type FeedbackField = keyof typeof FEEDBACK_LIMITS;
-
-/** The most characters an error code may hold. */
-export const ERROR_CODE_LIMIT = 64;
+import { FEEDBACK_LIMITS, type FeedbackField, type FeedbackType } from './feedback-bounds.ts';
 
 export interface FeedbackReport extends Partial<Record<FeedbackField, string>> {
   readonly type: FeedbackType;
   readonly message: string;
-  /** The e2e error code involved, such as `LOCATOR_AMBIGUOUS`. */
   readonly errorCode?: string;
 }
 
 export interface FeedbackOptions {
   readonly version: string;
   readonly telemetry: Telemetry;
-  /** Print the event instead of sending it. */
   readonly dryRun?: boolean;
-  /** Send even when a newer e2e release exists. */
   readonly allowOutdated?: boolean;
   readonly env?: NodeJS.ProcessEnv;
   readonly cwd?: string;
@@ -66,22 +24,16 @@ export interface FeedbackOptions {
 }
 
 const EVENT = 'e2e_feedback';
-/** A person waits on this request, so it gets longer than the telemetry flush, but never hangs. */
 const SEND_TIMEOUT_MS = 10_000;
 const ISSUES_URL = 'https://github.com/e2e-inc/e2e/issues';
 const NEW_BUG_URL = `${ISSUES_URL}/new`;
-/** The registry check never holds the report up for long; a slow or failed one is skipped. */
 const LATEST_TIMEOUT_MS = 3000;
-/** GitHub rejects longer new-issue URLs. */
 const MAX_ISSUE_URL_LENGTH = 8000;
 
-/** Environment variable names whose values are treated as secrets. */
 const SECRET_NAME = /KEY|TOKEN|SECRET|PASS|_PWD|CREDENTIAL|AUTH|COOKIE|PRIVATE/i;
 
-/** Token shapes rewritten wherever they appear, whether or not a variable holds them. */
 const TOKEN_PATTERNS: readonly (readonly [pattern: RegExp, replacement: string])[] = [
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, '<redacted>'],
-  // A credential holds a digit; the requirement spares prose such as "Basic authentication".
   [/\b(Bearer|Basic)\s+(?=[A-Za-z0-9._~+/-]*\d)[A-Za-z0-9._~+/-]{12,}=*/g, '$1 <redacted>'],
   [/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi, '$1<redacted>@'],
   [/\bsk-[A-Za-z0-9_-]{16,}/g, '<redacted>'],
@@ -93,10 +45,6 @@ const TOKEN_PATTERNS: readonly (readonly [pattern: RegExp, replacement: string])
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '<redacted>'],
 ];
 
-/**
- * A redactor for this environment: each secret-named variable's value
- * becomes `<secret:NAME>`, then each token shape becomes `<redacted>`.
- */
 function feedbackRedactor(env: NodeJS.ProcessEnv): (text: string) => string {
   const secrets = Object.entries(env).flatMap(([name, value]) =>
     value !== undefined && SECRET_NAME.test(name) && secretLength(value) >= MIN_SECRET_LENGTH ? [[name, value] as const] : [],
@@ -105,7 +53,6 @@ function feedbackRedactor(env: NodeJS.ProcessEnv): (text: string) => string {
   return (text) => TOKEN_PATTERNS.reduce((out, [pattern, replacement]) => out.replace(pattern, replacement), redactSecrets(text));
 }
 
-/** The event as PostHog receives it: the report redacted, the machine facts, and no person profile or location. */
 function feedbackEvent(report: FeedbackReport, options: FeedbackOptions, environment: TelemetryEnvironment, redact: (text: string) => string): PostHogEvent {
   const id = uuidv7();
   const fields = Object.fromEntries(
@@ -123,7 +70,6 @@ function feedbackEvent(report: FeedbackReport, options: FeedbackOptions, environ
       type: report.type,
       ...fields,
       error_code: report.errorCode === undefined ? null : redact(report.errorCode),
-      // The telemetry id when telemetry is on, so a report can be read beside the sessions around it.
       distinct_id: options.telemetry.distinctId ?? `feedback:${id}`,
       $lib: 'e2e',
       $lib_version: options.version,
@@ -133,10 +79,6 @@ function feedbackEvent(report: FeedbackReport, options: FeedbackOptions, environ
   };
 }
 
-/**
- * A prefilled link to the repository's bug form. The report fills "What
- * happened" and "Versions"; the reproduction is left for the reporter.
- */
 function bugIssueUrl(report: FeedbackReport, environment: TelemetryEnvironment, redact: (text: string) => string): string {
   const lines = [
     report.message,
@@ -161,16 +103,8 @@ function bugIssueUrl(report: FeedbackReport, environment: TelemetryEnvironment, 
   return url(what);
 }
 
-/** The variables that switch feedback off along with telemetry. */
 const BLOCKING: ReadonlySet<TelemetryDisabledBy> = new Set(['E2E_TELEMETRY_DISABLED', 'DO_NOT_TRACK']);
 
-/**
- * Sends the report, or prints it under `--dry-run` or `E2E_TELEMETRY_DEBUG`.
- * Exit 0 when PostHog accepted it or a bug without `--repro` got its GitHub
- * link, 2 when the installed e2e is outdated or an opt-out variable forbids
- * sending, 3 when PostHog did not confirm it: a timeout can follow delivery,
- * so the message names the reference and never claims nothing arrived.
- */
 export async function feedback(report: FeedbackReport, options: FeedbackOptions): Promise<number> {
   const env = options.env ?? process.env;
   const fetchImpl = options.fetch ?? fetch;

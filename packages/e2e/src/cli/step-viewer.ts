@@ -1,8 +1,3 @@
-/**
- * Terminal key handling for `--step` and `screen.pause()`. While the test
- * waits, its screen or app log is available on the alternate screen.
- */
-
 import { sanitizeText } from '@e2e-dev/core/lib/internal/errors';
 import { fitColumns, terminalColumns, terminalRows, visibleWidth } from '../report/format.ts';
 import { LiveWindow } from '../report/live-window.ts';
@@ -16,7 +11,6 @@ type StepKeyboardOptions = {
   readonly interrupt: () => void;
 };
 
-/** Terminal key routing for the viewer and step prompt. */
 export class StepKeyboard {
   private readonly keyboard: Keyboard<Keypress>;
   private viewer: StepViewer | undefined;
@@ -30,12 +24,10 @@ export class StepKeyboard {
     this.keyboard = new Keyboard(stdin, (press) => press);
   }
 
-  /** Restores the main screen if the viewer is open. */
   closeViewer(): void {
     this.viewer?.close();
   }
 
-  /** Reads prompt and viewer keys in raw mode. */
   listen(): void {
     const { stream, holdSteps, interrupt } = this.options;
 
@@ -76,14 +68,12 @@ export class StepKeyboard {
     });
   }
 
-  /** Restores the main screen and turns off raw mode. */
   close(): void {
     this.closeViewer();
     this.keyboard.close();
   }
 }
 
-/** The screen or app log of a single wait on the terminal's alternate screen. */
 class StepViewer {
   private readonly terminal: ReturnType<typeof openAlternateScreen>;
   private readonly resume: () => void;
@@ -111,7 +101,6 @@ class StepViewer {
     held.context.signal.addEventListener('abort', this.close, { once: true });
   }
 
-  /** Reads the selected view. Replies to earlier reads are ignored after a switch or close. */
   async show(view: StepView): Promise<void> {
     const request = Symbol();
     this.request = request;
@@ -141,7 +130,6 @@ class StepViewer {
     this.draw();
   }
 
-  /** Handles keys in the viewer. These keys aren't sent to the test. */
   press(press: Keypress): void {
     if (press.ctrl) {
       return;
@@ -177,7 +165,6 @@ class StepViewer {
         }
 
         const text = [this.title, ...this.lines].join('\n');
-        // Queue the text while the live window is suspended so it prints before the prompt is repainted.
         this.output.printLine(text);
         this.close();
         return;
@@ -193,7 +180,6 @@ class StepViewer {
     this.draw();
   }
 
-  /** Leaves the alternate screen before redrawing the run. */
   readonly close = (): void => {
     this.request = undefined;
     process[this.stream].off('resize', this.draw);
@@ -213,7 +199,6 @@ class StepViewer {
     return Math.max(0, rows - (rows >= 5 ? 4 : 2));
   }
 
-  /** Paints one row per line. One column stays free to prevent wrapping. */
   private readonly draw = (): void => {
     const columns = Math.max(1, terminalColumns() - 1);
     const page = this.pageRows;

@@ -1,16 +1,14 @@
-/** Validates a persistent CDP binding without publishing or retaining it. */
 import type { Browser, BrowserContext, Page } from 'playwright-core';
-import { EngineError } from '@e2e-dev/core/engine';
+import { callAborted, EngineError } from '@e2e-dev/core/engine';
 import { connectCdp, type CdpTarget } from './browser-connection.ts';
 import { registerCdpSelectors, requireCdpShadowTracking } from './cdp-selectors.ts';
-import { connectionAbort, type ConnectionBudget } from './operation-budget.ts';
+import type { ConnectionBudget } from './operation-budget.ts';
 
 export type CdpEndpointResolver = (signal: AbortSignal) => string | CdpTarget | Promise<string | CdpTarget>;
 
 export interface TargetIdentity {
   readonly targetId: string;
   readonly browserContextId?: string;
-  /** The target that opened this one, such as a window that called `window.open`. */
   readonly openerId?: string;
 }
 
@@ -26,12 +24,10 @@ export interface SessionBinding {
   readonly identity?: PersistentIdentity;
 }
 
-/** A failed reconnect must never quietly provision another session. */
 export function recoveryFailed(detail: string): EngineError {
   return new EngineError('ENGINE_FAILURE', `CDP recovery failed: ${detail}`, { retryable: false });
 }
 
-/** Reads protocol identity, independent of URL, document contents, and tab order. */
 export async function targetIdentity(page: Page): Promise<TargetIdentity> {
   const session = await page.context().newCDPSession(page);
   try {
@@ -41,7 +37,6 @@ export async function targetIdentity(page: Page): Promise<TargetIdentity> {
   }
 }
 
-/** Owns an uncommitted connection until its identity is proven; aborted and late connections detach. */
 export async function attachPersistent(
   resolve: CdpEndpointResolver,
   budget: ConnectionBudget,
@@ -49,7 +44,7 @@ export async function attachPersistent(
 ): Promise<SessionBinding & { readonly identity: PersistentIdentity }> {
   const { signal } = budget;
   const deadline = Date.now() + budget.timeoutMs;
-  const check = () => { if (signal.aborted) throw connectionAbort(signal, 'CDP connection'); };
+  const check = () => { if (signal.aborted) throw callAborted(signal, 'CDP connection'); };
   check();
   const resolved = await resolve(signal);
   const connection = typeof resolved === 'string' ? { endpoint: resolved } : resolved;

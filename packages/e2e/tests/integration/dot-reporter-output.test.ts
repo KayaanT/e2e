@@ -1,5 +1,3 @@
-/** Dot progress and user output keep their own formatting through the built CLI. */
-
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
@@ -15,7 +13,6 @@ afterEach(() => {
   for (const project of projects.splice(0)) project.cleanup();
 });
 
-/** Runs the built CLI, or the public SDK for a quiet run, in a separate process. */
 function runReporters(reporters: readonly BuiltinReporter[], outputAtEnd = '', options: {
   readonly source?: string;
   readonly args?: readonly string[];
@@ -66,13 +63,15 @@ describe('dot reporter output at the process boundary', () => {
     const result = runReporters(['dot'], `process.${stream}.write('tail');`);
     expect(result.stdout).toMatch(/^\.$/mu);
     expect(result.stdout).toMatch(/Tests\s+1 passed/u);
-    if (stream === 'stdout') expect(result.stdout).toContain('\ntail\n');
+    expect(result.stdout.includes('\ntail\n')).toBe(stream === 'stdout');
     expect(result.stderr).toBe(stream === 'stderr' ? 'tail\n' : '');
   });
 
   it('ends unfinished user output on both destinations', () => {
-    const result = runReporters(['dot'], `process.stdout.write('stdout tail'); process.stderr.write('stderr tail');`);
-    expect(result.stdout).toContain('\nstdout tail\n');
+    const result = runReporters(['dot'], `process.stdout.write('runner log\\n'); process.stdout.write('stdout tail'); process.stderr.write('stderr tail');`);
+    expect(result.stdout).toContain('\nrunner log\nstdout tail\n');
+    expect(result.stdout).not.toContain('stdout | runner');
+    expect(result.stdout).not.toContain('stderr | runner');
     expect(result.stderr).toBe('stderr tail\n');
   });
 
@@ -96,14 +95,6 @@ describe('dot reporter output at the process boundary', () => {
     expect(result.stdout + result.stderr).toMatch(/list.*dot|dot.*list/u);
   });
 
-  it('prints genuine runner output without adding list headings', () => {
-    const result = runReporters(['dot'], `process.stdout.write('runner log\\n');`);
-    const output = result.stdout + result.stderr;
-    expect(output).toContain('\nrunner log\n');
-    expect(output).not.toContain('stdout | runner');
-    expect(output).not.toContain('stderr | runner');
-  });
-
   it.each([
     { label: 'dot', reporters: ['dot'] as const },
     { label: 'dot,json', reporters: ['dot', 'json'] as const },
@@ -119,7 +110,7 @@ test('compares the wrong number', () => { expect(1).toBe(2); });
     const json = reporters.some((id) => id === 'json');
     const human = json ? result.stderr : result.stdout;
     if (json) assertValidReport(JSON.parse(result.stdout));
-    else expect(result.stderr).toBe('');
+    expect(result.stderr).toMatch(json ? /^ RUN /mu : /^$/u);
     expect(human).toMatch(/^ RUN /mu);
     expect(human).toContain('Failed Tests');
     expect(human).toContain('compares the wrong number');

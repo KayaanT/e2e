@@ -1,17 +1,17 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { loadEngine } from '../../src/mcp/default-engine.ts';
+import { loadEngine } from '../../src/session/default-engine.ts';
 
-/** A module whose default export returns what `defineEngine` brands, carrying the options it was called with. */
-const FACTORY = `export default (options) => ({ [Symbol.for('e2e.engine.v1')]: true, spiVersion: 1, name: 'fake', options });\n`;
+const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string };
+
+const FACTORY = `export default (options) => ({ name: 'fake', version: '1.0.0', platform: 'test', options });\n`;
 
 let root: string;
 let lookup: { cwd: string; enginesDir: string };
 
-/** Installs `name` under `dir/node_modules` with `source` as its entry, and `subpaths` as further entries, each exported under `condition`. */
 function install(dir: string, name: string, source: string, subpaths: Readonly<Record<string, string>> = {}, condition = 'default'): void {
   const packageDir = path.join(dir, 'node_modules', name);
   mkdirSync(packageDir, { recursive: true });
@@ -93,9 +93,7 @@ describe('loadEngine', () => {
     expect(engine.options.device.region).toBe('eu');
     expect(engine.options.device.acquire()).toBe('leased');
     expect(engine.options.pool[0]?.name).toBe('cloud');
-    // An object with any other key is an option value, not a factory call.
     expect(engine.options.app).toEqual({ package: 'left alone', bundleId: 'x' });
-    // Nor is the options object itself, whatever its keys.
     expect(await loadEngine({ package: 'engine', options: { package: 'com.example.app' } }, lookup)).toMatchObject({ options: { package: 'com.example.app' } });
   });
 
@@ -120,12 +118,21 @@ describe('loadEngine', () => {
   it('names the install command for a package that is nowhere, the engine or one of its options', async () => {
     await expect(loadEngine({ package: '@acme/absent/web' }, lookup)).rejects.toMatchObject({
       code: 'ENGINE_NOT_INSTALLED',
-      message: expect.stringContaining(`npm install --prefix ${JSON.stringify(lookup.enginesDir)} @acme/absent;`),
+      message: expect.stringContaining(`npm install --prefix ${JSON.stringify(lookup.enginesDir)} @acme/absent e2e@${version} @e2e-dev/core@${version}\``),
     });
     install(lookup.cwd, 'engine', FACTORY);
     await expect(loadEngine({ package: 'engine', options: { device: { package: 'absent-cloud' } } }, lookup)).rejects.toMatchObject({
       code: 'ENGINE_NOT_INSTALLED',
       message: expect.stringContaining('is read as a factory call, and package absent-cloud is not installed'),
+    });
+  });
+
+  it('names the pinned reinstall command when an import from the engines directory fails', async () => {
+    install(lookup.enginesDir, '@acme/stale', FACTORY, { web: `throw new Error('incompatible core');\n` });
+    await expect(loadEngine({ package: '@acme/stale/web' }, lookup)).rejects.toMatchObject({
+      code: 'INVALID_CONFIG',
+      cause: expect.objectContaining({ message: 'incompatible core' }),
+      message: expect.stringContaining(`npm install --prefix ${JSON.stringify(lookup.enginesDir)} @acme/stale e2e@${version} @e2e-dev/core@${version}\``),
     });
   });
 
@@ -143,17 +150,15 @@ describe('loadEngine', () => {
     await expect(loadEngine({ package: name }, lookup)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
   });
 
-  it('refuses an export that is no factory, one that returns no engine, and an engine on another contract', async () => {
+  it('refuses an export that is no factory and one that returns no engine', async () => {
     install(lookup.cwd, 'named-only', `export const engine = () => ({});\nexport const limit = 3;\n`);
     install(lookup.cwd, 'not-an-engine', `export default () => ({ name: 'plain object' });\n`);
-    install(lookup.cwd, 'old-contract', FACTORY.replace('spiVersion: 1', 'spiVersion: 0'));
     await expect(loadEngine({ package: 'named-only' }, lookup)).rejects.toMatchObject({
       code: 'INVALID_CONFIG',
       message: expect.stringContaining('is not a function, so there is nothing to call; its functions: engine. Name one with export'),
     });
     await expect(loadEngine({ package: 'named-only', export: 'constructor.prototype' }, lookup)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     await expect(loadEngine({ package: 'not-an-engine' }, lookup)).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('did not return an engine') });
-    await expect(loadEngine({ package: 'old-contract' }, lookup)).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('engine contract 0') });
   });
 });
 
@@ -174,7 +179,7 @@ describe('loadEngine runtime export conditions', () => {
       'const loaded = (await loadEngine({ package: "cond" }, { cwd: process.cwd(), enginesDir: process.cwd() })).name;',
       'console.log(JSON.stringify({ native, loaded }));',
     ].join('\n');
-    const loader = new URL('../../src/mcp/default-engine.ts', import.meta.url).href;
+    const loader = new URL('../../src/session/default-engine.ts', import.meta.url).href;
     const child = spawnSync(process.execPath, [...flags, '--input-type=module', '-e', program, '--', loader], { cwd: lookup.cwd, encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '', ...env } });
     expect(child.status, child.stderr).toBe(0);
     expect(JSON.parse(child.stdout.trim())).toEqual({ native: expected, loaded: expected });
@@ -213,17 +218,14 @@ describe('loadEngine nested export conditions', () => {
     writeFileSync(path.join(dir, 'outer.js'), FACTORY.replace('fake', 'outer'));
     writeFileSync(path.join(dir, 'other.js'), FACTORY.replace('fake', 'other'));
     writeFileSync(path.join(dir, 'inner.cjs'), FACTORY.replace('export default', 'module.exports =').replace('fake', 'inner'));
-    const loader = new URL('../../src/mcp/default-engine.ts', import.meta.url).href;
+    const loader = new URL('../../src/session/default-engine.ts', import.meta.url).href;
     const child = spawnSync(process.execPath, ['--input-type=module', '-e', PROGRAM, '--', loader, spec], { cwd: lookup.cwd, encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
     expect(child.status, child.stderr).toBe(0);
     const { native, loaded } = JSON.parse(child.stdout.trim()) as { native: unknown; loaded: unknown };
-    if (expected !== null) {
-      expect(native).toBe(expected);
-      expect(loaded).toBe(expected);
-      return;
-    }
-    expect(native).toMatchObject({ code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
-    expect(loaded).toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('package ' + spec + ' is installed at ' + dir + ' but its entry cannot be resolved') });
+    const nativeError = expect.objectContaining({ code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
+    const loadError = expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('package ' + spec + ' is installed at ' + dir + ' but its entry cannot be resolved') });
+    expect(native).toEqual(expected ?? nativeError);
+    expect(loaded).toEqual(expected ?? loadError);
   });
 
   it('reports the first installed copy whose conditions block the entry, and looks no further for it', async () => {

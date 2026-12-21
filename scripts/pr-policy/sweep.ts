@@ -1,19 +1,5 @@
-/**
- * Daily close of community pull requests (`.github/workflows/pr-policy-sweep.yml`):
- *
- * - flagged by `check.ts` and still failing, on its live title and body, 72
- *   hours after the check's comment;
- * - open for more than a month with fewer than 2 positive reactions, unless a
- *   maintainer approved it or it was reopened after an earlier sweep.
- *
- * A PR labeled `maintainer takeover` is never closed, and the stale close
- * skips one labeled `needs:maintainer-decision`.
- *
- * `--dry-run` lists what it would close. `--max-close <n>` caps the closes
- * per run (default 20).
- */
-
-import { addLabel, clear, closeWithComment, flag, graphql, livePullRequest, policyComment } from './github.ts';
+import { addLabel, graphql } from '../github/client.ts';
+import { clear, closeWithComment, flag, livePullRequest, policyComment } from './github.ts';
 import {
   COMPLIANCE_CLOSE_MESSAGE,
   COMPLIANCE_LABEL,
@@ -54,7 +40,6 @@ if (!Number.isInteger(maxClose) || maxClose < 0) {
   process.exit(2);
 }
 
-/** Every open pull request, shaped for the rules. */
 async function openPullRequests(): Promise<Open[]> {
   const all: Open[] = [];
   let after: string | null = null;
@@ -101,7 +86,6 @@ async function openPullRequests(): Promise<Open[]> {
 const now = new Date();
 let closed = 0;
 
-/** Closes one PR unless the cap is reached; returns false once it is. */
 async function close(pr: Open, reason: string, after: () => Promise<void>): Promise<boolean> {
   if (closed >= maxClose) return false;
   closed++;
@@ -110,11 +94,6 @@ async function close(pr: Open, reason: string, after: () => Promise<void>): Prom
   return true;
 }
 
-/**
- * Settles a flagged PR on its live title, body, and labels: clears a fixed or taken over one, closes
- * one still failing after the grace period, and re-flags one whose comment is gone.
- * Returns false once the close cap is reached.
- */
 async function settleFlagged(pr: Open): Promise<boolean> {
   const found = outstanding(await livePullRequest(pr.number));
   const existing = await policyComment(pr.number);

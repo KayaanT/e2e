@@ -4,7 +4,7 @@ import { copyFile, mkdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { isStrictlyInside } from '@e2e-dev/core/lib/internal/paths';
-import { outputLayout } from '@e2e-dev/core/lib/run/output';
+import { outputLayout } from '../run/output.ts';
 import type { Report1Document, ReportAttempt, ReportSerialAttempt } from './build.ts';
 import type { ShardInput } from './merge-input.ts';
 
@@ -16,8 +16,6 @@ export function mergedAttempt<Attempt extends ReportAttempt | ReportSerialAttemp
   const artifacts = attempt.artifacts.map((artifact) => {
     const relative = artifact.path;
     if (relative === undefined) return artifact;
-    // The wire schema alone does not guarantee that the string is a portable,
-    // relative filesystem path. Check its components before copying it.
     if (/^[A-Za-z]:/u.test(relative) || relative.includes('\\') || relative.includes('\0') || relative.split('/').some((part) => part === '' || part === '.' || part === '..')) {
       throw new Error(`invalid local artifact path in shard ${shard}`);
     }
@@ -26,7 +24,6 @@ export function mergedAttempt<Attempt extends ReportAttempt | ReportSerialAttemp
   return { ...attempt, shard, artifacts };
 }
 
-/** Copy and verify only local files named by retained attempts. */
 export async function copyMergedArtifacts(report: Report1Document, inputs: readonly ShardInput[], destination: string): Promise<void> {
   const roots = new Map(inputs.map(({ directory, shard }) => [shard.index, outputLayout(directory).results]));
   const copied = new Map<string, { size: number; sha256: string }>();
@@ -42,8 +39,8 @@ export async function copyMergedArtifacts(report: Report1Document, inputs: reado
       const relative = merged.slice(prefix.length);
       let bytes = copied.get(merged);
       if (bytes === undefined) {
-        const from = await realpath(path.join(root, relative)).catch((cause: NodeJS.ErrnoException) => {
-          if (cause.code !== 'ENOENT') throw cause;
+        const from = await realpath(path.join(root, relative)).catch((cause: unknown) => {
+          if (!(cause instanceof Error) || !('code' in cause) || cause.code !== 'ENOENT') throw cause;
           throw new Error(`artifact "${relative}" is missing from shard ${shard}; download the entire shard output`, { cause });
         });
         if (!isStrictlyInside(root, from) || !(await stat(from)).isFile()) {
@@ -52,7 +49,6 @@ export async function copyMergedArtifacts(report: Report1Document, inputs: reado
         const to = path.join(destination, merged);
         await mkdir(path.dirname(to), { recursive: true });
         await copyFile(from, to);
-        // Verify the staged bytes, the same file the reporters will receive.
         const digest = createHash('sha256');
         await pipeline(createReadStream(to), digest);
         bytes = { size: (await stat(to)).size, sha256: digest.digest('hex') };

@@ -1,44 +1,3 @@
-/**
- * Main vs this branch, measured the same way every time. Builds the merge
- * base in a worktree under the system temp directory, builds the working
- * tree, then runs one benchmark suite through each build's own CLI in pairs,
- * in a seeded random order, until the suite's time change resolves against
- * the threshold or the pair budget runs out.
- *
- * Usage:
- *
- *   node scripts/bench-ab.ts [options] [-- <e2e run arguments>]
- *
- *   --base <ref>        compare against the merge base with this ref (origin/main)
- *   --suite <app>       the app under apps/ whose suite runs (web-benchmark)
- *   --config <file>     the suite config, relative to the app (its default)
- *   --workers <n>       e2e run --workers (1)
- *   --threshold <pct>   the change that counts, in percent (5)
- *   --floor <ms>        the smallest paired difference that counts (10)
- *   --min-pairs <n>     pairs before the first verdict (6)
- *   --max-pairs <n>     pairs at most (20)
- *   --batch <n>         pairs between verdicts (2)
- *   --warmup <n>        pairs run first and discarded (1)
- *   --timeout <min>     wall clock for the measured pairs (30)
- *   --seed <n>          order and bootstrap seed (1)
- *   --out <dir>         where result.json, summary.md, and the reports go
- *   --no-build          reuse the working tree's current build
- *   --rebuild-base      build the base worktree again
- *
- * The harness sets `e2e run --output` itself, so a forwarded `--output` (or
- * the removed `--artifacts`) is refused.
- *
- * Runs go with `CI=1`, so committed replay-cache recordings replay read-only,
- * `reuseExisting` servers start fresh per run, and no `GITHUB_*` variable is
- * passed, so the GitHub reporter never posts. A step without a recording
- * calls the model, which needs its key in the environment.
- *
- * Behavior is checked before time: a test whose status or step sequence
- * differs between the builds, or between two runs of one build, is listed
- * and left out of the timing rows. Wall-time verdicts from shared CI runners
- * are noise; read the behavior and counter sections there.
- */
-
 import { spawn, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -73,7 +32,6 @@ const { values: options, positionals: forwarded } = parseArgs({
   },
 });
 
-/** A positive integer option, or exit 2 naming it. */
 function integer(name: keyof typeof options, min = 1): number {
   const value = Number(options[name]);
   if (!Number.isInteger(value) || value < min) fail(`--${name} must be an integer of at least ${min}`);
@@ -93,7 +51,6 @@ function git(...args: string[]): string {
   return execFileSync('git', args, { cwd: REPO_ROOT, encoding: 'utf8' }).trim();
 }
 
-/** Runs a build command in `cwd`, streaming nothing unless it fails. */
 function build(cwd: string, command: string, args: string[]): void {
   try {
     execFileSync(command, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
@@ -103,14 +60,12 @@ function build(cwd: string, command: string, args: string[]): void {
   }
 }
 
-/** The root build plus the suite app's own `build` script, when it has one. */
 function buildCheckout(root: string, suite: string): void {
   build(root, 'pnpm', ['run', 'build']);
   const manifest = JSON.parse(readFileSync(path.join(root, 'apps', suite, 'package.json'), 'utf8')) as { scripts?: Record<string, string> };
   if (manifest.scripts?.['build'] !== undefined) build(path.join(root, 'apps', suite), 'pnpm', ['run', 'build']);
 }
 
-/** A worktree of `sha` under the temp directory, installed and built once. */
 function baseCheckout(sha: string, suite: string): string {
   const root = path.join(os.tmpdir(), 'e2e-bench-ab', sha);
   const marker = path.join(root, '.bench-ab-built');
@@ -127,7 +82,6 @@ function baseCheckout(sha: string, suite: string): string {
   return root;
 }
 
-/** Digest of what a suite runs: its tests, configs, and committed recordings. */
 function suiteDigest(appDir: string): string {
   const hash = createHash('sha256');
   const visit = (file: string): void => {
@@ -145,7 +99,6 @@ function suiteDigest(appDir: string): string {
   return hash.digest('hex');
 }
 
-/** The environment every run gets: CI semantics, no telemetry, no GitHub posting, the committed cache. */
 function runEnvironment(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, CI: '1', E2E_TELEMETRY_DISABLED: '1', NO_COLOR: '1' };
   delete env.E2E_CACHE_DIR;
@@ -153,7 +106,6 @@ function runEnvironment(): NodeJS.ProcessEnv {
   return env;
 }
 
-/** The report's run-level errors, one per line, or nothing when there is no parsable report. */
 function runErrors(text: string): string {
   try {
     const report = JSON.parse(text) as { run?: { errors?: readonly { code: string; message: string }[] } };
@@ -163,12 +115,6 @@ function runErrors(text: string): string {
   }
 }
 
-/**
- * Where one run's results go, and what to remove once it ended. A build with
- * `--output` keeps them in a directory inside the app, which the flag
- * requires; an older build (the merge base, before the flag) takes
- * `--artifacts` under `outDir`.
- */
 function resultArgs(root: string, appDir: string, outDir: string): { args: string[]; written: string } {
   const cli = readFileSync(path.join(root, 'packages', 'e2e', 'dist', 'cli', 'index.js'), 'utf8');
   if (cli.includes("'--output <dir>'")) {
@@ -179,7 +125,6 @@ function resultArgs(root: string, appDir: string, outDir: string): { args: strin
   return { args: ['--artifacts', written], written };
 }
 
-/** One `e2e run` through the build at `root`; exits 2 on a run that did not produce test results. */
 function runOnce(root: string, suite: string, runArgs: readonly string[], outDir: string): Promise<Sample> {
   const appDir = path.join(root, 'apps', suite);
   const results = resultArgs(root, appDir, outDir);
@@ -198,8 +143,6 @@ function runOnce(root: string, suite: string, runArgs: readonly string[], outDir
       writeFileSync(path.join(outDir, 'report.json'), text);
       rmSync(results.written, { recursive: true, force: true });
       const errors = runErrors(text);
-      // Exit 1 is failed tests, which compare like any others; a run-level
-      // error or a run that attempted nothing measured no test at all.
       if ((code !== 0 && code !== 1) || errors !== '') fail(`e2e run exited ${code} in ${appDir}\n${errors}${stderr}`);
       const sample = sampleFromReport(JSON.parse(text) as ReportDocument, wallMs);
       if (![...sample.cases.values()].some((entry) => entry.durationMs > 0)) fail(`e2e run attempted no test in ${appDir}\n${stderr}`);
@@ -229,7 +172,6 @@ if (!existsSync(path.join(REPO_ROOT, 'apps', suite, 'package.json'))) fail(`no a
 const baseSha = git('merge-base', options.base, 'HEAD');
 const headSha = git('rev-parse', 'HEAD');
 const dirty = git('status', '--porcelain').length > 0;
-// The harness owns where results go, and removes them after each run.
 const resultFlag = forwarded.find((arg) => /^--(output|artifacts)(=|$)/.test(arg));
 if (resultFlag !== undefined) fail(`${resultFlag.split('=')[0]!} is set by bench:ab; leave it out of the e2e run arguments`);
 const runArgs = [
@@ -249,14 +191,12 @@ const cores = os.cpus().length;
 if (os.loadavg()[0]! > cores / 2) log(`load average ${os.loadavg()[0]!.toFixed(1)} on ${cores} cores; timings will be noisy`);
 
 const outRoot = path.resolve(options.out ?? path.join(os.tmpdir(), 'e2e-bench-ab', 'runs', new Date().toISOString().replaceAll(':', '-')));
-// Reports are redacted, but they carry the app's screens; keep them the user's own.
 mkdirSync(outRoot, { recursive: true, mode: 0o700 });
 const random = seededRandom(seed);
 const base: Sample[] = [];
 const head: Sample[] = [];
 const order: ('base-first' | 'head-first')[] = [];
 
-/** Runs one pair in a coin-flip order; warmup pairs are measured and dropped. */
 async function pair(index: number, measured: boolean): Promise<void> {
   const headFirst = random() < 0.5;
   const dir = path.join(outRoot, measured ? `pair-${index}` : `warmup-${index}`);
@@ -282,7 +222,6 @@ for (let index = 1; index <= warmup; index += 1) {
   await pair(index, false);
 }
 const started = Date.now();
-/** The suite row's verdict over the tests whose behavior matched so far. */
 const headlineVerdict = () => compareSamples(base, head, { threshold, floorMs }).timings.find((row) => row.name === SUITE)?.delta.verdict ?? 'unresolved';
 let stop: string | undefined;
 while (stop === undefined && base.length < maxPairs) {

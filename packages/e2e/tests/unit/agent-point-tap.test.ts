@@ -1,8 +1,3 @@
-/**
- * Point taps, pure half: how a point named in a screenshot lands on the
- * observation, and what the model is told about it.
- */
-
 import { assert, describe, expect, it } from 'vitest';
 import type { Observation, SemanticNode } from '@e2e-dev/core/lib/engine/surface';
 import { prepareObservation } from '@e2e-dev/core/lib/agent/observation';

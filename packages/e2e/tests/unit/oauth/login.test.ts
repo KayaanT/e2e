@@ -16,7 +16,6 @@ describe('logout', () => {
     expect(await logout('openai', store)).toBe(false);
     expect(await logout('spacexsi', store)).toBe(true);
     expect(await store.list()).toEqual([]);
-    // A read-only source is not asked to remove what it does not hold.
     expect(await logout('openai', new EnvCredentialStore('{}'))).toBe(false);
   });
 });
@@ -56,7 +55,6 @@ describe('login and logout during a refresh', () => {
   const old = { access: 'old', refresh: 'old-refresh', expires: 1 };
   const signedIn = { access: 'new-account', refresh: 'new-refresh', expires: 0 };
 
-  /** A file store holding an expired login, and a request that has started refreshing it and waits on `finish`. */
   async function refreshInFlight() {
     const dir = mkdtempSync(path.join(tmpdir(), 'e2e-oauth-login-'));
     onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
@@ -74,6 +72,7 @@ describe('login and logout during a refresh', () => {
         started();
         return new Promise<OAuthCredentials>((resolve) => (finish = resolve));
       },
+      models: async () => [],
     };
     const request = createOAuthFetch(provider, { store, userAgent: 'p' })(api.url);
     await refreshing;

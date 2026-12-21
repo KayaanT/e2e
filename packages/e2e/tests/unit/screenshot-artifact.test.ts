@@ -1,5 +1,3 @@
-/** A screenshot artifact keeps its own file, whatever label it was given. */
-
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -30,7 +28,7 @@ describe('writeScreenshot', () => {
   it('gives writes of one label that overlap their own files', async () => {
     const names = await Promise.all([1, 2, 3, 4].map((byte) => writeScreenshot(dir, 'shot', new Uint8Array([byte]))));
     expect(new Set(names).size).toBe(4);
-    expect(names.map((name) => readFileSync(path.join(dir, name))[0]).toSorted()).toEqual([1, 2, 3, 4]);
+  expect(names.map((name) => readFileSync(path.join(dir, name))[0]).toSorted((a, b) => (a ?? -1) - (b ?? -1))).toEqual([1, 2, 3, 4]);
   });
 
   it('cuts a long label to a file name the file system takes', async () => {

@@ -1,5 +1,3 @@
-/** The slice of the Kernel SDK the provider uses, loaded on first use so a config load never pays for it. */
-
 import { createWriteStream } from 'node:fs';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -16,53 +14,51 @@ export type KernelReplayParams = Kernel.Browsers.ReplayStartParams;
 interface KernelBrowser {
   readonly sessionId: string;
   readonly cdpWsUrl: string;
-  readonly liveViewUrl?: string | undefined;
 }
 
 export interface KernelBrowsers {
   create(params: KernelBrowserParams, signal: AbortSignal): Promise<KernelBrowser>;
-  /** Deletes the browser; one Kernel no longer knows counts as deleted. Resolves to whether Kernel still knew it. */
   delete(sessionId: string, signal: AbortSignal): Promise<boolean>;
-  /** The session ids of the active browsers carrying every one of `tags`. */
   listActive(tags: Readonly<Record<string, string>>, signal: AbortSignal): Promise<string[]>;
-  /** Starts recording the browser's screen; resolves to the replay id. */
   startReplay(sessionId: string, params: KernelReplayParams, signal: AbortSignal): Promise<string>;
-  /** Stops a recording. */
   stopReplay(sessionId: string, replayId: string, signal: AbortSignal): Promise<void>;
-  /** Downloads a stopped recording's MP4 to `file`. */
   downloadReplay(sessionId: string, replayId: string, file: string, signal: AbortSignal): Promise<void>;
-  /** The bytes of one file on the browser's own disk. */
   readFile(sessionId: string, file: string, signal: AbortSignal): Promise<Uint8Array>;
 }
 
-/**
- * An SDK error with its message trimmed: Kernel's error bodies end in a
- * newline the SDK keeps (`401 Invalid or disabled API key\n`), which would
- * split the run's error line. The error itself is kept, class and all.
- */
-function trimmed(cause: unknown): unknown {
-  if (cause instanceof Error && cause.message !== cause.message.trim()) cause.message = cause.message.trim();
-  return cause;
-}
-
-/** Runs one SDK request, its failure's message trimmed. */
 async function request<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (cause) {
-    throw trimmed(cause);
+    if (cause instanceof Error && cause.message !== cause.message.trim()) cause.message = cause.message.trim();
+    throw cause;
   }
 }
 
-/** Kernel browsers for one API key, through the SDK. */
 export function kernelBrowsers(apiKey: string): KernelBrowsers {
   const sdk = import('@onkernel/sdk').then((module) => ({ client: new module.Kernel({ apiKey }), NotFoundError: module.NotFoundError }));
   return {
     create: (params, signal) =>
       request(async () => {
         const { client } = await sdk;
-        const created = await client.browsers.create({ ...params, tags: { ...params.tags } }, { signal });
-        return { sessionId: created.session_id, cdpWsUrl: created.cdp_ws_url, liveViewUrl: created.browser_live_view_url };
+        signal.throwIfAborted();
+        const retries = new AbortController();
+        const creating = client.withOptions({
+          fetch: async (url, init) => {
+            try {
+              signal.throwIfAborted();
+              const response = await fetch(url, init);
+              if (response.ok || !signal.aborted) return response;
+              void response.body?.cancel().catch(() => undefined);
+              throw signal.reason;
+            } catch (cause) {
+              if (signal.aborted) retries.abort(signal.reason);
+              throw cause;
+            }
+          },
+        });
+        const created = await creating.browsers.create({ ...params, tags: { ...params.tags } }, { signal: retries.signal });
+        return { sessionId: created.session_id, cdpWsUrl: created.cdp_ws_url };
       }),
     delete: (sessionId, signal) =>
       request(async () => {

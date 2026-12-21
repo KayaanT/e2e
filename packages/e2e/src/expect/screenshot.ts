@@ -1,37 +1,27 @@
-/**
- * `toHaveScreenshot`: the screen, or one locator's box on it, compared
- * against a PNG stored beside the test file. Pixels come from the engine's
- * observation, so every engine that captures pixels gets visual comparison
- * with nothing of its own to implement.
- */
-
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { LocatorExpression } from '@e2e-dev/core/lib/engine/surface';
 import { writeFileAtomic } from '@e2e-dev/core/lib/internal/atomic-write';
 import { InfrastructureError, TestError } from '@e2e-dev/core/lib/internal/errors';
-import { compareImages, decodePng, diffImage, encodePng, type ImageComparison, type RgbaImage } from '@e2e-dev/core/lib/internal/image';
+import { compareImages, decodePng, diffPng, encodePng, equalBytes, requireImageCodec, type ImageComparison, type ImageTolerance } from '@e2e-dev/core/lib/internal/image';
 import { pollReads, type Deadline, type ReadWindow } from '@e2e-dev/core/lib/internal/time';
 import { describeExpression } from '@e2e-dev/core/lib/locator/expression';
 import type { ScreenContext } from '@e2e-dev/core/lib/locator/screen';
 import { writeNumberedArtifact } from '@e2e-dev/core/lib/run/artifacts';
-import type { ScreenshotContext } from '@e2e-dev/core/lib/run/screenshots';
-import type { ScreenExpectation, ScreenScreenshotOptions } from '@e2e-dev/core/lib/types';
+import type { ScreenshotContext, TestArtifacts } from '../run/screenshots.ts';
+import type { ScreenExpectation, ScreenshotAssertionOptions } from '../types/expect.ts';
 import { parseScreenshotCall, type ScreenshotCall } from './screenshot-call.ts';
-import { screenshotCapturer, type Capture } from './screenshot-capture.ts';
+import { screenshotCapturer, type Capture, type CapturedImage } from './screenshot-capture.ts';
 import { labelAmbiguous, withMessage } from './heading.ts';
 
-/** The stored screenshot one call compares against: its absolute path, and project-relative as a failure names it. */
 interface Stored {
   readonly file: string;
   readonly shown: string;
 }
 
-/** One call in one attempt. */
 interface Run {
   readonly context: ScreenContext;
   readonly store: ScreenshotContext;
-  /** The first line of every failure: the matcher, after the caller's message when there is one. */
   readonly heading: string;
   readonly call: ScreenshotCall;
   readonly stored: Stored;
@@ -39,45 +29,32 @@ interface Run {
   readonly capture: () => Promise<Capture>;
 }
 
-/** The `expect(screen, message?)` surface; a scoped screen (a frame) refuses, since its box is not known. */
 export function createScreenExpectation(
   context: ScreenContext,
-  scoped: boolean,
   message: string | undefined,
   negated = false,
 ): ScreenExpectation {
   return {
     get not() {
-      return createScreenExpectation(context, scoped, message, !negated);
+      return createScreenExpectation(context, message, !negated);
     },
-    toHaveScreenshot: (nameOrOptions?: string | ScreenScreenshotOptions, options?: ScreenScreenshotOptions) => {
-      if (scoped) {
-        return Promise.reject(new TestError(
-          'INVALID_ARGUMENT',
-          'toHaveScreenshot compares the whole screen or one locator; call it on screen, or on a locator inside the frame',
-        ));
-      }
+    toHaveScreenshot: (nameOrOptions?: string | ScreenshotAssertionOptions, options?: ScreenshotAssertionOptions) => {
       return expectScreenshot(context, undefined, negated, message, nameOrOptions, options);
     },
   };
 }
 
-/**
- * Runs one `toHaveScreenshot` call as an assertion step: of the whole screen
- * when `subject` is undefined, else of the one node it matches. `message`
- * opens every failure.
- */
 export async function expectScreenshot(
   context: ScreenContext,
   subject: LocatorExpression | undefined,
   negated: boolean,
   message: string | undefined,
-  nameOrOptions: string | ScreenScreenshotOptions | undefined,
-  maybeOptions: ScreenScreenshotOptions | undefined,
+  nameOrOptions: string | ScreenshotAssertionOptions | undefined,
+  maybeOptions: ScreenshotAssertionOptions | undefined,
 ): Promise<void> {
   const api = `expect.${negated ? 'not.' : ''}toHaveScreenshot`;
   const heading = withMessage(message, `${api} failed`);
-  const store = context.screenshots;
+  const { screenshots: store }: TestArtifacts = context.artifacts;
   if (store === undefined) {
     throw new TestError('UNSUPPORTED_CAPABILITY', `${api} keeps screenshots beside a test file, so it runs only inside a test`);
   }
@@ -86,18 +63,17 @@ export async function expectScreenshot(
   const stored: Stored = { file, shown: path.relative(store.projectRoot, file).split(path.sep).join('/') };
   const label = `${subject === undefined ? 'screen' : describeExpression(subject)} vs ${call.stem}.png`;
   if (store.ignore) {
-    // Still a step, so the report shows the comparison the run left out. It verifies like the
-    // pass it stands for: otherwise the replay cache would evict every recording this was the only check of.
     await context.steps.run('assertion', api, `${label} (ignored)`, async () => {}, { verifies: true });
     return;
   }
   await context.steps.run('assertion', api, label, async () => {
     const deadline = context.engine.deadline(call.timeout ?? context.engine.assertionTimeout);
     const reads = context.engine.reads(deadline);
-    const captureOnce = screenshotCapturer(context, { api, target: call.target, masks: call.masks, maskColor: call.maskColor }, reads);
+    const captureOnce = screenshotCapturer(context, { api, target: call.target, scale: call.scale, masks: call.masks, maskColor: call.maskColor }, reads);
     const capture = (): Promise<Capture> => captureOnce().catch((error: unknown) => {
       throw labelAmbiguous(error, message);
     });
+    requireImageCodec();
     const run: Run = { context, store, heading, call, stored, reads, capture };
     const expected = existsSync(file) ? await readStored(api, stored) : undefined;
     if (expected !== undefined && (negated || !store.update) && store.written.has(file)) {
@@ -112,22 +88,20 @@ export async function expectScreenshot(
   }, { verifies: true });
 }
 
-/**
- * Captures until the screen matches the stored screenshot, or, with none
- * stored or `update` on, until it holds still: two captures in a row the same
- * within the call's tolerance. Returns the screen that held still, to keep;
- * undefined when it matched.
- */
-async function matchOrSettle(run: Run, expected: RgbaImage | undefined, deadline: Deadline): Promise<RgbaImage | undefined> {
+async function compareCaptured(a: CapturedImage, b: CapturedImage, tolerance: ImageTolerance): Promise<ImageComparison> {
+  if (a.png !== undefined && b.png !== undefined && equalBytes(a.png, b.png)) {
+    return { kind: 'match', diffPixels: 0 };
+  }
+  return await compareImages(await a.rgba(), await b.rgba(), tolerance);
+}
+
+async function matchOrSettle(run: Run, expected: CapturedImage | undefined, deadline: Deadline): Promise<CapturedImage | undefined> {
   const settles = expected === undefined || run.store.update;
-  // The newest capture with pixels, and why the newest without had none: a
-  // read the deadline cut short can come back empty, and must not hide what
-  // the screen showed before it.
-  let latest: { readonly image: RgbaImage; readonly comparison: ImageComparison | undefined } | undefined;
+  let latest: { readonly image: CapturedImage; readonly comparison: ImageComparison | undefined } | undefined;
   let missing: string | undefined;
-  let previous: RgbaImage | undefined;
-  let unsettled: readonly [RgbaImage, RgbaImage] | undefined;
-  let settled: RgbaImage | undefined;
+  let previous: CapturedImage | undefined;
+  let unsettled: readonly [CapturedImage, CapturedImage] | undefined;
+  let settled: CapturedImage | undefined;
   let captures = 0;
   await pollReads({
     deadline,
@@ -142,14 +116,17 @@ async function matchOrSettle(run: Run, expected: RgbaImage | undefined, deadline
       }
       captures += 1;
       const current = capture.image;
-      const comparison = expected === undefined ? undefined : await compareImages(expected, current, run.call.tolerance);
+      const comparison = expected === undefined ? undefined : await compareCaptured(expected, current, run.call.tolerance);
       latest = { image: current, comparison };
       if (comparison?.kind === 'match') return true;
       if (!settles) return false;
       const before = previous;
       previous = current;
-      if (before === undefined) return false;
-      if ((await compareImages(before, current, run.call.tolerance)).kind === 'match') {
+      if (before === undefined) {
+        await current.rgba();
+        return false;
+      }
+      if ((await compareCaptured(before, current, run.call.tolerance)).kind === 'match') {
         settled = current;
         return true;
       }
@@ -163,8 +140,9 @@ async function matchOrSettle(run: Run, expected: RgbaImage | undefined, deadline
       }
       const images: string[] = [];
       if (unsettled !== undefined) {
-        const between = await compareImages(unsettled[0], unsettled[1], { threshold: 0, maxDiffPixels: undefined, maxDiffPixelRatio: undefined });
-        if (between.kind === 'pixels') images.push(`diff: ${await attach(run, `${run.call.stem}-diff`, await diffImage(unsettled[0], unsettled[1], 0))}`);
+        const [first, second] = [await unsettled[0].rgba(), await unsettled[1].rgba()];
+        const between = await compareImages(first, second, { threshold: 0, maxDiffPixels: undefined, maxDiffPixelRatio: undefined });
+        if (between.kind === 'pixels') images.push(`diff: ${await attachPng(run, `${run.call.stem}-diff`, await diffPng(first, second, 0))}`);
         images.push(`previous: ${await attach(run, `${run.call.stem}-previous`, unsettled[0])}`);
         images.push(`actual: ${await attach(run, `${run.call.stem}-actual`, unsettled[1])}`);
       }
@@ -177,20 +155,13 @@ async function matchOrSettle(run: Run, expected: RgbaImage | undefined, deadline
   return settled;
 }
 
-/**
- * Keeps a screen that held still. With nothing stored and no `update`, the
- * call fails either way: locally the screenshot is written for review; in CI
- * it is only attached, under the path it belongs at, since a CI checkout is
- * thrown away and a retry must not pass against what its first attempt wrote.
- */
-async function keep(run: Run, expected: RgbaImage | undefined, settled: RgbaImage): Promise<void> {
+async function keep(run: Run, expected: CapturedImage | undefined, settled: CapturedImage): Promise<void> {
   const { store, stored, heading } = run;
   if (expected === undefined && !store.update && store.ci) {
     const kept = await attach(run, path.join('snapshots', ...stored.shown.split('/')), settled);
     throw failure(heading, `no stored screenshot at ${stored.shown}, and CI writes none without --update-snapshots; commit this run's there\nactual: ${kept}`, stored, 'no stored screenshot');
   }
-  const png = await encodePng(settled);
-  // The encode runs off the event loop; a step cancelled meanwhile writes no stored screenshot.
+  const png = settled.png ?? await encodePng(await settled.rgba());
   run.context.engine.signal.throwIfAborted();
   mkdirSync(path.dirname(stored.file), { recursive: true });
   await writeFileAtomic(stored.file, png);
@@ -200,8 +171,7 @@ async function keep(run: Run, expected: RgbaImage | undefined, settled: RgbaImag
   }
 }
 
-/** `.not`: waits for the screen to differ from the stored screenshot, which must exist. */
-async function expectDifferent(run: Run, expected: RgbaImage | undefined, deadline: Deadline): Promise<void> {
+async function expectDifferent(run: Run, expected: CapturedImage | undefined, deadline: Deadline): Promise<void> {
   if (expected === undefined) {
     throw failure(run.heading, `no stored screenshot at ${run.stored.shown} to differ from`, run.stored, 'no stored screenshot');
   }
@@ -219,7 +189,7 @@ async function expectDifferent(run: Run, expected: RgbaImage | undefined, deadli
         return undefined;
       }
       compared = true;
-      return (await compareImages(expected, capture.image, run.call.tolerance)).kind === 'match';
+      return (await compareCaptured(expected, capture.image, run.call.tolerance)).kind === 'match';
     },
     onTimeout: (cause) =>
       compared
@@ -228,27 +198,28 @@ async function expectDifferent(run: Run, expected: RgbaImage | undefined, deadli
   });
 }
 
-/** Reads a stored screenshot; one that is not a PNG fails the call, and a codec that cannot load fails it as itself. */
-async function readStored(api: string, stored: Stored): Promise<RgbaImage> {
+async function readStored(api: string, stored: Stored): Promise<CapturedImage> {
   try {
-    return await decodePng(readFileSync(stored.file));
+    const png = new Uint8Array(readFileSync(stored.file));
+    const decoded = await decodePng(png);
+    const resolved = Promise.resolve(decoded);
+    return { png, rgba: () => resolved };
   } catch (cause) {
     if (cause instanceof InfrastructureError) throw cause;
     throw new TestError('INVALID_ARGUMENT', `${api} could not read the stored screenshot ${stored.shown} as a PNG; delete it or run with --update-snapshots`, { cause });
   }
 }
 
-/** The failure of a comparison that never matched, the diff, actual, and stored images attached and named in the message. */
 async function mismatch(
   run: Run,
-  expected: RgbaImage,
-  actual: RgbaImage,
+  expected: CapturedImage,
+  actual: CapturedImage,
   comparison: Exclude<ImageComparison, { kind: 'match' }>,
   cause: unknown,
 ): Promise<TestError> {
   const { stem } = run.call;
   const images = [
-    ...(comparison.kind === 'pixels' ? [`diff: ${await attach(run, `${stem}-diff`, await diffImage(expected, actual, run.call.tolerance.threshold))}`] : []),
+    ...(comparison.kind === 'pixels' ? [`diff: ${await attachPng(run, `${stem}-diff`, await diffPng(await expected.rgba(), await actual.rgba(), run.call.tolerance.threshold))}`] : []),
     `actual: ${await attach(run, `${stem}-actual`, actual)}`,
     `expected: ${await attach(run, `${stem}-expected`, expected)}`,
   ];
@@ -259,7 +230,6 @@ async function mismatch(
   return failure(run.heading, [`${observed}; run with --update-snapshots to keep this run's`, ...images].join('\n'), run.stored, observed, cause);
 }
 
-/** An assertion failure naming the stored screenshot. */
 function failure(heading: string, detail: string, stored: Stored, observed: string, cause?: unknown): TestError {
   return new TestError('ASSERTION_FAILED', `${heading}\n${detail}`, {
     details: { expected: stored.shown, observed },
@@ -267,24 +237,19 @@ function failure(heading: string, detail: string, stored: Stored, observed: stri
   });
 }
 
-/** A share as a percentage with two significant digits at most: `0.04%`, `12%`. */
 function formatRatio(ratio: number): string {
   return `${Number((ratio * 100).toPrecision(2))}%`;
 }
 
-/**
- * Writes an image into the attempt's results, at `screenshots/<name>.png`, or
- * at `name` itself when it ends in `.png`, and attaches it to the running
- * step. Returns its path as a failure names it: relative to the project root.
- * `writeNumberedArtifact` creates each name exclusively, so two attaches can
- * never pick the same one.
- */
-async function attach(run: Run, name: string, image: RgbaImage): Promise<string> {
-  const png = await encodePng(image);
+async function attach(run: Run, name: string, image: CapturedImage): Promise<string> {
+  const png = image.png ?? await encodePng(await image.rgba());
+  return attachPng(run, name, png);
+}
+
+async function attachPng(run: Run, name: string, png: Uint8Array): Promise<string> {
   run.context.engine.signal.throwIfAborted();
-  const { artifacts } = run.store;
+  const { artifacts } = run.context;
   const relative = await writeNumberedArtifact(artifacts.dir, name.endsWith('.png') ? name : path.join('screenshots', `${name}.png`), png);
-  // The write awaits, so a cancelled step can end meanwhile; it registers nothing then.
   run.context.engine.signal.throwIfAborted();
   run.context.steps.attachArtifact(artifacts.register('screenshot', relative));
   return path.relative(run.store.projectRoot, path.join(artifacts.dir, relative)).split(path.sep).join('/');

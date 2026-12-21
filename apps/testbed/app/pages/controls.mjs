@@ -1,10 +1,3 @@
-/**
- * Surfaces for the deterministic matchers and the fixtures around them: one
- * control per state the matchers read, a scroll page, the browser fixture's
- * own page, a counter for the speed floor, and the about page navigation
- * verbs land on.
- */
-
 const nav = [
   { path: '/controls', label: 'Controls' },
   { path: '/scroll', label: 'Scroll' },
@@ -14,16 +7,10 @@ const nav = [
   { path: '/about', label: 'About' },
 ];
 
-/** `count` fixed-height list slots labelled `label 1..count`; the scroll page's script paints each one's button once it is scrolled into view. */
 const slots = (count, label, height) =>
   Array.from({ length: count }, (_, index) => `<li style="height: ${height}px" data-row="${label} ${index + 1}"></li>`).join('\n');
 
 const pages = {
-  // Every control state the deterministic matchers read, one control each:
-  // an expanded toggle, a button that Prepare enables a second later, a
-  // listbox, radios, a hidden twin, a context menu, a long-press and a
-  // double-tap target, a key log, an attribute-rich link, and a footnote far
-  // below.
   '/controls': () => ({
     title: 'Controls',
     body: `<h1>Controls</h1>
@@ -195,12 +182,6 @@ const pages = {
        </script>`,
   }),
 
-  // A scroll pane of its own and a long page, each reporting its scroll
-  // offset: what scrollUntilVisible, node swipes, and a wheel gesture work
-  // against. Rows paint only once scrolled into their scroll root, as a
-  // windowed list renders: a row the browser lays out is visible to the
-  // reader wherever it sits, so scrollUntilVisible would otherwise return
-  // before scrolling at all.
   '/scroll': () => ({
     title: 'Scroll',
     body: `<h1>Scroll</h1>
@@ -244,9 +225,6 @@ const pages = {
        </script>`,
   }),
 
-  // The browser fixture's own surface: navigation with a delay, the viewport
-  // size, the media its own @media rules see, the cookies the page sees, and
-  // a load counter for reload.
   '/browser': () => ({
     title: 'Browser',
     body: `<h1>Browser</h1>
@@ -308,9 +286,6 @@ const pages = {
        </script>`,
   }),
 
-  // Everything on it runs on the page's time: today's date, a countdown on
-  // an interval, a session timeout half an hour out, and a progress bar
-  // drawn on animation frames. `browser.clock` makes each one deterministic.
   '/clock': () => ({
     title: 'Clock',
     body: `<h1>Clock</h1>
@@ -349,8 +324,6 @@ const pages = {
        </script>`,
   }),
 
-  // A counter with nothing to wait for: the floor of what one deterministic
-  // action costs, which the speed suite measures.
   '/speed': () => ({
     title: 'Speed',
     body: `<h1>Speed</h1>
@@ -378,5 +351,4 @@ const pages = {
   }),
 };
 
-/** This group's routes and the nav entries it contributes, in order. */
 export const controls = { nav, pages };

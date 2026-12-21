@@ -8,9 +8,7 @@ import { assertValidReport } from '../helpers/report-schema.ts';
 import { createProject, webTarget, workerFakeConfigSource, type FixtureProject } from '../helpers/run-project.ts';
 
 const runnerModule = new URL('../../dist/runner.js', import.meta.url).href;
-const { run, openHost } = (await import(runnerModule)) as typeof import('../../src/runner.ts');
-const sdkModule = new URL('../../dist/index.js', import.meta.url).href;
-const { credentials } = (await import(sdkModule)) as typeof import('../../src/index.ts');
+const { list, run } = (await import(runnerModule)) as typeof import('../../src/runner.ts');
 
 describe('public run', () => {
   let app: FixtureApp;
@@ -20,7 +18,6 @@ describe('public run', () => {
   afterAll(async () => { await app.close(); });
   afterEach(() => { for (const fixture of projects.splice(0)) fixture.cleanup(); });
 
-  /** Creates a fixture project retained until the test ends. */
   function project(files: Record<string, string>): FixtureProject {
     const created = createProject(files);
     projects.push(created);
@@ -30,8 +27,8 @@ describe('public run', () => {
   it('executes selected browser tests from a runtime config and streams their results', async () => {
     const fixture = project({
       'tests/home.e2e.ts': `import { test, expect } from 'e2e';
-test('home', async ({ app, screen }) => {
-  await app.open('/');
+test('home', async ({ screen }) => {
+  await screen.navigate('/');
   await expect(screen.getByRole('heading', { name: 'Home' })).toBeVisible();
 });`,
       'tests/other.e2e.ts': `import { test } from 'e2e'; test('not selected', async () => { throw new Error('must not run'); });`,
@@ -55,6 +52,51 @@ test('home', async ({ app, screen }) => {
     assertValidReport(outcome.report);
   });
 
+  it('intersects a JSON selection with file arguments before deciding which tests are focused', async () => {
+    const fixture = project({
+      'tests/cart.e2e.ts': "import { test } from 'e2e'; test('cart', async () => {});",
+      'tests/login.e2e.ts': "import { test } from 'e2e'; test.only('login', async () => {});",
+      'tests/orders.e2e.ts': "import { test } from 'e2e'; test('orders', async () => {});",
+    });
+    const options = {
+      cwd: fixture.dir,
+      config: { targets: [{ engine: createFakeEngine().engine, app: FAKE_APP }] },
+      files: ['tests/cart.e2e.ts', 'tests/login.e2e.ts'],
+      selection: { include: ['tests/orders.e2e.ts', 'tests/cart.e2e.ts'] },
+    };
+    const { pairs } = await list(options);
+    expect(pairs.map(({ title, disposition }) => [title, disposition])).toEqual([
+      ['cart', 'run'],
+      ['login', 'filtered'],
+      ['orders', 'filtered'],
+    ]);
+    expect(pairs.find((pair) => pair.title === 'login')?.reason).toContain('selection.include');
+    const ci = { ...options, files: [], env: { CI: '1' } };
+    const listed = await list(ci);
+    expect(listed.pairs.filter((pair) => pair.disposition === 'run').map((pair) => pair.title)).toEqual(['cart', 'orders']);
+    await expect(list({ ...ci, selection: { include: ['tests/login.e2e.ts'] } })).rejects.toMatchObject({ code: 'ONLY_IN_CI' });
+    const { exitCode, report } = await run(options);
+    expect(exitCode).toBe(0);
+    expect(report.run.results.filter((result) => result.attempts.length > 0).map((result) => result.file)).toEqual(['tests/cart.e2e.ts']);
+  });
+
+  it('treats an empty JSON selection as no tests and rejects a stale entry even alongside a match', async () => {
+    const fixture = project({ 'tests/cart.e2e.ts': "import { test } from 'e2e'; test('cart', async () => {});" });
+    const options = { cwd: fixture.dir, config: { targets: [{ engine: createFakeEngine().engine, app: FAKE_APP }] } };
+    const empty = { ...options, selection: { include: [] } };
+    await expect(list(empty)).rejects.toMatchObject({ code: 'NO_TESTS' });
+    const result = await run({ ...empty, passWithNoTests: true });
+    expect(result.exitCode).toBe(0);
+    expect(result.report.run.summary.executed).toBe(0);
+    for (const entry of ['cart.e2e.ts', 'tests/*.e2e.ts', 'tests/cart.e2e.ts:1', 'tests', '../cart.e2e.ts']) {
+      const selection = { include: ['tests/cart.e2e.ts', entry] };
+      await expect(list({ ...options, selection, passWithNoTests: true })).rejects.toMatchObject({
+        code: 'INVALID_CONFIG',
+        message: expect.stringContaining('selection.include[1]'),
+      });
+    }
+  });
+
   it('returns failed assertions and completes engine cleanup without exiting the caller', async () => {
     const fake = createFakeEngine({ platform: 'test' });
     const fixture = project({ 'tests/failure.e2e.ts': `import { test, expect } from 'e2e'; test('fails', async () => { expect(1).toBe(2); });` });
@@ -69,7 +111,7 @@ test('home', async ({ app, screen }) => {
 
   it('runs past screen.pause() right away, and fails the test at the pause with PAUSE_UNAVAILABLE when CI is set', async () => {
     const fake = createFakeEngine({ platform: 'test' });
-    const fixture = project({ 'tests/pause.e2e.ts': `import { test } from 'e2e';\ntest('pauses', async ({ app, screen }) => {\n  await app.open('/');\n  await screen.pause();\n});\n` });
+    const fixture = project({ 'tests/pause.e2e.ts': `import { test } from 'e2e';\ntest('pauses', async ({ screen }) => {\n  await screen.navigate('/');\n  await screen.pause();\n});\n` });
     const targets = [{ name: 'fake', engine: fake.engine, app: FAKE_APP }];
     const ci = process.env['CI'];
 
@@ -95,31 +137,12 @@ test('home', async ({ app, screen }) => {
     }
   });
 
-  it('runs past screen.pause() right away in a session openHost opens', async () => {
-    const fake = createFakeEngine({ platform: 'test' });
-    const fixture = project({});
-
-    const host = await openHost({
-      cwd: fixture.dir,
-      config: { targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }] },
-    });
-
-    try {
-      const session = await host.openSession({ name: 'pauses' });
-      await session.fixtures.app.open('/');
-      await session.fixtures.screen.pause();
-      await session.close();
-    } finally {
-      await host.close();
-    }
-  });
-
   it('cancels a browser run, executes teardown, and permits the next run', async () => {
     const fixture = project({ 'tests/cancel.e2e.ts': `import { writeFileSync } from 'node:fs';
 import { test, expect } from 'e2e';
 test.afterEach(() => writeFileSync(new URL('../cleanup.txt', import.meta.url), 'complete'));
-test('waits', async ({ app, screen }) => {
-  await app.open('/');
+test('waits', async ({ screen }) => {
+  await screen.navigate('/');
   await expect(screen.getByRole('heading', { name: 'never appears' })).toBeVisible();
 });` });
     const controller = new AbortController();
@@ -127,7 +150,7 @@ test('waits', async ({ app, screen }) => {
       cwd: fixture.dir,
       config: { targets: [webTarget('web', app.url)] },
       interruptSignal: controller.signal,
-      onEvent: (event) => { if (event.type === 'step' && event.progress.api === 'app.open' && event.progress.phase === 'end') controller.abort(); },
+      onEvent: (event) => { if (event.type === 'step' && event.progress.api === 'screen.navigate' && event.progress.phase === 'end') controller.abort(); },
     });
     expect(outcome.exitCode).toBe(130);
     expect(outcome.status).toBe('interrupted');
@@ -164,6 +187,25 @@ test('waits', async ({ app, screen }) => {
     expect(second.events).toContain('dispose');
   });
 
+  it('selects with the list options: targets, tags, and grep', async () => {
+    const fixture = project({
+      'tests/shop.e2e.ts': `import { test } from 'e2e';
+test('checkout pays', { tags: ['smoke'] }, async () => {});
+test('checkout refunds', async () => { throw new Error('must not run'); });
+test('login', { tags: ['smoke'] }, async () => { throw new Error('must not run'); });`,
+    });
+    const outcome = await run({
+      cwd: fixture.dir,
+      config: { targets: [createFakeEngine(), createFakeEngine()].map((fake, index) => ({ name: `target-${index}`, engine: fake.engine, app: FAKE_APP })) },
+      targets: ['target-1'],
+      tags: ['smoke'],
+      grep: [/checkout/],
+    });
+    expect(outcome.exitCode).toBe(0);
+    expect(outcome.report.run.summary).toMatchObject({ executed: 1, passed: 1, failed: 0 });
+    expect(outcome.report.run.results.filter((result) => result.status === 'passed').map((result) => [result.targetId, result.titlePath.at(-1)])).toEqual([['target-1', 'checkout pays']]);
+  });
+
   it('returns configuration failures in the report and releases the run reservation', async () => {
     const fixture = project({ 'tests/empty.e2e.ts': `import { test } from 'e2e'; test('empty', async () => {});` });
     const fake = createFakeEngine({ platform: 'test' });
@@ -188,63 +230,6 @@ test('waits', async ({ app, screen }) => {
     });
     expect(outcome.exitCode).toBe(0);
     expect(await overlap).toMatchObject({ code: 'RUNNER_BUSY', message: 'a public run is already in progress; await it before starting another' });
-  });
-
-  it('refuses a suite while a hosted session is live without changing its credentials', async () => {
-    const fake = createFakeEngine({ platform: 'test' });
-    const fixture = project({ 'tests/one.e2e.ts': `import { test } from 'e2e'; test('one', async () => {});` });
-    const targets = [{ name: 'fake', engine: fake.engine, app: FAKE_APP }];
-    const host = await openHost({ cwd: fixture.dir, config: { targets, credentials: { admin: { username: 'account-A', password: 'password-A' } } } });
-    try {
-      const session = await host.openSession({ name: 'existing session' });
-      expect(credentials.user('admin').username).toBe('account-A');
-      await expect(run({ cwd: fixture.dir, config: { targets, credentials: { admin: { username: 'account-B', password: 'password-B' } } } })).rejects.toMatchObject({ code: 'RUNNER_BUSY' });
-      expect(credentials.user('admin').username).toBe('account-A');
-      await session.close();
-      await expect(run({ cwd: fixture.dir, config: { targets } })).rejects.toMatchObject({ code: 'RUNNER_BUSY' });
-    } finally {
-      await host.close();
-    }
-    expect((await run({ cwd: fixture.dir, config: { targets } })).exitCode).toBe(0);
-  });
-
-  it('refuses host config loading inside a non-hosted suite attempt', async () => {
-    const internalModule = new URL('../../dist/run/runner.js', import.meta.url).href;
-    const { run: executeSuite } = (await import(internalModule)) as typeof import('../../src/run/runner.ts');
-    const fake = createFakeEngine({ platform: 'test' });
-    const fixture = project({
-      'tests/one.e2e.ts': `import { test, expect } from 'e2e';
-import { defineEngine } from 'e2e/engine';
-import { openHost } from 'e2e/runner';
-test('refuses host', async () => {
-  const engine = defineEngine({ name: 'other', version: '1', spiVersion: 1, platform: 'test' });
-  let code;
-  try {
-    const host = await openHost({ config: { targets: [{ name: 'other', engine }] } });
-    await host.close();
-  } catch (cause) { code = cause.code; }
-  expect(code).toBe('RUNNER_BUSY');
-});`,
-    });
-    const rawConfig = { targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }] };
-    expect((await executeSuite({ cwd: fixture.dir, rawConfig, quiet: true })).exitCode).toBe(0);
-  });
-
-  it('refuses a host opening while a suite owns the process', async () => {
-    const fake = createFakeEngine({ platform: 'test' });
-    const fixture = project({ 'tests/one.e2e.ts': `import { test } from 'e2e'; test('one', async () => {});` });
-    const config = { targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }] };
-    let refusal: Promise<unknown> | undefined;
-    const outcome = await run({
-      cwd: fixture.dir, config,
-      onEvent: (event) => {
-        if (event.type === 'run-started') refusal = openHost({ cwd: fixture.dir, config }).then((host) => host.close(), (cause: unknown) => cause);
-      },
-    });
-    expect(outcome.exitCode).toBe(0);
-    expect(await refusal).toMatchObject({ code: 'RUNNER_BUSY' });
-    const host = await openHost({ cwd: fixture.dir, config });
-    await host.close();
   });
 
   it('shares its reservation with another module instance', async () => {

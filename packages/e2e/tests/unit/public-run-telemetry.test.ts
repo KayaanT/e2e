@@ -1,16 +1,9 @@
-/**
- * The public `run()` honors `telemetry: false` in a config passed as a value,
- * which no file listener sees, also when the config fails to resolve and the
- * outcome carries no resolved config.
- */
-
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { EVENT_RUN_COMPLETED } from '../../src/telemetry/events.ts';
 
-// The suite runs from the repository; telemetry is on only in an installed package.
 vi.mock('../../src/telemetry/checkout.ts', () => ({ runsFromCheckout: () => false }));
 
 const { runSuite } = await import('../../src/run/public-run.ts');
@@ -45,7 +38,6 @@ const events = (): string[] =>
 describe('public run telemetry', () => {
   it('sends nothing for a config value with telemetry: false that fails to resolve', async () => {
     expect((await runSuite({ cwd: dir, config: { telemetry: false, timeout: 0, targets: [] } })).exitCode).not.toBe(0);
-    // The run after it sends, so once its event is out, the first run's send would have been too.
     await runSuite({ cwd: dir, config: { timeout: 0, targets: [] } });
     await vi.waitFor(() => expect(events()).toHaveLength(1));
     expect(events()).toEqual([EVENT_RUN_COMPLETED]);

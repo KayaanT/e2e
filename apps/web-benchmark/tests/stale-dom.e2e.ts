@@ -2,10 +2,6 @@ import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 import type { Locator } from 'e2e';
 
-/**
- * Waits for the next rebuild: every generation remounts the rows and rotates
- * the order by one slot, so the target's box moves once a second.
- */
 async function waitForRebuild(target: Locator): Promise<void> {
   const before = (await target.boundingBox())?.y;
   await expect
@@ -13,8 +9,8 @@ async function waitForRebuild(target: Locator): Promise<void> {
     .not.toBe(before);
 }
 
-test('taps the moving target three times across rebuilds of the list', async ({ app, screen }) => {
-  await app.open('/e/stale-dom');
+test('taps the moving target three times across rebuilds of the list', async ({ screen }) => {
+  await screen.navigate('/e/stale-dom');
   const target = screen.getByRole('button', 'Tap me');
   const progress = screen.getByTestId('progress');
   await expect(progress).toHaveText('Progress: 0 / 3');

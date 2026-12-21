@@ -1,12 +1,3 @@
-/**
- * A structured call that ends with no parsed output fails as invalid output,
- * not a provider failure. The adapter reads the finish reason and the text
- * before the SDK's `result.output` getter throws its bare
- * `NoOutputGeneratedError`, so the error carries the raw finish reason and
- * any text the model produced. An `error` finish stays a provider failure,
- * on a plain call too, where it is caught before the text is parsed.
- */
-
 import { describe, expect, it } from 'vitest';
 import { isAgentError } from '@e2e-dev/core/lib/agent/error';
 import { createModelAdapter } from '@e2e-dev/core/lib/agent/model/sdk';
@@ -50,8 +41,6 @@ describe('empty model output', () => {
 
     expect(isAgentError(error)).toBe(true);
     expect(error).toMatchObject({ code: 'MODEL_OUTPUT_INVALID', category: 'test' });
-    // The scripted raw spelling of `length` is `max_tokens`; seeing it in the
-    // message proves the raw finish reason is what flows through.
     expect((error as Error).message).toContain('max_tokens');
   });
 

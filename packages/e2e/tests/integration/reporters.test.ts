@@ -1,10 +1,3 @@
-/**
- * Reporter objects end to end: one sees the event stream and the finished
- * run with resolvable artifact paths, neither a throwing, a hanging, nor a
- * misbehaving reporter can touch the run's outcome, and one the run gave up
- * on is work left behind, which the CLI does not wait for.
- */
-
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -13,7 +6,6 @@ import { engineConfig } from '../helpers/fixture-config.ts';
 import { createProject, runExisting, type FixtureProject } from '../helpers/run-project.ts';
 import type { FinishedRun, Reporter, ReporterSummary, RunEvent } from '../../src/index.ts';
 
-// The built runner's flag. It stays set for the rest of the process, so only the first reporter given up on can show it.
 const abandonedModule = '@e2e-dev/core/lib/internal/abandoned';
 const { leftWorkBehind } = (await import(abandonedModule)) as typeof import('@e2e-dev/core/lib/internal/abandoned');
 
@@ -75,7 +67,6 @@ describe('reporter objects', () => {
     expect(run.exitCode).toBe(0);
     expect(run.report).toBe(outcome.report);
     expect(run.reportPath).toBe(outcome.reportPath);
-    // The document a reporter uploads is the file on disk, byte for byte.
     expect(JSON.parse(readFileSync(run.reportPath!, 'utf8'))).toEqual(run.report);
     expect(run.projectRoot).toBe(project.dir);
     expect(run.artifactsRoot).toBe(path.join(project.dir, '.e2e', 'results'));
@@ -145,7 +136,6 @@ describe('reporter objects', () => {
         return new Promise(() => undefined);
       },
     };
-    // What untyped JavaScript hands back: not rows.
     const malformed = {
       name: 'malformed',
       onRunFinished: async () => [{ href: 'https://example.test' }, { label: 'ok', text: 'https://example.test/ok' }],
@@ -182,7 +172,6 @@ describe('reporter objects', () => {
 
     expect(outcome.exitCode).toBe(0);
     expect(outcome.status).toBe('passed');
-    // The budget running out aborts the reporter's own signal, so it can stop its work.
     expect(hangingSignal?.aborted).toBe(true);
     expect(leftWorkBehind()).toBe(true);
     const written = stderr.mock.calls.map((call) => String(call[0])).join('');
@@ -193,7 +182,6 @@ describe('reporter objects', () => {
     const loudLine = 'e2e: reporter "loud" threw on run-started: bang; ignoring it for the rest of the run';
     expect(written.split(loudLine)).toHaveLength(2);
     expect(written).toContain('e2e: reporter "onEvent" threw on run-started: host bang; ignoring it for the rest of the run');
-    // The quarantine is per sink: the reporter beside the loud one and the host still see the whole run.
     expect(seen[0]).toBe('run-started');
     expect(seen).toContain('test-finished');
     expect(seen.at(-1)).toBe('run-finished');
@@ -207,7 +195,6 @@ describe('reporter objects', () => {
     const uploading: Reporter = {
       name: 'uploading',
       onRunFinished: (_run, signal) => {
-        // The second Ctrl-C lands while the upload is in flight.
         setTimeout(() => {
           forcedAt = Date.now();
           force.abort();
@@ -231,7 +218,6 @@ describe('reporter objects', () => {
     expect(outcome.exitCode).toBe(0);
     const written = stderr.mock.calls.map((call) => String(call[0])).join('');
     expect(written).toContain('e2e: reporter "uploading" abandoned: the run was forced to stop');
-    // Far short of the 30s budget, and not at once.
     expect(waited).toBeGreaterThanOrEqual(4_500);
     expect(waited).toBeLessThan(30_000);
   }, 120_000);
@@ -297,7 +283,6 @@ describe('reporter objects', () => {
             {
               name: 'stuck',
               reportFiles: (_run, signal) => {
-                // The clock runs from the call, which the forced stop came before.
                 started = Date.now();
                 signal.addEventListener('abort', () => {
                   aborted = true;
@@ -316,7 +301,6 @@ describe('reporter objects', () => {
     } finally {
       stderr.mockRestore();
     }
-    // Far short of the one-minute budget, and not at once.
     expect(waited).toBeGreaterThanOrEqual(4_500);
     expect(waited).toBeLessThan(30_000);
     expect(aborted).toBe(true);
@@ -325,7 +309,6 @@ describe('reporter objects', () => {
   it('writes report files after a forced stop, but never over report.json', async () => {
     const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     const force = new AbortController();
-    // The second Ctrl-C lands once the report is on disk, before the reporters finish.
     const forceAtFinish = (event: RunEvent): void => {
       if (event.type === 'run-finished') force.abort();
     };

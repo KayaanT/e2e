@@ -75,8 +75,8 @@
   "devDependencies": {
     "@e2e-dev/mobile": "workspace:*",
     "@e2e-dev/web": "workspace:*",
-    "@types/node": "26.6.11",
-    "e2b": "2.67.1",
+    "@types/node": "26.6.12",
+    "e2b": "2.68.0",
     "e2e": "workspace:*",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
@@ -85,6 +85,6 @@
     "node": "^22.22.3 || >=24.8.0"
   },
   "dependencies": {
-    "agent-device": "0.21.46"
+    "agent-device": "0.22.6"
   }
 }

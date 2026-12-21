@@ -13,9 +13,8 @@ name: benchmark
 # did not comment. The agentic suite needs the model key, so on a pull request
 # it runs only for branches of this repository, where only people with push
 # access can put it to work, and not for Dependabot's, whose runs get no
-# secrets either. The merge queue runs with this repository's secrets, so it
-# runs the agentic suite for every pull request. Never switch this workflow to `pull_request_target` to get the key
-# onto fork branches: that hands the secret to untrusted code.
+# secrets either. Never switch this workflow to `pull_request_target` to get
+# the key onto fork branches: that hands the secret to untrusted code.
 on:
   workflow_call:
     inputs:
@@ -35,8 +34,8 @@ env:
   # Turborepo's remote cache on Vercel: the `TURBO_TEAM` variable here, and
   # the `TURBO_TOKEN` secret only on the steps that run turbo, so installs and
   # tests never see it. Only a push to main writes to the cache; every other
-  # run (pull requests, the merge queue, schedules, dispatches, and the
-  # nightly agent-device run, which builds against another driver) only reads.
+  # run (pull requests, schedules, dispatches, and the nightly agent-device
+  # run, which builds against another driver) only reads.
   # A fork's pull request gets no token and keeps the runner's local cache.
   TURBO_TEAM: ${{ vars.TURBO_TEAM }}
   TURBO_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'local:rw,remote:rw' || 'local:rw,remote:r' }}
@@ -55,15 +54,15 @@ jobs:
   # nor the benchmark app (.github/filters.yml says what does, and why a skip
   # rather than a workflow-level `paths:` filter). A manual dispatch runs them.
   changes:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     outputs:
-      web: ${{ inputs.agent-device-version != '' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.web == 'true' }}
+      web: ${{ inputs.agent-device-version != '' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.web == 'true' || steps.filter.outputs.web-crosscheck == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # A pull request's files come from the API; a merge queue entry is
-      # diffed against its base, and a push to main against the commit
-      # before it, which the action fetches itself.
+      # diffed against its base, and a push to main against the commit before
+      # it, which the action fetches itself.
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         if: ${{ github.event_name != 'workflow_dispatch' && inputs.agent-device-version == '' }}
@@ -145,10 +144,11 @@ jobs:
       # which reads as a product defect. Say what is actually wrong instead.
       - name: Require model credential
         env:
+          E2E_API_KEY: ${{ secrets.E2E_API_KEY }}
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
         run: |
-          if [ -z "$AI_GATEWAY_API_KEY" ]; then
-            echo "::error::AI_GATEWAY_API_KEY is not set for this repository." \
+          if [ -z "$E2E_API_KEY" ] && [ -z "$AI_GATEWAY_API_KEY" ]; then
+            echo "::error::Neither E2E_API_KEY nor AI_GATEWAY_API_KEY is set for this repository." \
               "The agentic suite needs a real provider credential."
             exit 1
           fi
@@ -164,6 +164,7 @@ jobs:
       - name: Run test:agent
         id: strict
         env:
+          E2E_API_KEY: ${{ secrets.E2E_API_KEY }}
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
           # The reporter posts the comment with the job's token.
           GITHUB_TOKEN: ${{ inputs.agent-device-version == '' && github.token || '' }}
@@ -176,6 +177,7 @@ jobs:
         if: ${{ !cancelled() && (steps.strict.outcome == 'success' || steps.strict.outcome == 'failure') }}
         working-directory: apps/web-benchmark
         env:
+          E2E_API_KEY: ${{ secrets.E2E_API_KEY }}
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
           GITHUB_TOKEN: ${{ inputs.agent-device-version == '' && github.token || '' }}
           E2E_WEB_BENCHMARK_COMMENT: web agent live
@@ -200,7 +202,7 @@ jobs:
     name: benchmark gate
     needs: [changes, web, web-agent]
     if: ${{ always() }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
       - name: Require every job to pass or skip

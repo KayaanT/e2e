@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { readFile, realpath } from 'node:fs/promises';
 import { isRecord } from '@e2e-dev/core/lib/internal/objects';
 import { errorMessage } from '@e2e-dev/core/lib/internal/errors';
-import { outputLayout } from '@e2e-dev/core/lib/run/output';
+import { outputLayout } from '../run/output.ts';
 import { Ajv2020, type ValidateFunction } from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import type { Report1Document, ReportResult, ReportSerialGroup, ReportShard } from './build.ts';
@@ -54,7 +54,6 @@ function validateReport(contents: unknown): WireReport {
 }
 
 function readError(file: string, cause: unknown): Error {
-  // A JSON parse error can echo bytes from a hand-edited input.
   const detail = cause instanceof SyntaxError ? 'invalid JSON' : errorMessage(cause);
   return new Error(`could not read ${file}: ${detail}`, { cause });
 }
@@ -119,8 +118,6 @@ export async function readShard(directory: string): Promise<ShardInput> {
     throw new Error(`${layout.report} has no valid shard identity; supply output from e2e run --shard`);
   }
   const document = normalize(chosen, chosen.run.finishedAt);
-  // A folded rerun can collapse repeat rows, and an empty shard has no
-  // runnable row from which to read its repeat count.
   const repeatEach = history === undefined ? observedRepeatCount(document.run) : undefined;
   const carriedInterruptions = new Set<string>();
   if (history !== undefined) {

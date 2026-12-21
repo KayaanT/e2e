@@ -91,7 +91,6 @@ describe('isContextOverflow', () => {
       ),
     ).toBe(false);
     expect(isContextOverflow(Object.assign(new Error('Too many tokens'), { status: 429 }))).toBe(false);
-    // The 429 on the outer error rules out overflow text deeper in the chain too.
     const outer429 = Object.assign(
       new Error('rate limited', { cause: new Error('prompt is too long: 250000 tokens > 200000 maximum') }),
       { statusCode: 429 },

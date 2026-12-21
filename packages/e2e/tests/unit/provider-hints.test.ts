@@ -83,7 +83,6 @@ describe('providerHints for Anthropic', () => {
 
     it('drops the reasoning from the edited message on, and a reply that was only reasoning', () => {
       const after = hints.afterEdit(history, 2);
-      // Untouched messages carry over as the same objects; the edited one and the reply after it keep their calls.
       expect(after.slice(0, 3)).toEqual([history[0], history[1], history[2]]);
       expect(after[1]).toBe(history[1]);
       expect(after.slice(3)).toEqual([history[4], { role: 'assistant', content: [call('c2')] }, history[6]]);
@@ -133,7 +132,6 @@ describe('providerHints for OpenAI-shaped providers', () => {
   });
 });
 
-/** The request body a hinted call sends through a provider built with `create`, which receives the capturing fetch. */
 async function hintedBody(create: (fetch: typeof globalThis.fetch) => LanguageModelV4): Promise<Record<string, unknown>> {
   let body: Record<string, unknown> = {};
   const model = create((_url, init) => {

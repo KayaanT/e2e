@@ -1,25 +1,9 @@
-/**
- * The `e2e mcp` command: claims stdout for the protocol, then serves. Over
- * stdio, stdout is the JSON-RPC stream, so anything else that writes there
- * (a stray console.log, a library banner) would corrupt the handshake. The
- * transport keeps the process's own stdout writer, and everything else that
- * reaches process.stdout or process.stderr goes to stderr, redacted, for the
- * whole process: user code runs here and may print a secret.
- */
-
 import { Writable } from 'node:stream';
-import { setTimeout as delay } from 'node:timers/promises';
-import { isAbandonedRejection } from '@e2e-dev/core/lib/internal/abandoned';
 import { errorMessage, exitCodeForCategory, classifyError } from '@e2e-dev/core/lib/internal/errors';
-import { onBun } from './internal/runtime.ts';
-import { McpOutput } from './mcp/output.ts';
+import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import { serveMcp, type ServeOptions } from './mcp/server.ts';
-import { processSecrets, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
-import { discoverConfig, onConfigLoaded } from './config/load.ts';
-import { loadProjectConfig } from './mcp/config.ts';
-import { warnOfNodeDebug } from './run/node-debug.ts';
-import { claimStrayRejection } from './run/standalone-test.ts';
-import { claimRunCodeStray } from './session-tools/code-strays.ts';
+import { redirectProcessOutput, SessionOutput } from './session/output.ts';
+import { guardSessionProcess, readProjectTelemetry } from './session/process.ts';
 import { mcpSessionEvent } from './telemetry/events.ts';
 import type { Telemetry } from './telemetry/telemetry.ts';
 
@@ -30,55 +14,23 @@ export interface McpCommandOptions {
   maxSessions?: number | undefined;
 }
 
-/**
- * Takes over the process's stdout and stderr: the returned protocol stream
- * still reaches the real stdout, and every other write to either stream goes
- * through `output` to stderr. The protocol stream wraps the original writer
- * rather than opening file descriptor 1 again: once Node has set up
- * `process.stdout` on a pipe, the descriptor is non-blocking, and a plain
- * `fs` write to it fails with EAGAIN as soon as the client reads slower than
- * the server writes (a screenshot result), killing the server. The socket
- * writer queues and retries instead.
- */
-function claimStdio(): { protocol: Writable; output: McpOutput } {
+function claimStdio(): { protocol: Writable; output: SessionOutput } {
   const stdout = process.stdout;
   const stderr = process.stderr;
   const writeStdout = stdout.write.bind(stdout) as (chunk: Buffer, callback: (error?: Error | null) => void) => boolean;
   const writeStderr = stderr.write.bind(stderr) as (chunk: string, callback?: () => void) => boolean;
-  const output = new McpOutput(writeStderr, processSecrets);
-  for (const [stream, name] of [
-    [stdout, 'stdout'],
-    [stderr, 'stderr'],
-  ] as const) {
-    stream.write = ((chunk: string | Uint8Array, encoding?: BufferEncoding | (() => void), callback?: () => void): boolean => {
-      const done = typeof encoding === 'function' ? encoding : callback;
-      const text = typeof chunk === 'string' && typeof encoding === 'string' ? Buffer.from(chunk, encoding) : chunk;
-      const accepted = output.write(name, text, done);
-      // stderr drains on its own; a writer waiting on stdout is told when stderr has.
-      if (!accepted && stream === stdout) stderr.once('drain', () => stdout.emit('drain'));
-      return accepted;
-    }) as typeof stream.write;
-  }
+  const output = new SessionOutput(writeStderr, processSecrets, 'e2e mcp');
+  redirectProcessOutput(output, { forwardDrain: true });
   const protocol = new Writable({
     write(chunk: Buffer, _encoding, callback) {
       writeStdout(chunk, callback);
     },
   });
-  // A client that went away fails the pipe with EPIPE; the protocol stream
-  // carries the error to the server, which closes its sessions and exits.
-  // A client that captured stderr takes that pipe with it too, and the
-  // diagnostics written while the sessions close must not kill the server
-  // before its app processes stop.
   stdout.on('error', (error) => protocol.destroy(error));
   stderr.on('error', () => undefined);
   return { protocol, output };
 }
 
-/**
- * Records each MCP session as it ends and sends it at once: a server lives
- * as long as its client, and one its client kills never reaches the flush
- * at exit.
- */
 export function sessionTelemetry(telemetry: Telemetry): NonNullable<ServeOptions['onSessionEnd']> {
   return (summary, client) => {
     telemetry.record(mcpSessionEvent(summary, client));
@@ -86,78 +38,22 @@ export function sessionTelemetry(telemetry: Telemetry): NonNullable<ServeOptions
   };
 }
 
-/** How long the exit waits on the project config for its `telemetry` key. */
-const EXIT_CONFIG_READ_MS = 2_000;
-
-/**
- * Reads the server's project config's `telemetry` before the server's
- * session event goes out at exit: sessions load a config only when an agent
- * opens one, and may open another project's, so a server whose sessions
- * never loaded its own has not seen it. `loaded` holds the paths sessions
- * loaded. Read at exit, not at startup, so a config that is slow or broken
- * never holds up the handshake. Held and redacted like a session's load; a
- * config that does not load in time leaves telemetry as it is.
- */
-export async function readProjectTelemetry(
-  project: { readonly cwd: string; readonly config: string | undefined; readonly loaded: ReadonlySet<string> },
-  output: Pick<McpOutput, 'withholdDuring'>,
-  telemetry: Telemetry,
-): Promise<void> {
-  if (!telemetry.enabled) return;
-  const read = output.withholdDuring(async () => {
-    const { configPath } = discoverConfig(project.cwd, project.config);
-    if (configPath === undefined || project.loaded.has(configPath)) return;
-    const config = await loadProjectConfig(configPath, process.env, 'mcp-exit');
-    registerStaticSecrets(config.allSecrets);
-    telemetry.applyConfig(config);
-  });
-  await Promise.race([read.catch(() => undefined), delay(EXIT_CONFIG_READ_MS, undefined, { ref: false })]);
-}
-
-/** Runs the server until the client disconnects or a signal arrives; returns the exit code. */
 export async function mcp(version: string, options: McpCommandOptions, telemetry: Telemetry): Promise<number> {
   const { protocol, output } = claimStdio();
-  warnOfNodeDebug();
   const stop = new AbortController();
-  const onSignal = (): void => stop.abort();
-  // Node would print an error nobody caught (a project tool's unawaited
-  // promise) straight to the stderr descriptor, past the redaction, and
-  // exit with every session's app still running. It is logged redacted, and
-  // held like user output while a config loads, and the server shuts down as
-  // on a signal.
-  let crashed = false;
-  const warn = (message: string): void => output.log(`e2e mcp: [warning] ${processSecrets.redact(message)}`);
-  const onUncaught = (cause: unknown): void => {
-    // What run_code's code threw outside the call, such as in a timer callback, is that call's failure.
-    if (claimRunCodeStray(cause, warn)) return;
-    crashed = true;
-    const text = cause instanceof Error ? (cause.stack ?? errorMessage(cause)) : errorMessage(cause);
-    output.report(`e2e mcp: [error] uncaught: ${text}`);
-    stop.abort();
-  };
-  // A rejection nobody handled is charged to the test a session ran, as in a
-  // run's worker, once one has; before that it is uncaught.
-  const onRejection = (cause: unknown): void => {
-    if (isAbandonedRejection(cause)) return;
-    if (claimRunCodeStray(cause, warn)) return;
-    if (claimStrayRejection(cause, warn)) return;
-    onUncaught(cause);
-  };
-  process.once('SIGINT', onSignal);
-  process.once('SIGTERM', onSignal);
-  process.on('unhandledRejection', onRejection);
-  process.on('uncaughtException', onUncaught);
-  const loadedConfigs = new Set<string>();
-  const stopRecordingConfigs = onConfigLoaded((_config, configPath) => void loadedConfigs.add(configPath));
-  // Bun keeps one instance of each project module (`config/bun-loader.ts`): two live sessions would share their helpers.
-  if (onBun && (options.maxSessions ?? 1) > 1) output.log(`e2e mcp: --max-sessions ${options.maxSessions} ignored: on Bun, one session is open at a time`);
+  const guard = guardSessionProcess({
+    output,
+    prefix: 'e2e mcp',
+    maxSessions: options.maxSessions,
+    onStop: () => stop.abort(),
+  });
   try {
     const code = await serveMcp({
       cwd: process.cwd(),
       configPath: options.config,
       target: options.target,
       headed: options.headed === true,
-      maxSessions: onBun ? 1 : options.maxSessions,
+      maxSessions: options.maxSessions,
       env: process.env,
       version,
       stdin: process.stdin,
@@ -167,18 +63,14 @@ export async function mcp(version: string, options: McpCommandOptions, telemetry
       signal: stop.signal,
       onSessionEnd: sessionTelemetry(telemetry),
     });
-    await readProjectTelemetry({ cwd: process.cwd(), config: options.config, loaded: loadedConfigs }, output, telemetry);
-    return crashed ? 1 : code;
+    await readProjectTelemetry({ cwd: process.cwd(), config: options.config, loaded: guard.loadedConfigs }, output, telemetry);
+    return guard.crashed() ? 1 : code;
   } catch (cause) {
     const error = classifyError(cause);
     output.log(`e2e mcp: ${error.code}: ${processSecrets.redact(errorMessage(cause))}`);
     return exitCodeForCategory(error.category);
   } finally {
     output.end();
-    process.off('SIGINT', onSignal);
-    process.off('SIGTERM', onSignal);
-    stopRecordingConfigs();
-    process.off('unhandledRejection', onRejection);
-    process.off('uncaughtException', onUncaught);
+    guard.dispose();
   }
 }

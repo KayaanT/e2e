@@ -1,5 +1,3 @@
-/** `unique()` params: slots in the key and the recording, filled from each call. */
-
 import { describe, expect, it } from 'vitest';
 import { validateParams } from '@e2e-dev/core/lib/agent/act-validation';
 import { paramsDigest } from '@e2e-dev/core/lib/cache/identity';
@@ -101,7 +99,6 @@ describe('templateParams and the key', () => {
       paramsDigest(templateParams({ name, plan }, [{ pointer: '/name', value: name }]));
     expect(key('E2E abc', 'pro')).toBe(key('E2E xyz', 'pro'));
     expect(key('E2E abc', 'pro')).not.toBe(key('E2E abc', 'starter'));
-    // Marking is part of the shape: the same values, marked and unmarked, are two entries.
     expect(key('E2E abc', 'pro')).not.toBe(paramsDigest(templateParams({ name: 'E2E abc', plan: 'pro' }, [])));
   });
 
@@ -206,6 +203,16 @@ describe('templateText and expandText', () => {
 describe('templateTrace and expandTrace', () => {
   const name = (value: string): ParamTemplate[] => [{ pointer: '/name', value }];
 
+  it('never replays a tool input whose keys would collide once a unique() value fills them', () => {
+    const recorded: ActionTrace = {
+      actions: [{ name: 'callTool', summary: 'tool lookup', tool: 'lookup', input: { 'acct-111': true, '{{param:/account}}': false }, outputDigest: 'a'.repeat(64) }],
+      executor: { name: 'test' },
+      summary: 'looked up',
+      startPath: '/',
+    };
+    expect(expandTrace(recorded, [{ pointer: '/account', value: 'acct-111' }])).toBeUndefined();
+  });
+
   it('templates upload paths, so a file named through unique() is re-resolved from each run\'s value', () => {
     const upload = (file: string): ActionTrace => ({
       actions: [
@@ -257,7 +264,6 @@ describe('templateTrace and expandTrace', () => {
     expect(recorded.actions[1]).toMatchObject({ value: '{{param:/name}}', summary: 'type "{{param:/name}}" into textbox "Name"' });
     expect(recorded.actions[3]).toMatchObject({ target: { role: 'option', name: '{{param:/name}}', within: '{{param:/name}}' } });
     expect(recorded.endAnchors).toEqual([{ role: 'heading', name: '{{param:/name}}' }]);
-    // Secrets and keys are never text a parameter produced.
     expect(recorded.actions[2]).toEqual(trace('E2E abc Company').actions[2]);
     expect(recorded.actions[4]).toEqual(trace('E2E abc Company').actions[4]);
 
@@ -270,7 +276,6 @@ describe('templateTrace and expandTrace', () => {
     const recorded = templateTrace({ ...trace('Daily'), summary: 'set the title to Daily and left the daily frequency unchanged' }, [{ pointer: '/title', value: 'Daily' }])!;
     expect(recorded.summary).toBe('set the title to Daily and left the daily frequency unchanged');
     expect(recorded.actions[1]).toMatchObject({ value: '{{param:/title}}' });
-    // An entry recorded before this rule still fills its summary slot at replay.
     const older: ActionTrace = { ...recorded, summary: 'created {{param:/title}}' };
     expect(expandTrace(older, [{ pointer: '/title', value: 'Weekly' }])?.summary).toBe('created Weekly');
   });
@@ -279,7 +284,6 @@ describe('templateTrace and expandTrace', () => {
     const plain = trace('Acme');
     expect(templateTrace(plain, [])).toEqual(plain);
     expect(expandTrace(plain, [])).toEqual(plain);
-    // A marked value the text never spelled leaves no slot; the recording is literal.
     expect(templateTrace(plain, name('Globex'))).toEqual(plain);
   });
 
@@ -292,30 +296,22 @@ describe('templateTrace and expandTrace', () => {
   it('refuses to template when two marked params share a spelling, since the text cannot say which one it spelled', () => {
     const shared = [...name('Acme Corp'), { pointer: '/slug', value: 'Acme Corp' }];
     expect(templateTrace(trace('Acme Corp'), shared)).toBeUndefined();
-    // One value is the other's encoded form.
     const aliased = [...name('Acme Corp'), { pointer: '/slug', value: 'Acme%20Corp' }];
     expect(templateTrace(trace('Acme Corp'), aliased)).toBeUndefined();
   });
 
   it('reports a unique() value that another param spells, in any of its spellings, as a collision', () => {
     const title = [{ pointer: '/title', value: 'Daily' }];
-    // The repro: a run-unique title that happened to equal the plain choice.
     expect(templatesCollide({ title: 'Daily', frequency: 'Daily' }, title)).toBe(true);
-    // Spelled inside a plain value, at any depth, and as a number.
     expect(templatesCollide({ title: 'Daily', plan: { label: 'Daily digest' } }, title)).toBe(true);
     expect(templatesCollide({ id: '42', tags: [7, 42] }, [{ pointer: '/id', value: '42' }])).toBe(true);
-    // A plain value that is the encoded form of the marked one, and the other way round: a URL
-    // spells the plain choice `a b` as `a%20b`, which a marked `a%20b` would claim.
     expect(templatesCollide({ q: 'a b', path: '/x/a%20b' }, [{ pointer: '/q', value: 'a b' }])).toBe(true);
     expect(templatesCollide({ title: 'a%20b', choice: 'a b' }, [{ pointer: '/title', value: 'a%20b' }])).toBe(true);
     expect(templatesCollide({ title: 'a+b', choice: 'a b' }, [{ pointer: '/title', value: 'a+b' }])).toBe(true);
     expect(templatesCollide({ title: 'acme-co', name: 'Acme Co' }, [{ pointer: '/title', value: 'acme-co' }])).toBe(true);
-    // A boolean flag spelled in a URL as `true`.
     expect(templatesCollide({ title: 'true', enabled: true }, [{ pointer: '/title', value: 'true' }])).toBe(true);
     expect(templatesCollide({ title: 'true', enabled: false, note: null }, [{ pointer: '/title', value: 'true' }])).toBe(false);
-    // Two marked params with one spelling collide as before.
     expect(templatesCollide({ name: 'Acme', slug: 'Acme' }, [{ pointer: '/name', value: 'Acme' }, { pointer: '/slug', value: 'Acme' }])).toBe(true);
-    // Distinct values do not, nor does a plain value spelled inside the marked one.
     expect(templatesCollide({ title: 'Cabin xyz', frequency: 'Daily' }, [{ pointer: '/title', value: 'Cabin xyz' }])).toBe(false);
     expect(templatesCollide({ label: 'Pine Way', street: 'Way' }, [{ pointer: '/label', value: 'Pine Way' }])).toBe(false);
     expect(templatesCollide({ title: 'Daily' }, title)).toBe(false);
@@ -324,7 +320,6 @@ describe('templateTrace and expandTrace', () => {
 
   it('spells the form encoding as a form submission does, and skips the encodings of a value that has none', () => {
     expect(templateText("?q=Ada%27s+%28new%29+shop%7E%21", [{ pointer: '/q', value: "Ada's (new) shop~!" }])).toBe('?q={{param:/q|form}}');
-    // An unpaired surrogate cannot be percent-encoded; the value itself still templates and staging does not throw.
     const odd = 'bad \ud800 value';
     expect(templateText(`typed ${odd}`, [{ pointer: '/v', value: odd }])).toBe('typed {{param:/v}}');
     expect(expandText('{{param:/v|uri}}', values([{ pointer: '/v', value: odd }]))).toBeUndefined();
@@ -335,7 +330,6 @@ describe('templateTrace and expandTrace', () => {
     const recorded = templateTrace(moved, name('Acme & Co'))!;
     expect(recorded.endPath).toBe('/companies/{{param:/name|uri}}?search={{param:/name|form}}&name={{param:/name}}');
     expect(expandTrace(recorded, name('Globex Inc'))?.endPath).toBe('/companies/Globex%20Inc?search=Globex+Inc&name=Globex Inc');
-    // A value no encoding changes has one spelling and one placeholder.
     expect(templateText('/tags/vip?q=vip', [{ pointer: '/tag', value: 'vip' }])).toBe('/tags/{{param:/tag}}?q={{param:/tag}}');
   });
 
@@ -343,7 +337,6 @@ describe('templateTrace and expandTrace', () => {
     const templates = [{ pointer: '/name', value: 'E2E abc Company' }];
     expect(templateText('/companies/e2e-abc-company?q=E2E%20abc%20Company', templates)).toBe('/companies/{{param:/name|slug}}?q={{param:/name|uri}}');
     expect(expandText('/companies/{{param:/name|slug}}', values([{ pointer: '/name', value: "Ada's Shop & Co" }]))).toBe('/companies/ada-s-shop-co');
-    // A value whose slug is empty has no slug spelling.
     expect(templateText('x -- y', [{ pointer: '/v', value: '--' }])).toBe('x {{param:/v}} y');
   });
 
@@ -351,7 +344,6 @@ describe('templateTrace and expandTrace', () => {
     const templates = [{ pointer: '/address', value: 'Ada Lovelace\n12 Example Street\nE2E 1' }];
     expect(templateText('Saved: Ada Lovelace 12 Example Street E2E 1', templates)).toBe('Saved: {{param:/address|flat}}');
     expect(templateText('Ada Lovelace\n12 Example Street\nE2E 1', templates)).toBe('{{param:/address}}');
-    // A textarea keeps `\r\n` as `\n`, so a value joined with `\r\n` shows on one line too.
     expect(templateText('Saved: Ada Lovelace 12 Example Street E2E 1', [{ pointer: '/address', value: 'Ada Lovelace\r\n12 Example Street\r\nE2E 1' }])).toBe('Saved: {{param:/address|flat}}');
     expect(expandText('Saved: {{param:/address|flat}}', values([{ pointer: '/address', value: ' Grace Hopper\n\n 7 Navy Way\tE2E 2 ' }]))).toBe('Saved: Grace Hopper 7 Navy Way E2E 2');
   });

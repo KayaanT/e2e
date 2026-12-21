@@ -1,21 +1,3 @@
-/**
- * Refuses to publish a `dist` that was not built for the version being
- * published.
- *
- * Three canaries on 2026-09-14 shipped a dist compiled days earlier: the
- * version step ran, the build step did not, and `changeset publish` packed
- * whatever `dist` held. Each package runs this as `prepublishOnly`, so
- * `pnpm publish` (and therefore `changeset publish`) stops when the stamp
- * `stamp-dist.ts` wrote at build time does not name the version in
- * package.json.
- *
- * `changeset publish` goes through `pnpm publish` in each package directory,
- * so the hook runs for `pnpm run canary:publish` and for a hand-typed
- * `changeset publish` alike.
- *
- * Usage: `node ../../scripts/check-dist.ts`, from the package directory.
- */
-
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 

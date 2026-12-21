@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Deadline, type OperationContext } from '@e2e-dev/core/engine';
+import { Deadline, type EngineCall } from '@e2e-dev/core/engine';
 import { performAtPoint, withModifiers, type ActionContext } from '../../src/actions.ts';
 import { Budget } from '../../src/budget.ts';
 import type { Session } from '../../src/cdp/connection.ts';
@@ -7,7 +7,6 @@ import { HeldInput, Keyboard } from '../../src/cdp/input.ts';
 import { PageTarget } from '../../src/page.ts';
 import type { AppWindow } from '../../src/windows.ts';
 
-/** A window whose page answers each key event when the test lets it. */
 function slowWindow(): { readonly window: AppWindow; readonly events: string[]; answer(): void } {
   const events: string[] = [];
   const waiting: (() => void)[] = [];
@@ -21,8 +20,8 @@ function slowWindow(): { readonly window: AppWindow; readonly events: string[]; 
   return { window, events, answer: () => waiting.shift()?.() };
 }
 
-function operation(signal: AbortSignal): OperationContext {
-  return { signal, timeoutMs: 5000, runId: 'run', attemptId: 'attempt', origin: 'test' } as OperationContext;
+function operation(signal: AbortSignal): EngineCall {
+  return { signal, timeoutMs: 5000, origin: 'test' };
 }
 
 describe('withModifiers', () => {
@@ -49,7 +48,6 @@ describe('withModifiers', () => {
     const { window, events, answer } = slowWindow();
     const cancel = new AbortController();
     const pressed = withModifiers(new Budget(operation(cancel.signal), 'press'), window, ['Meta'], () => window.page.keyboard.press('Enter')).then(() => undefined, (error: unknown) => error);
-    // The caller stops waiting while the modifier is unanswered; its answer arrives afterwards.
     cancel.abort();
     answer();
     await new Promise((resolve) => setTimeout(resolve, 5));
@@ -71,7 +69,6 @@ describe('withModifiers', () => {
     const window = { page } as unknown as AppWindow;
     const cancel = new AbortController();
     const chord = page.exclusive(() => withModifiers(new Budget(operation(cancel.signal), 'press'), window, ['Meta'], () => page.keyboard.press('Enter')), new Deadline(50)).catch(() => undefined);
-    // The modifier is out, unanswered, when the caller stops waiting.
     await new Promise((resolve) => setTimeout(resolve, 1));
     cancel.abort();
     const tap = page.exclusive(() => page.mouse.move(1, 1), new Deadline(50));
@@ -93,7 +90,6 @@ describe('withModifiers', () => {
       },
     } as unknown as Session;
     const page = new PageTarget('target', session, 'about:blank');
-    // Never answered: the renderer is gone.
     void page.exclusive(() => page.keyboard.down('Meta'), new Deadline(50));
     await new Promise((resolve) => setTimeout(resolve, 1));
     page.crashed();
@@ -120,6 +116,19 @@ describe('withModifiers', () => {
     expect(ran).toBe(true);
   }, 5000);
 
+  it('keeps the turn of a gesture whose operation has the longest budget a timer takes', async () => {
+    const session = { send: () => new Promise<object>(() => undefined) } as unknown as Session;
+    const page = new PageTarget('target', session, 'about:blank');
+    void page.exclusive(() => page.keyboard.down('Shift'), new Deadline(2 ** 31 - 1));
+    let ran = false;
+    void page.exclusive(() => {
+      ran = true;
+      return Promise.resolve();
+    }, new Deadline(5000));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(ran).toBe(false);
+  });
+
   it('lets no gesture past one still holding input, however soon a gesture queued behind it gives up', async () => {
     const session = { send: () => new Promise<object>(() => undefined) } as unknown as Session;
     const page = new PageTarget('target', session, 'about:blank');
@@ -128,7 +137,6 @@ describe('withModifiers', () => {
     const holding = page.exclusive(() => new Promise<void>((resolve) => void (release = resolve)).then(() => void order.push('first')), new Deadline(5000));
     const impatient = page.exclusive(() => Promise.resolve(void order.push('second')), new Deadline(1));
     const third = page.exclusive(() => Promise.resolve(void order.push('third')), new Deadline(5000));
-    // Long past the second gesture's own deadline and grace: the first still holds its turn.
     await new Promise((resolve) => setTimeout(resolve, 1200));
     expect(order).toEqual([]);
     release();
@@ -159,7 +167,6 @@ describe('withModifiers across windows', () => {
     const winOne = { page: one } as unknown as AppWindow;
     const winTwo = { page: two } as unknown as AppWindow;
 
-    // A Shift held on `one` is already held for a chord on `two`, which keeps it held afterwards.
     const flushOne = setInterval(() => waitingOne.shift()?.(), 1);
     await one.keyboard.down('Shift');
     await withModifiers(new Budget(operation(new AbortController().signal), 'press'), winTwo, ['Shift', 'Control'], () => two.keyboard.press('Enter'));
@@ -167,14 +174,12 @@ describe('withModifiers across windows', () => {
     await two.keyboard.up('Shift');
     clearInterval(flushOne);
 
-    // If `third` holds Shift and closes while `two` is mid-chord on Shift+Control+ArrowLeft, `two` still sends Shift+Control.
     const third = new PageTarget('three', session('two'), 'file:///three.html', one);
     await third.keyboard.down('Shift');
     events.length = 0;
     gateTwo = true;
     const midCloseChord = withModifiers(new Budget(operation(new AbortController().signal), 'press'), winTwo, ['Shift', 'Control'], () => two.keyboard.press('ArrowLeft'));
     await new Promise((resolve) => setTimeout(resolve, 2));
-    // `two` pinned Shift and is awaiting Control keyDown when `third` closes.
     third.emit('close');
     gateTwo = false;
     while (waitingTwo.length > 0) waitingTwo.shift()?.();
@@ -183,7 +188,6 @@ describe('withModifiers across windows', () => {
     await two.mouse.move(1, 1);
     expect(events.at(-1)).toBe('two:mouseMoved:::0:0');
 
-    // Overlapping Shift chords on `one` and `two` do not release each other's Shift.
     events.length = 0;
     const chordOne = withModifiers(new Budget(operation(new AbortController().signal), 'press'), winOne, ['Shift'], () => one.keyboard.press('ArrowLeft'));
     await new Promise((resolve) => setTimeout(resolve, 2));
@@ -201,7 +205,6 @@ describe('withModifiers across windows', () => {
     await chordTwo;
     expect(events).toContain('two:rawKeyDown:ArrowLeft::8:-');
 
-    // Overlapping Shift chords on `one` and `two` while `holder` holds Shift pin it and leave the hold in place.
     const holder = new PageTarget('holder', session('two'), 'file:///holder.html', one);
     await holder.keyboard.down('Shift');
     events.length = 0;
@@ -225,11 +228,9 @@ describe('withModifiers across windows', () => {
     expect(holder.keyboard.holds('Shift')).toBe(true);
     await holder.keyboard.up('Shift');
 
-    // Hung chords, key presses, long presses, and drags on `two` never leak modifiers or buttons into `one`.
     events.length = 0;
     const actionCtx = {} as unknown as ActionContext;
     const pressTarget = new PageTarget('press', session('two'), 'file:///press.html', one);
-    // Let move() answer on drag and longPress, then hang on mousePressed.
     let hangOnPress = false;
     const hangOnMouseDown = (): Session =>
       ({

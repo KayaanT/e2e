@@ -1,12 +1,3 @@
-/**
- * Dogfood: a fully hand-rolled StepExecutor whose tools have nothing to do
- * with the engine — the "agent-device pattern". The agents entry sets no
- * `model`; the executor brings its own transport. Tests never open the
- * app, so the engine surface is never touched.
- *
- *   AI_GATEWAY_API_KEY=... node node_modules/e2e/dist/cli/bin.js run --config e2e.dogfood-brain.config.ts
- */
-
 import type { E2EConfig, StepExecutor, StepVerdict } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { createGateway, stepCountIs, tool, ToolLoopAgent } from 'ai';

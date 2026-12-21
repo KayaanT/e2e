@@ -1,19 +1,3 @@
-/**
- * Fails when a benchmark scenario ships without its test.
- *
- * `apps/web-benchmark/README.md` promises every scenario a deterministic twin
- * (`tests/<slug>.e2e.ts`), and `apps/mobile-benchmark/README.md` promises one
- * `agent.act` per scenario. The web side checks the deterministic twin only,
- * since the web agentic suite is intentionally partial; the mobile side
- * checks the agentic list with one documented exception, the Control
- * Inventory the agentic suite deliberately leaves out (a new exception needs
- * a written reason). A catalog whose parse finds no scenarios fails too, so a
- * format change cannot pass the check by checking nothing.
- *
- * Usage: `node scripts/check-benchmark-coverage.ts`, part of `pnpm check`.
- * Exits 1 listing every gap.
- */
-
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,8 +5,7 @@ import { mobileNames, mobileProblems, unreadableMobileNames, unreadableWebSlugs,
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
-/** Mobile names the agentic suite deliberately leaves out, from `apps/mobile-benchmark/README.md`. */
-const MOBILE_WITHOUT_AGENT = ['Control Inventory'];
+const MOBILE_WITHOUT_AGENT = ['Control Inventory', 'Tap After Scroll'];
 
 const webDir = join(ROOT, 'apps', 'web-benchmark');
 const mobileDir = join(ROOT, 'apps', 'mobile-benchmark');

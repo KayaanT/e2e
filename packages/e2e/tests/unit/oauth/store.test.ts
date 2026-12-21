@@ -65,7 +65,6 @@ describe('FileCredentialStore', () => {
     writeFileSync(file, JSON.stringify({ spacexai: creds, openai: creds }));
     expect(await store.replace('spacexsi', creds, renewed)).toBe(true);
     expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ spacexai: renewed, openai: creds });
-    // The stored login changed meanwhile: a new login stands.
     expect(await store.replace('spacexsi', creds, { ...creds, access: 'stale-renewal' })).toBe(false);
     expect(await store.get('spacexsi')).toEqual(renewed);
   });
@@ -159,7 +158,6 @@ describe('FileCredentialStore', () => {
     await store.set('x', creds);
     const lock = `${file}.x.refresh.lock`;
     writeFileSync(lock, 'elsewhere.example 1 other');
-    // Touched in the future, so the lock stays fresh however far the fake clock moves.
     const future = Date.now() / 1000 + 3_600;
     utimesSync(lock, future, future);
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });

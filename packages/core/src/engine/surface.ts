@@ -1,44 +1,71 @@
-/**
- * The internal session surface the harness consumes for one attempt. It is
- * produced only by `createEngineSession` (the engine-to-session adapter) and
- * is never part of the public API: the locator engine, the agent tiers, and
- * the attempt executor program against it so that revision minting, staleness
- * checks, and capability gating exist exactly once.
- *
- * Re-exports the contract vocabulary so internal modules import one path.
- */
-
 import type {
+  EngineCall,
   LocatorAction,
   LocatorActionKind,
   LocatorExpression,
-  Momentum,
   NodeRef,
-  ObservationPixels,
-  OperationContext,
   PointerAction,
   PointerActionKind,
-  ScrollDirection,
   SemanticNode,
+  SwipeAction,
   ViewportIntersection,
   ViewportPoint,
   ViewportSize,
 } from './contract.ts';
-import type { AppLogEntry, EngineObserveOptions, EngineScreen, EngineScreenshotOptions, EngineSnapshot, EngineState, EngineTabs, VideoSegment } from './index.ts';
-import type { ComputedStyleProperty, ComputedStyleValues } from './computed-style.ts';
+import type { EngineExtension, EngineObserveOptions, EngineScreen, EngineScreenList, EngineScreenshotOptions, EngineSnapshot, EngineStepFactory, EngineStorageData } from './index.ts';
+import type { LogLevel, LogLocation, ScreenScope } from '../types.ts';
 
 export type * from './contract.ts';
 export { EngineError } from './contract.ts';
-export type { EngineObserveOptions, EngineScreen, EngineState, VideoSegment } from './index.ts';
+export type { EngineObserveOptions, EngineScreen, EngineStorageData } from './index.ts';
+
+export interface SessionCall extends EngineCall {
+  readonly diagnostic?: boolean;
+}
+
+export function diagnosticCall(operation: EngineCall): SessionCall {
+  return { ...operation, diagnostic: true };
+}
+
+/** Where an app log entry came from. */
+export type AppLogSource = 'console' | 'error' | 'network' | 'system';
 
 /**
- * The agent's action grammar, by verb. A session derives which verbs its
- * engine can honor from the action kinds the engine declared, so the agent
- * offers the model exactly that vocabulary. The vision-located tap and hover
- * are not verbs of their own: each rides `performAt` when the engine
- * declares its pointer kind, else its node verb on the listed control at
- * the point.
+ * One line of what the app did during an attempt, as the trace keeps it,
+ * and, for a `console` or `error` one, as `app.logs` and `app.errors` read it.
  */
+export interface AppLogEntry {
+  /** Where it came from: the app's `console`, an `error` nothing caught, the `network`, or the `system` the app runs on. */
+  readonly source: AppLogSource;
+  /** `debug` reaches `app.logs` only: the trace page leaves it out. */
+  readonly level: LogLevel;
+  /** One line, such as `GET /api/todos 500` or `TypeError: x is undefined`; the trace clips it. */
+  readonly text: string;
+  /** See `EngineLogOrigin.screenId`. */
+  readonly screenId?: string;
+  /** See `EngineLogOrigin.firstScreen`. */
+  readonly firstScreen?: boolean;
+  /** Where in the app's code a `console` entry came from. */
+  readonly location?: LogLocation;
+  /** The parts of an `error` entry, which `app.errors` returns. */
+  readonly error?: { readonly name: string; readonly message: string; readonly stack: string };
+  /** See `EngineLogOrigin.traceOnly`. */
+  readonly traceOnly?: boolean;
+  /**
+   * The fields the session's app log route cut at their limit. The app's
+   * text can end in what looks like a cut marker, so only this says a
+   * field was cut.
+   */
+  readonly cut?: readonly AppLogField[];
+}
+
+/** A text field of an app log entry that can be cut at its limit. */
+export type AppLogField = 'text' | 'url' | 'name' | 'message' | 'stack';
+
+export type SessionVideoSegment =
+  | { readonly path: string; readonly startedAt: string }
+  | { readonly url: string; readonly mediaType: string; readonly startedAt: string };
+
 export type GrammarVerb =
   | 'tap'
   | 'doubleTap'
@@ -49,35 +76,45 @@ export type GrammarVerb =
   | 'typeSecret'
   | 'press'
   | 'select'
-  /** Sets a checkbox, switch, or radio to a state instead of flipping it; needs `check` and `uncheck`. */
   | 'check'
   | 'scroll'
-  /** Brings one listed node into the viewport (`scrollIntoView`). */
   | 'scrollTo'
-  /** Pages a list until a node reading a text is in view (`swipe`), for a row the tree has not listed yet. */
   | 'scrollUntil'
   | 'drag'
   | 'upload'
   | 'navigate'
   | 'back'
-  /** Sets the viewport size (`session.resize`), for checking a layout at another width. */
   | 'resize'
-  /** Shows another open tab (`session.switchTab`), for a flow that crosses between tabs. */
   | 'switchTab'
-  /** Closes an open tab (`session.closeTab`), such as one the app opened that does not close itself. */
   | 'closeTab'
   | 'tapAt'
   | 'hoverAt'
-  /** A drag from one viewport point to another (`dragTo` in `pointerActions`), for a drag the tree does not list. */
   | 'dragAt'
-  /** A swipe between two bare viewport points, through the `swipeTo` pointer kind. */
   | 'swipeAt'
-  /** Keyboard input to whatever holds focus: `type` and `press` without a target. */
   | 'typeText'
   | 'pressKey'
   | 'dismissKeyboard';
 
-/** Why pixels a caller asked for are not part of an observation. */
+/**
+ * An engine's `ObservationPixels` with the image's size read off the PNG
+ * and the scale resolved (`screenPixels`).
+ *
+ * `width` and `height` are the true dimensions of `data`, because they are
+ * the space every coordinate read off the image refers to. `scale` relates
+ * that space to the CSS pixels of `SemanticNode.rect`, which is the space
+ * actions dispatch in: one image pixel is `1 / scale` CSS pixels.
+ */
+export interface ScreenPixels {
+  readonly data: Uint8Array;
+  readonly mediaType: 'image/png';
+  readonly width: number;
+  readonly height: number;
+  /** Image pixels per CSS pixel; 1 for a CSS-scale capture. */
+  readonly scale: number;
+  /** `ObservationPixels.scroll`: where the viewport's top-left corner sits in a capture of the whole page. */
+  readonly scroll?: { readonly x: number; readonly y: number };
+}
+
 export type PixelsWithheld = 'MASKING_UNPROVEN';
 
 export type Observation = ObservationMetadata & (
@@ -85,39 +122,23 @@ export type Observation = ObservationMetadata & (
       readonly kind: 'semantic';
       readonly tree: SemanticNode;
       readonly truncated: boolean;
-      /** The engine's measured keyboard state (`EngineSnapshot.keyboardVisible`); `false` when it measured none, absent only when it did not measure. */
       readonly keyboardVisible?: boolean;
-      /** The screenshot, only when its masked regions cover every secure node. */
-      readonly pixels?: ObservationPixels;
-      /**
-       * Why pixels the engine answered with are not here: its masked regions
-       * (`maskedRegionCount`) are fewer than the secure nodes, or it withheld
-       * the pixels itself and sent the count alone.
-       */
+      readonly pixels?: ScreenPixels;
       readonly pixelsWithheld?: PixelsWithheld;
     }
   | {
       readonly kind: 'pixels';
-      readonly pixels: ObservationPixels;
+      readonly pixels: ScreenPixels;
     }
 );
 
-/** Capture identity and geometry, independent of whether semantic evidence exists. */
 interface ObservationMetadata {
-  /** Stable viewport action reference; it is not evidence that semantic nodes were captured. */
   readonly root: NodeRef;
-  /** Where the surface was when captured, when the platform has a location. */
   readonly location?: string;
-  /** The open tabs, when more than one is (`EngineSnapshot.tabs`). */
-  readonly tabs?: EngineTabs;
+  readonly tabs?: { readonly count: number; readonly active: number };
   readonly revision: string;
   readonly capturedAt: string;
   readonly viewport: ViewportSize;
-  /**
-   * What the engine masked against what it saw. The session judges pixel
-   * completeness from these counts: fewer masked regions than secure nodes
-   * withholds the pixels and keeps the tree.
-   */
   readonly redaction: {
     readonly secureNodeCount: number;
     readonly maskedRegionCount: number;
@@ -125,138 +146,85 @@ interface ObservationMetadata {
 }
 
 export interface SessionApp {
-  /** Opens the app at one resolved URL. */
-  open(url: string, operation: OperationContext): Promise<void>;
-  /** Opens one checked link in the app under test. */
-  openLink(url: string, operation: OperationContext): Promise<void>;
-  /** Navigates back once. */
-  back(operation: OperationContext): Promise<void>;
-  /** Sets the viewport size in CSS pixels. */
-  resize(size: ViewportSize, operation: OperationContext): Promise<void>;
-  /** Shows the open tab at a zero-based index, in the order the tabs opened. */
-  switchTab(index: number, operation: OperationContext): Promise<void>;
-  /** Closes the open tab at a zero-based index, in the order the tabs opened. */
-  closeTab(index: number, operation: OperationContext): Promise<void>;
-  /** Recreates the app context without clearing persisted state; shows nothing until `open`. */
-  restart(operation: OperationContext): Promise<void>;
-  /** Clears persisted client state and recreates the context; shows nothing until `open`. */
-  reset(operation: OperationContext): Promise<void>;
+  navigate(url: string, operation: EngineCall, options?: unknown): Promise<void>;
+  back(operation: EngineCall): Promise<void>;
+  resize(size: ViewportSize, operation: EngineCall): Promise<void>;
+  switchTab(index: number, operation: EngineCall): Promise<void>;
+  closeTab(index: number, operation: EngineCall): Promise<void>;
+  readonly hasOpen: boolean;
+  open(operation: EngineCall, options: unknown): Promise<void>;
+  close(operation: EngineCall): Promise<void>;
+  reset(operation: EngineCall): Promise<void>;
 }
 
-/**
- * The session's tabs or windows (`EngineScreens`). Named `windows` here,
- * since `TargetSession.screens` is the trace's route. Each member fails with
- * UNSUPPORTED_CAPABILITY when the engine lacks it.
- */
 export interface SessionWindows {
-  /** Whether the engine declared `screens`: only then may an operation name a screen. */
   readonly addressable: boolean;
-  /** Whether the engine opens a blank screen on request (`EngineScreens.open`). */
   readonly opens: boolean;
-  /** The open screens, the first one (`EngineScreen.first`) at the front, the rest in the engine's order. */
-  list(operation: OperationContext): Promise<readonly EngineScreen[]>;
-  activate(id: string, operation: OperationContext): Promise<void>;
-  close(id: string, operation: OperationContext): Promise<void>;
-  open(operation: OperationContext): Promise<EngineScreen>;
+  list(operation: SessionCall): Promise<EngineScreenList>;
+  focus(id: string, operation: EngineCall): Promise<void>;
+  close(id: string, operation: EngineCall): Promise<void>;
+  open(operation: EngineCall): Promise<EngineScreen>;
+  readonly hasUrl: boolean;
+  url(operation: SessionCall): Promise<string>;
+  title(operation: SessionCall): Promise<string>;
 }
 
 export interface SessionArtifacts {
-  /**
-   * Captures a redacted screenshot and returns an artifact-relative path;
-   * `options` fails with `UNSUPPORTED_CAPABILITY` on an engine that does not
-   * declare `fullPageScreenshots`.
-   */
-  screenshot(label: string | undefined, operation: OperationContext, options?: EngineScreenshotOptions): Promise<string>;
-  /** Starts video recording. */
-  startVideo?(operation: OperationContext): Promise<void>;
-  /** Stops video recording and returns the segments written, in order. */
-  stopVideo?(operation: OperationContext): Promise<readonly VideoSegment[]>;
+  readonly screenshot?: ((label: string | undefined, operation: SessionCall, options?: EngineScreenshotOptions) => Promise<string>) | undefined;
+  readonly startVideo?: ((operation: SessionCall) => Promise<void>) | undefined;
+  readonly stopVideo?: ((operation: EngineCall, options?: { readonly discard?: boolean }) => Promise<readonly SessionVideoSegment[]>) | undefined;
 }
 
-/**
- * Where the engine's app log goes. The engine reports from `startAttempt`
- * on, before any step records; what arrives before a sink is set waits, up
- * to a bound, and a serial group's members each point it at their own steps.
- */
 export interface AppLogRoute {
-  /** Takes one entry from the engine, checked: a malformed one is dropped. */
   push(entry: AppLogEntry): void;
-  /** Takes one line saying where the app went (`EngineAttemptContext.navigation`); a blank one is dropped. */
   navigated(line: string): void;
-  /** Sends everything from now on, and everything still waiting, to `sink`; undefined holds it again. */
-  route(sink: ((event: AppEvent, at: string) => void) | undefined): void;
+  route(sink: ((event: AppEvent, at: string) => void) | undefined, options?: { readonly traceOnly?: boolean }): void;
 }
 
-/** What the app did on its own, as the session passes it on: a log line, or where it went. */
+export interface SessionDownloadEvent {
+  readonly data: Blob;
+  readonly suggestedFilename?: string;
+}
+
+export interface DownloadRoute {
+  push(download: SessionDownloadEvent): void;
+  route(sink: ((download: SessionDownloadEvent) => void | Promise<void> | (() => Promise<void>)) | undefined): void;
+  settled(): Promise<void>;
+}
+
 export type AppEvent = { readonly kind: 'log'; readonly entry: AppLogEntry } | { readonly kind: 'navigation'; readonly line: string };
 
-/**
- * Where the screens of an attempt go for its trace: what the engine handed
- * over (`EngineAttemptContext.screen`) and every observation the session
- * took. Without a sink they are dropped; nothing waits for them.
- */
 export interface ScreenRoute {
-  /** Whether the attempt keeps a trace; without one, nothing is pushed or routed, and the engine is not asked. */
   readonly traced: boolean;
-  /** Takes one engine snapshot, checked: a malformed one is dropped. */
   push(snapshot: EngineSnapshot): void;
-  /** Sends every screen from now on to `sink`; undefined drops them again. */
   route(sink: ((observation: Observation) => void) | undefined): void;
 }
 
-/** What the engine said the attempt runs on (`EngineAttemptContext.environment`), bounded. */
 export interface EnvironmentFacts {
-  /** Merges facts in, checked: a non-string value is dropped. */
   push(facts: Readonly<Record<string, string>>): void;
-  /** The facts so far, each name and value redacted with `redact`, then clipped; undefined when there are none. */
   read(redact: (text: string) => string): Readonly<Record<string, string>> | undefined;
 }
 
 export interface TargetSession {
-  /** Grammar verbs the engine can honor, derived from its declared action kinds and hooks. */
   readonly verbs: ReadonlySet<GrammarVerb>;
-  /** Action kinds the engine declared for `perform`; empty without the actions capability. */
   readonly actions: ReadonlySet<LocatorActionKind>;
-  /** Pointer action kinds the engine declared for `performAt`; empty without the pointer capability. */
   readonly pointerActions: ReadonlySet<PointerActionKind>;
-  /** Whether the engine declared `tapModifiers`, so the tap actions may carry `modifiers`. */
   readonly tapModifiers: boolean;
-  /** Whether the engine implements `viewportIntersection`, so `toBeInViewport` can refuse before it waits for a match. */
+  readonly reportsLogs: boolean;
+  readonly reportsErrors: boolean;
+  readonly domClasses: boolean;
   readonly measuresViewport: boolean;
-  /** Captures one atomic agent observation; the harness redacts it downstream. */
-  observe(operation: OperationContext, options?: EngineObserveOptions): Promise<Observation>;
-  /** Resolves immediately; the runner owns query polling and strictness. */
-  locate(expression: LocatorExpression, operation: OperationContext): Promise<readonly NodeRef[]>;
-  /** Reads one node from the resolution that minted its ref. */
-  read(ref: NodeRef, operation: OperationContext): Promise<SemanticNode>;
-  /** Reads requested rendered properties without changing app state. */
-  readStyle(ref: NodeRef, properties: readonly ComputedStyleProperty[], operation: OperationContext): Promise<ComputedStyleValues>;
-  /** Measures how much of a located node is inside the viewport, checked against the contract's shape. */
-  viewportIntersection(ref: NodeRef, operation: OperationContext): Promise<ViewportIntersection>;
-  /** Performs exactly one action on a located or observed node. */
-  perform(ref: NodeRef, action: LocatorAction, operation: OperationContext): Promise<void>;
-  /**
-   * Performs a viewport-level swipe: `perform(root, swipe)` on the observation
-   * root, observing first when no observation has named it yet.
-   */
-  swipe(
-    direction: ScrollDirection,
-    momentum: Momentum | undefined,
-    operation: OperationContext,
-  ): Promise<void>;
-  /**
-   * The observation root's ref, which a screen-wide action such as
-   * `scrollTo` is performed on; observes first when no observation has
-   * named it yet.
-   */
-  rootRef(operation: OperationContext): Promise<NodeRef>;
-  /** Performs one pointer action at a viewport point, in CSS pixels, with no node behind it. */
-  performAt(point: ViewportPoint, action: PointerAction, operation: OperationContext): Promise<void>;
-  /** Input to whatever holds focus; each member fails with UNSUPPORTED_CAPABILITY when the engine lacks it. */
+  observe(operation: SessionCall, options?: EngineObserveOptions): Promise<Observation>;
+  locateNodes(expression: LocatorExpression, operation: SessionCall): Promise<readonly SemanticNode[]>;
+  viewportIntersection(ref: NodeRef, operation: EngineCall): Promise<ViewportIntersection>;
+  perform(ref: NodeRef, action: LocatorAction, operation: EngineCall): Promise<void>;
+  swipe(action: SwipeAction, operation: EngineCall): Promise<void>;
+  rootRef(operation: EngineCall): Promise<NodeRef>;
+  performAt(point: ViewportPoint, action: PointerAction, operation: EngineCall): Promise<void>;
   readonly keyboard: {
-    type(text: string, options: { readonly replace: boolean }, operation: OperationContext): Promise<void>;
-    press(key: string, operation: OperationContext): Promise<void>;
-    dismiss(operation: OperationContext): Promise<void>;
+    type(text: string, options: { readonly replace: boolean }, operation: EngineCall): Promise<void>;
+    press(key: string, operation: EngineCall): Promise<void>;
+    dismiss(operation: EngineCall): Promise<void>;
   };
   readonly app: SessionApp;
   readonly windows: SessionWindows;
@@ -264,12 +232,12 @@ export interface TargetSession {
   readonly appLog: AppLogRoute;
   readonly screens: ScreenRoute;
   readonly environment: EnvironmentFacts;
-  /** Captures immutable app state for a session envelope. */
-  captureState?(operation: OperationContext): Promise<EngineState>;
-  /** Replaces current app state with an immutable captured state. */
-  restoreState?(state: EngineState, operation: OperationContext): Promise<void>;
-  /** Rethrows a failure the engine collected on a path no step awaited; a no-op without the hook. */
-  settle(operation: OperationContext): Promise<void>;
-  /** Ends the attempt's isolation within the operation's budget. Idempotent. */
-  close(operation: OperationContext): Promise<void>;
+  readonly downloads: DownloadRoute;
+  readonly captureState?: ((operation: EngineCall) => Promise<EngineStorageData>) | undefined;
+  readonly restoreState?: ((state: EngineStorageData, operation: SessionCall) => Promise<void>) | undefined;
+  throwPending(): void;
+  verify<R>(operation: EngineCall, run: (operation: EngineCall) => Promise<R>): Promise<R>;
+  settle(operation: EngineCall, options?: { readonly refreshFacts: boolean }): Promise<void>;
+  close(operation: EngineCall): Promise<void>;
+  extend(step: EngineStepFactory, screen: ScreenScope): EngineExtension | undefined;
 }

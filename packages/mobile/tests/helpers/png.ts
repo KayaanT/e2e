@@ -8,14 +8,12 @@ export interface DecodedPng {
   readonly pixels: Uint8Array;
 }
 
-/** Reads assertion pixels through the library, independently of the masking policy: RGB and RGBA PNGs, both as RGBA. */
 export function decodePng(bytes: Uint8Array): DecodedPng {
   const { width, height, data, info } = decodeSync(bytes, { formats: ['png'] });
   if (info.format !== 'png' || (info.colorType !== 'rgb' && info.colorType !== 'rgba')) throw new Error('expected an RGB or RGBA PNG');
   return { width, height, channels: 4, pixels: data };
 }
 
-/** One PNG chunk: its length, type, data, and the CRC of type and data. */
 function chunk(type: string, data: Uint8Array = new Uint8Array()): Buffer {
   const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
   const out = Buffer.alloc(body.length + 8);
@@ -25,11 +23,6 @@ function chunk(type: string, data: Uint8Array = new Uint8Array()): Buffer {
   return out;
 }
 
-/**
- * A PNG written straight from the format, so a test can hand the code under
- * test a color type no encoder of its own would write: `rows` hold each
- * scanline's sample bytes as the color type and `depth` pack them, with no filter.
- */
 export function rawPng(width: number, height: number, depth: number, colorType: number, rows: readonly (readonly number[])[]): Uint8Array {
   const header = Buffer.alloc(13);
   header.writeUInt32BE(width, 0);
@@ -44,7 +37,6 @@ export function rawPng(width: number, height: number, depth: number, colorType: 
   ]);
 }
 
-/** Encodes a synthetic screenshot in RGB or RGBA. An RGBA one takes a chosen PNG row filter; an RGB one is written unfiltered. */
 export function encodePng(image: DecodedPng, filter: PngEncodeOptions['filter'] = 'adaptive'): Uint8Array {
   if (image.channels === 4) return new Uint8Array(encodeSync({ width: image.width, height: image.height, data: image.pixels }, { format: 'png', filter }));
   const stride = image.width * 3;

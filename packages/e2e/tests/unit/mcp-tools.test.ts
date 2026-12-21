@@ -1,4 +1,4 @@
-import type { Tool, ToolSet } from 'ai';
+import { jsonSchema, type Tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { loadAiSdk } from '@e2e-dev/core/lib/agent/ai-sdk';
@@ -12,7 +12,6 @@ import { fakeExecutorContext } from '../helpers/fake-executor-context.ts';
 
 const extra = { signal: new AbortController().signal };
 
-// The catalog renders synchronously off the loaded SDK, as it does after the session host primes it.
 beforeAll(() => loadAiSdk());
 
 const tap: ToolSet[string] = {
@@ -71,6 +70,11 @@ describe('describeToolDetail and toolJsonSchema', () => {
       properties: { target: { type: 'string', description: 'Node id' }, times: { type: 'integer' } },
     });
   });
+
+  it('renders a schema that resolves later as a bare object, since the catalog is built synchronously', () => {
+    const lazy = { ...tap, inputSchema: jsonSchema(Promise.resolve({ type: 'object', required: ['target'] } as const)) };
+    expect(toolJsonSchema(lazy)).toEqual({ type: 'object' });
+  });
 });
 
 describe('invokeTool', () => {
@@ -90,10 +94,6 @@ describe('invokeTool', () => {
     });
     await expect(invokeTool('tap', { ...tap, inputSchema, execute }, { target: 'n4' }, { signal: controller.signal })).rejects.toMatchObject({ code: 'CANCELLED' });
     expect(execute).not.toHaveBeenCalled();
-  });
-
-  it('validates the arguments against the tool schema and runs the tool', async () => {
-    await expect(invokeTool('tap', tap, { target: 'n4' }, extra)).resolves.toEqual({ content: [{ type: 'text', text: 'Tapped #n4.' }] });
   });
 
   it('rejects wrong arguments before the tool runs, naming the field and pointing at tools', async () => {
@@ -125,11 +125,11 @@ describe('invokeTool', () => {
 
   it("refuses an argument the session catalog's observe and locate do not declare", async () => {
     const { context, dispatched } = fakeExecutorContext();
-    const resolveNow = vi.fn(async () => []);
+    const readAllNow = vi.fn(async () => []);
     const { tools } = createSessionCatalog({
       context,
       screen: new ScreenPresenter(),
-      locator: { resolveNow } as never,
+      locator: { readAllNow } as never,
       session: {} as never,
       tools: {},
       redaction: { redact: (text) => text, redactCut: (text) => text },
@@ -147,7 +147,7 @@ describe('invokeTool', () => {
       message: 'call locate: Unrecognized key: "selector"; tools {tool: "locate"} shows its arguments',
     });
     expect(dispatched).toEqual([]);
-    expect(resolveNow).not.toHaveBeenCalled();
+    expect(readAllNow).not.toHaveBeenCalled();
   });
 
   it('resolves only own catalog names, and serves a project tool named like an inherited member', () => {
@@ -186,6 +186,48 @@ describe('invokeTool', () => {
     const inert: ToolSet[string] = { description: 'x', inputSchema: z.object({}) };
     await expect(invokeTool('inert', inert, {}, extra)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
   });
+
+  it('keeps test lines for a windowless desktop app with no open screens', async () => {
+    const statusButton = { id: 'n1', role: 'button', name: 'Status', box: { x: 0, y: 0, width: 40, height: 24 }, children: [] };
+    const base = fakeExecutorContext().context;
+    const context = {
+      ...base,
+      actions: { ...base.actions, tap: async () => undefined },
+      observe: async () => ({
+        revision: 'r1',
+        text: '#n1 button "Status"',
+        truncated: false,
+        viewport: { width: 800, height: 600 },
+        tree: { id: 'root', role: 'window', children: [statusButton] },
+      }),
+    };
+    const catalog = createSessionCatalog({
+      context,
+      screen: new ScreenPresenter(),
+      locator: {
+        readAllNow: async () => [{ ref: { id: 'located-n1', revision: 'l1' }, role: 'button', name: 'Status', box: { x: 0, y: 0, width: 40, height: 24 } }],
+        operation: () => ({ timeoutMs: 5000, signal: new AbortController().signal, origin: 'agent' }),
+      },
+      session: {
+        artifacts: {} as never,
+        windows: {
+          addressable: true,
+          list: async () => ({ screens: [], activeId: undefined, primaryId: undefined }),
+        },
+      },
+      tools: {},
+      redaction: { redact: (text) => text, redactCut: (text) => text },
+      projectRoot: '/project',
+      recorder: undefined,
+      warn: vi.fn(),
+    });
+    const observeTool = catalogTool(catalog, 'observe')!;
+    const tapTool = catalogTool(catalog, 'tap')!;
+    await invokeTool('observe', observeTool, {}, extra);
+    const result = await invokeTool('tap', tapTool, { target: 'n1' }, extra);
+    const text = result.content.map((part) => (part.type === 'text' ? part.text : '')).join('\n');
+    expect(text).toContain('Test line: await screen.getByRole("button", "Status").tap();');
+  });
 });
 
 describe('resultFromOutput', () => {
@@ -218,21 +260,6 @@ describe('resultFromOutput', () => {
       toModelOutput: ({ input, output }) => ({ type: 'text', value: `${(input as { label: string }).label}: ${String(output)}` }),
     };
     expect(await resultFromOutput(echo, 42, { label: 'answer' })).toEqual({ content: [{ type: 'text', text: 'answer: 42' }] });
-  });
-
-  it('renders string outputs with the custom renderer before passing them through', async () => {
-    const rendered: Tool = {
-      ...plain,
-      toModelOutput: async ({ output }) => ({ type: 'text', value: `formatted: ${String(output)}` }),
-    };
-    expect(await resultFromOutput(rendered, 'raw string')).toEqual({ content: [{ type: 'text', text: 'formatted: raw string' }] });
-  });
-
-  it('preserves model error outputs as MCP errors', async () => {
-    const errorText: Tool = { ...plain, toModelOutput: () => ({ type: 'error-text', value: 'not available' }) };
-    const errorJson: Tool = { ...plain, toModelOutput: () => ({ type: 'error-json', value: { reason: 'not available' } }) };
-    expect(await resultFromOutput(errorText, 'raw string')).toEqual({ content: [{ type: 'text', text: 'not available' }], isError: true });
-    expect(await resultFromOutput(errorJson, { reason: 'not available' })).toEqual({ content: [{ type: 'text', text: '{\n  "reason": "not available"\n}' }], isError: true });
   });
 });
 

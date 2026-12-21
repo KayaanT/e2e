@@ -1,12 +1,4 @@
-/**
- * `testmu().record()` against a fake TestMu AI sessions API behind a stubbed
- * `fetch`: the session it finds by build and name, the start time it takes
- * from it, the video it links, the endpoint override, and the failures it
- * names without leaking credentials or signed URLs.
- */
-
-import type { DeviceLease } from '@e2e-dev/mobile';
-import type { ProviderRecordContext } from 'e2e/engine';
+import type { DeviceLease, ProviderRecordContext } from '@e2e-dev/mobile';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { testmu, type TestmuOptions } from '../../src/index.ts';
 
@@ -26,11 +18,8 @@ interface Call {
 
 const api = {
   calls: [] as Call[],
-  /** Every session the build holds, newest first, as the list returns them. */
   sessions: [] as Record<string, unknown>[],
-  /** Each session's details by `test_id`. */
   details: {} as Record<string, Record<string, unknown>>,
-  /** A response the next request gets instead of the fake's own. */
   override: undefined as (() => Response | Promise<Response>) | undefined,
 };
 
@@ -62,7 +51,6 @@ beforeEach(() => {
       const limit = Number(url.searchParams.get('limit') ?? '10');
       const offset = Number(url.searchParams.get('offset') ?? '0');
       const rows = api.sessions.filter((row) => row['build_name'] === build && (username === null || row['username'] === username)).slice(offset, offset + limit);
-      // An empty page is Go's nil slice: `data: null`.
       return Response.json({ status: 'success', data: rows.length === 0 ? null : rows, message: 'Retrieve session list was successful', Meta: { result_set: { count: rows.length } } });
     }
     const id = decodeURIComponent(url.pathname.slice(`${base}/sessions/`.length));
@@ -83,7 +71,6 @@ function context(overrides: Partial<ProviderRecordContext> = {}): ProviderRecord
 
 const stopContext = (signal = new AbortController().signal) => ({ dir: '/work/.e2e/artifacts/attempt-1/video', signal });
 
-/** The error `promise` rejects with; fails the test when it resolves. */
 async function failure(promise: Promise<unknown>): Promise<Error> {
   return promise.then(
     () => {

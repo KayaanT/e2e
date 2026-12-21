@@ -1,9 +1,6 @@
-/** `readPngSize`, the header read every engine reports a capture's size with. */
-
 import { describe, expect, it } from 'vitest';
-import { readPngSize } from '@e2e-dev/core/lib/engine/index';
+import { readPngSize } from '@e2e-dev/core/lib/internal/png';
 
-/** A 2x2 PNG; only its header matters here. */
 const PNG_2X2 = Uint8Array.from(
   atob('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR4AWP4z8DAwMgABYNKAAAeAAHUL6H5AAAAAElFTkSuQmCC'),
   (character) => character.charCodeAt(0),

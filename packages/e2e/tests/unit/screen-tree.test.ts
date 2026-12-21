@@ -1,9 +1,3 @@
-/**
- * `screen.tree` and `screen.debug`: one observation of the whole screen,
- * rendered the way the agent reads it, as a screen step. Scoped screens and
- * locators refuse, since the tree is never scoped.
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SemanticNode } from '@e2e-dev/core/lib/engine/index';
 import { screenOver } from '../helpers/screen-over.ts';
@@ -17,9 +11,9 @@ const LIST: SemanticNode = {
 };
 const ADD: SemanticNode = { ref: { id: 'add', revision: '' }, role: 'button', name: 'Add' };
 
-function todoScreen() {
+async function todoScreen() {
   const observe = vi.fn(() => snapshot([LIST, ADD]));
-  return { ...screenOver({ locate: () => [ADD], observe, timeoutMs: 2_000 }), observe };
+  return { ...(await screenOver({ locate: () => [ADD], observe, timeoutMs: 2_000 })), observe };
 }
 
 afterEach(() => {
@@ -28,7 +22,7 @@ afterEach(() => {
 
 describe('screen.tree', () => {
   it('renders one observation, children indented, as a screen step', async () => {
-    const { screen, steps, observe } = todoScreen();
+    const { screen, steps, observe } = await todoScreen();
     const tree = await screen.tree();
     expect(tree.split('\n')).toEqual([
       expect.stringMatching(/^#root root/),
@@ -40,22 +34,17 @@ describe('screen.tree', () => {
     expect(steps.all()).toEqual([expect.objectContaining({ kind: 'screen', api: 'screen.tree', status: 'passed' })]);
   });
 
-  it('refuses on a locator, before observing', async () => {
-    const { screen, observe } = todoScreen();
-    const locator = screen.getByRole('list') as unknown as { tree(): Promise<string> };
-    await expect(locator.tree()).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-    expect(observe).not.toHaveBeenCalled();
-  });
-
-  it('refuses an unknown option', async () => {
-    const { screen } = todoScreen();
-    await expect(screen.tree({ depth: 1 } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  it('is not on a locator, which does not scope the tree', async () => {
+    const { screen } = await todoScreen();
+    const locator = screen.getByRole('list');
+    expect('tree' in locator).toBe(false);
+    expect('debug' in locator).toBe(false);
   });
 });
 
 describe('screen.debug', () => {
   it('prints the tree to the test output', async () => {
-    const { screen, steps } = todoScreen();
+    const { screen, steps } = await todoScreen();
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     await screen.debug();
     expect(log).toHaveBeenCalledTimes(1);

@@ -3,11 +3,6 @@ import { readFileSync } from 'node:fs';
 import { decodeSync } from '@swc/anyfiles-image';
 import { credentials, expect } from 'e2e';
 
-/**
- * The Windows Forms sign-in form, the counterpart of the AppKit suite in
- * `tests/sign-in.e2e.ts`: the same steps through UI Automation, with the app
- * in the background.
- */
 test.describe('sign-in form on Windows', () => {
   test.beforeEach(async ({ app }) => {
     await app.open();
@@ -34,11 +29,11 @@ test.describe('sign-in form on Windows', () => {
     await expect(screen.getByTestId('status')).toHaveText('Signed in as Ada on Pro (password: 7 characters)');
   });
 
-  test('puts the keyboard in the password field when it is tapped', async ({ screen, desktop }) => {
+  test('puts the keyboard in the password field when it is tapped', async ({ screen }) => {
     await screen.getByRole('textbox', 'Username').tap();
     await screen.getByRole('textbox', 'Password').tap();
     await expect(screen.getByRole('textbox', 'Password')).toBeFocused();
-    await desktop.keyboard.press('x');
+    await screen.keyboard.press('x');
     await expect(screen.getByRole('textbox', 'Username')).toHaveValue('');
     await screen.getByRole('button', 'Sign in').tap();
     await expect(screen.getByTestId('status')).toHaveText('Signed in as  on Pro (password: 1 characters)');
@@ -54,8 +49,6 @@ test.describe('sign-in form on Windows', () => {
   });
 
   test('refuses Control+A with the app in the background, and sends nothing', async ({ screen }) => {
-    // A combo with Control reaches an app in the background only through the real keyboard, which would type into
-    // the window in front, so without physicalInput it is refused before any key goes.
     const username = screen.getByRole('textbox', 'Username');
     await username.fill('grace');
     const refused = await username.press('ControlOrMeta+a', { timeout: 1_000 }).then(
@@ -63,22 +56,41 @@ test.describe('sign-in form on Windows', () => {
       (cause: unknown) => cause,
     );
     expect(refused).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('physicalInput') });
-    // Nothing was selected: a fill leaves the caret at the start of the field, as Windows' own text write does, so the
-    // text typed next goes in before the text already there rather than replacing it.
     await username.pressSequentially('ada');
     await expect(username).toHaveValue('adagrace');
   });
 
-  test('starts every test from a fresh launch', async ({ screen, desktop }) => {
-    expect(desktop.platform).toBe('windows');
+  test('starts every test from a fresh launch', async ({ screen, context }) => {
+    expect(context.platform).toBe('windows');
     await expect(screen.getByTestId('username')).toHaveValue('');
     await expect(screen.getByRole('checkbox', 'Remember me')).not.toBeChecked();
     await expect(screen.getByRole('combobox', 'Plan')).toHaveValue('Pro');
-    const windows = await desktop.windows();
+    const windows = await context.screens();
     expect(await Promise.all(windows.map((window) => window.title()))).toEqual(['Sign In']);
   });
 
-  test('takes a screenshot of the window with the password field painted over', async ({ app, screen }) => {
+  test('reads the form as disabled while a dialog is open over it, and taps it only once the dialog closes', async ({ screen, context }) => {
+    const dialog = await context.waitForScreen(() => screen.getByRole('button', 'Confirm…').tap());
+    const signIn = screen.getByRole('button', 'Sign in');
+    await expect(signIn).toBeDisabled();
+    const refused = await signIn.tap({ timeout: 1_000 }).then(
+      () => undefined,
+      (cause: unknown) => cause,
+    );
+    expect(refused).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('a dialog is open over it') });
+    await screen.getByRole('checkbox', 'Remember me').uncheck({ timeout: 1_000 });
+    const tap = signIn.tap().then(
+      () => undefined,
+      (cause: unknown) => cause,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await expect(screen.getByTestId('status')).toHaveText('Not signed in');
+    await dialog.getByRole('button', 'OK').tap();
+    expect(await tap).toBeUndefined();
+    await expect(screen.getByTestId('status')).toHaveText('Password is required');
+  });
+
+  test('takes a screenshot of the window with the password field painted over', async ({ screen }) => {
     const password = screen.getByRole('textbox', 'Password');
     await screen.getByRole('textbox', 'Username').fill('ada');
     await password.fill(credentials.user('ada').password);
@@ -86,15 +98,13 @@ test.describe('sign-in form on Windows', () => {
     const beside = await screen.getByRole('textbox', 'Username').boundingBox();
     expect(field).not.toBeNull();
     expect(beside).not.toBeNull();
-    const file = await app.screenshot('filled');
-    // Windows measures boxes and captures in the same physical pixels.
+    const file = await screen.screenshot('filled');
     const image = decode(new Uint8Array(readFileSync(file)));
     expect(blackShare(image, field!)).toBe(1);
     expect(blackShare(image, beside!)).toBeLessThan(0.5);
   });
 });
 
-/** A decoded capture: its width and its RGBA pixels, rows top to bottom. */
 interface Image {
   readonly width: number;
   readonly pixels: Uint8Array;
@@ -105,7 +115,6 @@ function decode(png: Uint8Array): Image {
   return { width, pixels: data };
 }
 
-/** The share of opaque black pixels inside a box, a pixel in from each edge so rounding never reaches outside it. */
 function blackShare(image: Image, box: { x: number; y: number; width: number; height: number }): number {
   let black = 0;
   let total = 0;

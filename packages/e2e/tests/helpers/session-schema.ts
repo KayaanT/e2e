@@ -1,5 +1,3 @@
-/** Validates session envelopes against the session-1 wire schema in `schema/`. */
-
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,12 +24,10 @@ function compiled(): ValidateFunction {
   return validator;
 }
 
-/** True when the document satisfies the canonical session-1 schema. */
 function isValidSessionEnvelope(document: unknown): boolean {
   return compiled()(document) as boolean;
 }
 
-/** Asserts the document is schema-valid session-1; throws with details otherwise. */
 export function assertValidSessionEnvelope(document: unknown): void {
   if (!isValidSessionEnvelope(document)) {
     throw new Error(`session-1 schema violation:\n${JSON.stringify(compiled().errors, null, 2)}`);

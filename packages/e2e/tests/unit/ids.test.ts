@@ -19,7 +19,7 @@ describe('encodeTitle', () => {
   });
 
   it('applies NFC normalization, then encodes the UTF-8 bytes', () => {
-    const decomposed = 'e\u0301'; // e + combining acute
+    const decomposed = 'e\u0301';
     expect(encodeTitle(decomposed)).toBe('%C3%A9');
     expect(encodeTitle('日')).toBe('%E6%97%A5');
   });
@@ -77,7 +77,6 @@ describe('resultId', () => {
     expect(resultId('t.ts::a', 'web', 'default')).toBe(canonicalDigest({ testId: 't.ts::a', targetId: 'web', agent: 'default' }));
     expect(resultId('t.ts::a', 'web', 'default')).toMatch(/^[0-9a-f]{64}$/);
     expect(resultId('t.ts::a', 'web', 'buyer')).not.toBe(resultId('t.ts::a', 'web', 'admin'));
-    // The first run's id ignores the repeat dimension; later runs get their own.
     expect(resultId('t.ts::a', 'web', 'default', 0)).toBe(resultId('t.ts::a', 'web', 'default'));
     expect(resultId('t.ts::a', 'web', 'default', 1)).toBe(canonicalDigest({ testId: 't.ts::a', targetId: 'web', agent: 'default', repeat: 1 }));
     expect(resultId('t.ts::a', 'web', 'default', 1)).not.toBe(resultId('t.ts::a', 'web', 'default', 2));

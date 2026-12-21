@@ -1,5 +1,3 @@
-/** The `e2e-web` command: browser installs with the Playwright version this engine pins. */
-
 import { BROWSER_NAMES, isBrowserName } from './browser-connection.ts';
 import { runPlaywrightCli } from './install.ts';
 
@@ -14,7 +12,6 @@ chromium when no browser is named. --with-deps also installs the system
 libraries the browsers need on Linux.
 `;
 
-/** What `main` writes to and spawns; tests replace them. */
 export interface CliIo {
   readonly stdout: (text: string) => void;
   readonly stderr: (text: string) => void;
@@ -27,7 +24,6 @@ const PROCESS_IO: CliIo = {
   run: runPlaywrightCli,
 };
 
-/** Runs `e2e-web` with the arguments after the command name and resolves to the exit code. */
 export async function main(args: readonly string[], io: CliIo = PROCESS_IO): Promise<number> {
   const [command, ...rest] = args;
   if (command === 'help' || args.some((arg) => arg === '--help' || arg === '-h')) {

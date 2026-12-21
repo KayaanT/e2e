@@ -1,5 +1,3 @@
-/** An observed node's element is made from the in-page array, so a document replaced since the walk must read as a stale node. */
-
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { ElementList } from '../../src/element-list.ts';
@@ -21,7 +19,6 @@ beforeEach(async () => {
   await page.setContent('<button id="go">Go</button>');
 });
 
-/** The array the reader would leave behind: every element of the walk, in document order. */
 async function listOf(): Promise<ElementList> {
   return new ElementList(await page.evaluateHandle(() => [...document.querySelectorAll('button')]));
 }

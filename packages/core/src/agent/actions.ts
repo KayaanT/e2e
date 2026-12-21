@@ -1,14 +1,3 @@
-/**
- * The committed-action model shared by everything that looks at what a step
- * did: one grammar action, addressed by the node it actually ran against,
- * described as a durable target descriptor plus redacted, bounded prose.
- *
- * The trace recorder stores the descriptor and the prose; the step event
- * carries the prose as `detail`; the relocator compares fresh nodes through
- * the same descriptor projection. One owner for all three, so a recorded
- * summary, a live event line, and a relocation candidate can never drift.
- */
-
 import type { ViewportPoint, ViewportSize } from '../engine/surface.ts';
 import { redactNode, type NodeRedaction, type RedactedNode } from './observation.ts';
 import {
@@ -27,7 +16,6 @@ import type { KeyModifier } from '../engine/contract.ts';
 import { bound, collapseText } from '../internal/text.ts';
 import type { ActionDetails, ActionEvent, ScrollDirection } from '../types.ts';
 
-/** One committed grammar action, addressed by the node it actually ran against. */
 export type RecordableAction =
   | ({ readonly name: NodeActionName; readonly node: RedactedNode; readonly modifiers?: readonly KeyModifier[] } & Placement)
   | ({ readonly name: 'type'; readonly node: RedactedNode; readonly value: string } & Placement)
@@ -35,9 +23,7 @@ export type RecordableAction =
   | ({ readonly name: 'press'; readonly node: RedactedNode; readonly key: string } & Placement)
   | ({ readonly name: 'select'; readonly node: RedactedNode; readonly value: string } & Placement)
   | ({ readonly name: 'check'; readonly node: RedactedNode; readonly checked: boolean } & Placement)
-  /** Project-relative paths as the executor gave them; replay authorizes them again. */
   | ({ readonly name: 'upload'; readonly node: RedactedNode; readonly paths: readonly string[] } & Placement)
-  /** The dragged node with its placement, and where it was dropped, with its own. */
   | ({
       readonly name: 'drag';
       readonly node: RedactedNode;
@@ -47,83 +33,56 @@ export type RecordableAction =
       readonly name: 'scroll';
       readonly direction: ScrollDirection;
       readonly node?: RedactedNode;
-      /** The share of the viewport the node covered when scrolled, 0 to 1 (`ScrollAction.spans`). */
       readonly spans?: number;
     } & Placement)
-  /** A list paged until a node reading `text` showed; the list as last paged, or none for the viewport. */
   | ({
       readonly name: 'scrollUntil';
       readonly text: string;
       readonly direction: ScrollDirection;
       readonly node?: RedactedNode;
       readonly spans?: number;
-      /** How many pages it took; in the summary, never in the trace, since a replay pages for itself. */
       readonly screens: number;
     } & Placement)
   | { readonly name: 'navigate'; readonly url: string }
   | { readonly name: 'back' }
-  /** The viewport set to a size, in CSS pixels. */
   | { readonly name: 'resize'; readonly size: ViewportSize }
-  /** Another open tab shown, by its zero-based place in the order the tabs opened. */
   | { readonly name: 'switchTab'; readonly tab: number }
-  /** An open tab closed, by its zero-based place in the order the tabs opened. */
   | { readonly name: 'closeTab'; readonly tab: number }
-  /** Keyboard input to whatever held focus, with no node resolved. */
   | { readonly name: 'typeText'; readonly value: string; readonly replace: boolean }
   | { readonly name: 'pressKey'; readonly key: string }
   | { readonly name: 'dismissKeyboard' }
-  /**
-   * A tap or hover on a bare viewport point, with the viewport it was placed
-   * in and, when one is listed, the node whose box contained it and where
-   * that node sat: the trace records the point's place inside that box so
-   * replay can follow the node when the layout shifts.
-   */
   | ({ readonly name: PointActionName; readonly viewport: ViewportSize } & PlacedPoint)
-  /**
-   * A drag or swipe from one bare viewport point to another, with the viewport
-   * it was placed in; each end is placed the way a point action's one point
-   * is. The trace follows both nodes of a drag when the layout shifts, and
-   * the start's node of a swipe.
-   */
   | { readonly name: PointPathActionName; readonly from: PlacedPoint; readonly to: PlacedPoint; readonly viewport: ViewportSize };
 
-/** Where the node sat when it was acted on: its container's key and its place among identical twins. */
 export interface Placement {
   readonly within?: string;
   readonly position?: TracePosition;
-  /** Other controls matched the node's fields apart from its test id (`TraceTargetDescriptor.twinsWithoutTestId`). */
   readonly twinsWithoutTestId?: true;
-  /** The count above was taken on a look an earlier action of the step ran from (`TraceTargetDescriptor.countedOnEarlierLook`). */
   readonly countedOnEarlierLook?: true;
 }
 
-/** A bare viewport point and, when one is listed, the node whose box contained it and where that node sat. */
 export interface PlacedPoint extends Placement {
   readonly point: ViewportPoint;
   readonly under?: RedactedNode;
 }
 
-
-/** Roles whose first text names the thing a control belongs to: a row's key, a list item's title. */
 const CONTAINER_ROLES: ReadonlySet<string> = new Set(['row', 'listitem', 'article', 'group', 'region', 'dialog', 'tabpanel']);
-/** Longest container key kept. */
 const MAX_WITHIN_CHARS = 80;
 
-/**
- * The key of the nearest named container a node sits in, the first text of
- * its row or list item or else the container's own label, when that key says
- * more than the node's own name. Ten rows each with a "Delete" button are ten
- * identical descriptors; "Delete in the row that starts with Budget draft" is
- * one. A row whose only text is its own (`<li>Alpha <button><svg/></li>`)
- * is keyed by it. Only the nearest container counts: the list around a row
- * with no text names every row alike, so its key would tell no twin apart.
- * A container whose first text belongs to a twin of the row the node came
- * up through is such a list, and keys nothing by that text: a windowed list
- * renders whichever rows are near the viewport, so its first row is a scroll
- * position, not a place, and the same row would read as `Row 0512 in Row
- * 0500` one time and `in Row 0501` the next. Its own label still keys it.
- */
+export function withinKey(text: string): string {
+  return bound(text, MAX_WITHIN_CHARS);
+}
+
 export function containerKey(
+  id: string,
+  nodes: ReadonlyMap<string, RedactedNode>,
+  parents: ReadonlyMap<string, string>,
+): string | undefined {
+  const text = containerText(id, nodes, parents);
+  return text === undefined ? undefined : withinKey(text);
+}
+
+export function containerText(
   id: string,
   nodes: ReadonlyMap<string, RedactedNode>,
   parents: ReadonlyMap<string, string>,
@@ -136,8 +95,8 @@ export function containerKey(
     const container = nodes.get(cursor);
     if (container !== undefined && CONTAINER_ROLES.has(container.role ?? '')) {
       const key = (namedAfterTwinOf(container, nodes.get(came)) ? undefined : firstLeafText(container)) ?? ownLabel(container);
-      const clean = key === undefined ? '' : bound(collapseText(key), MAX_WITHIN_CHARS);
-      return clean === '' || squash(clean) === own ? undefined : clean;
+      const clean = key === undefined ? '' : collapseText(key);
+      return clean === '' || squash(withinKey(clean)) === own ? undefined : clean;
     }
     came = cursor;
     cursor = parents.get(cursor);
@@ -145,12 +104,6 @@ export function containerKey(
   return undefined;
 }
 
-/**
- * Whether `container`'s first text sits in a child that is a container of
- * the same role as `branch`, the child the keyed node came up through, and
- * not `branch` itself: the container is then a list of such rows, named
- * after whichever one comes first.
- */
 function namedAfterTwinOf(container: RedactedNode, branch: RedactedNode | undefined): boolean {
   if (branch === undefined || !CONTAINER_ROLES.has(branch.role ?? '')) return false;
   for (const child of container.children ?? []) {
@@ -161,7 +114,6 @@ function namedAfterTwinOf(container: RedactedNode, branch: RedactedNode | undefi
   return false;
 }
 
-/** Parent id of every non-root node, derived from the tree the node map indexes. */
 export function parentsOf(nodes: ReadonlyMap<string, RedactedNode>): ReadonlyMap<string, string> {
   const parents = new Map<string, string>();
   for (const node of nodes.values()) {
@@ -170,7 +122,6 @@ export function parentsOf(nodes: ReadonlyMap<string, RedactedNode>): ReadonlyMap
   return parents;
 }
 
-/** The first leaf's own text under a container, depth-first. */
 function firstLeafText(node: RedactedNode): string | undefined {
   for (const child of node.children ?? []) {
     const own = (child.children?.length ?? 0) === 0 ? (child.text ?? child.name ?? '').trim() : '';
@@ -181,7 +132,6 @@ function firstLeafText(node: RedactedNode): string | undefined {
   return undefined;
 }
 
-/** A container's own name or text, when it has one. */
 function ownLabel(node: RedactedNode): string | undefined {
   const label = (node.name ?? node.text ?? '').trim();
   return label === '' ? undefined : label;
@@ -191,24 +141,13 @@ function squash(text: string): string {
   return text.replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
-/** How one committed action reads back: where it acted, and what it did. */
 export interface DescribedAction {
-  /**
-   * Durable descriptor of the target node; undefined for untargeted actions
-   * and for nodes with nothing durable to re-find them by.
-   */
   readonly target: TraceTargetDescriptor | undefined;
-  /**
-   * Redacted, bounded prose — `tap button "Approve"`, `fill secret
-   * "password" into textbox "Password"`. Secret values never appear; the
-   * secret's stable name stands in.
-   */
   readonly summary: string;
-  /** Where a drag was dropped or a swipe ended, described like its target; only a drag or a swipe has one. */
   readonly destination?: TraceTargetDescriptor;
+  readonly regrouped?: true;
 }
 
-/** How each node action reads, around the node it acted on: `tap button "Save"`, `scroll link "Terms" into view`. */
 const NODE_ACTION_PROSE: Readonly<Record<NodeActionName, (where: string) => string>> = {
   tap: (where) => `tap ${where}`,
   doubleTap: (where) => `double-tap ${where}`,
@@ -218,16 +157,10 @@ const NODE_ACTION_PROSE: Readonly<Record<NodeActionName, (where: string) => stri
   scrollTo: (where) => `scroll ${where} into view`,
 };
 
-/** How each point verb reads: `tap the point (x, y)`, `hover over the point (x, y)`. */
 const POINT_ACTION_PROSE: Readonly<Record<PointActionName, string>> = { tapAt: 'tap', hoverAt: 'hover over' };
 
-/** What every `onAction` event carries, whatever its action. */
 type ActionEventFields = Pick<ActionEvent, 'index' | 'summary' | 'source'>;
 
-/**
- * The `onAction` event of each action that has `ActionDetails`. Points are
- * copied, so a hook that mutates them cannot move what the trace cache records.
- */
 const DETAILED_EVENTS: {
   readonly [A in keyof ActionDetails]: (
     action: RecordableAction & { readonly name: A },
@@ -240,12 +173,10 @@ const DETAILED_EVENTS: {
   swipeAt: (action, fields) => ({ ...fields, action: action.name, from: { ...action.from.point }, to: { ...action.to.point } }),
 };
 
-/** Whether `onAction` reports `ActionDetails` for the action. */
 function isDetailed(action: RecordableAction): action is RecordableAction & { readonly name: keyof ActionDetails } {
   return Object.hasOwn(DETAILED_EVENTS, action.name);
 }
 
-/** The event of one action whose name has details. */
 function detailedEvent<A extends keyof ActionDetails>(
   name: A,
   action: RecordableAction & { readonly name: A },
@@ -254,31 +185,26 @@ function detailedEvent<A extends keyof ActionDetails>(
   return DETAILED_EVENTS[name](action, fields);
 }
 
-/** The `onAction` event for one committed action. */
 export function actionEvent(action: RecordableAction, fields: ActionEventFields): ActionEvent {
   return isDetailed(action) ? detailedEvent(action.name, action, fields) : { ...fields, action: action.name };
 }
 
-/**
- * Describes one committed action for recording and for the live event. Its
- * nodes pass the ledger again as it is now: a secret resolved after the
- * capture (inside the action itself) masks what the capture still shows.
- */
+type ActionEnd = PlacedPoint | (Placement & { readonly node?: RedactedNode });
+
+function actionEnds(action: RecordableAction): { target?: ActionEnd; destination?: ActionEnd } {
+  if (action.name === 'drag') return { target: action, destination: action.destination };
+  if ('from' in action) return { target: action.from, destination: action.to };
+  if ('node' in action || 'point' in action) return { target: action };
+  return {};
+}
+
 export function describeAction(action: RecordableAction, redaction: NodeRedaction): DescribedAction {
-  const target =
-    'node' in action
-      ? describePlaced(action.node, action, redaction)
-      : 'point' in action
-        ? describePlaced(action.under, action, redaction)
-        : 'from' in action
-          ? describePlaced(action.from.under, action.from, redaction)
-          : undefined;
-  const destination =
-    action.name === 'drag'
-      ? describePlaced(action.destination.node, action.destination, redaction)
-      : 'to' in action
-        ? describePlaced(action.to.under, action.to, redaction)
-        : undefined;
+  const { target: targetPlace, destination: destinationPlace } = actionEnds(action);
+  const target = describePlaced(targetPlace, redaction);
+  const destination = describePlaced(destinationPlace, redaction);
+  const regrouped = [targetPlace, destinationPlace].some(
+    (place) => place?.within !== undefined && withinKey(redaction.redact(place.within)) !== withinKey(place.within),
+  );
   const where = describeForSummary(target);
   const safe = (value: string) => quote(redaction.redact(sanitizeText(value)));
   const prose = (() => {
@@ -345,36 +271,26 @@ export function describeAction(action: RecordableAction, redaction: NodeRedactio
     target,
     summary: bound(prose, MAX_TRACE_SUMMARY_CHARS),
     ...(destination === undefined ? {} : { destination }),
+    ...(regrouped ? { regrouped } : {}),
   };
 }
 
-/** A node's durable descriptor with the placement it was acted on in; undefined for no node or nothing durable. */
-function describePlaced(
-  node: RedactedNode | undefined,
-  placement: Placement,
-  redaction: NodeRedaction,
-): TraceTargetDescriptor | undefined {
+function describePlaced(placement: ActionEnd | undefined, redaction: NodeRedaction): TraceTargetDescriptor | undefined {
+  if (placement === undefined) return undefined;
+  const node = 'point' in placement ? placement.under : placement.node;
   if (node === undefined) return undefined;
   const { children: _children, ...fields } = node;
   const described = describeTarget(redactNode(fields, redaction));
   if (described === undefined) return undefined;
   return {
     ...described,
-    ...(placement.within === undefined ? {} : { within: bound(redaction.redact(placement.within), MAX_WITHIN_CHARS) }),
+    ...(placement.within === undefined ? {} : { within: withinKey(redaction.redact(placement.within)) }),
     ...(placement.position === undefined ? {} : { position: placement.position }),
     ...(placement.twinsWithoutTestId === undefined ? {} : { twinsWithoutTestId: placement.twinsWithoutTestId }),
     ...(placement.countedOnEarlierLook === undefined ? {} : { countedOnEarlierLook: placement.countedOnEarlierLook }),
   };
 }
 
-/**
- * Builds the durable descriptor for one resolved node: the semantic fields
- * replay re-finds it by, plus the engine's structural selector hint (kept as
- * provenance for tuned policies; the conservative relocator ignores it).
- * Values a secure node holds are never part of it — descriptors carry how a
- * node is named, not what it contains. The node was redacted with its
- * observation (`redactNode`), each field in the one-line form read here too.
- */
 export function describeTarget(node: RedactedNode): TraceTargetDescriptor | undefined {
   const field = (value: string | undefined): string | undefined => {
     if (value === undefined) return undefined;
@@ -408,7 +324,6 @@ function describeForSummary(target: TraceTargetDescriptor | undefined): string {
     ? placed
     : `${placed} (${target.position.index + 1} of ${target.position.of})`;
 }
-
 
 function quote(value: string): string {
   return JSON.stringify(bound(value, 40));

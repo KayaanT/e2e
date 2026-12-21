@@ -1,5 +1,3 @@
-/** The `--repeat-each` tally: grouping, the summary, and the line for a test that did not pass every run. */
-
 import { describe, expect, it } from 'vitest';
 import { repeatGroups, repeatLine, repeatSummary, type RepeatRun } from '../../src/report/repeats.ts';
 

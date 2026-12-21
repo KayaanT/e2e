@@ -1,18 +1,11 @@
-/**
- * The ffmpeg that encodes a recording: `E2E_FFMPEG_PATH`, else the pinned
- * build in the e2e cache, else a system one with VP9, else that pinned build
- * downloaded on the first recording.
- */
-
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
-import { EngineError, InfrastructureError } from '@e2e-dev/core/engine';
+import { EngineError, InfrastructureError, raceAbort } from '@e2e-dev/core/engine';
 
-/** The pinned `eugeneware/ffmpeg-static` release, and the SHA-256 of each platform's `.gz` asset. */
 const BUILD = 'b6.1.1';
 const SHA256: Readonly<Record<string, string>> = {
   'darwin-arm64': '8923876afa8db5585022d7860ec7e589af192f441c56793971276d450ed3bbfa',
@@ -24,7 +17,6 @@ const SHA256: Readonly<Record<string, string>> = {
 
 type Env = Readonly<Record<string, string | undefined>>;
 
-/** The cache directory e2e's engines keep downloaded binaries in. */
 function cacheDirectory(env: Env): string {
   const configured = env['E2E_BROWSERS_PATH'];
   if (configured !== undefined && configured !== '') return path.resolve(configured);
@@ -37,7 +29,6 @@ function cachedFfmpeg(env: Env): string {
   return path.join(cacheDirectory(env), `ffmpeg-${BUILD}`, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
 }
 
-/** `ffmpeg` on the PATH when it encodes VP9, else null; probed once. */
 let systemFfmpeg: string | null | undefined;
 
 function encodesVp9(executable: string): boolean {
@@ -45,13 +36,10 @@ function encodesVp9(executable: string): boolean {
   return result.status === 0 && result.stdout.includes('libvpx-vp9');
 }
 
-/** One download per process, shared by attempts that start recording together. */
+const DOWNLOAD_TIMEOUT_MS = 300_000;
+
 let downloading: Promise<string> | undefined;
 
-/**
- * The ffmpeg to encode with, downloaded into the cache when the machine has
- * none. Throws `UNSUPPORTED_CAPABILITY` on a platform with no pinned build.
- */
 export async function ensureFfmpeg(env: Env, signal: AbortSignal): Promise<string> {
   const configured = env['E2E_FFMPEG_PATH'];
   if (configured !== undefined && configured !== '') return configured;
@@ -59,34 +47,34 @@ export async function ensureFfmpeg(env: Env, signal: AbortSignal): Promise<strin
   if (existsSync(cached)) return cached;
   if (systemFfmpeg === undefined) systemFfmpeg = encodesVp9('ffmpeg') ? 'ffmpeg' : null;
   if (systemFfmpeg !== null) return systemFfmpeg;
-  // Windows on Arm runs the x64 build.
   const platform = process.platform === 'win32' ? 'win32-x64' : `${process.platform}-${process.arch}`;
   const sha256 = SHA256[platform];
   if (sha256 === undefined) {
     throw new EngineError('UNSUPPORTED_CAPABILITY', `recording video needs an ffmpeg with libvpx-vp9, and none is pinned for ${platform}: set E2E_FFMPEG_PATH`, { retryable: false });
   }
-  downloading ??= download(platform, sha256, cached, signal).finally(() => {
+  downloading ??= download(platform, sha256, cached).finally(() => {
     downloading = undefined;
   });
-  return await downloading;
+  return await raceAbort(downloading, signal, 'downloading ffmpeg');
 }
 
-async function download(platform: string, sha256: string, target: string, signal: AbortSignal): Promise<string> {
+async function download(platform: string, sha256: string, target: string): Promise<string> {
   const url = `https://github.com/eugeneware/ffmpeg-static/releases/download/${BUILD}/ffmpeg-${platform}.gz`;
   const failed = (why: string, cause?: unknown): InfrastructureError =>
     new InfrastructureError('ELECTRON_INSTALL_FAILED', `downloading ffmpeg for video recording from ${url} failed: ${why}; set E2E_FFMPEG_PATH to an ffmpeg with libvpx-vp9`, { cause });
+  const deadline = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
   let archive: Buffer;
   try {
-    const response = await fetch(url, { signal, redirect: 'follow' });
+    const response = await fetch(url, { redirect: 'follow', signal: deadline });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     archive = Buffer.from(await response.arrayBuffer());
   } catch (cause) {
+    if (deadline.aborted) throw failed(`it took longer than ${String(DOWNLOAD_TIMEOUT_MS / 1000)} seconds`, cause);
     throw failed(cause instanceof Error ? cause.message : String(cause), cause);
   }
   const actual = createHash('sha256').update(archive).digest('hex');
   if (actual !== sha256) throw failed(`its SHA-256 is ${actual}, not the pinned ${sha256}`);
   mkdirSync(path.dirname(target), { recursive: true });
-  // Written beside the target and renamed over it, so another worker never runs half a file.
   const staged = `${target}.${process.pid}.tmp`;
   try {
     writeFileSync(staged, gunzipSync(archive));
@@ -94,7 +82,6 @@ async function download(platform: string, sha256: string, target: string, signal
     renameSync(staged, target);
   } catch (cause) {
     rmSync(staged, { force: true });
-    // Another process may have put it there first.
     if (!existsSync(target)) throw failed(cause instanceof Error ? cause.message : String(cause), cause);
   }
   return target;

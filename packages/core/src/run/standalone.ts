@@ -1,260 +1,144 @@
-/**
- * The worker an `@e2e-dev/core` host, a hosted test runner, or the one-shot MCP
- * path keeps alive between attempts. What differs by kind is a
- * `WorkerPolicy`: `openCoreHost` here, the runner's kinds in
- * `standalone-kinds.ts`.
- */
-
 import type { ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
 import { DebugTrace } from '../internal/debug.ts';
-import { classifyError, InfrastructureError, serializeError, type SerializedError } from '../internal/errors.ts';
-import { realmSlot } from '../internal/realm-slot.ts';
+import { classifyError, ConfigurationError, InfrastructureError, serializeError, type SerializedError } from '../internal/errors.ts';
 import { uuidv7 } from '../internal/ids.ts';
-import { holdSecretRegistry } from '../secrets.ts';
-import { EngineSessions, type EngineSessionsOptions } from './engine-sessions.ts';
-import type { AppProcesses } from './managed-process.ts';
-import { outputLayout } from './output.ts';
-import type { ProcessPool } from './process-pool.ts';
-import { PreparedEngines, recordingNotices, startDeclaredProcesses, validateEngine, type ProcessHooks } from './provision.ts';
+import { cancelledError, withAbort, withTimeout } from '../internal/time.ts';
+import { availability, HostReservations, resourceBusy, type HostAllocation, type ReserveHost } from './reservations.ts';
+import { EngineHost } from './engine-host.ts';
+import type { SessionEvent } from '../engine/session.ts';
+import { EngineResources } from './provision.ts';
 import { processSecrets } from './secrecy.ts';
-import { SessionStore } from './sessions.ts';
-import {
-  launchAttempt, reserveAttempt, type AttemptPolicy, type AttemptReservation, type StandaloneAttempt, type StandaloneSessionOptions,
-} from './standalone-attempt.ts';
+import type { SessionHost } from './automation-session.ts';
+
+const standalone = new HostReservations();
 
 export interface StandaloneHostOptions {
+  readonly reserveHost?: ReserveHost | undefined;
+  readonly overrides?: object | undefined;
+  readonly startupSignal?: AbortSignal | undefined;
   readonly config: ResolvedConfig;
   readonly target: ResolvedTarget;
-  /** Set by a `launch()` host, for its engine; see `EnginePrepareInfo.hostId`. */
-  readonly hostId?: string | undefined;
   readonly headed: boolean;
-  readonly env: NodeJS.ProcessEnv;
   readonly signal: AbortSignal;
-  readonly processes?: ProcessPool | undefined;
-  /**
-   * Service values passed to `app.command.env` as `services` and exposed by
-   * the `services` fixture. Empty unless set.
-   */
+  readonly onStartupCleanup?: (error: SerializedError) => void;
+  readonly beforeStart?: (signal: AbortSignal, debug: DebugTrace) => Promise<void>;
   readonly services?: Readonly<Record<string, unknown>> | undefined;
   readonly notice?: (target: string, message: string, level?: 'info' | 'warning') => void;
+  readonly onEvent?: ((event: SessionEvent) => void) | undefined;
   readonly debug?: DebugTrace;
-  /** See `EngineSessionsOptions.holdSecrets`. */
-  readonly holdSecrets?: ((release: () => void) => void) | undefined;
 }
 
-export interface StandaloneHost<Extra = unknown> {
-  readonly runId: string;
-  /** One attempt at a time: the next may open once the previous close settled. */
-  openAttempt(options: StandaloneSessionOptions): Promise<StandaloneAttempt<Extra>>;
+export interface StandaloneHost extends SessionHost {
   close(): Promise<readonly SerializedError[]>;
 }
 
-/** What a kind of worker adds: who owns the engine, the secret registry, and what runs its sessions. */
-export interface WorkerPolicy<Sessions extends EngineSessions = EngineSessions, Extra = undefined> extends AttemptPolicy<Sessions, Extra> {
-  /** Whether the worker claims its engine instance against other hosts until a clean teardown. */
-  readonly claimsEngine: boolean;
-  /** Whether the worker holds the process secret registry, which the test runner's `secrets` read. */
-  readonly holdsRegistry: boolean;
-  /**
-   * Whether `env` comes from another host's worker, so it already holds what
-   * that host's engine prepared, such as a provider's leased browsers. This
-   * worker's own preparation then wins on a clash; otherwise `env` does.
-   */
-  readonly inheritsEnv?: boolean;
-  /** Whether the worker serves a live `e2e mcp` session, which its engine is told; see `EngineInitInfo.liveSession`. */
-  readonly liveSession?: boolean;
-  /** The worker's engine sessions, given where its results go. */
-  sessions(options: EngineSessionsOptions & { readonly artifactsRoot: string }): Sessions;
-}
-
-/**
- * Where the worker is between attempts. `retired` follows an attempt whose
- * engine cleanup failed: its isolation is uncertain, so no later attempt may
- * reuse the worker.
- */
-type WorkerState<Extra> =
-  | { readonly phase: 'idle' }
-  | { readonly phase: 'opening'; readonly pending: Promise<StandaloneAttempt<Extra>> }
-  | { readonly phase: 'live'; readonly attempt: StandaloneAttempt<Extra> }
-  | { readonly phase: 'retired' };
-
-const engineOwners = realmSlot<WeakSet<object>>('e2e.standalone.engines.v1');
-
-function owners(): WeakSet<object> {
-  let set = engineOwners.get(globalThis);
-  if (set === undefined) {
-    set = new WeakSet<object>();
-    engineOwners.set(globalThis, set);
-  }
-  return set;
-}
-
-/** No host may drive an engine instance another host owns. */
-function refuseOwnedEngine(engine: object): void {
-  if (owners().has(engine)) throw new InfrastructureError('WORKER_PROTOCOL', 'the engine instance already belongs to an e2e host');
-}
-
-/** A hosted worker owns its engine from before prepare until its teardown settles cleanly. */
-function claimEngine(engine: object): () => void {
-  owners().add(engine);
-  return () => owners().delete(engine);
-}
-
-/**
- * An `@e2e-dev/core` host: a worker whose sessions publish no attempt to
- * `globalThis` and hold no process-wide secret registry, so any number of
- * hosts coexist in one process. It owns its engine instance. Its artifact
- * folders are named after `hostId`, never the target, whose name is the
- * platform an engine reports, and a platform can be a secret's value.
- */
-export function openCoreHost(options: StandaloneHostOptions & { readonly hostId: string }): Promise<StandaloneHost> {
-  return openWorker(options, {
-    claimsEngine: true,
-    holdsRegistry: false,
-    sessions: (sessionOptions) => new EngineSessions(sessionOptions),
-    identity: (_worker, attemptId) => ({ testId: `core:${attemptId}`, segments: ['core', `host-${options.hostId}-${attemptId}`] }),
-  });
-}
-
-/** Prepares, starts app processes, and initializes one worker of the policy's kind. */
-export async function openWorker<Sessions extends EngineSessions, Extra>(
-  options: StandaloneHostOptions,
-  policy: WorkerPolicy<Sessions, Extra>,
-): Promise<StandaloneHost<Extra>> {
+export async function startHost(options: StandaloneHostOptions): Promise<StandaloneHost> {
   const { config, target } = options;
-  const hostEnd = new AbortController();
-  const signal = AbortSignal.any([options.signal, hostEnd.signal]);
+  const end = new AbortController();
+  const signal = AbortSignal.any([options.signal, end.signal]);
+  const cancel = () => end.abort(new InfrastructureError('CANCELLED', 'opening the host was cancelled'));
+  options.startupSignal?.addEventListener('abort', cancel, { once: true });
+  if (options.startupSignal?.aborted) cancel();
   const debug = options.debug ?? new DebugTrace(false);
   const notice = (targetName: string, message: string, level?: 'info' | 'warning'): void => {
     options.notice?.(processSecrets.redact(targetName), processSecrets.redact(message), level);
   };
   const runId = uuidv7();
-  const grade = validateEngine(target);
-  for (const message of recordingNotices([{ target, pairs: [] }], new Map([[target.name, grade]]))) notice(target.name, message);
-  refuseOwnedEngine(target.engine);
-  const releaseEngine = policy.claimsEngine ? claimEngine(target.engine) : () => undefined;
-  // A core host resolves its secrets against its own config alone: nothing reads the process registry.
-  const releaseRegistry = policy.holdsRegistry ? holdSecretRegistry(config) : () => undefined;
-  const engines = new PreparedEngines();
-  const layout = outputLayout(config.output);
-  const sessionStore = SessionStore.create(runId, layout.sessions);
+  const engines = new EngineResources();
   const errors: SerializedError[] = [];
   const failure = (cause: unknown): void => {
     errors.push(serializeError(classifyError(cause), { phase: 'cleanup', projectRoot: config.projectRoot, redact: processSecrets.redact }));
   };
-  let processes: AppProcesses | undefined;
-  let executor: Sessions | undefined;
+  let engine: EngineHost | undefined;
+  const reserveHost = options.reserveHost ?? standalone.reserve;
+  const reservation = reserveHost(target.engine.name, target.name);
+  const pending = new Set<Promise<unknown>>();
+  const track = (work: Promise<unknown>) => {
+    pending.add(work);
+    const settled = () => pending.delete(work);
+    void work.then(settled, settled);
+  };
+  let allocation: HostAllocation | 'abandoned' | undefined;
+  const commit = (value: HostAllocation | 'abandoned') => {
+    allocation = value;
+    reservation.commit(value);
+  };
   let tearingDown: Promise<void> | undefined;
-  /** Releases every owner once, whichever of host close or a retiring attempt gets there first. */
   const teardown = (): Promise<void> => {
     tearingDown ??= (async () => {
-      // Attempt failures are the caller's to report; only teardown's own decide engine reuse.
-      const priorFailures = errors.length;
+      try { await engine?.dispose(); } catch (cause) { failure(cause); }
       try {
-        await executor?.dispose();
-        errors.push(...(executor?.collectedRunErrors().map((error) => error.error) ?? []));
+        await engines.close({ timeoutMs: config.cleanupTimeout, onFailure: failure, track });
       } catch (cause) { failure(cause); }
-      try {
-        await engines.finish({ runId, hostId: options.hostId, env: options.env, timeoutMs: config.cleanupTimeout, notice, onFailure: failure });
-      } catch (cause) { failure(cause); }
-      try { await processes?.stop(failure); } catch (cause) { failure(cause); }
-      try { sessionStore.cleanup(); } catch (cause) { failure(cause); }
-      releaseRegistry();
-      // Failed worker teardown cannot prove this same engine is safe to reuse.
-      if (errors.length === priorFailures) releaseEngine();
+      if (pending.size === 0) return reservation.release();
+      if (!allocation) commit('abandoned');
+      void Promise.allSettled(pending).then(reservation.release);
     })();
     return tearingDown;
   };
+  const cancelled = (): InfrastructureError => new InfrastructureError('CANCELLED', `opening a host on target "${target.name}" was cancelled`);
   try {
-    const prepared = await engines.prepare(target, 1, {
-      runId, hostId: options.hostId, projectRoot: config.projectRoot, env: options.env, signal, headed: options.headed, notice,
-    });
-    const hooks: ProcessHooks = {
-      ci: config.ci,
-      env: options.env,
-      notice: (message: string) => notice('app', message),
-      // A session on the dead process fails its next step; the notice says why, with recent output when the command sets `log`.
-      commandExited: (_targets, cause) => notice('app', cause.message, 'warning'),
-    };
-
-    processes = await startDeclaredProcesses([target], config.projectRoot, hooks, signal, debug, { services: options.services, pool: options.processes });
-
-    if (signal.aborted) {
-      throw new InfrastructureError('CANCELLED', `opening a host on target "${target.name}" was cancelled`);
-    }
-
-    executor = policy.sessions({
-      config, target, runId, hostId: options.hostId, artifactsRoot: layout.results, sessionStore,
-      headed: options.headed, ...(policy.liveSession === true ? { liveSession: true } : {}), workerSlot: 0, env: policy.inheritsEnv === true ? { ...options.env, ...prepared?.env } : { ...prepared?.env, ...options.env },
-      interruptSignal: signal, debug, services: options.services, holdSecrets: options.holdSecrets,
-      events: { onNotice: (message) => notice(target.name, message) },
-    });
-
-    await executor.initEngineOnce();
-
-    if (signal.aborted) {
-      throw new InfrastructureError('CANCELLED', `opening a host on target "${target.name}" was cancelled`);
-    }
-  } catch (cause) {
-    hostEnd.abort();
-    await teardown();
-    for (const error of errors) notice(target.name, error.message);
-    throw cause;
-  }
-  const worker = { config, target, runId, executor, resultsDir: layout.results, debug, signal };
-  let state: WorkerState<Extra> = { phase: 'idle' };
-  let closing: Promise<readonly SerializedError[]> | undefined;
-
-  /** Cancels a launch before awaiting it, then ends the attempt before disposing its worker. */
-  const close = (): Promise<readonly SerializedError[]> => {
-    closing ??= (async () => {
-      hostEnd.abort();
-      if (state.phase === 'opening') await state.pending.catch(() => undefined);
-      if (state.phase === 'live') {
-        try {
-          errors.push(...await state.attempt.close());
-        } catch (cause) { failure(cause); }
+    if (signal.aborted) throw cancelled();
+    const held = await availability(reservation, target.engine.name, signal);
+    const checkCapacity = (limit: number | undefined) => {
+      if (limit !== undefined && held.occupied >= limit) {
+        const message = `target "${target.name}" has no free runtime slots (limit ${limit})`;
+        if (held.fixed < limit) throw resourceBusy(message);
+        throw new ConfigurationError('UNSUPPORTED_CAPABILITY', message);
       }
+    };
+    checkCapacity(held.limit);
+    const provisioning = engines.provision(target, 1, {
+      runId, projectRoot: config.projectRoot, signal, headed: options.headed, notice,
+      reservedResources: held.reservedResources, overrides: options.overrides,
+    });
+    const { resources, limit } = await withAbort(provisioning, signal, cancelledError).catch(async (cause: unknown) => {
+      if (signal.aborted) {
+        const settled = provisioning.catch(() => undefined);
+        const timeout = () => new InfrastructureError('CLEANUP_TIMEOUT', `provisioning target "${target.name}" did not stop after cancellation`);
+        await withTimeout(settled, config.cleanupTimeout, timeout).catch((error: unknown) => {
+          commit('abandoned');
+          failure(error);
+          void settled.then(teardown);
+        });
+      }
+      throw cause;
+    });
+    checkCapacity(limit);
+    commit({ reservedResources: engines.reservedResources(target.engine.name), limit });
+    if (signal.aborted) throw cancelled();
+    await options.beforeStart?.(signal, debug);
+    if (signal.aborted) throw cancelled();
+    const resource = resources?.[0];
+    engine = new EngineHost({
+      config, target, headed: options.headed, reserveHost, overrides: options.overrides,
+      ...(resource === undefined ? {} : { resource }),
+      interruptSignal: signal, debug, track,
+      onEvent: (event) => {
+        if (event.type === 'notice') notice(target.name, event.message);
+        else options.onEvent?.(event);
+      },
+    });
+    await engine.start();
+    if (signal.aborted) throw cancelled();
+  } catch (cause) {
+    end.abort();
+    if (allocation !== 'abandoned') await teardown();
+    for (const error of errors) {
+      if (options.onStartupCleanup) options.onStartupCleanup(error);
+      else notice(target.name, error.message);
+    }
+    throw cause;
+  } finally {
+    options.startupSignal?.removeEventListener('abort', cancel);
+  }
+  return {
+    config, target, runId, engine, signal, services: options.services ?? {},
+    onLaunchCleanup: (error) => errors.push(error),
+    close: async () => {
+      end.abort();
       await teardown();
       return errors;
-    })();
-    return closing;
+    },
   };
-
-  /** Reserves the attempt synchronously, before any engine work can run. */
-  const openAttempt = (sessionOptions: StandaloneSessionOptions): Promise<StandaloneAttempt<Extra>> => {
-    if (closing !== undefined || state.phase === 'retired') return Promise.reject(new InfrastructureError('WORKER_PROTOCOL', 'the e2e host is closed'));
-    if (state.phase !== 'idle') return Promise.reject(new InfrastructureError('WORKER_PROTOCOL', 'the e2e host already has an opening, live, or closing session'));
-    let reservation: AttemptReservation;
-    try {
-      reservation = reserveAttempt(worker, policy, sessionOptions);
-    } catch (cause) { return Promise.reject(cause); }
-    let launchRetires = false;
-    const pending = launchAttempt(worker, policy, reservation, async ({ cleanup, launchErrors }) => {
-      if (cleanup === 'complete') {
-        state = { phase: 'idle' };
-        return;
-      }
-      // Recorded before teardown counts its own failures, which alone decide engine reuse.
-      errors.push(...launchErrors ?? []);
-      // A failed launch stays opening until it releases publication, so close() waits for it.
-      if (state.phase === 'opening') launchRetires = true;
-      else state = { phase: 'retired' };
-      hostEnd.abort();
-      await teardown();
-    }).then(
-      (attempt) => {
-        state = { phase: 'live', attempt };
-        return attempt;
-      },
-      (cause: unknown) => {
-        reservation.publication?.release();
-        state = launchRetires ? { phase: 'retired' } : { phase: 'idle' };
-        throw cause;
-      },
-    );
-    state = { phase: 'opening', pending };
-    return pending;
-  };
-  return { runId, openAttempt, close };
 }

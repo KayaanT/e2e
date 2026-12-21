@@ -1,5 +1,3 @@
-/** Renders a `bench-ab.ts` comparison as markdown ready for a pull request body. */
-
 import type { CaseChange, Comparison, CounterRow, Spread, TimingRow } from './compare.ts';
 
 export interface Header {
@@ -73,7 +71,6 @@ function changeLines(change: CaseChange): string[] {
   }
 }
 
-/** The whole comparison: header, behavior, timings, counters, then the per-test rows folded. */
 export function renderMarkdown(header: Header, comparison: Comparison): string {
   const out = [
     `### bench-ab: \`${header.base.sha.slice(0, 8)}\` (${header.base.ref}) vs \`${header.head.sha.slice(0, 8)}\`${header.head.dirty ? ' + uncommitted changes' : ''}`,

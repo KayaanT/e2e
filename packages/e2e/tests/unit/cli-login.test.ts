@@ -1,11 +1,3 @@
-/**
- * `e2e login` flags, from argv to the provider flow. Each flag is meant for
- * one provider and reaches its flow under that provider's own option name.
- * The flow is a double registered in place of the built-in provider, so no
- * browser opens and no vendor is called; the `--from-gh` failure drives the
- * real GitHub Copilot flow against a PATH with no `gh` on it.
- */
-
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderId } from '../../src/oauth/providers.ts';
 import type { OAuthProvider } from '../../src/oauth/types.ts';
 
-/** Doubles standing in for built-in providers, by id; a provider without one is the real one. */
 const doubles = vi.hoisted(() => new Map<string, OAuthProvider>());
 
 vi.mock('../../src/oauth/providers.ts', async (importOriginal) => {
@@ -24,10 +15,8 @@ vi.mock('../../src/oauth/providers.ts', async (importOriginal) => {
 
 const { main } = await import('../../src/cli/index.ts');
 
-/** What each double's flow was asked for, in order. */
 const received: { readonly id: string; readonly options: unknown }[] = [];
 
-/** A provider whose login records its options and hands back a non-expiring token. */
 function flowDouble(id: ProviderId): OAuthProvider {
   return {
     id,
@@ -39,6 +28,9 @@ function flowDouble(id: ProviderId): OAuthProvider {
     async refresh() {
       throw new Error('a login is never refreshed here');
     },
+    async models() {
+      return [];
+    },
   };
 }
 
@@ -46,12 +38,10 @@ let configHome: string;
 let stdoutSpy: ReturnType<typeof vi.spyOn>;
 let stderrSpy: ReturnType<typeof vi.spyOn>;
 
-/** Everything written to a stream so far, with any color stripped. */
 function written(spy: ReturnType<typeof vi.spyOn>): string {
   return stripVTControlCharacters(spy.mock.calls.map((call: readonly unknown[]) => String(call[0])).join(''));
 }
 
-/** The logins the file store holds after a command, or undefined when it wrote none. */
 function stored(): unknown {
   const file = path.join(configHome, 'e2e', 'oauth.json');
   return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : undefined;
@@ -63,7 +53,6 @@ async function login(...args: string[]): Promise<void> {
 
 beforeEach(() => {
   configHome = mkdtempSync(path.join(os.tmpdir(), 'e2e-login-'));
-  // The file store under a throwaway config home: never the developer's own login file, nor the read-only environment store.
   vi.stubEnv('XDG_CONFIG_HOME', configHome);
   vi.stubEnv('E2E_OAUTH_CREDENTIALS', '');
   doubles.set('openai', flowDouble('openai'));

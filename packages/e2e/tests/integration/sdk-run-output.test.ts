@@ -11,7 +11,6 @@ const SECRET = 'sdk-sentinel-4242-private-value';
 
 afterEach(() => { for (const fixture of projects.splice(0)) fixture.cleanup(); });
 
-/** Captures the real process streams around an embedded suite, independently of Vitest's output. */
 async function inHost(files: Record<string, string>) {
   const fixture = createProject(files);
   projects.push(fixture);
@@ -19,24 +18,24 @@ async function inHost(files: Record<string, string>) {
     cwd: fixture.dir,
     env: { ...process.env, E2E_TELEMETRY_DISABLED: '1', NO_COLOR: '1' },
     timeout: 30_000,
-  }).catch((cause: unknown) => {
-    if (cause !== null && typeof cause === 'object' && 'stdout' in cause && 'stderr' in cause) {
-      expect(cause.stdout).not.toContain(SECRET);
-      expect(cause.stderr).not.toContain(SECRET);
-    }
-    throw cause;
-  });
-  expect(result.stdout).not.toContain(SECRET);
-  expect(result.stderr).not.toContain(SECRET);
+  }).then(
+    (output) => ({ output }),
+    (cause: unknown) => ({ cause }),
+  );
+  const output = 'output' in result ? result.output : result.cause;
+  const stdout = output !== null && typeof output === 'object' && 'stdout' in output ? output.stdout : '';
+  const stderr = output !== null && typeof output === 'object' && 'stderr' in output ? output.stderr : '';
+  expect(stdout).not.toContain(SECRET);
+  expect(stderr).not.toContain(SECRET);
+  if ('cause' in result) throw result.cause;
   const artifacts = path.join(fixture.dir, '.e2e');
-  if (existsSync(artifacts)) {
-    for (const [file, content] of contentsUnder(artifacts)) expect(content, file).not.toContain(SECRET);
-  }
-  return result;
+  const saved = existsSync(artifacts) ? contentsUnder(artifacts) : [];
+  for (const [file, content] of saved) expect(content, file).not.toContain(SECRET);
+  return result.output;
 }
 
 const config = `import { defineEngine } from 'e2e/engine';
-const engine = defineEngine({ name: 'noop', version: '1', spiVersion: 1, platform: 'test' });
+const engine = defineEngine({ name: 'noop', version: '1', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }), platform: 'test' });
 const config = { targets: [{ name: 'noop', engine }], secrets: { sentinel: '${SECRET}' } };`;
 
 describe('public run output', () => {

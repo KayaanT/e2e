@@ -32,13 +32,12 @@ describe('toCombo on macOS', () => {
     expect(() => toCombo('Insert', 'macos')).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringMatching(/the desktop engine cannot press "Insert"/) }));
     expect(() => toCombo('+', 'macos')).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY' }));
     expect(() => toCombo('Hyper+a', 'macos')).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY' }));
-    // No key of their own in the driver's macOS key map.
     for (const key of ['!', 'é', '?', 'ControlOrMeta+é']) expect(() => toCombo(key, 'macos')).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY' }));
   });
 
   it('refuses the shortcuts that quit, log out, force-quit, or lock, with every modifier added', () => {
     for (const key of ['Meta+q', 'ControlOrMeta+Q', 'Meta+Shift+q', 'Control+Meta+q', 'Meta+Alt+Escape', 'Meta+Shift+Backspace', 'Meta+Alt+Shift+Escape']) {
-      expect(() => toCombo(key, 'macos'), key).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringMatching(/the desktop engine refuses to press.*desktop\.closeApp\(\)/) }));
+      expect(() => toCombo(key, 'macos'), key).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringMatching(/the desktop engine refuses to press.*app\.close\(\)/) }));
     }
     expect(toCombo('Control+q', 'macos')).toBe('ctrl+q');
     expect(toCombo('Meta+Escape', 'macos')).toBe('cmd+escape');

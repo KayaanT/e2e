@@ -1,8 +1,6 @@
-/** A model the provider refuses stops the run once, naming the model, from whichever tier met it first, and once only across two workers. */
-
+import { builtExplore as explore } from '../helpers/built-explore.ts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
-import { explore } from '../../src/explore/index.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { createProject, runExisting, runProjectWithConfigFile, type FixtureProject } from '../helpers/run-project.ts';
 import { REFUSAL_EXPLANATION, refusedCopilotFailure, refusedCopilotModel } from '../helpers/unserved-copilot-model.ts';
@@ -18,7 +16,6 @@ const ACT = `test('acts', async ({ app, agent }) => {
   await agent.act('do the thing');
 });`;
 
-/** One suite file of the given tests. */
 function suite(...tests: readonly string[]): string {
   return `import { test } from '@e2e-dev/web';\n\n${tests.join('\n\n')}\n`;
 }
@@ -36,7 +33,6 @@ export default {
 } satisfies E2EConfig;
 `;
 
-/** A hand-written executor with its own `copilot()` call: the refusal leaves `runStep` as the SDK's error, mark and all. */
 const HOUSE_BRAIN: StepExecutor = {
   name: 'house-brain',
   runStep: async () => {
@@ -46,7 +42,6 @@ const HOUSE_BRAIN: StepExecutor = {
 
 const ONE_RUN_ERROR = [expect.objectContaining({ code: 'MODEL_UNAVAILABLE', message: expect.stringContaining(REFUSAL_EXPLANATION) })];
 
-/** The test that met it is cut short by the run's stop, its one attempt carrying the code; the next never starts. */
 const CUT_SHORT = [
   ['interrupted', 1, 'MODEL_UNAVAILABLE'],
   ['skipped', 0, undefined],

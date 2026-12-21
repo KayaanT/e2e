@@ -1,10 +1,8 @@
-/** The `--debug` agent step table: one row per agent step, a `via` column only when the steps named several models. */
-
 import { describe, expect, it } from 'vitest';
-import type { ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
+import type { ResolvedTarget } from '../../src/config/project.ts';
 import { agentStepTable } from '../../src/report/debug-steps.ts';
 import { stepModelLabel } from '../../src/report/format.ts';
-import type { AttemptRecord, ResultRecord, SerialGroupRecord, SerialMemberRecord } from '@e2e-dev/core/lib/run/records';
+import type { AttemptRecord, ResultRecord, SerialGroupRecord, SerialMemberRecord } from '../../src/run/records.ts';
 import type { StepModelInfo, StepRecord } from '@e2e-dev/core/lib/run/steps';
 
 const AT = '2026-01-01T00:00:00.000Z';
@@ -90,7 +88,6 @@ function member(testId: string, steps: StepRecord[]): SerialMemberRecord {
   return { id: `${testId}-member`, index: 0, testId, status: 'passed', startedAt: AT, durationMs: 1500, steps, secondaryErrors: [] };
 }
 
-/** Header cells and the rows' cells, split on the table's two-space gutter. */
 function cells(table: string): string[][] {
   return table.trimEnd().split('\n').slice(1).map((line) => line.trim().split(/\s{2,}/));
 }

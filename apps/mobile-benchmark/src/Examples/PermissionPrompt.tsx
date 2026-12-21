@@ -4,20 +4,10 @@ import { Linking, StyleSheet, Text, TouchableOpacity, View } from "react-native"
 
 type PermissionState = "unknown" | "granted" | "denied";
 
-/**
- * Gates handling of the OS permission dialog: the agent must trigger the
- * microphone request, answer the system prompt (which lives outside the app's
- * accessibility tree), and land on the granted state. If the prompt was
- * denied, the recovery path goes through system settings and a re-check.
- */
 export default function PermissionPrompt() {
   const [status, setStatus] = useState<PermissionState>("unknown");
   const [requesting, setRequesting] = useState(false);
 
-  /**
-   * Requests microphone access, surfacing the OS permission prompt on first
-   * run, and records the resulting status.
-   */
   const handleRequest = async () => {
     setRequesting(true);
     try {
@@ -28,10 +18,6 @@ export default function PermissionPrompt() {
     }
   };
 
-  /**
-   * Re-reads the current permission status without prompting, so a grant made
-   * in system settings is picked up.
-   */
   const handleCheckAgain = async () => {
     const response = await AudioModule.getRecordingPermissionsAsync();
     if (response.granted) {

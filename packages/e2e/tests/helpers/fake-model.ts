@@ -1,25 +1,6 @@
-/**
- * Scripted AI SDK model for agent tests. `installFakeModel` returns a real
- * `LanguageModelV2` instance that tests pass as `agent: { model }`, so every
- * test exercises the production adapter path — prompt assembly, structured
- * output, closed-grammar validation, repair, and budget accounting — without a
- * provider. Detection in config resolution is structural, so the instance
- * works across the src/dist realm boundary.
- */
-
 import type { ModelInstance } from '@e2e-dev/core/lib/types';
 import { createScriptedInstance, scriptedResult } from './scripted-model.ts';
 
-/**
- * Applies the request schema to a scripted answer the way a strict provider
- * does: a property the schema does not declare is dropped, because
- * `additionalProperties` is false.
- *
- * Without this, a fake could answer with fields the runner never actually asked
- * the model for, and a schema that forgot to declare one would look fine in
- * every test while being stripped from every real response. That is exactly how
- * the locate `positional` hint went missing and left the cache permanently cold.
- */
 function enforceRequestSchema(answer: unknown, schema: unknown): unknown {
   if (
     typeof answer !== 'object' ||
@@ -39,47 +20,34 @@ function enforceRequestSchema(answer: unknown, schema: unknown): unknown {
 }
 
 export interface FakeCall {
-  /** Model instance that received the call. */
   readonly modelId: string;
   readonly schemaName: string;
-  /** The structured-output schema the request carried, when it carried one. */
   readonly schema: unknown;
   readonly system: string;
   readonly prompt: string;
-  /** Content of the `<instruction>` section. */
   readonly instruction: string;
-  /** Content of the `<observation>` section. */
   readonly observation: string;
-  /** Observation revision advertised in the prompt. */
   readonly revision: string;
-  /** Serialized observation lines, one per node. */
   readonly lines: readonly string[];
-  /** Image parts attached to the user message, in order. */
   readonly images: readonly FakeImage[];
-  /** Generation settings the adapter sent alongside the prompt. */
   readonly settings: FakeSettings;
 }
 
-/** The call settings a provider reads off a generate request. */
 export interface FakeSettings {
   readonly maxOutputTokens: number | undefined;
   readonly temperature: number | undefined;
   readonly providerOptions: unknown;
 }
 
-/** One attached image, as the adapter handed it to the provider. */
 export interface FakeImage {
   readonly mediaType: string | undefined;
   readonly bytes: number;
 }
 
-/** Answers one call; a promise answers late, the way a slow model does. */
 export type FakeResponder = (call: FakeCall) => unknown;
 
-/** Recorded calls, newest last. Cleared by every installFakeModel call. */
 export const fakeCalls: FakeCall[] = [];
 
-/** The structural surface the AI SDK reads from a V2 prompt message list. */
 type FakePart = {
   readonly type: string;
   readonly text?: string;
@@ -92,11 +60,6 @@ type FakePrompt = readonly {
   readonly content: string | readonly FakePart[];
 }[];
 
-/**
- * Builds the scripted model and clears the call log. Configure tests with
- * `agent: { model }`; the instance never crosses a process boundary because
- * agent integration tests run through the in-process transport.
- */
 export function installFakeModel(
   responder: FakeResponder,
   options: { modelId?: string; reasoning?: string } = {},
@@ -142,8 +105,6 @@ export function installFakeModel(
   );
 }
 
-
-/** Concatenates the text of every prompt message with the given role. */
 function promptText(prompt: FakePrompt, role: string): string {
   const parts: string[] = [];
   for (const message of prompt) {
@@ -159,23 +120,12 @@ function promptText(prompt: FakePrompt, role: string): string {
   return parts.join('\n');
 }
 
-/**
- * The observation revision the request quotes.
- *
- * A pixels-only request carries no `<observation>` element, so the revision
- * travels with the screenshot description instead — a target still has to quote
- * it, which is what makes a stale answer detectable.
- */
 function promptRevision(prompt: string): string {
   const tree = /<observation revision="([^"]+)"/.exec(prompt)?.[1];
   if (tree !== undefined) return tree;
   return /observation revision is "([^"]+)"/.exec(prompt)?.[1] ?? '';
 }
 
-/**
- * Collects every image part of the user message. The AI SDK normalizes an
- * `image` part into a `file` part carrying bytes, so both spellings count.
- */
 function promptImages(prompt: FakePrompt): FakeImage[] {
   const images: FakeImage[] = [];
   for (const message of prompt) {
@@ -188,7 +138,6 @@ function promptImages(prompt: FakePrompt): FakeImage[] {
   return images;
 }
 
-/** Unwraps the AI SDK's normalized `{ type: 'data', data }` file payload. */
 function byteLength(data: unknown): number {
   if (data instanceof Uint8Array) return data.byteLength;
   if (typeof data === 'string') return data.length;
@@ -198,37 +147,25 @@ function byteLength(data: unknown): number {
   return 0;
 }
 
-/**
- * Text-mode requests (extraction against a caller schema with no JSON Schema
- * projection) carry no provider schema name; the runner's request line is the
- * stable signal that identifies them.
- */
 function inferSchemaName(prompt: string): string {
   return /^(?:Test: [^\n]*\n\n)?Extract the requested data/u.test(prompt) ? 'agent-extract-2' : '';
 }
 
-/** Extracts one fenced prompt section. */
 function section(prompt: string, name: string): string {
   const pattern = new RegExp(`<${name}[^>]*>\\n([\\s\\S]*?)\\n</${name}>`);
   return pattern.exec(prompt)?.[1] ?? '';
 }
 
-/**
- * Builds a valid agent-judgment-2 response. A boolean maps onto the two
- * product verdicts; pass `'inconclusive'` for the third.
- */
 export function judgment(result: boolean | 'inconclusive', explanation: string): unknown {
-  const verdict = result === 'inconclusive' ? 'inconclusive' : result ? 'holds' : 'fails';
-  return { protocolVersion: 'agent-judgment-2', verdict, explanation };
+  const protocolVersion = 'agent-judgment-2';
+  if (result === 'inconclusive') return { protocolVersion, verdict: result, explanation };
+  return { protocolVersion, verdict: result ? 'holds' : 'fails', explanation };
 }
 
-
-/** Builds an agent-extract-2 response that found the requested data. */
 export function extracted(value: unknown): unknown {
   return { found: true, value, missing: null };
 }
 
-/** Builds an agent-extract-2 response saying the screen does not show the requested data. */
 export function notFound(missing: string): unknown {
   return { found: false, value: null, missing };
 }

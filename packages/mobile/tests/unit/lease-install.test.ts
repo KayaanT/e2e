@@ -1,10 +1,3 @@
-/**
- * `agentDeviceLeases()` with `installAppPath`: the build goes through the
- * lease's own daemon, never an ambient one, and a failed install releases the
- * lease it was granted for. `installLeasedApp()` on a lease that names a
- * daemon address installs through that daemon, on the device the lease names.
- */
-
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

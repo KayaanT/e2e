@@ -14,15 +14,9 @@ const SIZES = ["Small", "Medium", "Large"] as const;
 const TOPPINGS = ["Cheese", "Olives", "Mushrooms", "Onions"] as const;
 const REQUIRED_TOPPINGS: readonly string[] = ["Cheese", "Olives"];
 
-/**
- * Non-text form controls behind a gated submit: a radio-style size group, a
- * set of checkboxes, a switch, and a notes field whose keyboard must be
- * dismissed before the submit button becomes reachable. Success requires the
- * exact combination described in the on-screen instructions.
- */
 export default function ChoiceControls() {
   const [size, setSize] = useState<string | null>(null);
-  const [toppings, setToppings] = useState<Record<string, boolean>>({});
+  const [toppings, setToppings] = useState<Partial<Record<string, boolean>>>({});
   const [rushDelivery, setRushDelivery] = useState(false);
   const [notes, setNotes] = useState("");
   const [keyboardVisible, setKeyboardVisible] = useState(false);
@@ -44,9 +38,6 @@ export default function ChoiceControls() {
     REQUIRED_TOPPINGS.every((topping) => toppings[topping]) &&
     rushDelivery;
 
-  /**
-   * Toggles a topping checkbox on or off.
-   */
   const toggleTopping = (topping: string) => {
     setToppings((current) => ({ ...current, [topping]: !current[topping] }));
   };

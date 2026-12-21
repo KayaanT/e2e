@@ -1,8 +1,3 @@
-/**
- * An interrupt that lands once the change is measured, while the brief is
- * read: the read stops with `INTERRUPTED`, as an interrupt of the run does.
- */
-
 import { describe, expect, it, vi } from 'vitest';
 import { commitFiles, initRepo, runGit, useTempDirs } from '../helpers/git-repo.ts';
 

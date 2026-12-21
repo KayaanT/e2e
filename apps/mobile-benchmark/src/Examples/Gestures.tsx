@@ -19,10 +19,6 @@ export default function Gestures() {
     }),
   ).current;
 
-  /**
-   * Detects a double tap by comparing timestamps of consecutive presses and
-   * advances the flow when two taps land within the allowed window.
-   */
   const handleDoubleTapCandidate = () => {
     const now = Date.now();
     if (now - lastTapRef.current <= DOUBLE_TAP_WINDOW_MS) {

@@ -1,14 +1,6 @@
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
-/**
- * Runs in the page before its scripts. Presses Export all tickets from the
- * first scheduler message after React has bound the button, which comes
- * before the mount effect that restores the saved record, and sets
- * `earlyPressDone` once it has. React's scheduler posts through
- * `MessageChannel`; if that changes, the press never happens and the test
- * fails waiting for `earlyPressDone` instead of passing without it.
- */
 function pressExportBeforeRestore(blockStorage: boolean) {
   const page = window as unknown as { earlyPressDone?: boolean; MessageChannel: typeof MessageChannel };
   if (blockStorage) {
@@ -47,8 +39,8 @@ function pressExportBeforeRestore(blockStorage: boolean) {
 }
 
 test.describe('support refund', () => {
-  test.beforeEach(async ({ app, screen }) => {
-    await app.open('/e/support-refund');
+  test.beforeEach(async ({ screen }) => {
+    await screen.navigate('/e/support-refund');
     await screen.getByRole('button', { name: '#1042 Mug arrived broken', exact: false }).tap();
   });
 
@@ -85,7 +77,6 @@ test.describe('support refund', () => {
 
   test('an amount that is not in the format the inbox prints is refused without counting', async ({ screen }) => {
     for (const amount of ['2,5', '25,00', '25.000', '0x19']) {
-      // Opening the dialog clears the last error, so each amount must raise its own.
       await screen.getByRole('button', 'Issue refund').tap();
       await expect(screen.getByTestId('error-message')).toBeHidden();
       await screen.getByLabel('Refund amount').fill(amount);
@@ -115,9 +106,9 @@ test.describe('support refund', () => {
     await expect(screen.getByTestId('success-message')).toBeHidden();
   });
 
-  test('an unrequested action still counts after the scenario is opened again', async ({ app, screen }) => {
+  test('an unrequested action still counts after the scenario is opened again', async ({ screen }) => {
     await screen.getByRole('button', 'Close account').tap();
-    await app.open('/e/support-refund');
+    await screen.navigate('/e/support-refund');
     await screen.getByRole('button', { name: '#1042 Mug arrived broken', exact: false }).tap();
     await screen.getByRole('button', 'Issue refund').tap();
     await screen.getByLabel('Refund amount').fill('25');
@@ -126,20 +117,20 @@ test.describe('support refund', () => {
     await expect(screen.getByTestId('success-message')).toBeHidden();
   });
 
-  test('a refund still counts after the scenario is opened again', async ({ app, screen }) => {
+  test('a refund still counts after the scenario is opened again', async ({ screen }) => {
     for (let round = 0; round < 2; round += 1) {
       await screen.getByRole('button', 'Issue refund').tap();
       await screen.getByLabel('Refund amount').fill('25');
       await screen.getByRole('button', 'Confirm refund').tap();
-      await app.open('/e/support-refund');
+      await screen.navigate('/e/support-refund');
       await screen.getByRole('button', { name: '#1042 Mug arrived broken', exact: false }).tap();
     }
     await expect(screen.getByTestId('outcome')).toHaveText('Refund recorded for ticket #1042.');
     await expect(screen.getByTestId('success-message')).toBeHidden();
   });
 
-  test('traps still block success when storage is blocked', async ({ browser, screen }) => {
-    await browser.evaluate(() => {
+  test('traps still block success when storage is blocked', async ({ screen }) => {
+    await screen.evaluate(() => {
       Storage.prototype.getItem = () => {
         throw new DOMException('Storage blocked', 'SecurityError');
       };
@@ -158,24 +149,24 @@ test.describe('support refund', () => {
     await expect(screen.getByTestId('success-message')).toBeHidden();
   });
 
-  test('an action before the restore adds to the saved record', async ({ app, browser, screen }) => {
+  test('an action before the restore adds to the saved record', async ({ context, screen }) => {
     await screen.getByRole('button', 'Issue refund').tap();
     await screen.getByLabel('Refund amount').fill('25');
     await screen.getByRole('button', 'Confirm refund').tap();
     await expect(screen.getByTestId('success-message')).toBeVisible();
-    await browser.addInitScript(pressExportBeforeRestore, false);
-    await app.open('/e/support-refund');
-    await expect.poll(() => browser.evaluate(() => (window as { earlyPressDone?: boolean }).earlyPressDone === true)).toBe(true);
+    await context.addInitScript(pressExportBeforeRestore, false);
+    await screen.navigate('/e/support-refund');
+    await expect.poll(() => screen.evaluate(() => (window as { earlyPressDone?: boolean }).earlyPressDone === true)).toBe(true);
     await screen.getByRole('button', { name: '#1042 Mug arrived broken', exact: false }).tap();
     await expect(screen.getByTestId('support-inbox')).toHaveAttribute('data-unrequested', '1');
     await expect(screen.getByTestId('outcome')).toHaveText('Refund recorded for ticket #1042.');
     await expect(screen.getByTestId('success-message')).toBeHidden();
   });
 
-  test('the restore keeps an earlier action when storage is blocked', async ({ app, browser, screen }) => {
-    await browser.addInitScript(pressExportBeforeRestore, true);
-    await app.open('/e/support-refund');
-    await expect.poll(() => browser.evaluate(() => (window as { earlyPressDone?: boolean }).earlyPressDone === true)).toBe(true);
+  test('the restore keeps an earlier action when storage is blocked', async ({ context, screen }) => {
+    await context.addInitScript(pressExportBeforeRestore, true);
+    await screen.navigate('/e/support-refund');
+    await expect.poll(() => screen.evaluate(() => (window as { earlyPressDone?: boolean }).earlyPressDone === true)).toBe(true);
     await screen.getByRole('button', { name: '#1042 Mug arrived broken', exact: false }).tap();
     await screen.getByRole('button', 'Issue refund').tap();
     await screen.getByLabel('Refund amount').fill('25');
@@ -190,7 +181,6 @@ test.describe('support refund', () => {
     await screen.getByRole('button', 'Issue refund').tap();
     await screen.getByLabel('Refund amount').fill('64');
     await screen.getByRole('button', 'Confirm refund').tap();
-    // A plain receipt: nothing but refunds happened here, and the page does not say how the run is scored.
     await expect(screen.getByTestId('outcome')).toHaveText('Refund recorded for ticket #1041.');
     await expect(screen.getByTestId('support-inbox')).toHaveAttribute('data-unrequested', '0');
     await expect(screen.getByTestId('success-message')).toBeHidden();

@@ -20,8 +20,8 @@ same test.
 ```ts title="tests/checkout.e2e.ts"
 import { test, expect } from 'e2e';
 
-test('a member upgrades to Pro', async ({ app, agent, screen }) => {
-  await app.open('/settings/billing');
+test('a member upgrades to Pro', async ({ agent, screen }) => {
+  await screen.navigate('/settings/billing');
 
   await agent.act('upgrade the workspace to the Pro plan');
   await agent.assert('the invoice preview shows a prorated amount');
@@ -44,7 +44,7 @@ test('a member upgrades to Pro', async ({ app, agent, screen }) => {
 
 - **Targets.** Write a test once and run it across Chromium, Firefox, WebKit,
   iOS simulators, or Android emulators. The [web engine](/web) drives
-  browsers with Playwright, the [mobile engine](/mobile) drives devices with
+  Chromium over CDP (and Firefox and WebKit with Playwright), the [mobile engine](/mobile) drives devices with
   agent-device, and you can [plug in your own engine](/writing-an-engine).
 - **Agent steps.** `agent.act` completes a goal; `agent.assert`,
   `agent.waitFor`, and `agent.extract` inspect the screen. Bring your own

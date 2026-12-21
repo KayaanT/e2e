@@ -1,10 +1,3 @@
-/**
- * Each entry imports only its own engine, at runtime and in its types, so a
- * project with one engine installed loads and type-checks the entry it uses:
- * the root never reaches `@e2e-dev/web`, and `./web` never reaches
- * `@e2e-dev/mobile` or agent-device.
- */
-
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,7 +5,6 @@ import { expect, it } from 'vitest';
 
 const SRC = path.resolve(fileURLToPath(import.meta.url), '..', '..', '..', 'src');
 
-/** Every package an entry imports, following its relative imports through `src`. */
 function packagesImportedBy(entry: string): Set<string> {
   const packages = new Set<string>();
   const seen = new Set<string>();

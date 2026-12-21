@@ -1,5 +1,3 @@
-/** The scripted replay host and the fixtures the replay suites share. */
-
 import type { ExecutorActions } from '@e2e-dev/core/lib/agent/executor';
 import type { ObservedScreen, ReplayHost } from '@e2e-dev/core/lib/agent/replay';
 import type { SettleMode } from '@e2e-dev/core/lib/agent/settle-policy';
@@ -7,28 +5,22 @@ import type { ActionTrace, RecordedAction } from '@e2e-dev/core/lib/cache/trace'
 import type { SemanticNode } from '@e2e-dev/core/lib/engine/surface';
 import { redactedNodes } from './redacted.ts';
 
-/** The two controls a host shows unless a test gives it others. */
 export const upgrade: SemanticNode = { ref: { id: 'n1', revision: 'r1' }, role: 'button', name: 'Upgrade' };
 export const email: SemanticNode = { ref: { id: 'n2', revision: 'r1' }, role: 'textbox', name: 'Email' };
 
-/** A recording of the given actions. */
 export function trace(actions: RecordedAction[]): ActionTrace {
   return { actions, executor: { name: 'test' }, summary: 'done' };
 }
 
-/** The viewport the fixtures were recorded on. */
 export const VIEWPORT = { width: 1280, height: 720 };
 
-/** A host whose every look, however far it settles, reads `capture`; tests swap the screen sequence in through it. */
 export type TestHost = ReplayHost & {
   calls: string[];
   observations: number;
-  /** How far each look asked to settle, in order. */
   looks: SettleMode[];
   capture: () => Promise<ObservedScreen>;
 };
 
-/** A host that logs each action by name and shows `nodes` on every look. */
 export function makeHost(options: {
   nodes?: SemanticNode[];
   viewport?: { width: number; height: number };
@@ -87,8 +79,6 @@ export function makeHost(options: {
     traceEligible: true,
     observations: 0,
     looks: [],
-    // `host.capture` is read at call time so a test may swap the screen
-    // sequence in after construction.
     observe: (mode) => {
       host.looks.push(mode);
       return host.capture();
@@ -97,14 +87,18 @@ export function makeHost(options: {
       host.observations += 1;
       return screen(options.nodes ?? [upgrade, email], options.viewport);
     },
+    settle: async (mode) => {
+      await host.observe(mode);
+    },
     actions,
+    callTool: async () => ({ status: 'failed', why: 'no project tools' }),
+    commitReplayedTool: () => undefined,
     signal: new AbortController().signal,
     remainingMs: () => options.remainingMs ?? 60_000,
   };
   return host;
 }
 
-/** One observed screen over the given nodes. */
 export function screen(nodes: readonly SemanticNode[], viewport = VIEWPORT) {
   return { kind: 'semantic' as const, nodes: redactedNodes(nodes), viewport };
 }

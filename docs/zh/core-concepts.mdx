@@ -97,6 +97,16 @@ await expect(screen.getByRole('status')).toHaveText('10% off');
 
 优先按角色和名称查询，其次按标签，最后按测试 ID，使测试引用用户可识别的控件。当定位器匹配到多个元素时，针对单个元素的操作或断言会失败，因此请用 `.filter()`、`.first()` 或 `.nth()` 缩小范围。`expect` 会持续重试，直到通过或超时。参阅 [screen 参考](/reference/screen)、[expect 参考](/reference/expect#locator-matchers)，以及涵盖路由、Cookie、对话框和下载的[网页端参考](/reference/web)。
 
+表单加载时，提交按钮可能一直可用。如果选择联系人后才能编辑预约时间，请等到时间字段可编辑后再提交。
+
+```ts
+await screen.getByRole('option', 'Ada Lovelace').tap();
+const time = screen.getByLabel('Appointment time');
+await expect(time).toBeEnabled();
+await expect(time).not.toHaveAttribute('readonly');
+await screen.getByRole('button', 'Submit').tap();
+```
+
 ## 组合使用
 
 操作和断言可以独立选择。让智能体应对不断变化的 UI，再用 `expect` 检查精确值：
@@ -115,7 +125,7 @@ await expect(screen.getByRole('status')).toHaveText('10% off');
 
 使用 `describe` 为测试分组，并在分组或测试上设置 `tags`、`retries` 或 `timeout`。[测试参考](/reference/test)列出了全部选项。
 
-- **从尽量接近被测屏幕的位置开始。** 每个测试都在各自的尝试中运行，因此可以在[测试夹具](/fixtures)中创建数据、恢复[已保存的会话](/authentication)、直接打开 URL，或在移动端使用[深度链接](/mobile#the-device-fixture)。
+- **从尽量接近被测屏幕的位置开始。** 每个测试都在各自的尝试中运行，因此可以在[测试夹具](/fixtures)中创建数据、恢复[已保存的会话](/authentication)、直接打开 URL，或在移动端使用[深度链接](/mobile#control-the-device)。
 - **复用重复部分。** 重复使用的定位器存为 `const`，准备逻辑放进钩子或测试夹具，多个测试共同操作的屏幕则封装为[页面对象](/page-object-model)。
 - **串联有依赖关系的测试**：在 `describe` 上设置 [`{ serial: true }`](/reference/test#serial)，它们会在同一个工作进程中按顺序运行并一起重试。
 

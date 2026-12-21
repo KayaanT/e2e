@@ -1,10 +1,3 @@
-/**
- * Pixels-only surfaces: every control below is painted on a canvas and
- * nothing is marked up, so the agent's screenshot and tap_at tools are the
- * only way through. The DOM learns the outcome at the end, which is what the
- * paired deterministic assertion reads.
- */
-
 const nav = [
   { path: '/canvas', label: 'Canvas' },
   { path: '/canvas-flow', label: 'Keypad' },
@@ -13,11 +6,6 @@ const nav = [
 ];
 
 const pages = {
-  // Solid blocks with no text, so a screenshot of one renders the same on every
-  // operating system: what toHaveScreenshot is dogfooded against with one stored
-  // file per system. The noise block takes a new color on every load and is
-  // only ever compared masked; the far block sits below the fold; the framed
-  // block is measured through the iframe.
   '/swatches': () => ({
     title: 'Swatches',
     body: `<h1>Swatches</h1>
@@ -39,9 +27,6 @@ const pages = {
     body: `<div data-testid="framed" style="position:fixed;left:10px;top:10px;width:30px;height:20px;background:#9333ea"></div>`,
   }),
 
-  // A canvas surface with no accessibility semantics whatsoever: the pins and
-  // the bar chart exist only as pixels. Nothing here is reachable through the
-  // semantic tree, so this page is what the vision tier is dogfooded against.
   '/canvas': () => ({
     title: 'Canvas map',
     body: `<h1>Canvas map</h1>
@@ -83,10 +68,6 @@ const pages = {
        </script>`,
   }),
 
-  // A long pixels-only flow: a drawn keypad whose every control and whose
-  // feedback (the digits entered so far) exist only as canvas pixels. The DOM
-  // learns the outcome only when the drawn OK button is pressed, so a run has
-  // to see the canvas to make progress and the test can still assert the end.
   '/canvas-flow': () => ({
     title: 'Drawn keypad',
     body: `<h1>Drawn keypad</h1>
@@ -139,10 +120,6 @@ const pages = {
        </script>`,
   }),
 
-  // A long pixels-only flow of a different shape: eight drawn screens, each
-  // asking for one of four drawn shapes by colour and kind, with a drawn Next.
-  // The model must read each new screen's instruction from pixels and track
-  // which screen it is on; the DOM shows the picks only at the end.
   '/canvas-wizard': () => ({
     title: 'Drawn wizard',
     body: `<h1>Drawn wizard</h1>
@@ -225,10 +202,6 @@ const pages = {
        </script>`,
   }),
 
-  // A drawn form: two text fields and a submit button painted on a canvas.
-  // Clicking a field focuses the canvas and makes that field active; keystrokes
-  // go to the active field through the canvas's own keydown handler. Nothing
-  // is marked up, so text can only arrive through a focused-field keyboard path.
   '/canvas-form': () => ({
     title: 'Drawn form',
     body: `<h1>Drawn form</h1>
@@ -307,5 +280,4 @@ const pages = {
   }),
 };
 
-/** This group's routes and the nav entries it contributes, in order. */
 export const canvas = { nav, pages };

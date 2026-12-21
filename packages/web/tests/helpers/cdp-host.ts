@@ -1,12 +1,9 @@
-/** A local Chrome process owned independently of the engine's CDP transport. */
-
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
 
-/** A live Chrome with a random remote-debugging port; the host the engine attaches to. */
 export interface RemoteChrome {
   readonly endpoint: string;
   readonly proc: ChildProcess;
@@ -14,18 +11,14 @@ export interface RemoteChrome {
   readonly closed: Promise<void>;
 }
 
-/** Waits for Chrome and its stdio to close before removing the profile it writes. */
 export async function closeRemoteChrome(chrome: Omit<RemoteChrome, 'endpoint'>): Promise<void> {
   if (chrome.proc.exitCode === null && chrome.proc.signalCode === null) chrome.proc.kill('SIGKILL');
   await chrome.closed;
   rmSync(chrome.userDataDir, { recursive: true, force: true });
 }
 
-/** Launches the remote host, with `extraArgs` after its own, and releases its resources if it never becomes ready. */
 export async function launchRemoteChrome(extraArgs: readonly string[] = []): Promise<RemoteChrome> {
   const userDataDir = mkdtempSync(path.join(tmpdir(), 'e2e-cdp-host-'));
-  // The sandbox flags are what a containerized CI runner needs to start Chrome
-  // at all; they change nothing about the attach under test.
   const proc = spawn(chromium.executablePath(), [
     '--headless=new',
     '--remote-debugging-port=0',
@@ -34,7 +27,6 @@ export async function launchRemoteChrome(extraArgs: readonly string[] = []): Pro
     '--password-store=basic',
     '--use-mock-keychain',
     '--disable-gpu',
-    // Match Playwright's extension defaults: this blank host needs no extension workers.
     '--disable-extensions',
     '--disable-component-extensions-with-background-pages',
     '--no-sandbox',
@@ -63,7 +55,6 @@ export async function launchRemoteChrome(extraArgs: readonly string[] = []): Pro
     });
     proc.once('exit', (code, signal) => {
       clearTimeout(timer);
-      // Surface Chrome's own stderr: it names the missing flag or library.
       reject(
         new Error(
           `Chrome exited before it was ready (code ${code}, signal ${signal}):\n${buffered.trim()}`,

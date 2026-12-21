@@ -2,7 +2,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { RunEvent } from '../../src/run/events.ts';
-import type { Target, TargetApp } from '@e2e-dev/core/lib/types';
+import type { TargetApp } from '../../src/types/project.ts';
+import type { Target } from '../../src/types/project.ts';
 import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { freePort } from '../helpers/free-port.ts';
 import { createProject, runExisting } from '../helpers/run-project.ts';
@@ -16,7 +17,6 @@ test('selected test', async () => {});
   ...STARTUP_SCRIPTS,
 };
 
-/** Two targets sharing one app command and a third whose command must stay stopped. */
 function targets(port: number): Target[] {
   const app: TargetApp = { url: `http://127.0.0.1:${port}`, command: { executable: process.execPath, args: ['server.cjs', String(port)] } };
   return [
@@ -30,7 +30,6 @@ function targets(port: number): Target[] {
   ];
 }
 
-/** The target names `run-started` carried, which the list reporter prints in its header. */
 function startedTargets(events: readonly RunEvent[]): readonly string[] | undefined {
   const started = events.find((event) => event.type === 'run-started');
   return started?.type === 'run-started' ? started.targets : undefined;

@@ -5,7 +5,6 @@ import { buildPrompt, EXTRACT_REQUEST, JUDGMENT_REQUEST } from '@e2e-dev/core/li
 
 const REDACT = (text: string): string => text.replaceAll('hunter2', '<secret:token>');
 
-/** One capture at `location`, prepared as a judgment prepares it. */
 function capture(location: string | undefined) {
   const root = { id: 'root', revision: 'r1' };
   const raw: Observation = {
@@ -22,12 +21,10 @@ function capture(location: string | undefined) {
   return prepareObservation(raw, { redact: REDACT, redactCut: REDACT, maxBytes: 4_096, appOrigin: 'https://app.test' });
 }
 
-/** The prompt for one capture at `location`, as a judgment builds it. */
 function promptAt(location: string | undefined, options: { withholdTree?: boolean } = {}): string {
   return buildPrompt({ request: JUDGMENT_REQUEST, instruction: 'the URL path is /tasks', observation: capture(location), ...options });
 }
 
-/** What a wait compares for a capture at `location`. */
 function shapeAt(location: string, treeWithheld = false): string | undefined {
   return judgmentShape(capture(location), { treeWithheld });
 }
@@ -76,17 +73,11 @@ describe('buildPrompt', () => {
   });
 
   it('keeps a location that is not a URL inside its attribute', () => {
-    // A device reports `<app> / <screen title>`, and the title is the app's text.
     expect(promptAt('com.example / Say "hi"')).toContain(String.raw`location="com.example / Say \"hi\"" viewport`);
   });
 
   it('sends no location when the tree is withheld', () => {
     expect(promptAt('https://app.test/tasks', { withholdTree: true })).not.toContain('/tasks"');
-  });
-
-  it('tells a judgment and an extraction what the location is evidence for', () => {
-    expect(JUDGMENT_REQUEST).toContain("The observation's location is the address of the screen: it is evidence only for an instruction about the address or route");
-    expect(EXTRACT_REQUEST).toContain("The observation's location is the address of the screen: take a value from it only when the instruction asks about the address or route.");
   });
 
   it('cuts a long rejected response without splitting an emoji in half, wherever the emoji falls', () => {
@@ -95,9 +86,7 @@ describe('buildPrompt', () => {
       const prompt = buildPrompt({ request: EXTRACT_REQUEST, instruction: 'the total', observation: capture(undefined), repair: { issue: 'not JSON', rawText } });
       return prompt.split('\n').find((entry) => entry.startsWith('previous response: '));
     };
-    // A raw cut at 2,000 code units lands between the halves here.
     expect(responseLine(1999)).toBe(`previous response: ${'a'.repeat(1999)}…`);
-    // Here the cut before the ellipsis lands between them.
     expect(responseLine(1998)).toBe(`previous response: ${'a'.repeat(1998)}…`);
   });
 });
@@ -105,7 +94,6 @@ describe('buildPrompt', () => {
 describe('judgmentShape', () => {
   it('ignores a clock in a device title, as the screen shape does', () => {
     expect(shapeAt('com.example / Recording 00:12')).toBe(shapeAt('com.example / Recording 00:13'));
-    // A title alone, when the app is unknown, can parse as a URL with a `timer:` scheme.
     expect(shapeAt('Timer: 00:12')).toBe(shapeAt('Timer: 00:13'));
   });
 

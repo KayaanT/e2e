@@ -1,5 +1,3 @@
-/** The `line` reporter through the built CLI, where no terminal is attached: one row per result. */
-
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -16,7 +14,6 @@ afterEach(() => {
   for (const project of projects.splice(0)) project.cleanup();
 });
 
-/** A config on the fake engine with `extra` config keys, after `head`. */
 function fakeConfig(extra = '', head = ''): string {
   return `import type { E2EConfig } from 'e2e';
 import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
@@ -30,7 +27,6 @@ export default {
 `;
 }
 
-/** Writes a project and runs one CLI command in it. */
 function cli(files: Record<string, string>, args: readonly string[]) {
   const project = createProject(files);
   projects.push(project);
@@ -44,7 +40,6 @@ function cli(files: Record<string, string>, args: readonly string[]) {
   return { project, exitCode: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
-/** The progress rows among `text`'s lines. */
 const rowsOf = (text: string): string[] => text.split('\n').filter((line) => /^\[\d+\/[\d?]+\] /u.test(line));
 
 describe('line reporter output at the process boundary', () => {
@@ -127,8 +122,8 @@ test('later', () => {
       {
         'e2e.config.ts': `import { defineEngine } from 'e2e/engine';
 const engine = defineEngine({
-  name: 'fake', version: '1.0.0', spiVersion: 1, platform: 'fake',
-  async prepare() { throw new Error('fixture preparation failed'); },
+  name: 'fake', version: '1.0.0', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }), platform: 'fake',
+  async provision() { throw new Error('fixture preparation failed'); },
 });
 export default { targets: [{ name: 'fake', engine }] };
 `,
@@ -169,8 +164,16 @@ test('scheduled', () => {});
     const { exitCode, stdout, stderr } = cli(
       {
         'e2e.config.ts': fakeConfig(
-          "\n  agents: { default: { model: installFakeModel(() => extracted({ decision: 'finish', title: '', instruction: '', summary: 'Finished' })) } },",
-          "import { extracted, installFakeModel } from '../../helpers/fake-model.ts';",
+          `
+  agents: { default: {
+    model: installFakeLoopModel(() => [{ toolName: 'complete_step', input: { status: 'passed', summary: 'Checked the app.' } }]),
+    judge: installFakeModel(() => ++plans === 1
+      ? { decision: 'step', title: 'Home', instruction: 'Check the home screen', summary: '' }
+      : { decision: 'finish', title: '', instruction: '', summary: 'Checked the home screen.' }),
+  } },`,
+          `import { installFakeModel } from '../../helpers/fake-model.ts';
+import { installFakeLoopModel } from '../../helpers/fake-loop-model.ts';
+let plans = 0;`,
         ),
       },
       ['explore', 'Check the app', '--config', 'e2e.config.ts', '--reporter', 'line'],

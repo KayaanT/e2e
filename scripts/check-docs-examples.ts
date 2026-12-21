@@ -1,29 +1,9 @@
-/**
- * Asserts that every code block a docs page or the consumer skill shows from
- * `docs/examples/` matches the file it came from, and that every example file
- * is shown somewhere.
- *
- * The examples are typechecked against the built packages (`pnpm --filter
- * @e2e-dev/docs typecheck`); a page cannot import a file and a
- * skill is plain markdown, so the page carries a copy of each and this script
- * keeps the copies honest.
- *
- * The map below names which page shows each example, and is the only place
- * that knows it; the file list is read from the filesystem (`docs-examples.ts`)
- * rather than trusted to the map, so an example added without a page is
- * reported instead of silently unchecked.
- *
- * Usage: `node scripts/check-docs-examples.ts`. Exits 1 listing every block
- * that drifted from its example, and every example no page shows.
- */
-
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { unmappedExamples } from './docs-examples.ts';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
-/** Example file to the page that shows it verbatim. */
 const EXAMPLES: Record<string, string> = {
   'docs/examples/vercel/e2e.config.ts': 'docs/ci/vercel-previews.mdx',
   'docs/examples/browser-run/e2e.config.ts': 'docs/integrations/browser-run.mdx',
@@ -34,16 +14,22 @@ const EXAMPLES: Record<string, string> = {
   'docs/examples/runner/run.ts': 'docs/reference/runner.mdx',
   'docs/examples/core/prices.ts': 'docs/core.mdx',
   'docs/examples/core/checkout.ts': 'docs/core.mdx',
-  'docs/examples/core/chat.e2e.ts': 'docs/core.mdx',
   'docs/examples/core/desktop.ts': 'docs/core.mdx',
+  'docs/examples/core/playwright/fixtures.ts': 'docs/core.mdx',
+  'docs/examples/core/playwright/settings.spec.ts': 'docs/core.mdx',
+  'docs/examples/core/vitest/checkout.test.ts': 'docs/core.mdx',
   'docs/examples/runner/explore.ts': 'docs/reference/runner.mdx',
   'docs/examples/explore/e2e.config.ts': 'docs/explore.mdx',
   'docs/examples/limrun/e2e.config.ts': 'docs/integrations/limrun.mdx',
   'docs/examples/limrun/greeting.e2e.ts': 'docs/integrations/limrun.mdx',
+  'docs/examples/argent/e2e.config.ts': 'docs/integrations/argent.mdx',
+  'docs/examples/argent/greeting.e2e.ts': 'docs/integrations/argent.mdx',
   'docs/examples/quickstart/e2e.config.ts': 'docs/quickstart.mdx',
+  'docs/examples/quickstart/tests/e2e-fixtures.ts': 'docs/quickstart.mdx',
   'docs/examples/quickstart/tests/example.e2e.ts': 'docs/quickstart.mdx',
   'docs/examples/quickstart/tests/agent.e2e.ts': 'docs/quickstart.mdx',
   'docs/examples/quickstart/mobile/e2e.config.ts': 'docs/quickstart.mdx',
+  'docs/examples/quickstart/mobile/tests/e2e-fixtures.ts': 'docs/quickstart.mdx',
   'docs/examples/quickstart/mobile/tests/example.e2e.ts': 'docs/quickstart.mdx',
   'docs/examples/quickstart/mobile/tests/agent.e2e.ts': 'docs/quickstart.mdx',
   'docs/examples/quickstart/e2e.command.config.ts': 'docs/web.mdx',
@@ -71,6 +57,11 @@ const EXAMPLES: Record<string, string> = {
   'docs/examples/appium/e2e.config.ts': 'docs/migrate/appium.mdx',
   'docs/examples/appium/tests/login.e2e.ts': 'docs/migrate/appium.mdx',
   'docs/examples/appium/tests/order-link.e2e.ts': 'docs/migrate/appium.mdx',
+  'docs/examples/espresso/e2e.config.ts': 'docs/migrate/espresso.mdx',
+  'docs/examples/espresso/tests/login.e2e.ts': 'docs/migrate/espresso.mdx',
+  'docs/examples/espresso/tests/order-link.e2e.ts': 'docs/migrate/espresso.mdx',
+  'docs/examples/xcuitest/e2e.config.ts': 'docs/migrate/xcuitest.mdx',
+  'docs/examples/xcuitest/tests/login.e2e.ts': 'docs/migrate/xcuitest.mdx',
   'docs/examples/fixtures/tests/fixtures.ts': 'docs/fixtures.mdx',
   'docs/examples/fixtures/tests/tasks.e2e.ts': 'docs/fixtures.mdx',
   'docs/examples/fixtures/platforms/e2e.config.ts': 'docs/fixtures.mdx',
@@ -119,9 +110,8 @@ const EXAMPLES: Record<string, string> = {
   'docs/examples/api-testing/without-browser/e2e.config.ts': 'docs/api-testing.mdx',
   'docs/examples/api-testing/tests/users-api.e2e.ts': 'docs/api-testing.mdx',
   'docs/examples/api-testing/tests/orders-api.e2e.ts': 'docs/api-testing.mdx',
-  'docs/examples/skill/e2e.setup.config.ts': 'skills/e2e/references/setup.md',
-  'docs/examples/skill/todos.e2e.ts': 'skills/e2e/references/writing-tests.md',
-  'docs/examples/skill/project-settings.e2e.ts': 'skills/e2e/references/writing-tests.md',
+  'docs/examples/api-testing/tests/reports-api.e2e.ts': 'docs/api-testing.mdx',
+  'docs/examples/skill/tasks.e2e.ts': 'skills/e2e/SKILL.md',
   'docs/examples/skill/shop.e2e.ts': 'docs/coding-agents.mdx',
 };
 
@@ -129,7 +119,6 @@ function read(path: string): string {
   return readFileSync(join(ROOT, path), 'utf8');
 }
 
-/** The bodies of every fenced code block on the page, with the fence's indentation removed. */
 function codeBlocks(text: string): string[] {
   return [...text.matchAll(/^( *)```[^\n]*\n([\s\S]*?)^\1```$/gm)].map(([, indent, body]) =>
     body!
@@ -142,8 +131,6 @@ function codeBlocks(text: string): string[] {
 
 function main(): number {
   const problems: string[] = [];
-  // Every example file must be shown somewhere; the map is only trusted for
-  // where, never for whether one exists at all.
   for (const file of unmappedExamples(Object.keys(EXAMPLES))) {
     problems.push(`${file}: no page shows this example; add it to EXAMPLES and show it on the appropriate page`);
   }

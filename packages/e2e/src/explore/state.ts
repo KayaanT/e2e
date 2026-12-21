@@ -1,24 +1,11 @@
-/**
- * The record of one exploration: the goal, its budgets, the change it plans
- * from, the steps the agent planned and ran, and the findings it reported.
- * One instance is shared by
- * the planner, the explorer's finding tool, the exploration body, and the
- * run's event spine, and its snapshot becomes `run.explore` in the report.
- * The state is the report boundary: every free text is bounded to the
- * schema's ceilings here, and nowhere else. Each change is announced to the
- * listeners `subscribe` registered, as `ExploreProgress`.
- */
-
 import { timestamp, uuidv7 } from '@e2e-dev/core/lib/internal/ids';
 import type { ReportExplore, ReportExploreChange, ReportExploreFinding, ReportExploreStep } from '../report/build.ts';
 import type { ExploreBudgets, ExploreListener, ExploreProgress, OpenedStep } from './progress.ts';
 
 export type { ExploreBudgets, OpenedStep } from './progress.ts';
 
-/** A finding as the tool reports it; the state assigns identity, position, and time. */
 export type FindingInput = Omit<ReportExploreFinding, 'id' | 'index' | 'step' | 'reportedAt'>;
 
-/** Ceilings mirroring `schema/report-v1.schema.json` `explore`. */
 export const MAX_TITLE_CHARS = 200;
 const MAX_INSTRUCTION_CHARS = 2_000;
 const MAX_SUMMARY_CHARS = 4_000;
@@ -40,7 +27,6 @@ export class ExploreState {
   #open: OpenStep | undefined;
   #closed = false;
   readonly #listeners: ExploreListener[] = [];
-  /** The code change it plans from, with `--changed-since`. */
   readonly change: ReportExploreChange | undefined;
   private readonly now: () => number;
 
@@ -53,22 +39,18 @@ export class ExploreState {
     this.now = options.now ?? Date.now;
   }
 
-  /** Why exploration stopped; `aborted` until `end` says otherwise. */
   get ended(): ReportExplore['ended'] {
     return this.#ended;
   }
 
-  /** The agent's closing assessment, once it gave one. */
   get summary(): string | undefined {
     return this.#summary;
   }
 
-  /** The index of the step in progress, if one is open. */
   get openStep(): number | undefined {
     return this.#open?.index;
   }
 
-  /** Registers a listener for every change from here on. */
   subscribe(listener: ExploreListener): void {
     this.#listeners.push(listener);
   }
@@ -77,17 +59,14 @@ export class ExploreState {
     for (const listener of this.#listeners) listener(progress);
   }
 
-  /** Announces the exploration beginning: the goal and its budgets. */
   start(): void {
     this.#notify({ phase: 'started', goal: this.goal, budgets: { maxSteps: this.budgets.maxSteps, timeoutMs: this.budgets.timeoutMs } });
   }
 
-  /** Announces that the planner is deciding what comes next: a step, or the closing assessment. */
   planning(closing: boolean): void {
     this.#notify({ phase: 'planning', closing });
   }
 
-  /** Opens the next step; the index is one-based. */
   beginStep(title: string, instruction: string): OpenedStep {
     if (this.#open !== undefined) throw new Error(`exploration step ${this.#open.index} is still open`);
     this.#open = {
@@ -103,7 +82,6 @@ export class ExploreState {
     return step;
   }
 
-  /** Closes the open step with its outcome. */
   endStep(status: ReportExploreStep['status'], summary?: string, errorCode?: string): ReportExploreStep {
     const open = this.#open;
     if (open === undefined) throw new Error('no exploration step is open');
@@ -123,12 +101,6 @@ export class ExploreState {
     return step;
   }
 
-  /**
-   * Records one finding against the step it was reported in, the step in
-   * progress unless given, with its evidence screenshot's artifact id when
-   * one was kept. Refused once the record is closed, as the verdict is
-   * already given.
-   */
   addFinding(input: FindingInput, reportedIn: { readonly step: number | undefined } = { step: this.openStep }): ReportExploreFinding {
     if (this.#closed) throw new Error('the exploration is over; no finding can be recorded');
     const { step } = reportedIn;
@@ -152,19 +124,16 @@ export class ExploreState {
     return finding;
   }
 
-  /** Closes the record: why exploration stopped and, when the agent gave one, its closing assessment. */
   end(ended: ReportExplore['ended'], summary?: string): void {
     this.#ended = ended;
     this.#summary = summary === undefined || summary.trim() === '' ? undefined : clip(summary, MAX_SUMMARY_CHARS);
     this.#notify({ phase: 'finished', ended, summary: this.#summary });
   }
 
-  /** Whether the record takes no more findings. */
   get closed(): boolean {
     return this.#closed;
   }
 
-  /** Takes no more findings: the exploration is over, however it ended. */
   close(): void {
     this.#closed = true;
   }
@@ -173,12 +142,6 @@ export class ExploreState {
     return this.findings.filter((finding) => finding.kind === 'issue');
   }
 
-  /**
-   * How many steps in a row made no progress, newest first: failed or blocked
-   * without recording a finding. A failed step that reported a defect did its
-   * job, and a step that ended at its budget is a time-boxed charter, not a
-   * failure; neither breaks the streak nor adds to it.
-   */
   consecutiveFailures(): number {
     const productive = new Set(this.findings.map((finding) => finding.step));
     let count = 0;
@@ -204,11 +167,6 @@ export class ExploreState {
   }
 }
 
-/**
- * Trims and bounds free text so the report stays inside the schema's
- * ceilings. Counted in code points, as the schema counts, so a cut never
- * splits a surrogate pair.
- */
 export function clip(text: string, max: number): string {
   const trimmed = text.trim();
   const points = Array.from(trimmed);

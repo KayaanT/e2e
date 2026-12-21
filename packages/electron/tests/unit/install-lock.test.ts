@@ -12,7 +12,6 @@ vi.mock('node:fs', async (importOriginal) => {
 const realFs = await vi.importActual<typeof import('node:fs')>('node:fs');
 
 const dirs: string[] = [];
-/** A lock path in a fresh directory. */
 function tempLock(): string {
   const dir = mkdtempSync(path.join(tmpdir(), 'e2e-electron-lock-'));
   dirs.push(dir);
@@ -25,17 +24,12 @@ afterEach(() => {
 });
 
 const nsPath = '/proc/self/ns/pid';
-/** This host and pid namespace, as a lock names them. */
 const host = existsSync(nsPath) ? `${hostname()}/${readlinkSync(nsPath)}` : hostname();
-/** What a lock held by `pid` on this host holds. */
 const heldBy = (pid: number): string => `${host} ${pid} other`;
-/** The pid of a process that has exited. */
 const exitedPid = (): number => spawnSync(process.execPath, ['-e', '']).pid;
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-/** Sets the file's times `seconds` from now. */
 const age = (file: string, seconds: number): void => utimesSync(file, Date.now() / 1000 + seconds, Date.now() / 1000 + seconds);
 
-/** Whether the lock is taken within 300 ms, and how often the wait was announced; `released` settles once it was taken and released. */
 async function takesAtOnce(lockPath: string): Promise<{ taken: boolean; waits: number; released: Promise<void> }> {
   const state = { taken: false, waits: 0 };
   const released = holdInstallLock(lockPath, () => state.waits++).then((release) => {
@@ -46,7 +40,6 @@ async function takesAtOnce(lockPath: string): Promise<{ taken: boolean; waits: n
   return { ...state, released };
 }
 
-/** A waiter for the lock on a clock the test moves: `taken()` says whether it holds the lock, `leave()` ends it once it does. */
 function waiterOnFakeClock(lockPath: string): { readonly taken: () => boolean; readonly leave: () => Promise<void> } {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
   let taken = false;
@@ -72,7 +65,6 @@ describe('holdInstallLock', () => {
     ['a running process', () => heldBy(process.pid)],
     ['another host', () => `elsewhere.example ${exitedPid()} other`],
   ];
-  // Windows has no pid 1. Run as root, pid 1 can be signalled, so this checks a running process instead.
   if (process.platform !== 'win32') holders.push(['a process of another user', () => heldBy(1)]);
 
   it.each(holders)('waits for a fresh lock held by %s, and says so once', async (_holder, content) => {
@@ -93,7 +85,6 @@ describe('holdInstallLock', () => {
 
   it('takes over a lock it has watched go untouched for ten seconds, whoever it names', async () => {
     const lock = tempLock();
-    // Another host's holder that died, or a pid another program now has.
     writeFileSync(lock, heldBy(process.pid));
     const waiter = waiterOnFakeClock(lock);
     await vi.advanceTimersByTimeAsync(9_000);
@@ -106,7 +97,6 @@ describe('holdInstallLock', () => {
   it('waits for a holder that keeps touching its lock, however old the clock says the lock is', async () => {
     const lock = tempLock();
     writeFileSync(lock, heldBy(process.pid));
-    // What a waiter reads after the machine slept, or from a host whose clock is behind.
     age(lock, -60);
     const waiter = waiterOnFakeClock(lock);
     for (const seconds of [-50, -40, -30]) {
@@ -122,7 +112,6 @@ describe('holdInstallLock', () => {
   it('leaves a lock another process created after the waiter looked', async () => {
     const lock = tempLock();
     writeFileSync(lock, heldBy(exitedPid()));
-    // Between this waiter's look at the lock and its takeover turn, another waiter takes the lock over and holds a fresh one.
     vi.mocked(statSync).mockImplementationOnce(((target: string) => {
       const stats = realFs.statSync(target);
       realFs.rmSync(lock);
@@ -147,7 +136,6 @@ describe('holdInstallLock', () => {
   it('takes over a takeover turn it has watched for ten seconds, whoever it names and whatever the clock says', async () => {
     const lock = tempLock();
     writeFileSync(lock, heldBy(exitedPid()));
-    // Left by a waiter on another host, whose clock is an hour ahead.
     writeFileSync(`${lock}.break`, 'elsewhere.example 1 other');
     age(`${lock}.break`, 3_600);
     const waiter = waiterOnFakeClock(lock);
@@ -163,7 +151,6 @@ describe('holdInstallLock', () => {
     const lock = tempLock();
     writeFileSync(lock, heldBy(exitedPid()));
     writeFileSync(`${lock}.break`, heldBy(exitedPid()));
-    // Between this waiter's look at the turn a dead waiter left and its removal, another waiter removes it and begins its own.
     vi.mocked(statSync)
       .mockImplementationOnce(realFs.statSync as typeof statSync)
       .mockImplementationOnce(((target: string) => {
@@ -194,7 +181,6 @@ describe('holdInstallLock', () => {
     const lock = tempLock();
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const release = await holdInstallLock(lock, () => undefined);
-    // What a holder stopped past the stale bound finds when it runs again: the lock names the waiter that took it over.
     writeFileSync(lock, heldBy(exitedPid()));
     age(lock, -60);
     vi.advanceTimersByTime(3_000);
@@ -208,7 +194,6 @@ describe('holdInstallLock', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const release = await holdInstallLock(lock, () => undefined);
     age(lock, -60);
-    // A holder touches its lock several times within the stale bound.
     vi.advanceTimersByTime(3_000);
     expect(realFs.statSync(lock).mtimeMs).toBeGreaterThan(Date.now() - 5_000);
     release();

@@ -1,19 +1,8 @@
-/**
- * Minimal pure-TypeScript reader for Apple Property List files (`Info.plist`)
- * in both XML and binary (`bplist00`) formats. Used by `e2e doctor` to
- * inspect iOS `.app` bundles without shelling out to `plutil` or adding
- * external dependencies.
- */
-
 export type PlistValue = string | number | boolean | Buffer | Date | readonly PlistValue[] | { readonly [key: string]: PlistValue };
 
 const BPLIST_MAGIC = Buffer.from('bplist00', 'ascii');
 const BPLIST_TRAILER_SIZE = 32;
 
-/**
- * Parses an XML or binary (`bplist00`) property list buffer into a JS value.
- * Returns `undefined` if the buffer is empty, an unsupported format, or malformed.
- */
 export function parsePlist(data: Buffer): PlistValue | undefined {
   try {
     if (data.length >= BPLIST_MAGIC.length && data.subarray(0, BPLIST_MAGIC.length).equals(BPLIST_MAGIC)) {
@@ -25,16 +14,15 @@ export function parsePlist(data: Buffer): PlistValue | undefined {
     }
     return undefined;
   } catch (error) {
-    // A file nested past the call stack's depth throws a RangeError: it is malformed, not a doctor failure. Every buffer read is bounds-checked, so nothing else does.
     if (error instanceof RangeError) return undefined;
     throw error;
   }
 }
 
-/** Reads `Info.plist` fields relevant to iOS bundle validation as a plain record. */
 export function parsePlistDict(data: Buffer): Readonly<Record<string, PlistValue>> | undefined {
   const value = parsePlist(data);
-  if (typeof value !== 'object' || value === null || Array.isArray(value) || Buffer.isBuffer(value) || value instanceof Date) {
+  if (typeof value !== 'object' || value === null) return undefined;
+  if (Array.isArray(value) || Buffer.isBuffer(value) || value instanceof Date) {
     return undefined;
   }
   return value as Readonly<Record<string, PlistValue>>;
@@ -76,9 +64,14 @@ function parseBinaryPlist(buf: Buffer): PlistValue | undefined {
     return { length, dataPos: pos + 1 + byteCount };
   };
 
-  // The bytes at one offset are decoded once, however many references or offset-table entries name them, so
-  // shared references cannot multiply the work with nesting depth. A reference back into the object being decoded
-  // or work exceeding an input-relative budget (from overlapping object offsets) makes the whole file malformed.
+  const readSpan = (pos: number, info: number, unit: number): { readonly start: number; readonly end: number; readonly length: number } | undefined => {
+    const header = readLength(pos, info);
+    if (header === undefined) return undefined;
+    const end = header.dataPos + header.length * unit;
+    if (end > offsetTableOffset) return undefined;
+    return { start: header.dataPos, end, length: header.length };
+  };
+
   const decoded = new Map<number, PlistValue | undefined>();
   const maxWork = Math.max(1024, offsetTableOffset * 4);
   let work = 0;
@@ -134,32 +127,27 @@ function parseBinaryPlist(buf: Buffer): PlistValue | undefined {
       case 0x3: {
         if (pos + 8 > offsetTableOffset) return undefined;
         const seconds = buf.readDoubleBE(pos);
-        // Apple Cocoa reference date is 2001-01-01T00:00:00Z (978307200000 ms after Unix epoch).
         return new Date(978307200000 + seconds * 1000);
       }
       case 0x4: {
-        const header = readLength(pos, info);
-        if (header === undefined || header.dataPos + header.length > offsetTableOffset) return undefined;
-        return Buffer.from(buf.subarray(header.dataPos, header.dataPos + header.length));
+        const span = readSpan(pos, info, 1);
+        return span === undefined ? undefined : Buffer.from(buf.subarray(span.start, span.end));
       }
       case 0x5: {
-        const header = readLength(pos, info);
-        if (header === undefined || header.dataPos + header.length > offsetTableOffset) return undefined;
-        return buf.toString('latin1', header.dataPos, header.dataPos + header.length);
+        const span = readSpan(pos, info, 1);
+        return span === undefined ? undefined : buf.toString('latin1', span.start, span.end);
       }
       case 0x6: {
-        const header = readLength(pos, info);
-        const byteLength = header === undefined ? undefined : header.length * 2;
-        if (header === undefined || byteLength === undefined || header.dataPos + byteLength > offsetTableOffset) return undefined;
-        return Buffer.from(buf.subarray(header.dataPos, header.dataPos + byteLength)).swap16().toString('utf16le');
+        const span = readSpan(pos, info, 2);
+        return span === undefined ? undefined : Buffer.from(buf.subarray(span.start, span.end)).swap16().toString('utf16le');
       }
       case 0xa:
       case 0xc: {
-        const header = readLength(pos, info);
-        if (header === undefined || header.dataPos + header.length * objectRefSize > offsetTableOffset) return undefined;
+        const span = readSpan(pos, info, objectRefSize);
+        if (span === undefined) return undefined;
         const items: PlistValue[] = [];
-        for (let i = 0; i < header.length; i += 1) {
-          const ref = readUIntBE(buf, header.dataPos + i * objectRefSize, objectRefSize);
+        for (let i = 0; i < span.length; i += 1) {
+          const ref = readUIntBE(buf, span.start + i * objectRefSize, objectRefSize);
           if (ref === undefined) return undefined;
           const item = decode(ref);
           if (item === undefined) return undefined;
@@ -168,12 +156,12 @@ function parseBinaryPlist(buf: Buffer): PlistValue | undefined {
         return items;
       }
       case 0xd: {
-        const header = readLength(pos, info);
-        if (header === undefined || header.dataPos + header.length * 2 * objectRefSize > offsetTableOffset) return undefined;
+        const span = readSpan(pos, info, 2 * objectRefSize);
+        if (span === undefined) return undefined;
         const dict = Object.create(null) as Record<string, PlistValue>;
-        const keysOffset = header.dataPos;
-        const valuesOffset = header.dataPos + header.length * objectRefSize;
-        for (let i = 0; i < header.length; i += 1) {
+        const keysOffset = span.start;
+        const valuesOffset = span.start + span.length * objectRefSize;
+        for (let i = 0; i < span.length; i += 1) {
           const keyRef = readUIntBE(buf, keysOffset + i * objectRefSize, objectRefSize);
           const valRef = readUIntBE(buf, valuesOffset + i * objectRefSize, objectRefSize);
           if (keyRef === undefined || valRef === undefined) return undefined;
@@ -264,13 +252,11 @@ function parseXmlPlist(text: string): PlistValue | undefined {
   const readTextUntilClose = (tagName: string): string | undefined => {
     const start = cursor;
     const closeTag = `</${tagName}>`;
-    // The element ends at the first close tag outside a CDATA section, which may itself hold one.
     let scan = start;
     let end = -1;
     while (end === -1) {
       const close = text.indexOf(closeTag, scan);
       if (close === -1) return undefined;
-      // Look for a CDATA section only before this close tag, so each element costs its own length, not the rest of the file.
       const before = text.slice(scan, close).indexOf('<![CDATA[');
       const cdata = before === -1 ? -1 : scan + before;
       if (cdata === -1) {
@@ -283,7 +269,6 @@ function parseXmlPlist(text: string): PlistValue | undefined {
     }
     const content = text.slice(start, end);
     cursor = end + closeTag.length;
-    // A CDATA section is literal text: keep what it holds as written and unescape only the text around it.
     return content
       .split(/(<!\[CDATA\[[\s\S]*?\]\]>)/)
       .map((part) => (part.startsWith('<![CDATA[') && part.endsWith(']]>') ? part.slice('<![CDATA['.length, -']]>'.length) : unescapeXml(part)))
@@ -296,21 +281,16 @@ function parseXmlPlist(text: string): PlistValue | undefined {
 
     switch (tag.name) {
       case 'true':
-        return tag.selfClosing ? true : (readTextUntilClose('true') !== undefined ? true : undefined);
-      case 'false':
-        return tag.selfClosing ? false : (readTextUntilClose('false') !== undefined ? false : undefined);
+      case 'false': {
+        const value = tag.name === 'true';
+        return tag.selfClosing || readTextUntilClose(tag.name) !== undefined ? value : undefined;
+      }
       case 'string':
         return tag.selfClosing ? '' : readTextUntilClose('string');
-      case 'integer': {
-        if (tag.selfClosing) return undefined;
-        const raw = readTextUntilClose('integer');
-        if (raw === undefined) return undefined;
-        const n = Number(raw.trim());
-        return Number.isFinite(n) ? n : undefined;
-      }
+      case 'integer':
       case 'real': {
         if (tag.selfClosing) return undefined;
-        const raw = readTextUntilClose('real');
+        const raw = readTextUntilClose(tag.name);
         if (raw === undefined) return undefined;
         const n = Number(raw.trim());
         return Number.isFinite(n) ? n : undefined;

@@ -86,19 +86,15 @@ removes the label.
 The PR description is the source of truth for the change. Reviewers read it
 before the diff, so it follows the template:
 
-- `## Why`: the problem that led to it, in plain words, for someone who
-  has not seen this code.
-- `## What`: new or changed API as a code sample, then what behaves
-  differently for existing users, one line each.
-- `## How it works`: one sentence with a `file:line` for a small fix, a
-  `<details>` fold for more.
-- `## Verified`: what you saw when you ran it, in up to three bullets, with
-  the commands and output in a fold; `main` beside your branch for a fix;
-  the `pnpm bench:ab` output for a speedup or a runner, agent, or engine
-  change; a `pnpm record:terminal`
-  recording when the terminal output or UI changes.
+- `## Why`: what's broken for a user or what this enables, in 1-2 plain
+  sentences.
+- `## What`: new or changed API as a code sample, then a few short,
+  high-level bullets on what changed.
+- `## Verified`: 1-2 short lines on what you checked locally (plus a
+  screenshot, GIF, or video for visual/CLI changes, or `pnpm bench:ab` for
+  perf, runner, agent, or engine changes). Skip raw terminal log dumps.
 
-Keep it to at most 180 words outside code and folds, and do not list what the
+Keep it to at most 120 words outside code and folds, and do not list what the
 diff touches.
 
 Keep it true to the latest commit: when a push changes the behavior, the
@@ -128,11 +124,12 @@ with what is missing, when all of these hold:
   or reply with why it does not apply, then resolve it. A thread someone else
   opened does not count if you resolved it without replying.
 
-The label vouches for one commit. A push, a merge conflict, a maintainer's
-review that requests changes, a move back to draft, or the
-`needs:maintainer-decision` label removes it; comment `/ready` again
-once the PR is back in shape. Do not ask for the label while review feedback
-is still open.
+A merge conflict, a failing CI check, a maintainer's review that requests
+changes, a move back to draft, or the `needs:compliance` or
+`needs:maintainer-decision` label removes it; plain comments and pushes do not
+remove it unless CI fails or a conflict appears. Comment `/ready` again once
+the PR is back in shape. Do not ask for the label while review feedback is
+still open.
 
 ## The contract
 
@@ -147,8 +144,8 @@ places, and a change to any of them is a contract change:
   session, agent judgment, agent tool), each with a valid and an invalid
   fixture. A wire change edits the producer, the schema, and both fixtures in
   one review.
-- Security invariants are the list in [`SECURITY.md`](./SECURITY.md) and the
-  Gotchas section of [`AGENTS.md`](./AGENTS.md), enforced by
+- Security invariants are the list in [`SECURITY.md`](./SECURITY.md) and
+  [`AGENTS.md`](./AGENTS.md), enforced by
   `tests/integration/agent-policy.test.ts` and the secret-ledger unit tests.
 
 Where the docs and the code disagree, the code wins and the docs are a bug.
@@ -171,9 +168,7 @@ This project is a pnpm monorepo. `packages/` holds what publishes to npm,
 - `docs/`: the documentation pages
 - `skills/e2e/`: the agent skill shipped with the package and installed by `e2e init`
 - `skills/create-verification-skill/`: the generator of a project-local `verify-<app>` skill, installed with `npx skills add e2e-inc/e2e --skill create-verification-skill`
-- `skills/migrate-to-e2e/`: ports an existing Playwright, Cypress, Selenium, Appium, Detox, Maestro, or TesterArmy suite one slice at a time, installed with `npx skills add e2e-inc/e2e --skill migrate-to-e2e`
-- `skills/desktop-computer-use/`: operates a desktop app on the user's computer over `e2e mcp` with no project, installed with `npx skills add e2e-inc/e2e --skill desktop-computer-use`
-- `plugins/e2e/`: the Claude Code, Codex, Cursor, and Devin plugin of the four skills, installed from this repository as a marketplace with `claude plugin marketplace add e2e-inc/e2e` or `codex plugin marketplace add e2e-inc/e2e`, or copied into `~/.cursor/plugins/local/` for Cursor, or added in Devin from this repository with the subdirectory `plugins/e2e`
+- `plugins/e2e/`: the Claude Code, Codex, Cursor, and Devin plugin for the two skills and MCP server, installed from this repository as a marketplace with `claude plugin marketplace add e2e-inc/e2e` or `codex plugin marketplace add e2e-inc/e2e`, or copied into `~/.cursor/plugins/local/` for Cursor, or added in Devin from this repository with the subdirectory `plugins/e2e`
 - `.dev/skills/`: the skills coding agents use to work on this repo, symlinked from `.claude/skills/` so `npx skills add e2e-inc/e2e` offers only `skills/*`
 
 On Windows, enable Developer Mode and clone with
@@ -195,9 +190,15 @@ pnpm build
 Before sending a pull request, make sure the full gate passes:
 
 ```sh
-pnpm check   # lint -> check:dead-code -> typecheck -> docs:check
+pnpm check   # typecheck -> lint -> check:dead-code -> docs:check
 pnpm test    # unit + integration
 ```
+
+`pnpm test` builds once, then runs four groups of suites in parallel. The
+runner integration tests use half the available CPUs locally, rounded down,
+with at least one worker and at most nine. To reduce load, build once and
+run the groups in order with `pnpm run --sequential "/^test:local:/"`.
+Set `VITEST_MAX_WORKERS` to limit workers inside the Vitest suites.
 
 Integration tests need Chromium:
 
@@ -205,13 +206,40 @@ Integration tests need Chromium:
 pnpm --filter @e2e-dev/web exec playwright-core install chromium
 ```
 
-Docs are part of the change, not a follow-up. A behavior change updates its
-page under `docs/` in the same review, and `skills/e2e/` when the
-skill describes that surface.
+Docs are part of the change, not a follow-up. A user-facing behavior change
+updates its page under `docs/` in the same review (user-relevant edge cases
+go in `docs/reference/`; skip docs for implementation details or unimportant
+bugfix caveats). Update `skills/e2e/` only when an existing rule, workflow,
+or doc route in the skill would otherwise be wrong.
 
 ```sh
 pnpm docs:check   # check the links, anchors, examples, package manager tabs, and logos
 ```
+
+### Documentation and `docs-live`
+
+`e2e.com` deploys from the `docs-live` branch so live docs match the latest
+npm release instead of exposing unreleased APIs from `main`.
+
+- **Always open PRs against `main`**, including docs-only fixes, guides, and
+  translations. Do not open PRs directly against `docs-live`.
+- **Keep docs-only fixes separate** from unreleased feature or refactor PRs so
+  they can go live right away.
+- **How changes reach `e2e.com`**:
+  - On every push to `main`, `docs-cherry-pick.yml` inspects new commits that
+    touch `docs/`, `examples/examples.json`, or `examples/icons/`. Changes
+    that apply to already-released packages (typos, links, guides,
+    translations) are cherry-picked onto `docs-live` and deployed right away.
+    Docs for unreleased APIs stay on `main` until the next release.
+  - On every npm release, `release.yml` force-syncs `docs-live` to the
+    released `main` commit and redeploys `e2e.com`.
+  - If an automatic cherry-pick hits a conflict or fails `pnpm docs:check` on
+    `docs-live`, the workflow opens a draft PR targeting `docs-live` for a
+    maintainer to resolve (or close if the change should wait for the next
+    release). Those bot-opened PRs are the only PRs that target `docs-live`.
+- **No version markers for unreleased APIs**: because unreleased docs stay off
+  `docs-live` until publish, do not add `Available from <pkg> <version>` notes
+  for pending features.
 
 A change that claims to be faster, or that touches the runner, the agent
 loop, or an engine, gets measured against `main` on the benchmark suites:
@@ -221,7 +249,7 @@ pnpm bench:ab -- tests-agent/control-inventory.e2e.ts --config e2e.agent.config.
 ```
 
 It prints a markdown table to paste into the PR, and lists first any test
-whose behavior changed. `AGENTS.md` describes the output.
+whose behavior changed (see `scripts/bench-ab.ts` for options).
 
 ### Commit message convention
 
@@ -239,7 +267,8 @@ squash-merged, so the PR title is the commit; the
 [`writing-pr`](./.dev/skills/writing-pr/SKILL.md) skill describes the body,
 including the `## Verified` section every PR carries. Coding agents open PRs
 through the [`ship-pr`](./.dev/skills/ship-pr/SKILL.md) skill and babysit
-them until the [`Ready for Human Review`](#ready-for-human-review) label is
+them until either merged (for eligible team `risk:low` PRs with no public API
+change) or the [`Ready for Human Review`](#ready-for-human-review) label is
 on.
 
 ### Changesets
@@ -249,7 +278,9 @@ versions. It handles bumping the version based on semver, writing the
 changelog, and creating tags and GitHub releases.
 
 If your change affects `e2e`, `@e2e-dev/core`, `@e2e-dev/web`,
-`@e2e-dev/mobile`, `@e2e-dev/decision`, or `@e2e-dev/acp`, add a changeset:
+`@e2e-dev/mobile`, `@e2e-dev/decision`, or `@e2e-dev/acp`, add a changeset
+following the [`writing-changesets`](./.dev/skills/writing-changesets/SKILL.md)
+skill:
 
 ```sh
 pnpm changeset
@@ -261,6 +292,12 @@ calls (a big launch, `1.0`) opens with `**Release:**` and may be a `minor` or
 `major`. `pnpm check` fails on any other `0.x` minor or major. `e2e init` writes
 `^0.x.y`, which on `0.x` takes patches only, so features as patches reach
 users without a `package.json` edit.
+
+A sibling peer minimum must name a published version or one in the pending
+Changesets release. If raising the minimum drops a supported `0.x` minor,
+give the dependent a `minor` changeset starting with `**Breaking:**`.
+Run `pnpm check:peer-ranges` with release tags available. In a shallow
+checkout, run `git fetch --unshallow --tags` first.
 
 Changes limited to the apps (testbed, web benchmark, mobile benchmark), docs,
 or CI don't need one. Everything under `apps/` is private and skipped entirely
@@ -299,9 +336,12 @@ tokens from self-hosted runners, third-party runner services included.
 
 When adding a new public package:
 
-1. Publish the first version by hand from a maintainer machine. Trusted
+1. Publish the first version by hand from a clean commit on `main`. Trusted
    publishers live in package settings on npmjs, so the package has to exist
-   before one can be added.
+   before one can be added. Once npm confirms the release, tag the exact
+   commit you published with `git tag <package>@<version> <commit>` and run
+   `git push origin refs/tags/<package>@<version>`. The offline peer check
+   needs this tag before a sibling can require that version.
 2. On npmjs.com open the package, then Settings, then Trusted Publisher:
    - Publisher: GitHub Actions
    - Organization: `e2e-inc`, Repository: `e2e`
@@ -314,6 +354,11 @@ When adding a new public package:
    `NPM_TOKEN` fallback: a package without this connection fails the publish
    step.
 
+If an automated publish stops before pushing a tag, a maintainer should
+verify the version on npm and the commit in the publishing run or npm
+provenance. Run the two Git commands in step 1 to tag that commit, then
+rerun `pnpm check:peer-ranges` before retrying the release.
+
 ### Release channels
 
 - `latest`: the current stable release. Install with no tag.
@@ -322,9 +367,11 @@ When adding a new public package:
   `@next`.
 - `nightly`: a snapshot of `main` published by the release workflow every
   night at 03:00 UTC, and on demand by running the workflow by hand from the
-  Actions tab. A night with nothing new on `main` publishes nothing, and a
-  commit whose `spec gate` is not green fails the run instead of shipping.
-  Install with `@nightly`.
+  Actions tab. It ships the newest commit on `main` whose `spec.yml` push run
+  passed (waiting briefly if `HEAD` is still running, and falling back to an
+  earlier passing commit when `HEAD` failed). A night with nothing new on
+  `main` publishes nothing, and a night where no commit since the last nightly
+  passed fails the run instead of shipping. Install with `@nightly`.
 - `canary`: a build of `main` cut by hand ahead of the next versioned release.
   Install with `@canary`. The quickstart installs `latest`.
 
@@ -387,23 +434,15 @@ prompts and tool descriptions.
 
 ### Breaking changes
 
-- A breaking change to a covered surface ships with a deprecation first. The
-  old form keeps working, prints a one-line warning naming the replacement,
-  and is documented as deprecated on its reference page and in the changelog.
-- The window is six months. Deprecations are batched at the start of a
-  window; the first window opens on October 1, 2026, so removals from that
-  batch land no earlier than April 1, 2027. The next batch is April 1, and so
-  on, twice a year.
-- Removal happens at the end of the window, in a minor release while the
-  packages are `0.x` (semver treats `0.x` minors as breaking) and in a major
+- While the packages are `0.x`, breaking changes to a covered surface land in
+  a minor release (semver treats `0.x` minors as breaking) and in a major
   release from `1.0` onward. The changeset body opens with `**Breaking:**`,
   names both the removed form and its replacement, and the PR title carries the `!`.
-- A deprecation is announced in three places when it lands: the changeset
-  (so it reaches the changelog and the GitHub release), the reference page
-  for the surface, and a runtime warning the first time the old form is used
-  in a run.
-- Security fixes are the exception. If keeping the old form open is itself
-  the vulnerability, it is removed in a patch and the advisory says so.
+- When an old form is kept temporarily as deprecated, announce it in the
+  changeset, mark it deprecated on its reference page, and print a one-line
+  runtime warning naming the replacement on first use.
+- Security fixes that require removing a vulnerable form may land in a patch
+  release, noted in the advisory.
 
 ### Engine contract
 

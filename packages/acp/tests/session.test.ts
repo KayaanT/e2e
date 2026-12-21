@@ -18,12 +18,10 @@ const tools: readonly ServedTool[] = [{
   run: async () => ({ text: 'Current screen' }),
 }];
 
-/** Devin's identifiers for a call and its input. */
 function meta(name: string, args?: unknown): Record<string, unknown> {
   return { 'cognition.ai/toolName': name, ...(args === undefined ? {} : { 'cognition.ai/toolArgs': args }) };
 }
 
-/** One turn of structured ACP updates through the same session the executor uses. */
 async function turn(moves: unknown[], served = tools, launch?: AgentLaunch) {
   const { env, log } = scriptedAgent([moves]);
   const ownTool = vi.fn();
@@ -38,21 +36,57 @@ describe('ACP session errors', () => {
     ['The model is temporarily unavailable.', 'The model is temporarily unavailable.'],
   ])('classifies startup error %s without inspecting the command', async (startupError, message) => {
     const launch = { command: process.execPath, args: [AGENT], env: { ACP_SESSION_ERROR: startupError } };
-    await expect(startSession(launch, tools, new AbortController().signal)).rejects.toMatchObject({ message });
+    await expect(startSession(launch, tools, new AbortController().signal, vi.fn())).rejects.toMatchObject({ message });
   });
 
   it.each(['Please log in to use Devin.', 'The model is temporarily unavailable.'])('preserves the agent error at prompt time: %s', async (message) => {
     const launch = { command: process.execPath, args: [AGENT], env: { ACP_PROMPT_ERROR: message } };
-    const session = await startSession(launch, tools, new AbortController().signal);
+    const session = await startSession(launch, tools, new AbortController().signal, vi.fn());
     cleanups.push(() => session.close());
     await expect(session.prompt('Read the screen.')).rejects.toMatchObject({ message });
   });
 
   it('treats an empty session model as unset', async () => {
     const launch = { command: process.execPath, args: [AGENT], env: { ACP_CURRENT_MODEL: '' } };
-    const session = await startSession(launch, tools, new AbortController().signal);
+    const session = await startSession(launch, tools, new AbortController().signal, vi.fn());
     cleanups.push(() => session.close());
     expect(session.modelId).toBeUndefined();
+  });
+
+  it('sets thought_level after model and selects mode from updated configOptions', async () => {
+    const { env, log } = scriptedAgent([]);
+    const launch: AgentLaunch = {
+      command: process.execPath,
+      args: [AGENT],
+      model: 'slow',
+      effort: 'xhigh',
+      mode: 'effort-mode',
+      env: { ...env, ACP_SLOW_EFFORTS: '1', ACP_EFFORT_MODE: '1' },
+    };
+    const session = await startSession(launch, tools, new AbortController().signal, vi.fn());
+    cleanups.push(() => session.close());
+    const configs = log().flatMap((entry) => ('config' in entry ? [entry['config']] : []));
+    expect(configs).toEqual([{ model: 'slow' }, { reasoning_effort: 'xhigh' }, { mode: 'effort-mode' }]);
+  });
+
+  it('rejects an unknown reasoning effort with offered values', async () => {
+    const launch = { command: process.execPath, args: [AGENT], effort: 'ultra' };
+    await expect(startSession(launch, tools, new AbortController().signal, vi.fn())).rejects.toMatchObject({
+      code: 'INVALID_CONFIG',
+      message: 'the agent does not offer reasoning effort ultra; it offers low, medium, high',
+    });
+  });
+
+  it.each([
+    { name: 'initially', launch: { effort: 'high', env: { ACP_NO_EFFORT: '1' } } },
+    { name: 'after model selection returns empty configOptions', launch: { model: 'slow', effort: 'high', env: { ACP_SLOW_EFFORTS: 'none' } } },
+  ])('rejects reasoning effort when no thought_level option is offered $name', async ({ launch }) => {
+    await expect(
+      startSession({ command: process.execPath, args: [AGENT], ...launch }, tools, new AbortController().signal, vi.fn()),
+    ).rejects.toMatchObject({
+      code: 'INVALID_CONFIG',
+      message: 'the agent does not offer reasoning effort high',
+    });
   });
 });
 

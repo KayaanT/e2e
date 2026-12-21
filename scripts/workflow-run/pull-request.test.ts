@@ -21,20 +21,20 @@ const pr = (number: number, sha: string, headRepo: string | null): PullRequest =
   base: { repo: { full_name: 'e2e-inc/e2e' } },
 });
 
-test('picks the pull request whose head is the run commit in the run repository', () => {
+void test('picks the pull request whose head is the run commit in the run repository', () => {
   const match = matchPullRequest(run(), [pr(1, 'b'.repeat(40), 'someone/e2e'), pr(2, 'a'.repeat(40), 'someone/e2e')]);
   assert.equal(match?.number, 2);
 });
 
-test('finds nothing once the head moved past the run commit', () => {
+void test('finds nothing once the head moved past the run commit', () => {
   assert.equal(matchPullRequest(run(), [pr(1, 'b'.repeat(40), 'someone/e2e')]), undefined);
 });
 
-test('ignores a pull request at the same commit from another repository', () => {
+void test('ignores a pull request at the same commit from another repository', () => {
   assert.equal(matchPullRequest(run(), [pr(1, 'a'.repeat(40), 'other/e2e'), pr(2, 'a'.repeat(40), null)]), undefined);
 });
 
-test('resolves only runs started by a pull_request event', () => {
+void test('resolves only runs started by a pull_request event', () => {
   assert.equal(matchPullRequest(run({ event: 'push' }), [pr(1, 'a'.repeat(40), 'someone/e2e')]), undefined);
   assert.equal(matchPullRequest(run({ head_repository: null }), [pr(1, 'a'.repeat(40), 'someone/e2e')]), undefined);
 });

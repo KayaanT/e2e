@@ -1,17 +1,14 @@
-/** Retries for `expect.poll` and `expect(fn).toPass()`. */
-
 import { checkIntervals } from '@e2e-dev/core/lib/config/validate';
 import { ConfigurationError, errorMessage, TestError } from '@e2e-dev/core/lib/internal/errors';
 import { isPlainObject, rejectUnknownKeys } from '@e2e-dev/core/lib/internal/options';
 import { abortError, cancelledError, Deadline, MAX_TIMER_MS, sleep, withAbort, withTimeout } from '@e2e-dev/core/lib/internal/time';
-import { currentAttempt, type PublishedAttempt } from '@e2e-dev/core/lib/expect/attempt';
-import { currentPollScope, pollRead, pollReadSignal } from '@e2e-dev/core/lib/expect/poll-scope';
+import type { PublishedAttempt } from './attempt.ts';
+import { readSignal as pollReadSignal } from '@e2e-dev/core/lib/run/operation-scope';
+import { currentPollScope, pollRead } from './poll-scope.ts';
 import { isRuntimeSkip } from '../internal/skip.ts';
 
-/** Frames kept for the line a poll was called on; the user's line is a few frames up. */
 const CALL_STACK_FRAMES = 20;
 
-/** Time for the phase timeout to take precedence if the retry reaches the deadline first. */
 const PHASE_TIMEOUT_GRACE_MS = 50;
 
 type RetryContext = Pick<PublishedAttempt, 'budget' | 'recordSecondaryError'>;
@@ -30,10 +27,8 @@ type RetryOptions = {
   readonly noSample: string;
 };
 
-/** A read that outlived the deadline, as opposed to one that failed. */
 const READ_HUNG = new Error();
 
-/** One read, cut at the deadline and at the attempt signal; a hung read's outcome is dropped. */
 async function sample(
   read: () => unknown,
   currentDeadline: () => Deadline,
@@ -50,7 +45,6 @@ async function sample(
     } catch (error) {
       result = { error };
     }
-    // A sample counts if it settles within the time that remained when it started.
     const deadline = currentDeadline();
     const late = performance.now() - start > deadline.remaining(startedAt);
     if (late || 'error' in result) cutoff.abort();
@@ -71,7 +65,6 @@ async function sample(
   }
 }
 
-/** The stack at a poll's call, for the error that names it when its phase did not await it. */
 function callStack(): string | undefined {
   const limit = Error.stackTraceLimit;
   Error.stackTraceLimit = CALL_STACK_FRAMES;
@@ -82,26 +75,18 @@ function callStack(): string | undefined {
   }
 }
 
-/**
- * Runs `work` owned by the current phase, which cancels it through the signal
- * and fails when it returns while the work still runs; outside a phase the
- * work runs untracked, without a signal.
- */
 export function track<T>(label: string, work: (signal?: AbortSignal) => Promise<T>): Promise<T> {
-  const scope = currentPollScope() ?? currentAttempt()?.polls;
-  // Work started inside a poll read ends with that read: a read the poll gave up on must leave nothing running in the phase.
+  const scope = currentPollScope();
   const readSignal = pollReadSignal();
   if (scope === undefined) return work(readSignal);
   return scope.track(label, callStack(), (scopeSignal) => work(anySignal([scopeSignal, readSignal])));
 }
 
-/** `signals` as one; none when there is none. */
 export function anySignal(signals: readonly (AbortSignal | undefined)[]): AbortSignal | undefined {
   const set = signals.filter((signal) => signal !== undefined);
   return set.length > 1 ? AbortSignal.any(set) : set[0];
 }
 
-/** Tracks a retry in the current phase and applies the phase deadline to reads and waits. */
 export function retry(
   read: () => unknown,
   evaluate: (result: Sample) => RetryResult,
@@ -112,25 +97,15 @@ export function retry(
     const { api, label, timeout, intervals, message, noSample } = options;
     const budget = context?.budget;
     const phaseSignal = budget?.signal;
-    // The phase that started the poll cancels it when it returns without
-    // awaiting it, so the poll can never fail whatever runs after.
     const signal = anySignal([phaseSignal, trackSignal]);
     if (signal?.aborted) throw abortError(signal, cancelledError);
 
     const startedAt = Date.now();
     const own = timeout === 0 ? undefined : new Deadline(timeout, startedAt);
-    // Inside an attempt the poll ends with the phase it runs in (the test
-    // deadline in the body, the hook's cleanup budget in afterEach) and stops
-    // the moment the attempt is cancelled, so a timed-out test never keeps
-    // reading through teardown. A timeout of 0 sets no deadline of its own.
     const initial = own ?? budget?.deadline;
     if (initial === undefined) {
       throw new ConfigurationError('INVALID_CONFIG', `${api} timeout 0 waits for the test deadline, so it runs only inside a test or hook; pass a positive timeout`);
     }
-    /**
-     * The poll's own deadline capped by its phase's. A poll without one of its
-     * own (`timeout: 0`) waits for the phase's, so it needs a phase to bound it.
-     */
     const currentDeadline = (): Deadline => {
       const phase = budget?.deadline;
       return own !== undefined && phase !== undefined ? Deadline.min(own, phase) : phase ?? initial;
@@ -158,6 +133,7 @@ export function retry(
         if (!deadline.expired()) {
           const result = await sample(read, currentDeadline, signal);
           if (signal?.aborted) throw abortError(signal, cancelledError);
+          // oxlint-disable-next-line typescript/only-throw-error -- the attempt runner must receive the original skip verdict
           if ('error' in result && isRuntimeSkip(result.error)) throw result.error;
           if ('cut' in result) {
             if ('error' in result) last = { last: errorMessage(result.error), cause: result.error };
@@ -184,7 +160,7 @@ export function retry(
     } catch (error) {
       const deadline = currentDeadline();
       if (deadline !== own && deadline.expired() && phaseSignal?.aborted === true && last !== undefined) {
-        context?.recordSecondaryError?.(assertionFailure(deadline, end?.deadline === deadline ? end.at : Date.now()));
+        context?.recordSecondaryError(assertionFailure(deadline, end?.deadline === deadline ? end.at : Date.now()));
       }
       throw error;
     }
@@ -194,7 +170,6 @@ export function retry(
   return track(options.label, run);
 }
 
-/** A malformed option would poll forever; it is refused before the first read. */
 export function checkOptions(api: string, options: unknown): void {
   if (!isPlainObject(options)) {
     throw new ConfigurationError('INVALID_CONFIG', `${api} options must be a plain object`);
@@ -205,7 +180,7 @@ export function checkOptions(api: string, options: unknown): void {
   if (timeout !== undefined && !(typeof timeout === 'number' && Number.isFinite(timeout) && timeout >= 0)) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
-      `${api} timeout must be a finite number of milliseconds, 0 or more; got ${String(timeout)}`,
+      `${api} timeout must be a finite number of milliseconds, 0 or more; got ${errorMessage(timeout)}`,
     );
   }
   if (timeout !== undefined && timeout > MAX_TIMER_MS) {
@@ -218,7 +193,7 @@ export function checkOptions(api: string, options: unknown): void {
     if (!(typeof interval === 'number' && Number.isFinite(interval) && interval > 0)) {
       throw new ConfigurationError(
         'INVALID_CONFIG',
-        `expect.poll interval must be a finite number of milliseconds above 0; got ${String(interval)}`,
+        `expect.poll interval must be a finite number of milliseconds above 0; got ${errorMessage(interval)}`,
       );
     }
   }

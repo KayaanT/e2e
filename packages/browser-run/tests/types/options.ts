@@ -1,4 +1,3 @@
-/** Compile-time assertions for the provider's public options. Never executed. */
 import { browserRun, type BrowserRunOptions } from '../../src/index.ts';
 
 browserRun();

@@ -6,7 +6,6 @@ export interface TestmuCredentials {
   readonly accessKey: string;
 }
 
-/** `LT_USERNAME` and `LT_ACCESS_KEY` from the run's environment; throws naming each one that is unset or blank. */
 export function testmuCredentials(env: Readonly<Record<string, string | undefined>>): TestmuCredentials {
   const username = envValue(env, LT_USERNAME);
   const accessKey = envValue(env, LT_ACCESS_KEY);
@@ -19,7 +18,6 @@ export function testmuCredentials(env: Readonly<Record<string, string | undefine
   return { username, accessKey };
 }
 
-/** A non-empty variable from the run's environment, trimmed, or `undefined`. */
 function envValue(env: Readonly<Record<string, string | undefined>>, name: string): string | undefined {
   const value = env[name]?.trim();
   return value === undefined || value === '' ? undefined : value;

@@ -65,7 +65,6 @@ describe('expect.soft in a run', () => {
     expect(lines[2]).toBe('2. the form closed: expect.toBeHidden failed');
     expect(lines.filter((line) => line.startsWith('   locator: ') && line.includes('Submit'))).toHaveLength(1);
     expect(attempt.error?.source?.file).toBe('tests/soft.e2e.ts');
-    // The failed locator matcher is a recorded step; the hard matcher after it still ran and passed.
     expect(attempt.steps.map((step) => [step.api, step.status])).toEqual([
       ['app.open', 'passed'],
       ['expect.toBeHidden', 'failed'],

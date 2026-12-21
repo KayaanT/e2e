@@ -10,7 +10,6 @@ describe('readCost', () => {
 
   it('reads the cost the OpenRouter provider reports in its usage accounting', () => {
     expect(readCost({ openrouter: { provider: 'OpenAI', usage: { promptTokens: 10, completionTokens: 2, cost: 0.00042 } } })).toBe(0.00042);
-    // The gateway's figure wins when both are present.
     expect(readCost({ gateway: { cost: '0.2' }, openrouter: { usage: { cost: 0.9 } } })).toBe(0.2);
   });
 

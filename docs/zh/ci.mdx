@@ -53,6 +53,10 @@ e2e 可在支持 Node 24.8+（Node 22 需使用 22.22.3+）的任何 CI 服务�
 
 传入模型提供方所需的 API 密钥，例如 `AI_GATEWAY_API_KEY`（参阅[模型](/models)）。仅使用定位器的测试套件不需要任何模型密钥。
 
+如果所有 `agent.act` 都能从[已提交的缓存](/cache#commit-the-replay-cache)回放，且只用定位器验证结果，就不需要密钥。
+当录制缺失或过期而需要模型接手时，或调用 `agent.assert`、`agent.waitFor` 时，必须显式配置 `model`，否则该调用会报 `MODEL_UNAVAILABLE`。
+使用 `--no-cache` 时，内置智能体会在第一步执行前检查模型配置。
+
 <Warning>
 任何配置了 API 密钥的作业都会将该密钥暴露给测试代码、配置和依赖项。只向你信任的分支提供机密值。运行不可信拉取请求（PR）的代码时，不要提供机密值或写入令牌。参阅[安全](/security)。
 </Warning>

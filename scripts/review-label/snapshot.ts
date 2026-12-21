@@ -1,10 +1,5 @@
-/**
- * A pull request as it is now, read over GraphQL for the scripts that gate on
- * its checks and review threads (`ready.ts`).
- */
-
+import { graphql } from '../github/client.ts';
 import type { Candidate, Check } from './gates.ts';
-import { graphql } from './github.ts';
 
 interface Connection<T> {
   pageInfo: { hasNextPage: boolean; endCursor: string | null };
@@ -67,11 +62,6 @@ const QUERY = `query($owner: String!, $name: String!, $number: Int!, $threads: S
   }
 }`;
 
-/**
- * The PR as it is now, with every review thread and every check
- * on its head. `moved` when a push landed between pages, which leaves checks
- * from two heads mixed together.
- */
 export async function snapshot(number: number): Promise<Candidate & { state: string; head: string; moved: boolean }> {
   const threads: Candidate['threads'] = [];
   const checks: Check[] = [];
@@ -83,7 +73,6 @@ export async function snapshot(number: number): Promise<Candidate & { state: str
     head ??= pr.headRefOid;
     const commit = pr.commits.nodes[0]?.commit;
     const contexts = commit?.statusCheckRollup?.contexts;
-    // A page past a list's end is empty, so a list that ends first is not read twice.
     for (const thread of pr.reviewThreads.nodes) {
       threads.push({
         isResolved: thread.isResolved,
@@ -106,7 +95,6 @@ export async function snapshot(number: number): Promise<Candidate & { state: str
       state: pr.state,
       head: pr.headRefOid,
       moved,
-      // Apps that never report leave a queued suite with no run behind it.
       runs: (commit?.checkSuites.nodes ?? []).filter(({ workflowRun }) => workflowRun !== null),
       isDraft: pr.isDraft,
       mergeable: pr.mergeable,

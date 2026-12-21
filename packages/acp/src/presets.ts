@@ -1,10 +1,3 @@
-/**
- * How to start each agent with e2e's step tools as its only tools. ACP lets
- * a client add tools but not take the agent's own away, so each preset turns
- * them off the way its agent allows. npm adapters run from the install found
- * from the working directory up.
- */
-
 import { execFile } from 'node:child_process';
 import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -19,13 +12,10 @@ import type { AcpAgentOptions } from './types.ts';
 
 const execFileAsync = promisify(execFile);
 
-/** What `codex mcp list --json` prints, as far as the preset reads it. */
 const CodexServerList = z.array(z.object({ name: z.string() }));
 
-/** The `bin` field of a package manifest. */
 const PackageBin = z.object({ bin: z.union([z.string(), z.record(z.string(), z.string())]).optional() });
 
-/** The credential Codex ACP reads from an explicit API-key auth request. */
 const CodexApiKeyRequest = z.object({
   methodId: z.literal('api-key'),
   _meta: z.object({ 'api-key': z.object({ apiKey: z.string() }) }),
@@ -36,22 +26,20 @@ function registerCodexRequestKey(request: string): void {
   try {
     decoded = JSON.parse(request);
   } catch {
-    // The adapter owns validation and gets the original text.
     return;
   }
   const parsed = CodexApiKeyRequest.safeParse(decoded);
   if (parsed.success) registerProviderKey('codex.api-key', parsed.data['_meta']['api-key'].apiKey);
 }
 
-/** Claude Code with no built-in tools, no user or project settings or MCP servers, and no saved session. */
 export function claudeCodeLaunch(options: AcpAgentOptions): () => Promise<AgentLaunch> {
   const bin = adapterBin('@agentclientprotocol/claude-agent-acp', 'claude-agent-acp');
   const launch: AgentLaunch = {
     command: process.execPath,
     args: [bin],
-    // The adapter starts on ANTHROPIC_MODEL ahead of the user's own settings, whose model may not start outside their CLI.
     env: { ...(options.model === undefined ? {} : { ANTHROPIC_MODEL: options.model }), ...options.env },
     model: options.model,
+    effort: options.effort,
     sessionMeta: {
       claudeCode: {
         options: {
@@ -68,13 +56,6 @@ export function claudeCodeLaunch(options: AcpAgentOptions): () => Promise<AgentL
   return async () => launch;
 }
 
-/**
- * Codex in its read-only mode with no shell, web search, apps, plugins,
- * browser or computer use, and the user's own MCP servers turned off by
- * name, as `codex mcp list` reports them. The adapter merges this over the
- * user's Codex config for its sessions only. Codex may still start a
- * subagent, which fails the step like any tool of its own.
- */
 export function codexLaunch(options: AcpAgentOptions): () => Promise<AgentLaunch> {
   const pkg = adapterPackage('@agentclientprotocol/codex-acp');
   const bin = binOf(pkg, 'codex-acp');
@@ -85,13 +66,13 @@ export function codexLaunch(options: AcpAgentOptions): () => Promise<AgentLaunch
       servers = undefined;
     });
     const config = JSON.stringify(codexConfig(await servers));
-    // Read at each session, so a request or key set after the first one counts, and pinned for it.
     const auth = codexAuth(options.env);
     return {
       command: process.execPath,
       args: [bin],
       env: { ...options.env, ...auth.env, CODEX_CONFIG: config },
       model: options.model,
+      effort: options.effort,
       mode: 'read-only',
       signIn: auth.signIn,
       loginRefused: auth.loginRefused,
@@ -99,38 +80,12 @@ export function codexLaunch(options: AcpAgentOptions): () => Promise<AgentLaunch
   };
 }
 
-/**
- * How one Codex session signs in: the variables it starts with, the hint
- * for a session it refuses, and the hint for a turn refused because the
- * saved login no longer works, which Codex keeps until logout.
- */
 interface CodexAuth {
   readonly env: Record<string, string>;
   readonly signIn: string;
   readonly loginRefused: string;
 }
 
-/**
- * Signs Codex in with an OpenAI API key when one is set, in `env` or the
- * runner's environment, and no `DEFAULT_AUTH_REQUEST` is. The adapter
- * takes the first nonblank of `CODEX_API_KEY` and `OPENAI_API_KEY`, but
- * logs in with it only when the client asks; `DEFAULT_AUTH_REQUEST` asks
- * whenever Codex has no login of its own. Codex then stores the key as
- * its login, as `codex login --with-api-key` does. The request names the
- * method only.
- *
- * The adapter's log, which `APP_SERVER_LOGS` turns on, records the
- * request at startup and the login call it makes, key included, in plain
- * text. So with that log on the adapter gets no request at all, the
- * user's own included: a saved login still works, and a session Codex
- * refuses says why. A variable in `env` replaces the runner's, blank
- * included, so a config can keep a key from Codex; a blank request or key
- * then counts as none, and none reaches the adapter empty, since the
- * adapter parses a request of spaces and exits. Every variable the decision read is pinned,
- * an unset one as empty, which the adapter reads the same way, so the
- * agent starts on what was decided even if the environment changes
- * before it spawns.
- */
 function codexAuth(env: Readonly<Record<string, string>> | undefined): CodexAuth {
   const value = (name: string) => (env !== undefined && Object.hasOwn(env, name) ? env[name] : process.env[name]) ?? '';
   const nonblank = (name: string) => (value(name).trim() === '' ? '' : value(name));
@@ -150,7 +105,6 @@ function codexAuth(env: Readonly<Record<string, string>> | undefined): CodexAuth
   const loginRefused = `the model provider refused Codex's credentials. If Codex signed in with a saved login or key, run \`codex logout\` first, then ${fresh}. If they come from a custom model provider's key, fix that key`;
   const withoutRequest = { ...pinned, DEFAULT_AUTH_REQUEST: '' };
   const key = pinned['CODEX_API_KEY'] !== '' || pinned['OPENAI_API_KEY'] !== '';
-  // The adapter logs whenever the variable is not empty, spaces included.
   if (logged && (request || key)) {
     return {
       env: withoutRequest,
@@ -168,10 +122,8 @@ function codexAuth(env: Readonly<Record<string, string>> | undefined): CodexAuth
   return { env: { ...pinned, DEFAULT_AUTH_REQUEST: JSON.stringify({ methodId: 'api-key' }) }, signIn, loginRefused };
 }
 
-/** More than any `auth.json` holds: a login with its tokens is a few kilobytes. */
 const MAX_SAVED_LOGIN_BYTES = 1_048_576;
 
-/** What Codex keeps of a login in `auth.json`, as far as it is a credential. */
 const CodexSavedLogin = z.object({
   OPENAI_API_KEY: z.string().nullish().catch(undefined),
   tokens: z
@@ -184,25 +136,13 @@ const CodexSavedLogin = z.object({
     .catch(undefined),
 });
 
-/**
- * Has the run redact the login Codex saved in `CODEX_HOME/auth.json`: a key
- * from an earlier `codex login --with-api-key`, which need not be the
- * environment's, or the tokens of a ChatGPT login. Codex signs in with it
- * ahead of any key, and a provider that quotes it back would otherwise put
- * it in the report. A login in the OS keyring cannot be read, and is not
- * redacted; nor is a file that is no login: not a regular file, or larger
- * than any login.
- */
 export function registerSavedCodexLogin(env: Readonly<Record<string, string>> | undefined): void {
-  // Where the agent will look, from the environment it starts with: its CODEX_HOME, an empty one being none, else `.codex` in its home.
   const given = (name: string) => env?.[name] ?? process.env[name];
   const home = given('CODEX_HOME') || join(given('HOME') || homedir(), '.codex');
   let saved: z.infer<typeof CodexSavedLogin>;
   try {
-    // No file, or one that is no login, parses as nothing and is refused here like any other shape.
     saved = CodexSavedLogin.parse(JSON.parse(readBounded(join(home, 'auth.json')) ?? 'null'));
   } catch {
-    // No saved login, or one this version cannot read.
     return;
   }
   for (const [name, value] of [
@@ -215,12 +155,6 @@ export function registerSavedCodexLogin(env: Readonly<Record<string, string>> | 
   }
 }
 
-/**
- * The text of a regular file of at most `MAX_SAVED_LOGIN_BYTES`, checked and
- * read through one open file, so what is read is what was checked. Opened
- * without waiting: a pipe in the file's place has no writer to wait for.
- * `undefined` for a file that is neither; throws where there is none.
- */
 function readBounded(file: string): string | undefined {
   const descriptor = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
@@ -234,7 +168,6 @@ function readBounded(file: string): string | undefined {
   }
 }
 
-/** The Codex features that give the agent a tool of its own, and shell snapshots, which copy the shell's environment, keys included, to disk. */
 const CODEX_FEATURES_OFF = [
   'apps',
   'browser_use',
@@ -262,7 +195,6 @@ function codexConfig(servers: readonly string[]): Record<string, unknown> {
   };
 }
 
-/** The MCP servers the user's Codex config declares, from the Codex the adapter runs. */
 async function codexServers(adapter: string, env: Readonly<Record<string, string>> | undefined): Promise<string[]> {
   const codexPath = env?.['CODEX_PATH'] ?? process.env['CODEX_PATH'];
   const [command, args] =
@@ -281,12 +213,10 @@ async function codexServers(adapter: string, env: Readonly<Record<string, string
   }
 }
 
-/** What Yarn adds to `node:module` under Plug'n'Play, as far as the lookup below reads it. */
 interface PnpModule {
   findPnpApi?(from: string): { resolveToUnqualified(request: string, issuer: string): string | null } | null;
 }
 
-/** Where Yarn Plug'n'Play keeps a dependency of the project in `directory`; undefined without it, or when the project does not list the package. */
 function pnpPackage(name: string, directory: string): string | undefined {
   const issuer = directory + sep;
   try {
@@ -296,12 +226,6 @@ function pnpPackage(name: string, directory: string): string | undefined {
   }
 }
 
-/**
- * The directory of an adapter package installed in the project, found the
- * way Node finds a dependency, with links resolved: pnpm links a package
- * into the project, and its own dependencies resolve only from where it is.
- * Yarn Plug'n'Play has no `node_modules`, so its own lookup answers there.
- */
 function adapterPackage(name: string): string {
   for (let directory = process.cwd(); ; directory = dirname(directory)) {
     const candidate = join(directory, 'node_modules', name);

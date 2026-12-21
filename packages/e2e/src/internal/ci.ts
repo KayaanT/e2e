@@ -1,14 +1,4 @@
-/**
- * The CI run the tests ran in, for the report and `run-started`, read from
- * the variables each provider sets. The jobs of one CI run share `runId`, so
- * a reader can group a matrix's shards before `e2e merge-reports` runs. A
- * rerun of only the failed jobs raises `attempt` on those alone, so a reader
- * takes the newest attempt of each shard. Best-effort: on a provider this
- * does not know, or one missing its run id, the run is in CI with nothing
- * more to say, never an error.
- */
-
-import { isCiMode } from '@e2e-dev/core/lib/config/resolve';
+import { isCiMode } from '@e2e-dev/core/lib/config/ci';
 import { githubPullRequestPayload } from './github-event.ts';
 
 /** The CI run; present in CI mode or when a provider below names its run, `{}` when none does. */
@@ -27,12 +17,10 @@ export interface CiInfo {
   readonly pullRequest?: number;
 }
 
-/** The CI run of this process: what its provider says, `{}` on a CI this does not know, undefined outside CI. */
 export async function detectCi(env: NodeJS.ProcessEnv): Promise<CiInfo | undefined> {
   return await providerRun(env) ?? (isCiMode(env) ? {} : undefined);
 }
 
-/** `ci` with `redact` applied to the text the pipeline's author writes: a secret in a job name stays out of the report. */
 export function redactCi(ci: CiInfo | undefined, redact: (text: string) => string): CiInfo | undefined {
   if (ci === undefined) return undefined;
   return {
@@ -87,7 +75,6 @@ async function githubActions(value: Read, env: NodeJS.ProcessEnv): Promise<CiInf
   });
 }
 
-/** Fields a provider may not set; each is left out when undefined. */
 type OptionalFields = { readonly [Key in Exclude<keyof CiInfo, 'provider' | 'runId'>]?: CiInfo[Key] | undefined };
 
 function providerInfo(provider: string, runId: string | undefined, fields: OptionalFields): CiInfo | undefined {
@@ -109,13 +96,11 @@ function positiveInt(text: string | undefined): number | undefined {
   return Number.isSafeInteger(number) && number > 0 ? number : undefined;
 }
 
-/** The number at the end of a pull request URL: GitHub's `.../pull/123` or Bitbucket's `.../pull-requests/123`. */
 function pullFromUrl(url: string | undefined): number | undefined {
   const match = url === undefined ? null : /\/pull(?:-requests)?\/(\d+)\/?$/.exec(url);
   return positiveInt(match?.[1]);
 }
 
-/** The number in `refs/pull/N/merge` or `refs/pull/N/head`. */
 function pullFromRef(ref: string | undefined): number | undefined {
   const match = ref === undefined ? null : /^refs\/pull\/(\d+)\//.exec(ref);
   return positiveInt(match?.[1]);

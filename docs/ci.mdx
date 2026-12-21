@@ -60,6 +60,13 @@ Point your CI provider's test-report view at `.e2e/junit.xml`. On GitLab,
 Pass the API key your provider expects, such as `AI_GATEWAY_API_KEY` (see
 [Models](/models)). Locator-only suites don't need any model key.
 
+You can omit the key if every `agent.act` replays from the
+[committed cache](/cache#commit-the-replay-cache) and all checks use locators.
+A missing or stale recording that falls back to live execution, `agent.assert`,
+and `agent.waitFor` need an explicit `model`. Without one, the call fails with
+`MODEL_UNAVAILABLE`. With `--no-cache`, the built-in agent checks for a model
+before the first step.
+
 <Warning>
 Any job with an API key exposes it to your test code, config, and
 dependencies. Only give secrets to branches you trust. Run untrusted pull
@@ -76,7 +83,8 @@ other than empty, `0`, or `false`. To test CI behavior locally, run
 `CI=1 npx e2e run`.
 
 By default, e2e uses one worker, retries failed tests once, and reads the
-cache without writing. CI also rejects focused tests (`.only`) and ignores
+cache without writing. CI rejects focused tests (`.only`) in the files and
+lines selected by file arguments and `--selection`. It also ignores
 `command.reuseExisting`. See [CI defaults](/reference/config#ci) for details.
 
 To change the worker and retry defaults, use flags:
@@ -152,7 +160,7 @@ bunx e2e run --target android --reporter list,junit
 The commands assume two targets named `ios` and `android`, each a
 `mobile()` engine with the app's `bundleId`. See
 [Point at your app](/mobile#point-at-your-app). To let the suite install the
-build, set `app.appPath` and call `device.installApp()`.
+build, set `app.appPath` and call `app.install()`.
 
 These rules apply on each service:
 

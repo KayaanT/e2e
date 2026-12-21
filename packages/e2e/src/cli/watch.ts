@@ -1,11 +1,3 @@
-/**
- * `e2e run --watch`: the run, then a loop that runs again when a test file
- * or the config changes, or when a key asks for it, the way `vitest` does.
- * Every iteration is one complete `run()`, so each writes its report and
- * tears its engines and app down; what the loop owns is the file watcher,
- * the keyboard, and the filters the keys set over the command line's.
- */
-
 import { existsSync, readdirSync, statSync, watch as fsWatch } from 'node:fs';
 import path from 'node:path';
 import { Writable } from 'node:stream';
@@ -19,12 +11,6 @@ import { Keyboard, type Keypress } from './keyboard.ts';
 import type { SignalLadder } from './signals.ts';
 import { compileTitlePattern, titlePatternText } from './title-pattern.ts';
 
-/**
- * What asks for a run: the terminal names it in the banner above the run.
- * `files` are saved test files; `source` are other saved project files
- * under the watched directories (helpers, fixtures), which rerun the
- * current selection since nothing says which tests import them.
- */
 export type WatchTrigger =
   | { readonly kind: 'start' }
   | { readonly kind: 'files'; readonly files: readonly string[] }
@@ -32,31 +18,13 @@ export type WatchTrigger =
   | { readonly kind: 'config' }
   | { readonly kind: 'key'; readonly key: 'a' | 'r' | 'f' | 'u' };
 
-/** The filters the keys set, over the command line's: a positional (`p`) and a title pattern (`t`). */
 export interface WatchFilters {
   readonly file: string | undefined;
   readonly title: RegExp | undefined;
 }
 
-/** No `p` or `t` filter set: the command line's selection alone. */
 export const NO_FILTERS: WatchFilters = { file: undefined, title: undefined };
 
-/**
- * The options of the next run: the command line's, with the trigger's
- * selection over them. `--last-failed` and the test filters are the first
- * run's alone, so a save or a key never calls a filter's model; `f` asks for
- * `--last-failed` again, against the report the run before wrote, and a run with
- * nothing failed is then an empty pass, not `NO_TESTS`. A changed file
- * runs whole, inside every other filter of the command line, in place of
- * the positionals; the keys and a config change keep the positionals, or
- * the `p` filter over them, except `a`, which runs the command line's
- * selection whole, as `a` and enter do in vitest, and `f`, which runs what
- * the last report has failing wherever it is, since a saved file ran in
- * place of the positionals. A rerun that selects nothing passes empty: the
- * session goes on waiting, as vitest's does.
- * Each rerun reads the project's files afresh (`freshGraph`), so a saved
- * helper is what the next run collects.
- */
 export function planRun(base: RunOptions, filters: WatchFilters, trigger: WatchTrigger): RunOptions {
   if (trigger.kind === 'start') return { ...base, freshGraph: true };
   const filtered: RunOptions = {
@@ -89,25 +57,16 @@ export function planRun(base: RunOptions, filters: WatchFilters, trigger: WatchT
   }
 }
 
-/** What the watcher reads from the config: where the project is, which file configures it, which files are tests. */
 export interface WatchScope {
   readonly projectRoot: string;
   readonly configPath: string | undefined;
-  /** The config's `tests` globs; none when the config did not load. */
   readonly tests: readonly string[];
-  /** Directories the run itself writes, by absolute path: the output and the cache. A change under one is the run's own, not a save. */
   readonly written: readonly string[];
-  /** Files the run itself writes, by absolute path: the `--timings` file. Matched exactly, so a path naming a directory hides no save under it. */
   readonly writtenFiles: readonly string[];
 }
 
-/**
- * The scope a run leaves behind: its config, or before the first run and
- * for a config that did not load, the config file it would be, alone.
- */
 function scopeOf(config: RunOutcome['config'], cwd: string, base: RunOptions): WatchScope {
   const { configPath, timings } = base;
-  // The run writes `--timings` from its first run on, before the session sees the loaded config.
   const timingsFile = (projectRoot: string): string[] => (timings === undefined ? [] : [path.resolve(projectRoot, timings)]);
   if (config !== undefined) {
     const { projectRoot, configPath: loadedPath, tests, output, cache } = config;
@@ -121,33 +80,22 @@ function scopeOf(config: RunOutcome['config'], cwd: string, base: RunOptions): W
   }
 }
 
-/** One file change the watcher reports, by project-relative path: a test file, another source file, or the config. */
 export type WatchChange =
   | { readonly kind: 'test'; readonly file: string }
   | { readonly kind: 'source'; readonly file: string }
   | { readonly kind: 'config' };
 
-/** The extensions of the files a test could import: a save to one reruns the selection. */
 const SOURCE_EXTENSIONS = new Set(['.ts', '.mts', '.cts', '.tsx', '.js', '.mjs', '.cjs', '.jsx', '.json']);
 
-/** A directory the watcher never enters, where discovery never does either: installed packages, and dot directories such as the output. */
 function skippedDirectory(name: string): boolean {
   return name === 'node_modules' || name.startsWith('.');
 }
 
-/** Whether `absolutePath` is `dir` or under it. */
 function isInside(dir: string, absolutePath: string): boolean {
   const relative = path.relative(dir, absolutePath);
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
 }
 
-/**
- * What the scope makes of a changed path: a test file, a source file a test
- * could import, the config, or nothing it watches. Paths under
- * `node_modules` or a dot directory are nothing, as discovery skips them;
- * so is what the run writes (`report.json`, a recording), or the run would
- * trigger itself.
- */
 export function classifyChange(scope: WatchScope, globs: CompiledGlobList, absolutePath: string): WatchChange | undefined {
   if (scope.configPath !== undefined && path.resolve(absolutePath) === scope.configPath) return { kind: 'config' };
   if (scope.written.some((dir) => isInside(dir, absolutePath))) return undefined;
@@ -163,22 +111,11 @@ export function classifyChange(scope: WatchScope, globs: CompiledGlobList, absol
   return SOURCE_EXTENSIONS.has(path.extname(file)) ? { kind: 'source', file } : undefined;
 }
 
-/** A directory to watch: recursively where a glob reaches below it, flat where only the config file is there. */
 export interface WatchRoot {
   readonly dir: string;
   readonly recursive: boolean;
 }
 
-/**
- * The directories the scope's files live under: the literal prefix of each
- * `tests` glob (`tests/**\/*.e2e.ts` watches `tests/`), climbed to the
- * nearest directory that exists so a prefix created later is seen too, and
- * the config's own directory. A glob that starts at the project root
- * (`**\/*.e2e.ts`) watches the root flat and each of its directories, not
- * `node_modules` or a dot directory: Linux registers a watch per file
- * under a recursive root, and installed packages would exhaust them. A
- * root under a recursive root is dropped.
- */
 export function watchRoots(scope: WatchScope, globs: CompiledGlobList): WatchRoot[] {
   const roots: WatchRoot[] = [];
   for (const glob of globs.include) {
@@ -204,7 +141,6 @@ export function watchRoots(scope: WatchScope, globs: CompiledGlobList): WatchRoo
   );
 }
 
-/** The directories under `dir` worth watching, by absolute path: not the skipped names, not where the run writes. */
 function childDirectories(dir: string, written: readonly string[]): string[] {
   try {
     return readdirSync(dir, { withFileTypes: true })
@@ -217,37 +153,25 @@ function childDirectories(dir: string, written: readonly string[]): string[] {
   }
 }
 
-/** A watcher over one root: closable, and an emitter of `error` when the platform's watch fails under it. */
 export interface RootWatcher {
   close(): void;
   on(event: 'error', listener: (error: Error) => void): unknown;
 }
 
-/** `fs.watch` as the watcher uses it, so a test can stand in for the file system. */
 export type WatchFn = (
   dir: string,
   options: { readonly recursive: boolean },
   listener: (event: string, filename: string | Buffer | null) => void,
 ) => RootWatcher;
 
-/** A burst of changes, debounced: the test files and the source files touched, and whether the config was. */
 export interface WatchChanges {
   readonly files: readonly string[];
   readonly sources: readonly string[];
   readonly config: boolean;
 }
 
-/** How long after the last change the watcher reports: an editor's save is several events. */
 export const DEBOUNCE_MS = 100;
 
-/**
- * Watches the scope's roots and reports each burst of changes once,
- * debounced. Changes that are nothing it watches are dropped where they
- * happen. A directory created under a flat root starts the roots over, so
- * a `tests/` made after the session began is watched too. A root whose
- * watch fails, at once or later (Linux out of inotify watches, a directory
- * gone), is dropped and named to `onLost`; the keys still rerun.
- */
 export class ChangeWatcher {
   private readonly watchers: RootWatcher[] = [];
   private readonly files = new Set<string>();
@@ -265,7 +189,6 @@ export class ChangeWatcher {
     this.globs = compileGlobList(scope.tests);
   }
 
-  /** Starts watching; answers the roots that could be watched. */
   start(): WatchRoot[] {
     const watched: WatchRoot[] = [];
     for (const root of watchRoots(this.scope, this.globs)) {
@@ -288,7 +211,6 @@ export class ChangeWatcher {
     return watched;
   }
 
-  /** Stops watching; a burst still pending is dropped. */
   close(): void {
     if (this.timer !== undefined) clearTimeout(this.timer);
     this.timer = undefined;
@@ -327,7 +249,6 @@ export class ChangeWatcher {
   }
 }
 
-/** Whether `absolutePath` is a directory now; a path gone again is not. */
 function isDirectory(absolutePath: string): boolean {
   try {
     return statSync(absolutePath).isDirectory();
@@ -336,11 +257,6 @@ function isDirectory(absolutePath: string): boolean {
   }
 }
 
-/**
- * What a burst of changes asks for: the config over everything, else a
- * saved source file over the test files, else the test files that still
- * exist, else nothing.
- */
 export function triggerOf(scope: WatchScope, changes: WatchChanges): WatchTrigger | undefined {
   if (changes.config) return { kind: 'config' };
   const existing = (files: readonly string[]): string[] => files.filter((file) => existsSync(path.join(scope.projectRoot, file)));
@@ -350,10 +266,8 @@ export function triggerOf(scope: WatchScope, changes: WatchChanges): WatchTrigge
   return files.length === 0 ? undefined : { kind: 'files', files };
 }
 
-/** How triggers rank when two wait for one run: the wider one runs. */
 const TRIGGER_RANK: Record<WatchTrigger['kind'], number> = { start: 0, files: 1, source: 2, key: 3, config: 4 };
 
-/** Two triggers that arrived before a run could take them, folded into one: the wider, or the union of two of a kind. */
 export function mergeTriggers(first: WatchTrigger, second: WatchTrigger): WatchTrigger {
   if ((first.kind === 'files' && second.kind === 'files') || (first.kind === 'source' && second.kind === 'source')) {
     return { kind: first.kind, files: [...new Set([...first.files, ...second.files])].toSorted() };
@@ -361,14 +275,8 @@ export function mergeTriggers(first: WatchTrigger, second: WatchTrigger): WatchT
   return TRIGGER_RANK[second.kind] > TRIGGER_RANK[first.kind] ? second : first;
 }
 
-/** A key the session acts on: vitest's, plus what the terminal cannot deliver as a signal in raw mode. */
 export type WatchKey = 'a' | 'r' | 'f' | 'u' | 'p' | 't' | 'h' | 'q' | 'cancel' | 'interrupt' | 'suspend';
 
-/**
- * The watch key a keypress means, or none. Enter is `a` and escape is
- * Ctrl-C, as in vitest; space and `c` only cancel a run. Ctrl-C, Ctrl-D
- * and Ctrl-Z arrive as keypresses in raw mode, not as signals.
- */
 export function keyOf(press: Keypress): WatchKey | undefined {
   if (press.ctrl) {
     if (press.name === 'c' || press.name === 'd') return 'interrupt';
@@ -406,23 +314,28 @@ const HELP_LINES: readonly (readonly [key: string, meaning: string])[] = [
   ['q', 'quit'],
 ];
 
-/** The lines under a finished run: what to press. */
 function helpText(pc: ReturnType<typeof picocolors.createColors>, full: boolean): string {
   const press = (key: string, meaning: string): string => `${pc.dim('press')} ${pc.bold(key)} ${pc.dim(`to ${meaning}`)}`;
   if (!full) return `${press('h', 'show help')}${pc.dim(',')} ${press('q', 'quit')}\n`;
   return HELP_LINES.map(([key, meaning]) => `  ${press(key, meaning)}`).join('\n') + '\n';
 }
 
-/** The banner above a rerun: why it runs, and how many runs the session has made. */
+function triggerLabel(trigger: WatchTrigger): string {
+  switch (trigger.kind) {
+    case 'files':
+    case 'source':
+      return trigger.files.join(', ');
+    case 'config':
+      return 'config changed';
+    case 'key':
+      return { a: 'all tests', r: 'current pattern', f: 'failed tests', u: 'update snapshot' }[trigger.key];
+    case 'start':
+      return 'start';
+  }
+}
+
 export function bannerText(pc: ReturnType<typeof picocolors.createColors>, trigger: WatchTrigger, filters: WatchFilters, count: number): string {
-  const why =
-    trigger.kind === 'files' || trigger.kind === 'source'
-      ? trigger.files.join(', ')
-      : trigger.kind === 'config'
-        ? 'config changed'
-        : trigger.kind === 'key'
-          ? { a: 'all tests', r: 'current pattern', f: 'failed tests', u: 'update snapshot' }[trigger.key]
-          : 'start';
+  const why = triggerLabel(trigger);
   const applied = [
     ...(filters.file === undefined ? [] : [`files: ${filters.file}`]),
     ...(filters.title === undefined ? [] : [`title: ${titlePatternText(filters.title)}`]),
@@ -431,74 +344,37 @@ export function bannerText(pc: ReturnType<typeof picocolors.createColors>, trigg
   return `${pc.inverse(pc.bold(' RERUN '))} ${why}${filter} ${pc.dim(`x${count}`)}\n\n`;
 }
 
-/** ANSI: clear the screen and the scrollback, cursor home; a rerun starts on a clean terminal as vitest's does. */
 const CLEAR_SCREEN = '\x1b[2J\x1b[3J\x1b[H';
 
-/** One run's cancellation, as a key asks for it: the same two rungs the process signals have. */
 export interface RunCancel {
   readonly interruptSignal: AbortSignal;
   readonly forceSignal: AbortSignal;
-  /**
-   * Stops the run, as Ctrl-C does.
-   *
-   * - On the first call, the run is interrupted. The running test ends, and
-   *   its teardown runs.
-   * - On the next call, the run is forced to stop. Each worker closes its
-   *   engine without finishing its test.
-   */
   readonly stop: () => void;
 }
 
-/** What `watchSession` needs from the command: the run, the terminal, and the signals. */
 export interface WatchSessionOptions {
-  /** The run options the command line parsed, without the signals and the process output; the session adds those. */
   readonly base: RunOptions;
   readonly cwd: string;
   readonly signals: SignalLadder;
-  /**
-   * Executes one run: the real runner, with the session's signals and the
-   * process's output, and the telemetry record. `cancel` is this run's own
-   * ladder, for the keys: the first interrupts it, the next forces it.
-   * `keys` is the session's keyboard. It's paused while a `screen.pause()`
-   * prompt is shown, so the keys reach the prompt.
-   */
   readonly run: (options: RunOptions, cancel: RunCancel, keys: Pick<Keyboard<WatchKey>, 'pause' | 'resume'> | undefined) => Promise<RunOutcome>;
-  /** The keyboard, when stdin is a terminal; without it only file changes rerun. */
   readonly stdin: NodeJS.ReadStream | undefined;
-  /** Writes the session's own lines to the terminal. */
   readonly write: (text: string) => void;
-  /** Writes an error to stderr, past a reporter that owns stdout. */
   readonly writeError: (text: string) => void;
   readonly pc: ReturnType<typeof picocolors.createColors>;
-  /** Clears the terminal before a rerun; off when stdout is not a terminal. */
   readonly clear: boolean;
   readonly watch?: WatchFn | undefined;
 }
 
-/**
- * The watch loop: runs, then waits for a change or a key, and runs again,
- * until a quit or a signal. Answers the exit code of the last run that
- * finished. A change that lands during a run is kept and runs next; a key
- * during a run cancels it, as in vitest, and the loop waits again, while
- * Ctrl-C interrupts it as a signal would and ends the session. The
- * session also ends if the json reporter is set in the config.
- * `--reporter json` is refused before the session starts.
- *
- * If `q` is pressed at a `screen.pause()` prompt, only the run is
- * cancelled.
- */
 export async function watchSession(options: WatchSessionOptions): Promise<number> {
   const { pc, signals } = options;
   let filters = NO_FILTERS;
   let trigger: WatchTrigger = { kind: 'start' };
-  /** What arrived while a run or a prompt had the terminal: the next run's trigger. */
   let pending: WatchTrigger | undefined;
   let count = 0;
   let scope: WatchScope | undefined;
   let watcher: ChangeWatcher | undefined;
   let running: RunCancel | undefined;
   let wake: ((value: Wake) => void) | undefined;
-  /** Closes the open filter prompt, as Ctrl-C typed into it does. */
   let closePrompt: (() => void) | undefined;
   let exitCode = 0;
 
@@ -509,7 +385,6 @@ export async function watchSession(options: WatchSessionOptions): Promise<number
   const keyboard = options.stdin === undefined ? undefined : new Keyboard(options.stdin, keyOf);
   keyboard?.listen((key, press) => {
     if (key === 'interrupt') {
-      // clack cancels a prompt on this same Ctrl-C keypress; closing the prompt here too would close it twice.
       if (press.ctrl && press.name === 'c') closePrompt = undefined;
       signals.escalate();
       return;
@@ -523,6 +398,8 @@ export async function watchSession(options: WatchSessionOptions): Promise<number
       return;
     }
     switch (key) {
+      case 'cancel':
+        return;
       case 'q':
         wake?.('quit');
         return;
@@ -552,7 +429,6 @@ export async function watchSession(options: WatchSessionOptions): Promise<number
     options.write(`\n${pc.dim('Waiting for file changes...')}\n${keyboard === undefined ? '' : `  ${helpText(pc, false)}`}`);
   const terminal = terminalStream(options.write);
   let watched: WatchRoot[] = [];
-  /** Watches `next` in place of the scope watched so far, when it differs; answers whether it did. */
   const rescope = (next: WatchScope): boolean => {
     if (scope !== undefined && sameScope(scope, next)) return false;
     watcher?.close();
@@ -571,7 +447,6 @@ export async function watchSession(options: WatchSessionOptions): Promise<number
   };
 
   try {
-    // The config file is watched from the start; its test directories once it has loaded.
     rescope(scopeOf(undefined, options.cwd, options.base));
     for (;;) {
       const interrupt = new AbortController();
@@ -616,7 +491,6 @@ export async function watchSession(options: WatchSessionOptions): Promise<number
 
       let woken: WatchTrigger | 'quit' | undefined;
       while (woken === undefined) {
-        // A signal that landed while a prompt had the terminal, or between runs, ends the session too.
         if (signals.interruptSignal.aborted) {
           woken = 'quit';
           break;
@@ -637,12 +511,8 @@ export async function watchSession(options: WatchSessionOptions): Promise<number
           woken = value;
           break;
         }
-        // An interrupt that came with the key, as Ctrl-C in the same read does, ends the session at the loop top.
         if (signals.interruptSignal.aborted) continue;
-        // The prompt owns the terminal: keys wait, and so does a change, in `pending`.
         keyboard?.pause();
-        // A signal closes the prompt, so a SIGTERM from outside the terminal ends the session as Ctrl-C in it does.
-        // The prompt gets its own signal: clack never removes its abort listener from a signal that did not abort.
         const closer = new AbortController();
         closePrompt = () => closer.abort();
         const prompt = value === 'p' ? promptFile : promptTitle;
@@ -666,16 +536,13 @@ export async function watchSession(options: WatchSessionOptions): Promise<number
   return exitCode;
 }
 
-/** What ends an idle wait: a trigger, a prompt to open, or the end of the session. */
 type Wake = WatchTrigger | 'quit' | 'p' | 't';
 
-/** Whether two runs left the same thing to watch, so the watcher can stay. */
 function sameScope(a: WatchScope, b: WatchScope): boolean {
   const same = (x: readonly string[], y: readonly string[]): boolean => x.length === y.length && x.every((item, i) => item === y[i]);
   return a.projectRoot === b.projectRoot && a.configPath === b.configPath && same(a.tests, b.tests) && same(a.written, b.written) && same(a.writtenFiles, b.writtenFiles);
 }
 
-/** `p`: the positional the next runs select with; empty clears it. Answers nothing when cancelled or an invalid glob. */
 async function promptFile(filters: WatchFilters, output: Writable, signal: AbortSignal): Promise<WatchFilters | undefined> {
   const answer = await clack.text({
     output,
@@ -691,7 +558,6 @@ async function promptFile(filters: WatchFilters, output: Writable, signal: Abort
   return { ...filters, file: value === '' ? undefined : value };
 }
 
-/** `t`: the title pattern the next runs select with, read as `--grep` reads one; empty clears it. Answers nothing when cancelled or invalid. */
 async function promptTitle(filters: WatchFilters, output: Writable, signal: AbortSignal): Promise<WatchFilters | undefined> {
   const answer = await clack.text({
     output,
@@ -707,12 +573,6 @@ async function promptTitle(filters: WatchFilters, output: Writable, signal: Abor
   return { ...filters, title: value === '' ? undefined : compileTitlePattern(value) };
 }
 
-/**
- * The terminal as a stream, for the prompts: `write` reaches stdout past
- * the run's redaction, which holds a line's tail for a value a later write
- * could complete, so a prompt's last escape sequence would otherwise print
- * under the next run as runner output.
- */
 function terminalStream(write: (text: string) => void): Writable {
   const stream = new Writable({
     write(chunk: Buffer | string, _encoding, callback) {
@@ -724,7 +584,6 @@ function terminalStream(write: (text: string) => void): Writable {
   return stream;
 }
 
-/** Why `value`, when it is a glob, does not compile, or nothing when it does or is a plain name. */
 function invalidGlob(value: string): string | undefined {
   if (!GLOB_SYNTAX.test(value)) return undefined;
   try {
@@ -735,7 +594,6 @@ function invalidGlob(value: string): string | undefined {
   }
 }
 
-/** Why `value` is not a title pattern `--grep` would take, or nothing when it is one or is empty, which clears the filter. */
 function invalidPattern(value: string): string | undefined {
   if (value === '') return undefined;
   try {

@@ -19,14 +19,10 @@ describe('SpaceXSI login', () => {
     const issuer = await serve((request, response) => {
       const form = new URLSearchParams(request.body);
       if (request.url === '/oauth2/device/code') {
-        expect(form.get('client_id')).toBe('b1a00492-073a-47ea-816f-4c329264a828');
-        expect(form.get('scope')).toContain('grok-cli:access');
-        expect(form.get('referrer')).toBe('my-tool');
         return json(response, 200, { device_code: 'dc', user_code: 'ABCD-EFGH', verification_uri: 'https://accounts.x.ai/oauth2/device', verification_uri_complete: 'https://accounts.x.ai/oauth2/device?user_code=ABCD-EFGH', expires_in: 1800, interval: 0.001 });
       }
       expect(form.get('grant_type')).toBe('urn:ietf:params:oauth:grant-type:device_code');
       polls += 1;
-      // SpaceXSI answers pending with 400 and an error field.
       if (polls === 1) json(response, 400, { error: 'authorization_pending', error_description: 'User has not yet authorized' });
       else if (polls === 2) json(response, 400, { error: 'slow_down' });
       else json(response, 200, { access_token: fakeJwt({ exp }), refresh_token: 'rt-1', expires_in: 900 });
@@ -36,6 +32,11 @@ describe('SpaceXSI login', () => {
     const credentials = await onFakeTimeouts(() => provider.login({ onAuth: (info) => (shown = info), onPrompt: async () => '' }));
     expect(shown).toMatchObject({ url: 'https://accounts.x.ai/oauth2/device?user_code=ABCD-EFGH', userCode: 'ABCD-EFGH' });
     expect(credentials).toEqual({ access: fakeJwt({ exp }), refresh: 'rt-1', expires: exp * 1000 });
+    const deviceCode = issuer.requests.find(({ url }) => url === '/oauth2/device/code');
+    const form = new URLSearchParams(deviceCode?.body);
+    expect(form.get('client_id')).toBe('b1a00492-073a-47ea-816f-4c329264a828');
+    expect(form.get('scope')).toContain('grok-cli:access');
+    expect(form.get('referrer')).toBe('my-tool');
     expect(issuer.requests.map((request) => request.headers['user-agent'])).toEqual([USER_AGENT, USER_AGENT, USER_AGENT, USER_AGENT]);
   });
 
@@ -102,7 +103,7 @@ describe('SpaceXSI login', () => {
     });
     const store = new MemoryCredentialStore({ spacexsi: { access: 'xai-tok', refresh: 'rt', expires: 0 } });
     const provider = createXaiProvider({ modelsUrl: `${api.url}/v1/language-models` });
-    const models = await provider.models!(createOAuthFetch(provider, { store, userAgent: 'test' }));
+    const models = await provider.models(createOAuthFetch(provider, { store, userAgent: 'test' }));
     expect(seen!.headers['authorization']).toBe('Bearer xai-tok');
     expect(models).toEqual([
       { id: 'grok-4', detail: 'vision; also grok-4-latest' },
@@ -111,7 +112,7 @@ describe('SpaceXSI login', () => {
   });
 
   it('lists past an entry it cannot read, and fails on a list that is not one', async () => {
-    const list = (body: string) => createXaiProvider().models!(async () => new Response(body));
+    const list = (body: string) => createXaiProvider().models(async () => new Response(body));
     expect(await list(JSON.stringify({ models: [null, { id: 'grok-4', aliases: 'grok', input_modalities: ['image'] }] }))).toEqual([{ id: 'grok-4', detail: 'vision' }]);
     await expect(list(JSON.stringify({ models: 'grok-4' }))).rejects.toMatchObject({ code: 'FLOW_FAILED', message: 'the SpaceXSI model list is malformed' });
     await expect(list('<html>')).rejects.toMatchObject({ code: 'FLOW_FAILED', message: 'the SpaceXSI model list is not JSON' });

@@ -22,13 +22,13 @@ import { expect, unique } from 'e2e';
 
 export const test = base.extend<{ project: string; task: string }>({
   /** A fresh project, created and deleted through the app. */
-  project: async ({ app, agent, screen }, use) => {
+  project: async ({ agent, screen }, use) => {
     const name = `Launch plan ${Date.now()}`;
-    await app.open('/projects');
+    await screen.navigate('/projects');
     await agent.act('create a project named {name}', { params: { name: unique(name) } });
     await expect(screen.getByRole('heading', name)).toBeVisible();
     await use(name);
-    await app.open('/projects');
+    await screen.navigate('/projects');
     await agent.act('delete the project {name}', { params: { name: unique(name) } });
     await expect(screen.getByRole('link', name)).toBeHidden();
   },
@@ -81,7 +81,7 @@ usa. Um teste que não nomeia nenhuma fixture não prepara nenhuma, então um
 
 Nomeie as fixtures desestruturando o primeiro parâmetro. O e2e lê os nomes
 desse parâmetro, então `async (fixtures) => {}` e uma propriedade rest
-(`{ app, ...rest }`) falham quando o arquivo é coletado.
+(`{ screen, ...rest }`) falham quando o arquivo é coletado.
 
 ## Rode uma fixture em todos os testes
 
@@ -101,30 +101,29 @@ Com `{ scope: 'worker', auto: true }`, ela roda uma vez por worker.
 
 ## Estenda uma fixture embutida
 
-Dê a uma fixture o nome de uma fixture embutida, como `app` ou `device`, para
-rodar código em volta dela. Dentro da função, o nome se refere à fixture
+Dê a uma fixture o nome de uma fixture embutida, como `screen` ou `agent`,
+para rodar código em volta dela. Dentro da função, o nome se refere à fixture
 embutida. Testes e hooks que nomeiam essa fixture recebem o valor que você
 passa para `use`:
 
 ```ts title="tests/fixtures.ts"
 export const test = base.extend({
-  device: async ({ device }, use) => {
-    await device?.setPermission('camera', 'deny');
-    await use(device);
+  screen: async ({ screen }, use) => {
+    await screen.navigate('/dashboard');
+    await use(screen);
   },
 });
 ```
 
 Essa sobrescrita é uma fixture de teste, então ela roda para cada teste que
-usa `device`. Para rodá-la uma vez por worker e usá-la em `beforeAll`,
-defina-a como `[fn, { scope: 'worker' }]`. Veja
+usa `screen`. Veja
 [Estendendo uma fixture](/reference/test#extending-a-fixture).
 
 ## Rode um teste na web e no mobile
 
 Você pode rodar o mesmo teste em alvos cujas engines têm fixtures diferentes.
-Por exemplo, em uma configuração com alvos web e iOS, `device` é `undefined`
-na web.
+Por exemplo, em uma configuração com alvos web e iOS, `context.clearKeychain`
+é `undefined` na web.
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
@@ -147,20 +146,21 @@ Se você passar esse tipo para `test.extend<{}, {}, typeof config>()`, recebe
 um erro de tipo.
 
 Passe `typeof config` como o terceiro argumento de tipo de `test.extend`.
-Verifique `platform === 'ios'` para estreitar `device` para `Device`:
+Verifique `platform === 'ios'` para restringir `context` ao do alvo iOS, com os
+métodos de dispositivo:
 
 ```ts title="tests/fixtures.ts"
 import { test as base } from 'e2e';
 import type config from '../e2e.config.ts';
 
 export const test = base.extend<{ signedOut: void }, {}, typeof config>({
-  /** Signs the app out. On iOS, the keychain is cleared first, since `app.clearState()` doesn't clear it. */
-  signedOut: async ({ app, platform, device }, use) => {
+  /** Signs the app out. On iOS, the keychain is cleared first, since `context.storage.clear()` doesn't clear it. */
+  signedOut: async ({ platform, context }, use) => {
     if (platform === 'ios') {
-      await device.clearKeychain();
+      await context.clearKeychain();
     }
 
-    await app.clearState();
+    await context.storage.clear();
     await use();
   },
 });
@@ -169,16 +169,13 @@ export const test = base.extend<{ signedOut: void }, {}, typeof config>({
 Com `platforms` em um teste, as fixtures desse teste são tipadas para os
 alvos que o rodam:
 
-```ts title="tests/menu.e2e.ts"
+```ts title="tests/sign-out.e2e.ts"
 import { test } from './fixtures.ts';
 
-test('closes the menu with Escape', { platforms: ['web'] }, async ({ browser }) => {
-  await browser.keyboard.press('Escape');
+test('signs out', { platforms: ['web'] }, async ({ context }) => {
+  await context.clearCookies();
 });
 ```
-
-Se você [estender `device`](#extend-a-built-in-fixture), sua sobrescrita
-também é chamada na web, com `device` definido como `undefined`.
 
 ## Compartilhe uma fixture em um worker
 
@@ -215,12 +212,7 @@ recargas de um jeito diferente:
   mantém o valor da fixture, não as variáveis do módulo, então passe o estado
   compartilhado para os testes pelo valor da fixture.
 - No Node.js, imports de módulos ES com query ou fragmento de URL diferentes
-  ganham cada um a sua própria instância da fixture. Se uma versão mais antiga
-  do e2e no mesmo processo registrou o carregador de módulos primeiro, as
-  fixtures de worker são identificadas pelo caminho do arquivo, e esses
-  imports podem compartilhar uma instância.
-  [Fixtures de worker](/reference/test#worker-fixtures) lista os casos de
-  versões misturadas.
+  ganham cada um a sua própria instância da fixture.
 - No Node.js, outro hook `resolve` de módulos que muda a URL de um módulo de
   forma diferente de um carregamento para o outro pode preparar a fixture de
   novo enquanto a instância anterior ainda está ativa.
@@ -241,11 +233,9 @@ test.beforeEach(async ({ screen, project }) => {
 });
 ```
 
-`beforeAll` e `afterAll` recebem apenas fixtures de worker. Um dispositivo
-mantém o estado entre testes, então, no mobile, as fixtures embutidas
-`device`, `app` e `screen` também são fixtures de worker. Um teste de
-navegador recebe um contexto novo, então coloque a preparação da UI em
-`beforeEach`. Veja o escopo de cada
+`beforeAll` e `afterAll` recebem apenas fixtures de worker, nunca `app`,
+`screen` ou `context`, então coloque a preparação da UI em `beforeEach`. Veja
+o escopo de cada
 [fixture embutida](/reference/test#fixtures).
 
 ## Quando uma fixture falha

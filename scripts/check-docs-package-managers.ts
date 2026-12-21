@@ -1,15 +1,3 @@
-/**
- * Fails when a docs shell block runs a package manager command outside a
- * `<CodeGroup>` of `npm`, `pnpm`, and `bun` blocks.
- *
- * The docs site syncs code group tabs by title across every page and remembers the
- * reader's pick, so one choice switches every command in the docs only when
- * each command block offers the same three titles.
- *
- * Usage: `node scripts/check-docs-package-managers.ts`, part of `pnpm docs:check`.
- * Exits 1 listing every offending block.
- */
-
 import { readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,7 +10,6 @@ const FENCE = /^( *)```(\S*)(?: (\S+))?\s*$/;
 const RUNS_PACKAGE_MANAGER = /(^|[\s=]|-- )(npx |npm (install|ci)\b)/m;
 const SHELL = new Set(['bash', 'sh', 'shell']);
 
-/** Problems on one page: a package manager block outside a group, or a group without the three titles. */
 function check(path: string): string[] {
   const lines = readFileSync(path, 'utf8').split('\n');
   const file = relative(ROOT, path);

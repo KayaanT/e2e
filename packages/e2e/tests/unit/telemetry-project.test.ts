@@ -1,5 +1,3 @@
-/** The anonymous project id: a hashed root commit in a full clone, nothing everywhere else. */
-
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

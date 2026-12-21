@@ -1,9 +1,3 @@
-/**
- * `grok('grok-4')`: a SuperGrok or X Premium+ subscription as an AI SDK
- * model. The instance is `@ai-sdk/xai`'s model with a fetch that carries the
- * stored login; the API is the ordinary SpaceXSI API.
- */
-
 import type { LanguageModelV4 } from '@ai-sdk/provider';
 import { createXai } from '@ai-sdk/xai';
 import { createOAuthFetch } from './fetch.ts';

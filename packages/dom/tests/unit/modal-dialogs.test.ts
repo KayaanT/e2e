@@ -1,21 +1,10 @@
-/**
- * The modal show-order record, run as page code against a scripted dialog
- * class: each opening of a dialog `showModal()` has shown gets the next
- * number, a `show-modal` command reopening one included; a call on a dialog
- * already open records nothing; a browser that fires no `beforetoggle` on a
- * dialog is numbered by the call; and a browser without `showModal` gets no
- * record.
- */
-
 import { describe, expect, it } from 'vitest';
 import { MODAL_ORDER_INIT_SCRIPT } from '../../src/document-scripts.ts';
 
-/** The record's key as the in-page reader spells it, so the two literals must agree. */
 const KEY = Symbol.for('e2e.modalDialogOrder');
 
 type Listener = (event: { newState: string }) => void;
 
-/** `EventTarget` as the script reads it: listeners kept per instance. */
 class FakeEventTarget {
   listeners: Listener[] = [];
   addEventListener(type: string, listener: Listener): void {
@@ -23,16 +12,11 @@ class FakeEventTarget {
   }
 }
 
-/**
- * A dialog whose `showModal` acts as the browser's does: on a dialog already
- * modal it changes nothing, on one shown without a modal it throws, and
- * otherwise it fires `beforetoggle` before it opens. `openByCommand` opens it
- * the way a `show-modal` command does, without calling `showModal`.
- */
 class FakeDialog extends FakeEventTarget {
   open = false;
   modal = false;
   firesToggle = true;
+  onAutoFocus?: () => void;
   show(): void {
     this.open = true;
   }
@@ -52,10 +36,10 @@ class FakeDialog extends FakeEventTarget {
     if (this.firesToggle) for (const listener of this.listeners) listener({ newState: 'open' });
     this.open = true;
     this.modal = true;
+    this.onAutoFocus?.();
   }
 }
 
-/** Runs the init script against a page global of its own, with fakes as `HTMLDialogElement` and `EventTarget`. */
 function install(global: object, dialogClass: unknown): void {
   const run = new Function('globalThis', 'HTMLDialogElement', 'EventTarget', MODAL_ORDER_INIT_SCRIPT) as (
     global: object,
@@ -65,7 +49,6 @@ function install(global: object, dialogClass: unknown): void {
   run(global, dialogClass, FakeEventTarget);
 }
 
-/** A fresh dialog class with the record installed for it. */
 function recorded(): { order: WeakMap<object, number>; Dialog: typeof FakeDialog; global: object } {
   const global = {};
   const Dialog = class extends FakeDialog {};
@@ -96,7 +79,6 @@ describe('modal show-order record', () => {
     between.showModal();
     reopened.openByCommand();
     expect([order.get(reopened), order.get(between)]).toEqual([3, 2]);
-    // A dialog no showModal() call has seen stays unknown to the reader.
     const commandOnly = new Dialog();
     commandOnly.openByCommand();
     expect(order.get(commandOnly)).toBeUndefined();
@@ -108,7 +90,6 @@ describe('modal show-order record', () => {
     const upper = new Dialog();
     lower.showModal();
     upper.showModal();
-    // The browser leaves `upper` on top, so the record must too.
     lower.showModal();
     expect([order.get(lower), order.get(upper)]).toEqual([1, 2]);
     const plain = new Dialog();
@@ -131,6 +112,30 @@ describe('modal show-order record', () => {
     second.showModal();
     first.showModal();
     expect([order.get(first), order.get(second)]).toEqual([1, 2]);
+  });
+
+  it('numbers a dialog after showModal finishes so reentrant beforetoggle openings stay below it', () => {
+    const { order, Dialog } = recorded();
+    const first = new Dialog();
+    const second = new Dialog();
+    first.showModal();
+    first.close();
+    first.addEventListener('beforetoggle', (event) => {
+      if (event.newState === 'open' && !second.open) second.showModal();
+    });
+    first.showModal();
+    expect([order.get(first), order.get(second)]).toEqual([3, 2]);
+  });
+
+  it('numbers an outer dialog before an inner dialog opened reentrantly from its autofocus handler', () => {
+    const { order, Dialog } = recorded();
+    const outer = new Dialog();
+    const inner = new Dialog();
+    outer.onAutoFocus = () => {
+      if (!inner.open) inner.showModal();
+    };
+    outer.showModal();
+    expect([order.get(outer), order.get(inner)]).toEqual([1, 2]);
   });
 
   it('leaves a browser without showModal alone', () => {

@@ -1,9 +1,3 @@
-/**
- * `revyl()` against a stubbed `@e2e-dev/mobile/lease`: the options it
- * refuses, and the selectors, credentials, and plugin home it leases with.
- * The lease lifecycle is `@e2e-dev/mobile`'s, tested there.
- */
-
 import { join } from 'node:path';
 import type { DeviceLease, DeviceReleaseContext, DeviceRequest } from '@e2e-dev/mobile';
 import type { AgentDeviceLeaseOptions, AgentDeviceLeaseRequest } from '@e2e-dev/mobile/lease';
@@ -57,12 +51,6 @@ const context: DeviceReleaseContext = { runId: 'run-1', targetName: 'android', e
 const leased = (call = 0) => mocks.acquire.mock.calls[call]![1] as AgentDeviceLeaseRequest;
 
 describe('revyl()', () => {
-  it("is a device provider named revyl that leases through agent-device's revyl plugin", () => {
-    const provider = revyl(options);
-    expect(provider.name).toBe('revyl');
-    expect(mocks.leases).toHaveBeenCalledWith({ provider: 'revyl', label: 'Revyl' });
-  });
-
   it("checks the plugin against the engine's agent-device before anything starts", async () => {
     mocks.version.mockImplementationOnce(() => {
       throw new Error('@agent-device/revyl 0.21.37 is installed, but @e2e-dev/mobile runs agent-device 0.21.42. Install matching versions.');
@@ -74,6 +62,7 @@ describe('revyl()', () => {
 
   it("leases with the device and app selectors, the run's API key, the plugin in the daemon's home, and a summary", async () => {
     const provider = revyl(options);
+    expect(mocks.leases).toHaveBeenCalledWith({ provider: 'revyl', label: 'Revyl' });
     const req = request();
     const lease = await provider.acquire(req);
     expect(mocks.acquire).toHaveBeenCalledWith(req, expect.anything());

@@ -1,10 +1,3 @@
-/**
- * The live window's clamp and row count, by terminal column and never inside
- * a grapheme cluster, and the column budgets of every line the reporters clip
- * to a row: a step label, a reasoning excerpt, the exploration header and
- * step summary.
- */
-
 import picocolors from 'picocolors';
 import { describe, expect, it } from 'vitest';
 import { fitColumns, visibleWidth } from '../../src/report/format.ts';
@@ -13,7 +6,7 @@ import type { ShownEvent } from '../../src/report/list-model.ts';
 import { eventLine, quotedLabel } from '../../src/report/list-steps.ts';
 import { LiveWindow } from '../../src/report/live-window.ts';
 
-// eslint-disable-next-line no-control-regex
+// oxlint-disable-next-line no-control-regex -- terminal escape sequences contain control characters
 const ANSI_PATTERN = /\u001b\[[0-9;?]*[a-zA-Z]/g;
 const FAMILY = '\u{1F468}‍\u{1F469}‍\u{1F467}‍\u{1F466}';
 const HEART = '❤️';
@@ -32,7 +25,6 @@ function withTerminalSize(size: { rows: number; columns: number }): () => void {
   };
 }
 
-/** Paints `lines` once on a terminal `columns` wide and returns that paint's payload. */
 function paint(lines: readonly string[], columns: number): string {
   const restore = withTerminalSize({ rows: 40, columns });
   try {
@@ -46,7 +38,6 @@ function paint(lines: readonly string[], columns: number): string {
   }
 }
 
-/** The painted text without its control sequences and the line break. */
 function shown(payload: string): string {
   return payload.replace(ANSI_PATTERN, '').replace(/\n$/u, '');
 }
@@ -77,7 +68,6 @@ describe('LiveWindow', () => {
 
   it('never cuts a line inside a code point', () => {
     const payload = paint(['abc\u{1F600}def'], 6);
-    // A lone surrogate is the one thing encodeURIComponent refuses.
     expect(() => encodeURIComponent(payload)).not.toThrow();
     expect(shown(payload)).toBe('abc…');
   });
@@ -141,7 +131,6 @@ describe('visibleWidth', () => {
   it('paints a combining mark in its base\u2019s column, a Hangul medial or final jamo in the lead\u2019s, and a fullwidth form in two', () => {
     expect(visibleWidth('e\u0301')).toBe(1);
     expect(visibleWidth('e\u0301'.repeat(3))).toBe(3);
-    // 한 spelled as lead, medial, and final jamo: one syllable block, two columns.
     expect(visibleWidth('\u1112\u1161\u11ab')).toBe(2);
     expect(visibleWidth('\u1161\u11ab')).toBe(0);
     expect(visibleWidth('ＡＢＣ')).toBe(6);
@@ -150,7 +139,6 @@ describe('visibleWidth', () => {
   });
 
   it('gives a format character other than the joiner and the variation selectors no column', () => {
-    // Zero width space, left-to-right mark, word joiner, byte order mark.
     expect(visibleWidth('a\u200bb')).toBe(2);
     expect(visibleWidth('\u200e\u2060\ufeff')).toBe(0);
     expect(visibleWidth('ab\u200e')).toBe(2);

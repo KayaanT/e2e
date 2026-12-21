@@ -1,5 +1,3 @@
-/** Anonymous targets: a control with only a role relocates by its place among the unnamed controls of its kind. */
-
 import { describe, expect, it } from 'vitest';
 import { describePosition, relocateDescriptor } from '@e2e-dev/core/lib/cache/relocate';
 import { buildTraceEntry } from '@e2e-dev/core/lib/cache/trace';
@@ -21,7 +19,6 @@ describe('an anonymous target', () => {
     const form = screen(textbox('name'), textbox('site', 'https://example.com'), textbox('vat'));
     expect(describePosition(form.get('name')!, undefined, form)).toEqual({ index: 0, of: 2 });
     expect(describePosition(form.get('vat')!, undefined, form)).toEqual({ index: 1, of: 2 });
-    // The named one relocates by name and needs no position.
     expect(describePosition(form.get('site')!, undefined, form)).toBeUndefined();
   });
 
@@ -43,7 +40,6 @@ describe('an anonymous target', () => {
     const recorded = { role: 'textbox', position: { index: 0, of: 1 } };
     expect(relocateDescriptor(recorded, screen(textbox('a'), textbox('b')))).toEqual({ kind: 'failed', failure: 'target-ambiguous', candidates: ['a', 'b'] });
     expect(relocateDescriptor(recorded, screen(textbox('a', 'Email')))).toEqual({ kind: 'failed', failure: 'target-not-found' });
-    // Counted among two with no container, even one survivor is never taken for it.
     expect(relocateDescriptor({ role: 'textbox', position: { index: 1, of: 2 } }, screen(textbox('a', 'Email'), textbox('b')))).toEqual({ kind: 'failed', failure: 'target-not-found' });
   });
 
@@ -55,7 +51,6 @@ describe('an anonymous target', () => {
   });
 
   it('never lets a churned test id fall back to an anonymous position', () => {
-    // Recorded among test-id twins; when the id churns, the position says nothing about unnamed textboxes.
     const recorded = { role: 'textbox', testId: 'field-zz9', position: { index: 0, of: 2 } };
     const form = screen(textbox('a'), textbox('b'));
     expect(relocateDescriptor(recorded, form)).toEqual({ kind: 'failed', failure: 'target-not-found' });

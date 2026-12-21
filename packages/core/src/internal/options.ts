@@ -1,18 +1,7 @@
-/**
- * Option-bag hygiene shared by the fixtures. The type checker catches a key a
- * call does not take in a typed test; a JavaScript test, or one written
- * against an earlier release, reaches the runtime instead and must fail there
- * too, naming the rename when there is one, rather than run on the default.
- */
-
 import { ConfigurationError, TestError } from './errors.ts';
+import { checkStepTimeout } from './time.ts';
 import { didYouMean } from './suggest.ts';
 
-/**
- * Whether `value` is a plain object: not null, an array, or a class instance.
- * Its prototype is `Object.prototype` or null, so every key a later property
- * read sees is an own key a validator can enumerate.
- */
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null) return false;
   const prototype: unknown = Object.getPrototypeOf(value);
@@ -33,7 +22,6 @@ export function rejectUnknownOptions(
   const unknown = Object.getOwnPropertyNames(options).filter((key) => !known.includes(key));
   if (unknown.length === 0) return;
   const described = unknown.map((key) => {
-    // Durations dropped their Ms suffix in 0.8: intervalMs is interval.
     const renamed = key.endsWith('Ms') ? key.slice(0, -'Ms'.length) : undefined;
     return renamed !== undefined && known.includes(renamed)
       ? `"${key}" (now "${renamed}")`
@@ -41,16 +29,10 @@ export function rejectUnknownOptions(
   });
   throw new TestError(
     code,
-    `${api} options has no ${unknown.length === 1 ? 'key' : 'keys'} ${described.join(', ')}; it takes ${known.join(', ')}`,
+    `${api} options has no ${unknown.length === 1 ? 'key' : 'keys'} ${described.join(', ')}; it takes ${known.length ? known.join(', ') : 'no options'}`,
   );
 }
 
-/**
- * The message for the first own key of `value` outside `keys`, enumerable
- * or not, as `rejectUnknownOptions` reads them: the nearest
- * known key when one is a plausible typo, every known key otherwise.
- * Undefined when every key is known.
- */
 export function unknownKeyMessage(label: string, value: object, keys: readonly string[]): string | undefined {
   const key = Object.getOwnPropertyNames(value).find((candidate) => !keys.includes(candidate));
   if (key === undefined) return undefined;
@@ -73,4 +55,11 @@ export function rejectUnknownKeys(
   const message = unknownKeyMessage(label, value, keys);
   if (message === undefined) return;
   throw code === 'INVALID_CONFIG' ? new ConfigurationError(code, message) : new TestError(code, message);
+}
+
+/** Reads a step's optional timeout from unchecked arguments. Reject internal budget selectors supplied as option values. */
+export function timeoutOption(options: unknown): number | undefined {
+  const timeout = typeof options === 'object' && options !== null && 'timeout' in options ? options.timeout : undefined;
+  checkStepTimeout(timeout, 'step');
+  return timeout;
 }

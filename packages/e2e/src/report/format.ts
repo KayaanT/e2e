@@ -1,95 +1,57 @@
-/**
- * Pure presentation helpers shared by the terminal reporters: colors, the
- * terminal width, durations, counters, and model-usage tallies. Stateless, so
- * the reporters own every decision about what to print and when.
- */
-
 import { stripVTControlCharacters } from 'node:util';
 import picocolors from 'picocolors';
 import type { CacheWrite } from '@e2e-dev/core/lib/cache/context';
-import { sanitizeText, truncateUtf8 } from '@e2e-dev/core/lib/internal/errors';
+import { recordedText, sanitizeText, truncateUtf8 } from '@e2e-dev/core/lib/internal/errors';
 import { redactError } from '@e2e-dev/core/lib/run/secrecy';
-import type { ResultStatus } from '@e2e-dev/core/lib/run/records';
+import type { ResultStatus } from '../run/records.ts';
 import type { StepModelInfo, StepRecord } from '@e2e-dev/core/lib/run/steps';
 
-/** A picocolors instance; the reporter decides whether it emits color. */
 export type Colors = ReturnType<typeof picocolors.createColors>;
 
-/** Glyphs shared by the list reporter's permanent lines and its live tree. */
 export const F_POINTER = '❯';
 export const F_CHECK = '✓';
 export const F_CROSS = '×';
 
-/**
- * A step's call under the session it ran on when that is not the test's
- * own, `launch-1 › locator.tap`: how the terminal and the trace page list
- * such a step. `actor` and `call` come already escaped for the format.
- */
 export function withActor(actor: string | undefined, call: string): string {
   return actor === undefined ? call : `${actor} › ${call}`;
 }
 
-/** Every untrusted field is capped here before it reaches the terminal. */
 const MAX_FIELD_BYTES = 8192;
 const LONG_DASH = '⎯';
-/** Width of the summary's right-aligned title column (`Test Files`). */
 const TITLE_WIDTH = 11;
 
-/**
- * Sanitized and bounded: the one form untrusted text takes on the terminal.
- * Tabs become spaces, since a tab's width depends on the column it lands in
- * and would break the live window's row accounting.
- */
 export function bounded(text: string): string {
   return truncateUtf8(sanitizeText(text), MAX_FIELD_BYTES).replaceAll('\t', ' ');
 }
 
-/**
- * A failure for stderr, `CODE: message`: how the CLI prints what
- * stopped a command before its run, and how the runner prints a run error
- * when no list reporter shows it.
- */
 export function failureLine(error: { readonly code: string; readonly message: string }): string {
-  return `${bounded(error.code)}: ${bounded(redactError(error.message))}\n`;
+  return `${bounded(error.code)}: ${bounded(recordedText(error.message, redactError))}\n`;
 }
 
-/**
- * Clips to `max` code points with an ellipsis; untouched when it fits. For
- * text measured in characters (a markdown cell); a terminal row budget is
- * `fitColumns`.
- */
 export function ellipsize(text: string, max: number): string {
   const chars = [...text];
   return chars.length <= max ? text : `${chars.slice(0, Math.max(0, max - 1)).join('')}…`;
 }
 
-/** The terminal width; a pty without a size reports 0, which counts as unknown. */
 export function terminalColumns(): number {
-  // stderr's when stdout is not a terminal: `list` beside `json` paints there.
   return process.stdout.columns || process.stderr.columns || 80;
 }
 
-/** The terminal height; a pty without a size reports 0, which counts as unknown. */
 export function terminalRows(): number {
   return process.stdout.rows || process.stderr.rows || 40;
 }
 
-/** vitest's duration format: whole milliseconds under a second, two decimals above. */
 export function formatTime(ms: number): string {
-  return ms > 1_000 ? `${(ms / 1_000).toFixed(2)}s` : `${Math.round(ms)}ms`;
+  const rounded = Math.round(ms);
+  if (rounded < 1_000) return `${rounded}ms`;
+  return `${(ms / 1_000).toFixed(2)}s`;
 }
 
-/** A span as `11m 23s`. Rounds to whole seconds first, so 119.5 s is `2m 0s` and never `1m 60s`. */
 export function formatMinutes(ms: number): string {
   const total = Math.round(ms / 1_000);
   return `${Math.floor(total / 60)}m ${total % 60}s`;
 }
 
-/**
- * The summary's `Duration` cell: the seconds, then dimmed in parentheses the
- * same span in minutes once it has one and the startup split when a process
- * started (`64.89s (1m 5s, startup 86ms)`).
- */
 export function durationText(pc: Colors, elapsedMs: number, startupMs: number): string {
   const aside: string[] = [];
   if (elapsedMs >= 60_000) aside.push(formatMinutes(elapsedMs));
@@ -98,12 +60,10 @@ export function durationText(pc: Colors, elapsedMs: number, startupMs: number): 
   return aside.length === 0 ? time : `${time} ${pc.dim(`(${aside.join(', ')})`)}`;
 }
 
-/** Wall-clock `HH:MM:SS` for the summary's `Start at` row. */
 export function formatClock(date: Date): string {
   return date.toTimeString().split(' ')[0] ?? '';
 }
 
-/** Compact token count: plain under a thousand, `12.4k`, then `4.2M`. */
 export function formatTokens(count: number): string {
   if (count < 1_000) return `${count}`;
   const hundreds = Math.round(count / 100);
@@ -111,21 +71,14 @@ export function formatTokens(count: number): string {
   return `${(count / 1_000_000).toFixed(1)}M`;
 }
 
-/** USD with enough precision for sub-cent model calls. */
 export function formatCost(costUsd: number): string {
   return `$${costUsd.toFixed(costUsd < 0.1 ? 4 : 2)}`;
 }
 
-/** One padded summary title, right-aligned like vitest's `Test Files` column. */
 export function padTitle(pc: Colors, title: string): string {
   return pc.dim(`${title.padStart(TITLE_WIDTH)}  `);
 }
 
-/**
- * The dashes of a full-width rule around `text`: centered, or with the text
- * pushed to the right edge as vitest draws `[1/3]` markers. Uncolored, so the
- * caller colors the dashes and the text independently.
- */
 export function rule(text: string, align: 'center' | 'right'): { before: string; after: string } {
   const columns = terminalColumns();
   const width = visibleWidth(text);
@@ -147,16 +100,10 @@ export function emptyCounters(): Counters {
   return { passed: 0, failed: 0, interrupted: 0, flaky: 0, skipped: 0, total: 0 };
 }
 
-/**
- * The counter a result status lands in. A timeout is a failure; an
- * interrupted test was stopped by the run, not by its own verdict, so it
- * counts on its own.
- */
 export function statusBucket(status: ResultStatus): 'passed' | 'failed' | 'interrupted' | 'flaky' | 'skipped' {
   return status === 'timed-out' ? 'failed' : status;
 }
 
-/** A result status, or a filter step's outcome, as a line of text says it: `timed out` for `timed-out`. */
 export const STATUS_WORD: Record<ResultStatus, string> = {
   passed: 'passed',
   flaky: 'flaky',
@@ -166,7 +113,6 @@ export const STATUS_WORD: Record<ResultStatus, string> = {
   skipped: 'skipped',
 };
 
-/** Counts results by bucket; `total` is the number of items. */
 export function tally(items: readonly { readonly status: ResultStatus }[]): Counters {
   const counters = emptyCounters();
   for (const item of items) {
@@ -176,7 +122,6 @@ export function tally(items: readonly { readonly status: ResultStatus }[]): Coun
   return counters;
 }
 
-/** A file's outcome from its tests: failed if any did, else interrupted if any was, skipped if all were, else passed. */
 export function fileOutcome(counters: Counters): 'passed' | 'failed' | 'interrupted' | 'skipped' {
   if (counters.failed > 0) return 'failed';
   if (counters.interrupted > 0) return 'interrupted';
@@ -184,7 +129,6 @@ export function fileOutcome(counters: Counters): 'passed' | 'failed' | 'interrup
   return 'passed';
 }
 
-/** `2 failed | 1 interrupted | 10 passed | 1 flaky (14)` in vitest's colors and order. */
 export function stateString(pc: Colors, counters: Counters): string {
   const parts = [
     counters.failed > 0 ? pc.bold(pc.red(`${counters.failed} failed`)) : undefined,
@@ -198,11 +142,8 @@ export function stateString(pc: Colors, counters: Counters): string {
 
 export interface AiUsage {
   calls: number;
-  /** Input plus output tokens. */
   tokens: number;
-  /** Input tokens alone; the denominator of the cached share. */
   inputTokens: number;
-  /** Input tokens the provider served from its prompt cache; part of `inputTokens`. */
   cachedTokens: number;
   costUsd: number | undefined;
 }
@@ -219,7 +160,6 @@ export function addUsage(into: AiUsage, usage: AiUsage): void {
   if (usage.costUsd !== undefined) into.costUsd = (into.costUsd ?? 0) + usage.costUsd;
 }
 
-/** Accumulates the model usage of one step list into a running total. */
 function addStepsUsage(usage: AiUsage, steps: readonly StepRecord[]): void {
   for (const step of steps) {
     if (step.model === undefined) continue;
@@ -233,26 +173,18 @@ function addStepsUsage(usage: AiUsage, steps: readonly StepRecord[]): void {
   }
 }
 
-/** The model usage of several step lists summed. */
 export function stepsUsage(stepLists: readonly (readonly StepRecord[])[]): AiUsage {
   const usage = emptyUsage();
   for (const steps of stepLists) addStepsUsage(usage, steps);
   return usage;
 }
 
-/** The model usage of several items summed. */
 export function sumUsage(items: readonly { readonly usage: AiUsage }[]): AiUsage {
   const total = emptyUsage();
   for (const item of items) addUsage(total, item.usage);
   return total;
 }
 
-/**
- * Tokens, cached share, and cost, `12.4k tokens · 38% cached · $0.01`, or
- * undefined when no model was used. The cached share is the part of the input
- * the provider served from its prompt cache, and appears only when that part
- * is not empty.
- */
 export function usageText(usage: AiUsage): string | undefined {
   if (usage.calls === 0) return undefined;
   const cached =
@@ -263,12 +195,6 @@ export function usageText(usage: AiUsage): string | undefined {
   return `${formatTokens(usage.tokens)} tokens${cached}${cost}`;
 }
 
-/**
- * How the trace cache handled a run's agent steps, by step: replayed whole
- * with no model turn, replayed in part before the model took over, or missed;
- * and the steps of passing tests whose recording was not saved.
- * A run with the cache off records no cache detail and tallies nothing.
- */
 export interface CacheTally {
   replayed: number;
   handedOff: number;
@@ -276,10 +202,8 @@ export interface CacheTally {
   notSaved: number;
 }
 
-/** The `step.cache.write` outcomes where the step's recording was not written. */
 const NOT_SAVED: ReadonlySet<CacheWrite> = new Set(['unconfirmed', 'no-change', 'not-written']);
 
-/** The steps whose recording was not saved. */
 export function notSavedCount(steps: readonly StepRecord[]): number {
   return steps.filter((step) => step.cache?.write !== undefined && NOT_SAVED.has(step.cache.write)).length;
 }
@@ -295,7 +219,6 @@ export function addCacheTally(into: CacheTally, counts: CacheTally): void {
   into.notSaved += counts.notSaved;
 }
 
-/** The trace cache's part in several step lists, by step. */
 export function stepsCacheTally(stepLists: readonly (readonly StepRecord[])[]): CacheTally {
   const counts = emptyCacheTally();
   for (const steps of stepLists) {
@@ -318,10 +241,6 @@ export function stepsCacheTally(stepLists: readonly (readonly StepRecord[])[]): 
   return counts;
 }
 
-/**
- * `9 replayed · 2 handed off · 4 missed · 1 not saved`, zero counts left
- * out, or undefined when no step went through the trace cache.
- */
 export function cacheText(pc: Colors, counts: CacheTally): string | undefined {
   const parts = [
     counts.replayed > 0 ? pc.green(`${counts.replayed} replayed`) : undefined,
@@ -332,25 +251,18 @@ export function cacheText(pc: Colors, counts: CacheTally): string | undefined {
   return parts.length === 0 ? undefined : parts.join(pc.dim(' · '));
 }
 
-/**
- * `provider/model`, the form the run header names the configured model in;
- * undefined when the record lacks either half, so a step an executor reported
- * without provenance never prints as `undefined/undefined`.
- */
 export function stepModelLabel(model: Pick<StepModelInfo, 'provider' | 'model'>): string | undefined {
   const { provider, model: id } = model as Partial<Pick<StepModelInfo, 'provider' | 'model'>>;
   if (typeof provider !== 'string' || provider === '' || typeof id !== 'string' || id === '') return undefined;
   return `${provider}/${id}`;
 }
 
-/** The models a run's steps reported, `provider/model` to the calls each answered. */
 export type ModelTally = Map<string, number>;
 
 export function addModelTally(into: ModelTally, counts: ModelTally): void {
   for (const [label, calls] of counts) into.set(label, (into.get(label) ?? 0) + calls);
 }
 
-/** The models several step lists reported, with their call counts. */
 export function stepsModelTally(stepLists: readonly (readonly StepRecord[])[]): ModelTally {
   const counts: ModelTally = new Map();
   for (const steps of stepLists) {
@@ -364,12 +276,6 @@ export function stepsModelTally(stepLists: readonly (readonly StepRecord[])[]): 
   return counts;
 }
 
-/**
- * The models that answered, most calls first: one model by its label alone,
- * since the row's call total is its count, several as
- * `gateway/openai/gpt-6-luna-fast (22 calls) · typesafe-ai/jev (1 call)`;
- * undefined when no step reported a model.
- */
 export function modelsText(counts: ModelTally): string | undefined {
   const [first, ...rest] = [...counts].toSorted(([labelA, callsA], [labelB, callsB]) => callsB - callsA || labelA.localeCompare(labelB));
   if (first === undefined) return undefined;
@@ -377,18 +283,11 @@ export function modelsText(counts: ModelTally): string | undefined {
   return [first, ...rest].map(([label, calls]) => `${bounded(label)} (${calls} call${calls === 1 ? '' : 's'})`).join(' · ');
 }
 
-/** `usageText` labeled `ai …` for lines where nothing else names it. */
 export function aiSegment(usage: AiUsage): string | undefined {
   const text = usageText(usage);
   return text === undefined ? undefined : `ai ${text}`;
 }
 
-/**
- * Code point ranges a terminal paints two columns wide: East Asian wide and
- * fullwidth forms, and the symbols with default emoji presentation. wcwidth's
- * table trimmed to whole blocks; a grapheme cluster (a flag, a ZWJ sequence)
- * is the sum of its parts.
- */
 const WIDE_RANGES: readonly (readonly [number, number])[] = [
   [0x1100, 0x115f],
   [0x231a, 0x231b],
@@ -455,27 +354,18 @@ const WIDE_RANGES: readonly (readonly [number, number])[] = [
   [0x30000, 0x3fffd],
 ];
 
-/** Combining marks and format characters (a joiner, a variation selector) paint in the column of what they follow. */
 const ZERO_WIDTH_PATTERN = /^[\p{M}\p{Cf}]$/u;
 const ZERO_WIDTH_JOINER = 0x200d;
 const VARIATION_SELECTOR_TEXT = 0xfe0e;
 const VARIATION_SELECTOR_EMOJI = 0xfe0f;
 const COMBINING_KEYCAP = 0x20e3;
-const SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+let segmenter: Intl.Segmenter | undefined;
 
-/**
- * Terminal columns one code point paints on its own: 0 for a combining mark,
- * a format character, a Hangul medial or final jamo, or an emoji skin tone
- * modifier; 2 for East Asian wide and fullwidth forms and default emoji
- * presentation; else 1.
- */
 function codePointColumns(codePoint: number): number {
   if (codePoint < 0x300) return 1;
-  if (
-    ZERO_WIDTH_PATTERN.test(String.fromCodePoint(codePoint)) ||
-    (codePoint >= 0x1160 && codePoint <= 0x11ff) ||
-    (codePoint >= 0x1f3fb && codePoint <= 0x1f3ff)
-  ) {
+  const isHangulJamo = codePoint >= 0x1160 && codePoint <= 0x11ff;
+  const isSkinTone = codePoint >= 0x1f3fb && codePoint <= 0x1f3ff;
+  if (ZERO_WIDTH_PATTERN.test(String.fromCodePoint(codePoint)) || isHangulJamo || isSkinTone) {
     return 0;
   }
   return WIDE_RANGES.some(([start, end]) => codePoint >= start && codePoint <= end) ? 2 : 1;
@@ -485,12 +375,6 @@ function isRegionalIndicator(codePoint: number): boolean {
   return codePoint >= 0x1f1e6 && codePoint <= 0x1f1ff;
 }
 
-/**
- * Terminal columns one grapheme cluster paints. An emoji sequence is two
- * whatever its length: a ZWJ sequence, a base with the emoji variation
- * selector, a keycap, or a regional indicator pair; the text variation
- * selector makes a symbol one. Anything else is the sum of its code points.
- */
 function graphemeColumns(cluster: string): number {
   const codePoints = [...cluster].map((char) => char.codePointAt(0) ?? 0);
   if (codePoints.includes(VARIATION_SELECTOR_TEXT)) return 1;
@@ -499,21 +383,16 @@ function graphemeColumns(cluster: string): number {
   return codePoints.reduce((columns, codePoint) => columns + codePointColumns(codePoint), 0);
 }
 
-/** The grapheme clusters of `text`, each with the columns it paints; ANSI sequences count as text, so strip them first. */
 export function graphemes(text: string): { readonly text: string; readonly columns: number }[] {
-  return Array.from(SEGMENTER.segment(text), ({ segment }) => ({ text: segment, columns: graphemeColumns(segment) }));
+  segmenter ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+  return Array.from(segmenter.segment(text), ({ segment }) => ({ text: segment, columns: graphemeColumns(segment) }));
 }
 
-/** Printed width of a line in terminal columns, ANSI sequences excluded. */
 export function visibleWidth(text: string): number {
   return graphemes(stripVTControlCharacters(text)).reduce((width, cluster) => width + cluster.columns, 0);
 }
 
-/**
- * Clips terminal text to `columns` with the ellipsis inside the budget, whole
- * grapheme clusters only; untouched when it fits. Every budget derived from
- * the terminal width goes through this; `ellipsize` counts characters.
- */
 export function fitColumns(text: string, columns: number): string {
   const clusters = graphemes(text);
   if (clusters.reduce((width, cluster) => width + cluster.columns, 0) <= columns) return text;
@@ -528,25 +407,14 @@ export function fitColumns(text: string, columns: number): string {
   return `${out}…`;
 }
 
-/**
- * The title suffix of a `--repeat-each` run past the first: ` (repeat #2)`;
- * empty for the first run, and for a report written before results carried
- * `repeat`, which the renderers may still be handed.
- */
 export function repeatSuffix(repeat: number | undefined): string {
   return repeat === undefined || repeat === 0 ? '' : ` (repeat #${repeat})`;
 }
 
-/** A commit as the notices and the markdown page name it: its first seven characters. */
 export function shortCommit(commit: string): string {
   return commit.slice(0, 7);
 }
 
-/**
- * What one test filter decided of the tests it was given: `kept 7 of 42
- * tests, left out 35`, `kept all 42 tests`, or `left out all 42 tests`. The
- * run's notice and the markdown page say it the same way.
- */
 export function filterDecision(candidates: number, excluded: number): string {
   const tests = `${candidates} test${candidates === 1 ? '' : 's'}`;
   if (excluded === 0) return `kept all ${tests}`;

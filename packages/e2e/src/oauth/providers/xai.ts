@@ -1,10 +1,3 @@
-/**
- * SuperGrok and X Premium+ through SpaceXSI's OAuth server. SpaceXSI publishes RFC 8628
- * device authorization for the Grok CLI's public client; the token is a plain
- * bearer against the ordinary SpaceXSI API. Refresh tokens rotate, so a renewed
- * refresh token replaces the stored one at once.
- */
-
 import { z } from 'zod';
 import { rfc8628Flow } from '../device-code.ts';
 import { OAuthError, describeResponse, readJsonBody } from '../errors.ts';
@@ -12,18 +5,14 @@ import { decodeJwtPayload } from '../jwt.ts';
 import { expiryFrom, requestTokens, type TokenResponse } from '../token-endpoint.ts';
 import type { FetchFunction, OAuthCredentials, OAuthProvider, SubscriptionModel } from '../types.ts';
 
-/** The public OAuth client of the Grok CLI, which third-party harnesses sign in through. */
 const CLIENT_ID = 'b1a00492-073a-47ea-816f-4c329264a828';
 const ISSUER = 'https://auth.x.ai';
 const SCOPE = 'openid profile email offline_access grok-cli:access api:access';
 const MODELS_URL = 'https://api.x.ai/v1/language-models';
 
 export interface XaiProviderOptions {
-  /** The `referrer` the device request names: your product. */
   readonly referrer?: string;
-  /** Test seam. */
   readonly issuer?: string;
-  /** Test seam. */
   readonly modelsUrl?: string;
 }
 
@@ -60,22 +49,18 @@ export function createXaiProvider(options: XaiProviderOptions = {}): OAuthProvid
   };
 }
 
-/** One entry of SpaceXSI's language-model list, as far as the listing reads it; a field of another type reads as absent. */
 const XaiModelSchema = z.object({
   id: z.string().min(1),
   aliases: z.array(z.unknown()).optional().catch(undefined),
   input_modalities: z.array(z.unknown()).optional().catch(undefined),
 });
 
-/** One of the two keys SpaceXSI lists models under; an entry that does not fit reads as `undefined`. */
 const XaiModelsSchema = z.array(XaiModelSchema.optional().catch(undefined)).nullish();
 
-/** The models in SpaceXSI's list body, under `models` or `data`; a body that names none has none, and an entry without an id is left out. */
 const XaiModelListSchema = z
   .object({ models: XaiModelsSchema, data: XaiModelsSchema })
   .transform(({ models, data }) => (models ?? data ?? []).filter((model) => model !== undefined));
 
-/** The language models the subscription's token reaches; aliases are listed with their target. */
 async function listXaiModels(fetch: FetchFunction, url: string): Promise<SubscriptionModel[]> {
   const response = await fetch(url);
   if (!response.ok) throw new OAuthError('FLOW_FAILED', `SpaceXSI did not list its models: ${await describeResponse(response)}`);
@@ -90,7 +75,6 @@ async function listXaiModels(fetch: FetchFunction, url: string): Promise<Subscri
   });
 }
 
-/** Expiry from the JWT when it carries one, else from `expires_in`; a refresh without a new refresh token keeps the old one. */
 function toCredentials(tokens: TokenResponse, previousRefresh: string): OAuthCredentials {
   const exp = decodeJwtPayload(tokens.access_token)?.['exp'];
   const expires = typeof exp === 'number' && exp > 0 ? exp * 1000 : expiryFrom(tokens.expires_in);

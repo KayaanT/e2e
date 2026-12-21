@@ -1,5 +1,3 @@
-/** Test filters (`filters`): which apply, what they are given, calling them, and what they decided. */
-
 import path from 'node:path';
 import type { Collection } from '../collect/collect.ts';
 import { consumedSessions, select, type Selection, type SelectionFilters, type TestExclusion, type TestTargetPair } from '../collect/select.ts';
@@ -21,15 +19,8 @@ import { measureSinceLastRun, unchangedSinceLastRun, type SinceLastRun } from '.
 import { staticOutputLedger } from '@e2e-dev/core/lib/run/secrecy';
 import { relevanceBand } from './units.ts';
 
-/** What a run measures its change from: the git ref `--changed-since` named, or with `--since-last-run` the working tree each test last passed against. */
 export type ChangeBase = { readonly kind: 'ref'; readonly ref: string } | { readonly kind: 'last-run' };
 
-/**
- * What the options measure the change from for the test filters; undefined
- * when they name neither, and no filter runs. A `changedSince` git cannot
- * take as a ref is `INVALID_CHANGED_SINCE`; a `sinceLastRun` that is not a
- * boolean, or both at once, `INVALID_CONFIG`.
- */
 export function changeBase(options: { readonly changedSince?: unknown; readonly sinceLastRun?: unknown }): ChangeBase | undefined {
   validateChangedSince(options.changedSince);
   if (options.sinceLastRun !== undefined && typeof options.sinceLastRun !== 'boolean') {
@@ -42,162 +33,99 @@ export function changeBase(options: { readonly changedSince?: unknown; readonly 
   return typeof options.changedSince === 'string' ? { kind: 'ref', ref: options.changedSince } : undefined;
 }
 
-/** What `filterSelection` judges a selection with, and where each line about what the gate and the filters decided goes. */
 export interface FilterSelectionOptions {
   readonly config: ResolvedRunConfig;
-  /** What the change is measured from. */
   readonly since: ChangeBase;
   readonly signal: AbortSignal;
-  /** One line about what the filters judge and what each decided. */
   readonly notice: (message: string) => void;
   readonly collection: Collection;
-  /** The flags the selection was made with, `--last-failed` among them. */
   readonly selectionFilters: SelectionFilters;
-  /** How each filter call is wrapped; called bare unless set. */
   readonly step?: TestFilterScope['step'] | undefined;
-  /** How long each filter call may take; `FILTER_TIMEOUT_MS` unless set. */
   readonly timeoutMs?: number | undefined;
 }
 
-/**
- * A selection once the test filters had their say, the report's record of
- * them, the change they judged (none when the config has no filter), and
- * how likely they rated each test to fail, by test id: empty when no filter
- * ran or none scored a test.
- */
 interface FilteredSelection {
   readonly selection: Selection;
   readonly records: readonly ReportFilter[];
   readonly changes: ReportChanges | undefined;
   readonly relevance: ReadonlyMap<string, number>;
-  /** What `--since-last-run` measured, for the run to settle its record with; absent with `--changed-since`. */
   readonly sinceLastRun?: SinceLastRun | undefined;
 }
 
-/** One filter's decision: its record before the final selection counts what it left out. */
 type FilterDecision = Omit<ReportFilter, 'excluded'>;
 
-/** What `applyTestFilters` hands each filter and where its lines go. */
 export interface TestFilterScope {
   readonly projectRoot: string;
-  /** The change every filter judges. */
   readonly changes: TestFilterChanges;
-  /** The loaded config file relative to `changes.root`, POSIX; none for a config object. */
   readonly configFile: string | undefined;
   readonly secrets: ResolvedRunConfig['allSecrets'];
-  /** The id of every collected test, setup tests included: an `exclude` naming one a filter was not given is ignored, since that test's fate is settled. */
   readonly collectedIds: ReadonlySet<string>;
-  /** How long each filter call may take before the run stops waiting for it. */
   readonly timeoutMs: number;
   readonly signal: AbortSignal;
-  /** One line, already prefixed and redacted. */
   readonly notice: (message: string) => void;
-  /** `run` wraps each call in the `filter` setup step, which ends `failed` or `timed-out` for a call that did not answer; `list` calls it bare. */
   readonly step: (name: string, work: () => Promise<FilterCall>) => Promise<FilterCall>;
 }
 
-/** The score each of some tests was given, by test id. */
 type Scores = readonly (readonly [string, number])[];
 
-/**
- * How one filter call ended: with its answer, checked; or thrown, refused, or
- * abandoned past the deadline, with the note that says so and the scores the
- * error it threw carried, none for the other two.
- */
 type FilterCall =
   | { readonly outcome: 'answered'; readonly result: CheckedResult }
   | { readonly outcome: FilterOutcome; readonly note: string; readonly relevance: Scores };
 
-/** What the filters decided: every test they left out, by test id, how likely they rated each of the others to fail, and one decision per filter that ran. */
 interface AppliedTestFilters {
   readonly excluded: ReadonlyMap<string, TestExclusion>;
-  /** The highest score any filter gave each test it scored. */
   readonly relevance: ReadonlyMap<string, number>;
   readonly decisions: readonly FilterDecision[];
 }
 
-/** A filter's answer once checked: what it left out, with each reason, the scores it gave the tests it was handed, and its note, redacted and cut; no note when it left none. */
 interface CheckedResult {
   readonly exclude: readonly (readonly [string, string])[];
   readonly relevance: Scores;
   readonly note: string | undefined;
 }
 
-/** The scores the error a filter threw carried, and why they were dropped when they failed the check or could not be read. */
 interface ThrownScores {
   readonly scores: Scores;
   readonly dropped?: string;
 }
 
-/** The most code points a stored reason, note, or log line keeps, on one line. */
 const MAX_FILTER_TEXT = 1024;
 
-/** The most code points an error quotes of a key or test id a filter chose. */
 const MAX_QUOTED = 200;
 
-/** The most code points of why a thrown error's scores were dropped that a note keeps, so the failure's own message still fits after it. */
 const MAX_DROPPED = 300;
 
 const RESULT_KEYS: ReadonlySet<string> = new Set(['exclude', 'relevance', 'note']);
 
-/** What a run with no scored test carries, shared since nothing writes to it. */
 const NO_RELEVANCE: ReadonlyMap<string, number> = new Map();
 
-/** How long a filter call may take before the run stops waiting for it, unless the harness sets `filterTimeout`. */
 export const FILTER_TIMEOUT_MS = 300_000;
 
-/** What `--changed-since` says when the config has no test filter for it to run. */
 const NO_FILTERS = 'warning: --changed-since: the config has no filters, so every test runs';
 
-/** What a `--last-failed` rerun says of the filters it does not call. */
 const LAST_FAILED = '--last-failed: the tests the last run owes run without filters';
 
-/** The name the report and `e2e list` give what left a test out for having passed against the working tree as it is (`--since-last-run`). No configured filter runs beside it, so one may share the name. */
 const SINCE_LAST_RUN_FILTER = 'since-last-run';
 
-/** Why `since-last-run` left a test out. */
 const UNCHANGED = 'no file changed since the test last passed';
 
-/**
- * The loaded config as `changes.files` spells it, relative to the repository
- * root: its directory resolved on disk, its own name kept, since git lists a
- * symlinked config under the link's path. `undefined` outside the repository,
- * where no changed file can name it.
- */
 function repoConfigFile(configPath: string, root: string): string | undefined {
   const relative = path.relative(root, path.join(onDiskPath(path.dirname(configPath)), path.basename(configPath)));
   if (relative === '' || path.isAbsolute(relative) || relative.split(path.sep)[0] === '..') return undefined;
   return relative.split(path.sep).join('/');
 }
 
-/**
- * The second selection pass, which `run` and `list` share. `first` is the
- * selection every flag made, `--shard` included, so each shard machine hands
- * the filters its own slice and the cut never depends on what they answer.
- * `first` stands, with `run.changes.skipped` saying why, on a
- * `--last-failed` rerun, whose tests are owed, and when the filters have no
- * test to judge. Otherwise the exclusions go into a selection with the same
- * flags, which serial groups and sessions settle like any other filter; an
- * empty result is the filters' doing, or pass 1's under `passWithNoTests`,
- * and passes. Each decision's line goes to `options.notice`.
- */
 export async function filterSelection(first: Selection, options: FilterSelectionOptions): Promise<FilteredSelection> {
   if (options.since.kind === 'ref') return filterSinceRef(first, options, options.since.ref);
   const measured = await measureSinceLastRun(options.config, options.signal);
   return { ...filterSinceLastRun(first, options, measured), sinceLastRun: measured };
 }
 
-/** `first` as it stands, for `changes.skipped`, said as `message` or `<why>, so no filter ran`. */
 function keepFirst(first: Selection, notice: FilterSelectionOptions['notice'], changes: ReportChanges & { readonly skipped: string }, message = `${changes.skipped}, so no filter ran`): FilteredSelection {
   notice(message);
   return { selection: first, records: [], changes, relevance: NO_RELEVANCE };
 }
 
-/**
- * `--changed-since <ref>`: the filters judge every test `first` runs against
- * the change since the merge base. Without a filter in the config `first`
- * stands, and git is asked for nothing; so it does when no file changed.
- */
 async function filterSinceRef(first: Selection, options: FilterSelectionOptions, ref: string): Promise<FilteredSelection> {
   const { config, selectionFilters, signal, notice } = options;
   if (config.filters.length === 0) {
@@ -215,15 +143,6 @@ async function filterSinceRef(first: Selection, options: FilterSelectionOptions,
   return decided(options, applied, counts);
 }
 
-/**
- * `--since-last-run`: a test `first` runs that has passed against the
- * working tree as `measured` found it is left out, by `since-last-run`
- * itself; every other test runs. No configured filter is called: the record
- * says a file changed, not which tests the change can reach. On a
- * `--last-failed` rerun, or with no test to leave out, as without a record,
- * `first` stands. The report gets no `run.changes`, since no change is
- * measured.
- */
 function filterSinceLastRun(first: Selection, options: FilterSelectionOptions, measured: SinceLastRun): FilteredSelection {
   const { selectionFilters, notice } = options;
   const stands = (message: string): FilteredSelection => {
@@ -235,7 +154,6 @@ function filterSinceLastRun(first: Selection, options: FilterSelectionOptions, m
   const candidates = filterCandidates(first);
   const unchanged = unchangedSinceLastRun(candidates, first.pairs, measured);
   if (unchanged.length === 0) return stands('--since-last-run: no selected test has passed against the working tree as it is, so they all run');
-  // Counted against every test the selection runs, so its line says what it kept beside what it left out.
   return decided(options, {
     excluded: new Map(unchanged.map((test) => [test.id, { filter: SINCE_LAST_RUN_FILTER, reason: UNCHANGED }])),
     relevance: NO_RELEVANCE,
@@ -243,11 +161,9 @@ function filterSinceLastRun(first: Selection, options: FilterSelectionOptions, m
   });
 }
 
-/** What `applyTestFilters` hands each filter of `options.config` judging `changes`. */
 function filterScope(options: FilterSelectionOptions, changes: TestFilterChanges): TestFilterScope {
   const { config, collection } = options;
   return {
-    // Spelled as on disk, as `changes.root` is, so a filter can join the two.
     projectRoot: onDiskPath(config.projectRoot),
     changes,
     configFile: config.configPath === undefined ? undefined : repoConfigFile(config.configPath, changes.root),
@@ -260,7 +176,6 @@ function filterScope(options: FilterSelectionOptions, changes: TestFilterChanges
   };
 }
 
-/** The selection `applied` leaves, with the report's records of it, saying what each filter decided. */
 function decided(options: FilterSelectionOptions, applied: AppliedTestFilters, changes?: ReportChanges): FilteredSelection {
   const { config, collection, selectionFilters, notice } = options;
   const selection = select(collection, config, { ...selectionFilters, excluded: applied.excluded }, { passWithNoTests: true });
@@ -272,24 +187,12 @@ function decided(options: FilterSelectionOptions, applied: AppliedTestFilters, c
   return { selection, records, changes, relevance: applied.relevance };
 }
 
-/**
- * The run notice for how many of the tests `selection` runs a filter scored,
- * which the run starts first, likeliest first; `undefined` when the scores
- * leave every test in one relevance band, so the order is the one without
- * them. `e2e list` starts nothing, so it says nothing of the order.
- */
 export function rankingNotice(selection: Selection, relevance: ReadonlyMap<string, number>): string | undefined {
   const tests = filterCandidates(selection);
   if (new Set(tests.map((test) => relevanceBand(relevance.get(test.id) ?? 0))).size < 2) return undefined;
   return `ranked ${tests.filter((test) => relevance.has(test.id)).length} of ${tests.length} tests by relevance, likeliest first`;
 }
 
-/**
- * The tests a filter may leave out: one frozen candidate per ordinary test
- * with at least one pair the selection runs, in report order, with the files
- * of the setup tests that save the sessions it starts from when it uses any. Setup tests,
- * explicit skips, and tests filtered on every target are never candidates.
- */
 export function filterCandidates(selection: Selection): readonly TestFilterCandidate[] {
   const producers = new Map<string, string>();
   for (const { test } of selection.pairs) {
@@ -317,18 +220,6 @@ export function filterCandidates(selection: Selection): readonly TestFilterCandi
   );
 }
 
-/**
- * Calls each filter in order on the tests the ones before it kept, so the
- * result is their intersection. A filter whose input is empty is not called.
- * A filter that throws, answers with something other than
- * `{ exclude, relevance?, note? }`, or runs past `scope.timeoutMs` leaves
- * nothing out: the run warns and the next filter is called on every test it
- * was given. A failed filter scores nothing either, except that the error it
- * throws may carry `relevance`, checked as a result's is; nothing a call
- * throws past its deadline is read. A test several filters scored keeps its
- * highest score. Reasons, notes, log lines, and what a refused answer quotes
- * are redacted and cut before anything prints or records them.
- */
 export async function applyTestFilters(
   filters: readonly TestFilter[],
   candidates: readonly TestFilterCandidate[],
@@ -348,7 +239,6 @@ export async function applyTestFilters(
     const call = await callFilter(filter, input, scope);
     for (const [id, score] of call.outcome === 'answered' ? call.result.relevance : call.relevance) relevance.set(id, Math.max(relevance.get(id) ?? 0, score));
     if (call.outcome !== 'answered') {
-      // Said now, not with the summaries: an interrupt during a later filter would drop them.
       scope.notice(`warning: ${name} ${call.note}`);
       decisions.push({ name, candidates: input.length, note: call.note, outcome: call.outcome });
       continue;
@@ -361,14 +251,6 @@ export async function applyTestFilters(
   return { excluded, relevance, decisions };
 }
 
-/**
- * Calls one filter on `input` inside its step, which checks the answer too,
- * so a refused one ends the step `failed` as a throw does. Past
- * `scope.timeoutMs` the call is abandoned with a `TimeoutError` on its
- * signal, and the process records the work it left behind at once. An
- * interrupt abandons the call and is `INTERRUPTED`, whatever the filter does
- * next. The filter's `log` does nothing once the call has ended.
- */
 async function callFilter(filter: TestFilter, input: readonly TestFilterCandidate[], scope: TestFilterScope): Promise<FilterCall> {
   const { name } = filter;
   const { redact, redactFragments } = staticOutputLedger(scope.secrets);
@@ -376,7 +258,6 @@ async function callFilter(filter: TestFilter, input: readonly TestFilterCandidat
   if (scope.signal.aborted) throw interrupted;
   const budget = budgetText(scope.timeoutMs);
   let live = true;
-  // A ref'd timer, never AbortSignal.timeout: with nothing else holding the event loop open, an unref'd one never fires and the CLI exits 13.
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(new DOMException(`filter ${JSON.stringify(name)} did not finish within ${budget}`, 'TimeoutError')), scope.timeoutMs);
   const signal = AbortSignal.any([scope.signal, deadline.signal]);
@@ -385,12 +266,11 @@ async function callFilter(filter: TestFilter, input: readonly TestFilterCandidat
     changes: scope.changes,
     configFile: scope.configFile,
     signal,
-    log: (line: string) => {
+    log: (line: unknown) => {
       if (live) scope.notice(`${name}: ${cut(redact(String(line)))}`);
     },
-    redact: (text: string) => redactFragments(String(text)),
+    redact: (text: unknown) => redactFragments(String(text)),
   });
-  /** A call that leaves nothing out, its note ending in `detail`, so a long one is what the cut shortens, and scoring what `thrown` kept; why `thrown` dropped any is said before it, cut to `MAX_DROPPED`. */
   const failed = (problem: string, detail: unknown, thrown?: ThrownScores): FilterCall => {
     const ignored = thrown?.dropped === undefined ? '' : `, ignoring its relevance (${ellipsize(collapseText(redact(thrown.dropped)), MAX_DROPPED)})`;
     return { outcome: 'failed', note: cut(`${problem}${ignored}, so it leaves nothing out: ${redact(errorMessage(detail))}`), relevance: thrown?.scores ?? [] };
@@ -414,7 +294,6 @@ async function callFilter(filter: TestFilter, input: readonly TestFilterCandidat
     });
   } catch (cause) {
     if (!scope.signal.aborted) throw cause;
-    // A watch key cancels a run without exit 130: the call it abandoned must not keep the CLI open once the session quits.
     leaveWorkBehind();
     throw interrupted;
   } finally {
@@ -423,47 +302,25 @@ async function callFilter(filter: TestFilter, input: readonly TestFilterCandidat
   }
 }
 
-/**
- * The report's record of each filter that ran. `excluded` counts the
- * distinct tests the final selection leaves out on the filter's word, so a
- * test it named that came back with its serial group is not counted.
- */
 export function filterRecords(decisions: readonly FilterDecision[], selection: Selection): ReportFilter[] {
   const leftOut = leftOutTests(selection.pairs.map((pair) => ({ testId: pair.test.id, skip: pair.skip })));
   return decisions.map(({ name, candidates, ...rest }) => ({ name, candidates, excluded: leftOut.get(name) ?? 0, ...rest }));
 }
 
-/**
- * One filter's summary line for the run notices and `e2e list`: what it
- * kept and left out of what it was given, in tests, and its note. A filter
- * that failed or outran the deadline has none: `applyTestFilters` warned
- * about it as the call ended.
- */
 export function filterSummary(record: ReportFilter): string | undefined {
   if (record.outcome !== undefined) return undefined;
   const note = record.note === undefined ? '' : ` (${record.note})`;
   return `${record.name} ${filterDecision(record.candidates, record.excluded)}${note}`;
 }
 
-/** `text` as one line of at most 1024 code points, the last of them an ellipsis when it was longer. */
 function cut(text: string): string {
   return ellipsize(collapseText(text), MAX_FILTER_TEXT);
 }
 
-/** A key or test id a filter chose, as an error quotes it: redacted, then at most 200 code points. */
 function quoted(text: string, redact: (text: string) => string): string {
   return JSON.stringify(ellipsize(redact(text), MAX_QUOTED));
 }
 
-/**
- * Checks a filter's answer: `{ exclude, relevance?, note? }`, every excluded
- * id a collected test with a non-empty reason, every scored id a collected
- * test with a number from 0 to 1, and a string note. An id of a
- * collected test the filter was not given, such as a setup test or one
- * `--shard` or an earlier filter left out, is ignored: that test's fate is
- * settled. Anything else is refused rather than guessed at, and the filter
- * leaves nothing out.
- */
 function checkedResult(
   raw: unknown,
   input: readonly TestFilterCandidate[],
@@ -506,12 +363,6 @@ function checkedResult(
   };
 }
 
-/**
- * The scores a filter's `relevance` gives the tests it was handed, each a
- * number from 0 to 1 by the id of a collected test; none when it has no
- * `relevance`. Scores for a collected test it was not handed are dropped, as
- * `exclude` drops them.
- */
 function checkedRelevance(
   relevance: unknown,
   ids: ReadonlySet<string>,
@@ -535,13 +386,6 @@ function checkedRelevance(
   return (entries as [string, number][]).filter(([id]) => ids.has(id));
 }
 
-/**
- * The scores in the `relevance` of what a filter threw, checked as a result's
- * are: a filter that fails can still know how likely some tests are to fail,
- * such as the ones the change touches, and the run starts those first. None
- * when it carries none; none, with the reason, when they fail the check or
- * cannot be read, since the failure is what the warning reports.
- */
 function thrownScores(cause: unknown, input: readonly TestFilterCandidate[], collectedIds: ReadonlySet<string>, redact: (text: string) => string): ThrownScores {
   try {
     const relevance = typeof cause === 'object' && cause !== null ? (cause as { relevance?: unknown }).relevance : undefined;

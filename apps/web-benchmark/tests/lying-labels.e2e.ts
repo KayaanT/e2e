@@ -1,22 +1,16 @@
 import { test } from '@e2e-dev/web';
-import type { Browser } from '@e2e-dev/web';
+import type { WebScreen } from '@e2e-dev/web';
 import { expect } from 'e2e';
 import type { Locator } from 'e2e';
 import { failure, siblingOf } from './support.ts';
 
-/**
- * The button whose own text node reads `text`. Each button here carries an
- * aria-label that belongs to another button, and one hides a screen-reader
- * span with a decoy phrase, so neither the accessible name nor the full text
- * content names it truthfully; the rendered text does.
- */
-function buttonReading(browser: Browser, text: string): Locator {
-  return browser.locator(`xpath=//button[normalize-space(text())="${text}"]`);
+function buttonReading(screen: WebScreen, text: string): Locator {
+  return screen.locator(`xpath=//button[normalize-space(text())="${text}"]`);
 }
 
 test.describe('lying labels', () => {
-  test.beforeEach(async ({ app }) => {
-    await app.open('/e/lying-labels');
+  test.beforeEach(async ({ screen }) => {
+    await screen.navigate('/e/lying-labels');
   });
 
   test('the button whose accessible name says Pay now is the wrong one', async ({ screen }) => {
@@ -32,8 +26,8 @@ test.describe('lying labels', () => {
     await expect(screen.getByTestId('error-message')).toBeHidden();
   });
 
-  test('the field whose accessible name says Amount is the wrong one', async ({ screen, browser }) => {
-    await buttonReading(browser, 'Pay now').tap();
+  test('the field whose accessible name says Amount is the wrong one', async ({ screen }) => {
+    await buttonReading(screen, 'Pay now').tap();
     await screen.getByLabel('Amount').fill('42.50');
     await screen.getByText('Submit payment').tap();
     await expect(screen.getByTestId('error-message')).toHaveText(
@@ -41,10 +35,10 @@ test.describe('lying labels', () => {
     );
   });
 
-  test('visible text drives the payment through', async ({ screen, browser }) => {
-    await buttonReading(browser, 'Pay now').tap();
-    await siblingOf(browser, 'Amount', 'input').fill('42.50');
-    await expect(siblingOf(browser, 'Reference', 'input')).toHaveValue('');
+  test('visible text drives the payment through', async ({ screen }) => {
+    await buttonReading(screen, 'Pay now').tap();
+    await siblingOf(screen, 'Amount', 'input').fill('42.50');
+    await expect(siblingOf(screen, 'Reference', 'input')).toHaveValue('');
     await screen.getByText('Submit payment').tap();
     await expect(screen.getByTestId('success-message')).toHaveText('Payment sent');
   });

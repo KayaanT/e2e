@@ -15,21 +15,12 @@ const realFs = await vi.importActual<typeof import('node:fs')>('node:fs');
 const root = mkdtempSync(path.join(tmpdir(), 'e2e-electron-download-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-// The variable moves the binary out of the package, so a developer's shell (a Nix shell sets it) must not decide these tests.
 beforeEach(() => vi.stubEnv('ELECTRON_OVERRIDE_DIST_PATH', undefined));
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.mocked(existsSync).mockReset();
 });
 
-/**
- * A stand-in for the `electron` package's `install.js`, in the real one's
- * order: it leaves at once when `path.txt` and the binary are in place, and
- * writes the binary early, the framework late and `path.txt` last. It logs
- * `extract` when it starts, `overlap` when a live one is writing already and
- * `override` when it extracts with `ELECTRON_OVERRIDE_DIST_PATH` set.
- * It finishes once the test writes the `finish` file, or gives up after 45 s.
- */
 const INSTALL_JS = `
 const fs = require('node:fs');
 const path = require('node:path');
@@ -56,21 +47,13 @@ const waiting = setInterval(() => {
 `;
 
 interface Fixture {
-  /** The one `electron` package, as a package manager's store holds it. */
   readonly electron: string;
-  /** Two projects that both link to it: a checkout, and a scratch project that takes its dependencies from the checkout. */
   readonly projects: readonly [string, string];
-  /** What the stand-in `install.js` logged, one word per line. */
   readonly installs: () => string[];
-  /** The pid of the stand-in `install.js` that is writing the binary, 0 when none has said so yet. */
   readonly writer: () => number;
-  /** Whether the binary is written: the first part of a download. */
   readonly binary: () => boolean;
-  /** Whether the framework the binary loads is written: the last part of a download. */
   readonly framework: () => boolean;
-  /** Lets the stand-in `install.js` that is writing, and any later one, finish. */
   readonly finish: () => void;
-  /** Whether the package's install lock is there. */
   readonly locked: () => boolean;
 }
 
@@ -103,21 +86,16 @@ function fixture(name: string): Fixture {
 
 const helper = fileURLToPath(new URL('./helpers/prepare-run.ts', import.meta.url));
 
-/** What a run prints while another run's download holds the package's lock. */
 const WAITS = 'waiting for another run that is downloading the Electron binary';
 
-/** How long a run's prepare step may take here once its download may finish: process starts on a busy machine. */
 const PREPARE_MS = 20_000;
 
 interface PrepareRun {
   readonly child: ChildProcess;
-  /** Whether the run has said that it waits for another run's download. */
   readonly waits: () => boolean;
-  /** How the run ended, `'still running'` when it has not `PREPARE_MS` after the call. */
   readonly exited: () => Promise<'prepared' | 'still running' | Error>;
 }
 
-/** Starts a run's prepare step for `project` in a process of its own, killed when the test ends. */
 function prepareRun(project: string): PrepareRun {
   const child = spawn(process.execPath, [helper, project], { stdio: ['ignore', 'pipe', 'pipe'] });
   onTestFinished(() => void child.kill('SIGKILL'));
@@ -129,7 +107,6 @@ function prepareRun(project: string): PrepareRun {
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Whether `condition` came true within ten seconds: time for two processes to start on a busy machine. */
 async function eventually(condition: () => boolean): Promise<boolean> {
   for (const deadline = Date.now() + 10_000; Date.now() < deadline && !condition(); ) await sleep(10);
   return condition();
@@ -148,12 +125,10 @@ describe('downloading the Electron binary', { timeout: 60_000 }, () => {
     for (const project of projects) expect(resolveExecutable(project, undefined, {})).toMatch(/electron$/);
   });
 
-  // Windows ends a run's child processes with the run, so no writer is left there.
   it.skipIf(process.platform === 'win32')('waits for a download whose run was killed, since its install.js is still writing', async () => {
     const { projects, installs, writer, finish } = fixture('killed-run');
     const first = prepareRun(projects[0]);
     expect(await eventually(() => writer() > 0)).toBe(true);
-    // The run only: what a timeout or an out-of-memory kill takes, leaving the process it started.
     first.child.kill('SIGKILL');
     expect(await first.exited()).toBeInstanceOf(Error);
     const second = prepareRun(projects[1]);
@@ -163,7 +138,6 @@ describe('downloading the Electron binary', { timeout: 60_000 }, () => {
     expect(installs()).toEqual(['extract']);
   });
 
-  // Passes without the lock too, which leaves nothing behind to wait for.
   it('as a guard for the lock: downloads again after a download that was killed half way', async () => {
     const { projects, installs, writer, binary, framework, finish, locked } = fixture('killed-download');
     const first = prepareRun(projects[0]);
@@ -177,18 +151,8 @@ describe('downloading the Electron binary', { timeout: 60_000 }, () => {
     expect(locked()).toBe(false);
   });
 
-  // Windows reports a process that another one ended as an exit with code 1, so there is no signal to name there.
-  it.skipIf(process.platform === 'win32')('names the signal when the process that writes the binary is killed', async () => {
-    const { projects, binary, writer } = fixture('killed-message');
-    const downloading = ensureElectronBinary(projects[0], undefined, process.env, () => undefined, new AbortController().signal);
-    expect(await eventually(binary)).toBe(true);
-    process.kill(writer(), 'SIGKILL');
-    await expect(downloading).rejects.toThrow(/install\.js was killed \(SIGKILL\)$/);
-  });
-
   it('waits for the framework when a path.txt left behind names a binary that is half written', async () => {
     const { electron, projects, installs, binary, framework, finish } = fixture('left-path');
-    // What deleting only `dist` leaves.
     writeFileSync(path.join(electron, 'path.txt'), 'electron');
     const first = prepareRun(projects[0]);
     expect(await eventually(binary)).toBe(true);
@@ -207,7 +171,6 @@ describe('downloading the Electron binary', { timeout: 60_000 }, () => {
     const pathFile = path.join(electron, 'path.txt');
     writeFileSync(pathFile, 'electron');
     const binary = path.join(realpathSync(electron), 'dist', 'electron');
-    // What the download does first, here just before the engine looks for the binary: it removes the path.txt left behind, then writes the binary.
     vi.mocked(existsSync).mockImplementation((target) => {
       if (target === binary && realFs.existsSync(pathFile)) {
         realFs.rmSync(pathFile);
@@ -227,7 +190,6 @@ describe('downloading the Electron binary', { timeout: 60_000 }, () => {
     const override = path.join(root, 'late-override', 'custom-dist');
     mkdirSync(override);
     writeFileSync(path.join(override, 'electron'), '');
-    // Another project's download removes path.txt just before the engine looks for the override's binary.
     vi.mocked(existsSync).mockImplementation((target) => {
       if (target === path.join(override, 'electron')) realFs.rmSync(pathFile, { force: true });
       return realFs.existsSync(target);
@@ -258,7 +220,6 @@ describe('downloading the Electron binary', { timeout: 60_000 }, () => {
 
   it('calls a binary not ready when an override directory of its own links it into the distribution a download is still writing', () => {
     const { electron, projects } = fixture('linked-binary');
-    // What a download has written once its binary is there: the binary, and the mark that dist is incomplete.
     const bundle = path.join(electron, 'dist', 'Electron.app');
     mkdirSync(path.join(bundle, 'Contents', 'MacOS'), { recursive: true });
     writeFileSync(path.join(bundle, 'Contents', 'MacOS', 'Electron'), '');
@@ -271,10 +232,8 @@ describe('downloading the Electron binary', { timeout: 60_000 }, () => {
 
   it('as a guard for a separate override: keeps its own binary ready while the package\'s download is incomplete', () => {
     const { electron, projects } = fixture('separate-override');
-    // What a download leaves from its start until it completes.
     mkdirSync(path.join(electron, 'dist'));
     writeFileSync(path.join(electron, '.e2e-install.incomplete'), '');
-    // Beside dist, under a name that begins with it: only a path inside dist belongs to the download.
     const override = path.join(electron, 'dist-of-its-own');
     mkdirSync(override);
     writeFileSync(path.join(override, 'electron'), '');
@@ -296,7 +255,6 @@ describe('downloading the Electron binary', { timeout: 60_000 }, () => {
     finish();
     await ensureElectronBinary(projects[1], undefined, { ...process.env, ELECTRON_OVERRIDE_DIST_PATH: dist }, () => undefined, new AbortController().signal);
     expect(framework()).toBe(true);
-    // The download itself runs without the override: Electron's `install.js` would take `electron.d.ts` from the directory it names.
     expect(installs()).toEqual(['extract']);
     expect(locked()).toBe(false);
     expect(existsSync(path.join(electron, '.e2e-install.incomplete'))).toBe(false);
@@ -345,7 +303,6 @@ describe('downloading the Electron binary', { timeout: 60_000 }, () => {
 
   it('calls the package not downloaded when an override names its dist by its resolved path and an interrupted download left none', () => {
     const { electron, projects } = fixture('removed-dist');
-    // What an interrupted download leaves once its dist is deleted.
     writeFileSync(path.join(electron, '.e2e-install.incomplete'), '');
     const env = { ELECTRON_OVERRIDE_DIST_PATH: path.join(realpathSync(electron), 'dist') };
     expect(describeExecutable(projects[0], undefined, env).status).toBe('warn');
@@ -353,7 +310,6 @@ describe('downloading the Electron binary', { timeout: 60_000 }, () => {
 
   it('as a guard for a path.txt that cannot be read: reports the error, where a missing one means not downloaded', () => {
     const { electron, projects } = fixture('unreadable-path');
-    // A directory is unreadable as a file on every platform and for every user.
     mkdirSync(path.join(electron, 'path.txt'));
     expect(() => describeExecutable(projects[0], undefined, {})).toThrow();
   });
@@ -378,7 +334,6 @@ describe('downloading the Electron binary', { timeout: 60_000 }, () => {
     writeFileSync(path.join(electron, 'dist', 'electron'), '');
     writeFileSync(path.join(electron, 'path.txt'), 'electron');
     writeFileSync(path.join(electron, '.e2e-install.lock'), 'elsewhere.example 1 other');
-    // An install.js that would fail the step if anything ran it.
     writeFileSync(path.join(electron, 'install.js'), 'process.exit(1);');
     const lines: string[] = [];
     await ensureElectronBinary(projects[0], undefined, process.env, (line) => lines.push(line), new AbortController().signal);

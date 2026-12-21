@@ -1,16 +1,11 @@
-/** Lightpanda as a `BrowserProvider` for the web engine: one `lightpanda serve` per lease. */
-
 import type { BrowserLease, BrowserProvider, BrowserRequest } from '@e2e-dev/web';
 import { findBinary } from './binary.ts';
 import { serve, type LightpandaResource, type LightpandaServer } from './server.ts';
 
-/** How long a server gets to answer on its port before the lease fails. */
 const STARTUP_TIMEOUT_MS = 10_000;
 
-/** How long a released server gets to exit on SIGTERM before SIGKILL. */
 const STOP_GRACE_MS = 5_000;
 
-/** Linked stylesheets decide visibility, which locators and agent steps read. */
 const DEFAULT_RESOURCES: readonly LightpandaResource[] = ['stylesheet'];
 
 export interface LightpandaOptions {
@@ -36,7 +31,6 @@ export interface LightpandaOptions {
  */
 export function lightpanda(options: LightpandaOptions = {}): BrowserProvider {
   const { loadResources = DEFAULT_RESOURCES, args = [] } = options;
-  // `release` gets back the object `acquire` returned, on the side that acquired it.
   const servers = new WeakMap<BrowserLease, LightpandaServer>();
   return {
     name: 'lightpanda',

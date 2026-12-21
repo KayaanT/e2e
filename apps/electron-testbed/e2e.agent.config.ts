@@ -2,13 +2,6 @@ import type { E2EConfig } from 'e2e';
 import { gateway } from 'ai';
 import base from './e2e.config.ts';
 
-/**
- * The agentic suite against the same app. Run by hand, with a model:
- *
- *   AI_GATEWAY_API_KEY=... pnpm --filter @e2e-dev/electron-testbed test:agent
- *
- * `E2E_MODEL` overrides the pinned model.
- */
 export default {
   ...base,
   projectId: 'dev.e2e.electron-testbed-agent',

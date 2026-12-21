@@ -18,7 +18,7 @@ import {
 } from './runner.ts';
 
 /** Options for executing a suite through the public runner API. */
-export type SuiteRunOptions = Pick<ListOptions, 'cwd' | 'config' | 'files' | 'changedSince' | 'sinceLastRun'> & Pick<InternalRunOptions, 'interruptSignal' | 'onEvent'>;
+export type SuiteRunOptions = ListOptions & Pick<InternalRunOptions, 'interruptSignal' | 'onEvent'>;
 
 /** The completed run's report and output paths, without live engine or configuration handles. */
 export interface RunResult {
@@ -29,7 +29,6 @@ export interface RunResult {
   readonly aiTracePath: string | undefined;
 }
 
-/** What a public call takes from its caller to place the run and follow it. */
 interface CallerOptions {
   readonly cwd?: string | undefined;
   readonly config?: string | E2EConfig | undefined;
@@ -37,7 +36,6 @@ interface CallerOptions {
   readonly onEvent?: RunEventSink | undefined;
 }
 
-/** What the internal run receives in their place: output it owns, and the caller's cancellation and sink bound into its async context. */
 interface OwnedRunOptions {
   readonly quiet: true;
   readonly processOutput: RunnerOutput;
@@ -49,20 +47,13 @@ interface OwnedRunOptions {
 export async function runSuite(options: SuiteRunOptions = {}): Promise<RunResult> {
   const outcome = await ownedRun('runner.run', options, (owned) =>
     execute({
-      ...toSelectionRunOptions({ cwd: options.cwd, config: options.config, files: options.files, changedSince: options.changedSince, sinceLastRun: options.sinceLastRun }),
+      ...toSelectionRunOptions(options),
       ...owned,
     }),
   );
   return runResult(outcome);
 }
 
-/**
- * One public runner call: reserves the process before anything can change
- * its registries, owns and redacts its output, binds the caller's
- * cancellation and event sink into the run's async context, and records the
- * completed run's telemetry under `command`. The reservation is released
- * however `start` ends.
- */
 export async function ownedRun<T extends RunOutcome>(
   command: string,
   caller: CallerOptions,
@@ -76,7 +67,6 @@ export async function ownedRun<T extends RunOutcome>(
       cwd: path.resolve(caller.cwd ?? process.cwd()),
     });
     telemetry.notice();
-    // A config passed as a value is never loaded from a file, so no listener sees it.
     if (typeof caller.config === 'object') telemetry.applyConfig({ telemetry: caller.config.telemetry !== false });
     const stopFollowingConfigs = telemetry.followConfigs();
     const onEvent = caller.onEvent === undefined ? undefined : AsyncResource.bind(caller.onEvent);
@@ -89,7 +79,6 @@ export async function ownedRun<T extends RunOutcome>(
       }
     }).finally(stopFollowingConfigs);
     telemetry.record(runCompletedEvent(outcome.report, { command, flags: [], config: outcome.config }));
-    // The caller's result never waits on the network; the send has its own deadline.
     void telemetry.flush();
     return outcome;
   } finally {
@@ -97,13 +86,11 @@ export async function ownedRun<T extends RunOutcome>(
   }
 }
 
-/** The outcome without the live engine and configuration handles a public caller never receives. */
 export function runResult(outcome: RunOutcome): RunResult {
   const { exitCode, status, report, reportPath, aiTracePath } = outcome;
   return { exitCode, status, report, reportPath, aiTracePath };
 }
 
-/** Caller cancellation enters the suite's async context before invoking its listeners. */
 function ownedInterrupt(signal: AbortSignal | undefined): { signal: AbortSignal | undefined; dispose(): void } {
   if (signal === undefined) return { signal: undefined, dispose: () => undefined };
   const controller = new AbortController();

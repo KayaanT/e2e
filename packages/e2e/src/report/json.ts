@@ -1,5 +1,3 @@
-/** The built-in `json` reporter: the report document to stdout, and nothing else there. */
-
 import { builtin } from './builtin-id.ts';
 import type { FinishedRun, Reporter } from '../run-types.ts';
 

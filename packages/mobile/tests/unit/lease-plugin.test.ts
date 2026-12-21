@@ -1,5 +1,3 @@
-/** Against the installed agent-device: the version check and the private plugin home a lease's daemon loads a provider plugin from. */
-
 import { execFile } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,7 +11,6 @@ const exec = promisify(execFile);
 const dir = mkdtempSync(path.join(tmpdir(), 'lease-plugin-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-// A plugin package whose entry sits below its root, as a built plugin's `dist` does.
 const root = path.join(dir, 'cloud');
 mkdirSync(path.join(root, 'dist'), { recursive: true });
 writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: '@agent-device/cloud', version: '0.21.37', type: 'module' }));

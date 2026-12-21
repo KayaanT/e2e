@@ -1,10 +1,7 @@
-/** Owns the Moli process behind one browser lease. */
-
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-/** Settings supplied when the provider acquires a worker's browser. */
 export interface MoliServeOptions {
   readonly binary: string;
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -15,12 +12,9 @@ export interface MoliServeOptions {
   readonly signal: AbortSignal;
 }
 
-/** The CDP endpoint and the process that serves it. */
 export interface MoliServer {
   readonly cdpEndpoint: string;
-  /** Moli-Version from /json/version, or unknown when the build omits it. */
   readonly version: string;
-  /** Resolves after SIGTERM, or SIGKILL when the grace period expires. */
   stop(graceMs: number): Promise<void>;
 }
 
@@ -29,7 +23,6 @@ const POLL_MS = 50;
 const PROBE_TIMEOUT_MS = 500;
 const STDERR_CAP = 64 * 1024;
 
-/** Starts a loopback CDP server, ending the process on a failed or cancelled startup. */
 export async function serveMoli(options: MoliServeOptions): Promise<MoliServer> {
   throwIfCancelled(options.signal);
   const port = await availableMoliPort();
@@ -71,7 +64,6 @@ export async function serveMoli(options: MoliServeOptions): Promise<MoliServer> 
   }
 }
 
-/** Keeps a bounded prefix of stderr for startup errors. */
 function collectMoliStderr(child: ChildProcess): () => string {
   const chunks: Buffer[] = [];
   let size = 0;
@@ -84,7 +76,6 @@ function collectMoliStderr(child: ChildProcess): () => string {
   return () => Buffer.concat(chunks).toString('utf8');
 }
 
-/** Polls the actual CDP discovery route, rather than treating an open TCP port as ready. */
 async function waitForMoliVersion(url: string, timeoutMs: number, signal: AbortSignal): Promise<string> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
@@ -95,23 +86,21 @@ async function waitForMoliVersion(url: string, timeoutMs: number, signal: AbortS
       const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(Math.min(PROBE_TIMEOUT_MS, remaining))]) });
       if (response.ok) {
         const body: unknown = await response.json();
-        if (typeof body === 'object' && body !== null && 'webSocketDebuggerUrl' in body && typeof body.webSocketDebuggerUrl === 'string' && body.webSocketDebuggerUrl !== '') {
+        const hasDebugger = typeof body === 'object' && body !== null && 'webSocketDebuggerUrl' in body;
+        if (hasDebugger && typeof body.webSocketDebuggerUrl === 'string' && body.webSocketDebuggerUrl !== '') {
           return 'Moli-Version' in body && typeof body['Moli-Version'] === 'string' ? body['Moli-Version'] : 'unknown';
         }
       }
     } catch {
-      // A listening process can still be starting its CDP handler.
     }
     await new Promise((resolve) => setTimeout(resolve, Math.min(POLL_MS, Math.max(0, deadline - Date.now()))));
   }
 }
 
-/** Names cancellation consistently, including a request cancelled before spawn. */
 function throwIfCancelled(signal: AbortSignal): void {
   if (signal.aborted) throw new Error('cancelled before the Moli CDP server answered');
 }
 
-/** Signals the process group, escalating even when only a wrapper's descendants remain. */
 async function stopMoliProcess(child: ChildProcess, graceMs: number): Promise<void> {
   if (child.pid === undefined) return;
   const exited = child.exitCode !== null || child.signalCode !== null
@@ -130,7 +119,6 @@ async function stopMoliProcess(child: ChildProcess, graceMs: number): Promise<vo
   await exited;
 }
 
-/** A POSIX group can outlive its leader; Windows tracks only the child. */
 function moliProcessGroupRunning(child: ChildProcess): boolean {
   if (process.platform === 'win32') return child.exitCode === null && child.signalCode === null;
   if (child.pid === undefined) return false;
@@ -142,18 +130,15 @@ function moliProcessGroupRunning(child: ChildProcess): boolean {
   }
 }
 
-/** Reaches a wrapper's child processes too on platforms with process groups. */
 function signalMoliProcess(child: ChildProcess, signal: NodeJS.Signals): void {
   if (child.pid === undefined) return;
   try {
     if (process.platform === 'win32') child.kill(signal);
     else process.kill(-child.pid, signal);
   } catch {
-    // The process may have exited between the check and the signal.
   }
 }
 
-/** Reserves an available loopback port long enough to learn its number. */
 function availableMoliPort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const probe = createServer();

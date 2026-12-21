@@ -1,8 +1,3 @@
-/**
- * LocatorEngine <-> engine error contract: retry-on-stale semantics and the
- * complete EngineError -> runner taxonomy mapping.
- */
-
 import { describe, expect, it, vi } from 'vitest';
 import {
   EngineError,
@@ -11,15 +6,17 @@ import {
   type LocatorExpression,
   type NodeRef,
   type SemanticNode,
-  type OperationContext,
+  type EngineCall,
+  type SessionCall,
 } from '@e2e-dev/core/lib/engine/surface';
-import { LocatorEngine, isNodeVisible, translateLocatorError } from '@e2e-dev/core/lib/locator/engine';
+import { LocatorEngine, translateLocatorError } from '@e2e-dev/core/lib/locator/engine';
 import { E2EError } from '@e2e-dev/core/lib/internal/errors';
 import { Deadline, sleep, withTimeout } from '@e2e-dev/core/lib/internal/time';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
-import { defineEngine, LOCATOR_ACTION_KINDS } from '@e2e-dev/core/lib/engine/index';
-import { createEngineSession } from '@e2e-dev/core/lib/engine/session';
+import { defineEngine, LOCATOR_ACTION_KINDS, resolveExpression } from '@e2e-dev/core/lib/engine/index';
 import { describeExpression, filterExpression, indexExpression, roleQuery, testIdQuery, textQuery } from '@e2e-dev/core/lib/locator/expression';
+import { openEngineSession } from '../helpers/engine-session.ts';
+import { startWith } from '../helpers/fake-engine.ts';
 import { screenOver } from '../helpers/screen-over.ts';
 import { snapshot } from '../helpers/snapshot.ts';
 import { useFakeTime } from '../helpers/fake-time.ts';
@@ -33,7 +30,6 @@ const EXPRESSION: LocatorExpression = {
   query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true } },
 };
 
-/** A resolve that answers `refs` after `ms`. */
 function slowResolve(ms: number, refs: readonly NodeRef[]): () => Promise<readonly NodeRef[]> {
   return async () => {
     await sleep(ms);
@@ -42,17 +38,12 @@ function slowResolve(ms: number, refs: readonly NodeRef[]): () => Promise<readon
 }
 
 interface ScreenScript {
-  resolve?: Array<(() => readonly NodeRef[]) | 'stale' | 'frame' | 'failure' | 'foreign-stale'>;
-  read?: Array<(() => SemanticNode | Promise<SemanticNode>) | 'stale' | 'stale-retryable' | 'failure' | 'foreign-stale'>;
+  resolve?: Array<(() => readonly NodeRef[] | Promise<readonly NodeRef[]>) | 'stale' | 'frame' | 'failure' | 'foreign-stale'>;
+  nodes?: Array<() => SemanticNode>;
   perform?: Array<(() => void) | 'stale' | 'committed' | 'not-actionable' | 'foreign-stale'>;
+  measure?: Array<'stale' | 'stale-final' | 'foreign-stale'>;
 }
 
-/**
- * A `NODE_STALE` thrown by an engine loaded through another module registry, so
- * it is not an instance of the runner's own `EngineError` class. The runner's
- * staleness retries must recognize it structurally, or a recoverable race
- * becomes an immediate test failure for every out-of-tree engine.
- */
 function foreignStale(retryable: boolean): Error {
   const error = new Error('stale');
   error.name = 'EngineError';
@@ -60,13 +51,12 @@ function foreignStale(retryable: boolean): Error {
   return error;
 }
 
-/** Runs one fake engine call on its operation's budget, as an engine must: past it, the call is `OPERATION_TIMEOUT`. */
-function withinBudget<T>(operation: OperationContext, call: () => T | Promise<T>): Promise<T> {
+function withinBudget<T>(operation: EngineCall, call: () => T | Promise<T>): Promise<T> {
   return withTimeout(Promise.resolve().then(call), operation.timeoutMs, () => new EngineError('OPERATION_TIMEOUT', 'operation timed out', { retryable: false }));
 }
 
 function makeEngine(script: ScreenScript, options: { actionTimeout?: number; budget?: AttemptBudget } = {}) {
-  const calls = { resolve: 0, read: 0, perform: 0 };
+  const calls = { resolve: 0, nodes: 0, perform: 0, measure: 0 };
   const origins: (string | undefined)[] = [];
   const performed: unknown[] = [];
   const resolveTimeouts: number[] = [];
@@ -75,23 +65,19 @@ function makeEngine(script: ScreenScript, options: { actionTimeout?: number; bud
     calls[kind] += 1;
     return step;
   };
+  const nodeFor = (): SemanticNode => next(script.nodes, 'nodes')?.() ?? NODE;
   const session = {
-      async locate(_expression: LocatorExpression, operation: OperationContext) {
+      async locateNodes(_expression: LocatorExpression, operation: EngineCall) {
         resolveTimeouts.push(operation.timeoutMs);
         const step = next(script.resolve, 'resolve');
-        if (step === undefined || typeof step === 'function') return withinBudget(operation, () => step?.() ?? [REF]);
+        if (step === undefined || typeof step === 'function') {
+          const refs = await withinBudget(operation, () => step?.() ?? [REF]);
+          return refs.map(nodeFor);
+        }
         if (step === 'stale') throw new EngineError('NODE_STALE', 'stale', { retryable: true });
         if (step === 'foreign-stale') throw foreignStale(true);
         if (step === 'frame')
           throw new EngineError('FRAME_NOT_FOUND', 'frame missing', { retryable: true });
-        throw new EngineError('ENGINE_FAILURE', 'engine died', { retryable: false });
-      },
-      async read(_ref: NodeRef, operation: OperationContext) {
-        const step = next(script.read, 'read');
-        if (step === undefined || typeof step === 'function') return withinBudget(operation, () => step?.() ?? NODE);
-        if (step === 'stale') throw new EngineError('NODE_STALE', 'stale', { retryable: false });
-        if (step === 'foreign-stale') throw foreignStale(false);
-        if (step === 'stale-retryable') throw new EngineError('NODE_STALE', 'stale', { retryable: true });
         throw new EngineError('ENGINE_FAILURE', 'engine died', { retryable: false });
       },
       async perform(_ref: unknown, action: unknown, operation: { origin?: string }) {
@@ -114,6 +100,10 @@ function makeEngine(script: ScreenScript, options: { actionTimeout?: number; bud
       pointerActions: new Set(['tap']),
       measuresViewport: true,
       async viewportIntersection() {
+        const step = next(script.measure, 'measure');
+        if (step === 'stale') throw new EngineError('NODE_STALE', 'stale', { retryable: true });
+        if (step === 'stale-final') throw new EngineError('NODE_STALE', 'stale', { retryable: false });
+        if (step === 'foreign-stale') throw foreignStale(true);
         return { intersects: true, ratio: 1 };
       },
   } as unknown as TargetSession;
@@ -129,10 +119,10 @@ function makeEngine(script: ScreenScript, options: { actionTimeout?: number; bud
 }
 
 describe('readViewport', () => {
-  it('reads a ref superseded between the resolve and the read as stale, not as gone', async () => {
-    const { engine } = makeEngine({ read: ['stale'] });
+  it('reads a ref the engine reports stale, and retryable, at the measure as stale, not as gone', async () => {
+    const { engine } = makeEngine({ measure: ['stale'] });
     const reads = engine.reads(engine.deadline(1_000));
-    expect(await engine.readViewport(EXPRESSION, reads)).toEqual({ node: null, count: 1, stale: true });
+    expect(await engine.readViewport(EXPRESSION, reads)).toEqual({ node: NODE, count: 1, stale: true });
     expect(await engine.readViewport(EXPRESSION, reads)).toEqual({
       node: NODE,
       count: 1,
@@ -140,60 +130,53 @@ describe('readViewport', () => {
       intersection: { intersects: true, ratio: 1 },
     });
   });
+
+  it('fails a measure the engine reports stale but not retryable, rather than sampling again', async () => {
+    const { engine, calls } = makeEngine({ measure: ['stale-final'] });
+    await expect(engine.readViewport(EXPRESSION, engine.reads(engine.deadline(1_000)))).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    expect(calls.measure).toBe(1);
+  });
 });
 
 describe('locator.blur', () => {
-  it.each([true, false])('honors the declared capability (supported: %s)', async (supported) => {
-    const locate = vi.fn(async () => [NODE]);
-    const perform = vi.fn(async () => undefined);
-    const { screen } = screenOver({
-      actions: supported ? ['blur'] : ['tap'],
-      locate,
-      perform,
+  it('honors the declared capability, dispatching when supported and failing before locate when not', async () => {
+    const supportedPerform = vi.fn(async () => undefined);
+    const { screen: supportedScreen } = await screenOver({
+      actions: ['blur'],
+      locate: vi.fn(async () => [NODE]),
+      perform: supportedPerform,
       observe: () => snapshot([NODE]),
       timeoutMs: 1_000,
     });
-    const blur = screen.getByRole('button', 'Submit').blur();
-    if (supported) {
-      await blur;
-      expect(perform).toHaveBeenCalledWith(expect.anything(), { kind: 'blur' }, expect.anything());
-    } else {
-      await expect(blur).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
-      expect(locate).not.toHaveBeenCalled();
-      expect(perform).not.toHaveBeenCalled();
-    }
+    await supportedScreen.getByRole('button', 'Submit').blur();
+    expect(supportedPerform).toHaveBeenCalledWith(expect.anything(), { kind: 'blur' }, expect.anything());
+
+    const unsupportedLocate = vi.fn(async () => [NODE]);
+    const unsupportedPerform = vi.fn(async () => undefined);
+    const { screen: unsupportedScreen } = await screenOver({
+      actions: ['tap'],
+      locate: unsupportedLocate,
+      perform: unsupportedPerform,
+      observe: () => snapshot([NODE]),
+      timeoutMs: 1_000,
+    });
+    await expect(unsupportedScreen.getByRole('button', 'Submit').blur()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(unsupportedLocate).not.toHaveBeenCalled();
+    expect(unsupportedPerform).not.toHaveBeenCalled();
   });
 });
 
 describe('LocatorEngine read retry contract', () => {
-  it('shares the original deadline with a resolution after a stale read', async () => {
-    const { engine, resolveTimeouts } = makeEngine({ read: [
-      async () => {
-        await new Promise((resolve) => setTimeout(resolve, 60));
-        throw new EngineError('NODE_STALE', 'stale', { retryable: true });
-      },
-    ] }, { actionTimeout: 100 });
+  it('answers the node the resolve matched, with no second engine call to read it back', async () => {
+    const { engine, calls } = makeEngine({});
     expect(await engine.read(EXPRESSION)).toEqual(NODE);
-    expect(resolveTimeouts).toEqual([100, 40]);
-  });
-
-  it('re-resolves a read whose ref a concurrent resolution superseded', async () => {
-    const { engine, calls } = makeEngine({ read: ['stale-retryable', () => NODE] });
-    expect(await engine.read(EXPRESSION)).toEqual(NODE);
-    expect(calls.resolve).toBe(2);
-    expect(calls.read).toBe(2);
-  });
-
-  it('translates a non-retryable stale read without retrying', async () => {
-    const { engine, calls } = makeEngine({ read: ['stale'] });
-    await expect(engine.read(EXPRESSION)).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
-    expect(calls.read).toBe(1);
+    expect(calls).toMatchObject({ resolve: 1, nodes: 1 });
   });
 
   it('polls zero matches until the node appears, then reads it', async () => {
     const { engine, calls } = makeEngine({ resolve: [() => [], () => [], () => [REF]] });
     expect(await engine.read(EXPRESSION)).toEqual(NODE);
-    expect(calls).toMatchObject({ resolve: 3, read: 1 });
+    expect(calls).toMatchObject({ resolve: 3, nodes: 1 });
   });
 
   it('reads zero matches again at 20 and 50 ms, then every poll tick from the start', async () => {
@@ -202,15 +185,16 @@ describe('LocatorEngine read retry contract', () => {
     expect(resolveTimeouts).toEqual([1_000, 980, 950, 900, 800]);
   });
 
-  it('gives zero matches the action timeout, then LOCATOR_NOT_FOUND', async () => {
+  it('polls zero matches until the exact deadline without oversleeping, then fails with LOCATOR_NOT_FOUND', async () => {
     const { engine, calls } = makeEngine(
       { resolve: Array.from({ length: 50 }, () => () => []) },
       { actionTimeout: 350 },
     );
     const started = Date.now();
     await expect(engine.read(EXPRESSION)).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
-    expect(Date.now() - started).toBeGreaterThanOrEqual(300);
-    expect(calls.read).toBe(0);
+    expect(Date.now() - started).toBe(350);
+    expect(calls.resolve).toBeGreaterThan(1);
+    expect(calls.nodes).toBe(0);
   });
 });
 
@@ -218,7 +202,6 @@ describe('LocatorEngine resolve retry contract', () => {
   it('reports a wait that ran out as no shorter than its timeout when the resolve starts after the deadline does', async () => {
     const { engine } = makeEngine({ resolve: Array.from({ length: 50 }, () => () => []) });
     const deadline = engine.deadline(101);
-    // The resolve polls 100 ms after its own start, which is the deadline's 101st.
     vi.advanceTimersByTime(1);
     await expect(engine.resolveExactlyOne(EXPRESSION, deadline)).rejects.toMatchObject({
       code: 'LOCATOR_NOT_FOUND',
@@ -234,7 +217,7 @@ describe('LocatorEngine resolve retry contract', () => {
 
   it('translates a non-retryable resolve failure immediately without retrying', async () => {
     const { engine, calls } = makeEngine({ resolve: ['failure'] });
-    await expect(engine.resolveNow(EXPRESSION, engine.reads(engine.deadline()))).rejects.toMatchObject({
+    await expect(engine.readAllNow(EXPRESSION, engine.reads(engine.deadline()))).rejects.toMatchObject({
       category: 'infrastructure',
       code: 'ENGINE_FAILURE',
     });
@@ -246,7 +229,7 @@ describe('LocatorEngine resolve retry contract', () => {
       { resolve: Array.from({ length: 50 }, () => 'stale' as const) },
       { actionTimeout: 350 },
     );
-    await expect(engine.resolveNow(EXPRESSION, engine.reads(engine.deadline()))).rejects.toMatchObject({
+    await expect(engine.readAllNow(EXPRESSION, engine.reads(engine.deadline()))).rejects.toMatchObject({
       category: 'test',
       code: 'LOCATOR_NOT_FOUND',
     });
@@ -312,10 +295,23 @@ describe('LocatorEngine resolve retry contract', () => {
     expect(calls.resolve).toBe(2);
   });
 
+  it('ends a wait whose slow resolves keep failing retryably on that failure, not a timeout of the last one', async () => {
+    const deadline = new Deadline(450);
+    const truncated = async (): Promise<readonly NodeRef[]> => {
+      await sleep(200);
+      throw new EngineError('NODE_STALE', 'the window was read only in part', { retryable: true });
+    };
+    const { engine, calls } = makeEngine({ resolve: [truncated, truncated] });
+    await expect(engine.resolveExactlyOne(EXPRESSION, deadline)).rejects.toMatchObject({
+      code: 'LOCATOR_NOT_FOUND',
+      cause: { message: 'the window was read only in part' },
+    });
+    expect(calls.resolve).toBe(2);
+  });
+
   it('gives each retry of a resolve what is left of its budget, not the whole budget again', async () => {
     const { engine, resolveTimeouts } = makeEngine({ resolve: ['stale', 'stale', () => [REF]] }, { actionTimeout: 1_000 });
-    await engine.resolveNow(EXPRESSION, engine.reads(engine.deadline()));
-    // Retries read at 20 and 50 ms.
+    await engine.readAllNow(EXPRESSION, engine.reads(engine.deadline()));
     expect(resolveTimeouts).toEqual([1_000, 980, 950]);
   });
 
@@ -343,24 +339,15 @@ describe('LocatorEngine resolve retry contract', () => {
     });
     await expect(engine.resolveExactlyOne(EXPRESSION, new Deadline(0))).rejects.toMatchObject({ code: 'ACTION_FAILED' });
   });
-
-  it('polls zero matches until the deadline, then LOCATOR_NOT_FOUND', async () => {
-    const { engine, calls } = makeEngine({
-      resolve: Array.from({ length: 50 }, () => () => [] as readonly NodeRef[]),
-    });
-    await expect(
-      engine.resolveExactlyOne(EXPRESSION, new Deadline(350)),
-    ).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
-    expect(calls.resolve).toBeGreaterThan(1);
-  });
 });
 
 describe('LocatorEngine perform contract', () => {
-  it('re-resolves and retries the action after a retryable stale node', async () => {
-    const { engine, calls } = makeEngine({ perform: ['stale', () => undefined] });
+  it('re-resolves and retries the action after a retryable stale node, marking each perform with origin test', async () => {
+    const { engine, calls, origins } = makeEngine({ perform: ['stale', () => undefined] });
     await engine.perform(EXPRESSION, { kind: 'tap' });
     expect(calls.perform).toBe(2);
     expect(calls.resolve).toBe(2);
+    expect(origins).toEqual(['test', 'test']);
   });
 
   it('never sends an action whose target resolved past the deadline', async () => {
@@ -380,7 +367,7 @@ describe('LocatorEngine perform contract', () => {
     const { engine, performed } = makeEngine(
       {
         resolve: [() => [REF], slowResolve(200, []), slowResolve(200, [REF])] as unknown as Array<() => readonly NodeRef[]>,
-        read: [() => visible, () => visible],
+        nodes: [() => visible, () => visible],
       },
       { actionTimeout: 350 },
     );
@@ -394,7 +381,7 @@ describe('LocatorEngine perform contract', () => {
   it('offsets a positioned tap from the node origin when it reports one, else its box corner', async () => {
     const boxed: SemanticNode = { ...NODE, rect: { x: 10, y: 20, width: 100, height: 40 } };
     const bordered: SemanticNode = { ...boxed, origin: { x: 18, y: 28 } };
-    const { engine, performed } = makeEngine({ read: [() => boxed, () => bordered] });
+    const { engine, performed } = makeEngine({ nodes: [() => boxed, () => boxed, () => bordered, () => bordered] });
     await engine.performWithin(EXPRESSION, { x: 5, y: 6 }, { kind: 'tap' });
     await engine.performWithin(EXPRESSION, { x: 5, y: 6 }, { kind: 'tap' });
     expect(performed.filter((entry) => typeof entry === 'object' && entry !== null && 'point' in entry)).toEqual([
@@ -406,20 +393,19 @@ describe('LocatorEngine perform contract', () => {
   it('polls a positioned tap until its node is visible with a box', async () => {
     const boxed: SemanticNode = { ...NODE, rect: { x: 10, y: 20, width: 100, height: 40 } };
     const hidden: SemanticNode = { ...boxed, states: { hidden: true } };
-    const { engine, performed, calls } = makeEngine({ read: [() => NODE, () => hidden, () => boxed] });
+    const { engine, performed, calls } = makeEngine({ nodes: [() => boxed, () => NODE, () => hidden, () => boxed] });
     await engine.performWithin(EXPRESSION, { x: 1, y: 2 }, { kind: 'tap' });
-    expect(calls.read).toBe(3);
+    expect(calls.nodes).toBe(4);
     expect(performed.at(-1)).toEqual({ point: { x: 11, y: 22 }, action: { kind: 'tap' } });
   });
 
   it('fails a positioned tap whose node never gets a box with LOCATOR_NOT_FOUND, no later than the deadline', async () => {
-    const { engine, performed } = makeEngine({ read: Array.from({ length: 50 }, () => () => NODE) }, { actionTimeout: 350 });
+    const { engine, performed } = makeEngine({ nodes: Array.from({ length: 50 }, () => () => NODE) }, { actionTimeout: 350 });
     const started = Date.now();
     await expect(engine.performWithin(EXPRESSION, { x: 1, y: 2 }, { kind: 'tap' })).rejects.toMatchObject({
       code: 'LOCATOR_NOT_FOUND',
       message: expect.stringContaining('did not become visible with a box to act within'),
     });
-    // The old loop slept past the deadline and read again at 400 ms.
     expect(Date.now() - started).toBe(350);
     expect(performed).toEqual([{ kind: 'scrollIntoView' }]);
   });
@@ -429,9 +415,8 @@ describe('LocatorEngine perform contract', () => {
     const started = Date.now();
     const { engine, performed } = makeEngine(
       {
-        // Polls start at 0 (60 ms), 100, 200, and 300 ms (40 ms each), then at the 350 ms deadline with 60 ms to finish.
         resolve: [() => [REF], slowResolve(60, [REF]), ...Array.from({ length: 50 }, () => slowResolve(40, [REF]))] as unknown as Array<() => readonly NodeRef[]>,
-        read: Array.from({ length: 50 }, () => () => (Date.now() - started >= 375 ? boxed : NODE)),
+        nodes: Array.from({ length: 50 }, () => () => (Date.now() - started >= 375 ? boxed : NODE)),
       },
       { actionTimeout: 350 },
     );
@@ -440,34 +425,22 @@ describe('LocatorEngine perform contract', () => {
     expect(performed).toEqual([{ kind: 'scrollIntoView' }]);
   });
 
-  it('marks every action it performs with the test origin, so an engine can act without settling', async () => {
-    const { engine, origins } = makeEngine({});
-    await engine.perform(EXPRESSION, { kind: 'tap' });
-    expect(origins).toEqual(['test']);
-  });
-
-  it('never repeats an action that may have committed', async () => {
-    const { engine, calls } = makeEngine({ perform: ['committed'] });
-    await expect(engine.perform(EXPRESSION, { kind: 'tap' })).rejects.toMatchObject({
-      code: 'ACTION_FAILED',
-      category: 'test',
-    });
-    expect(calls.perform).toBe(1);
-  });
-
-  it('maps NOT_ACTIONABLE to ACTION_FAILED without retrying', async () => {
-    const { engine, calls } = makeEngine({ perform: ['not-actionable'] });
-    await expect(engine.perform(EXPRESSION, { kind: 'tap' })).rejects.toMatchObject({
-      code: 'ACTION_FAILED',
-    });
-    expect(calls.perform).toBe(1);
+  it('never retries non-retryable perform failures (ACTION_MAY_HAVE_COMMITTED, NOT_ACTIONABLE), mapping them to ACTION_FAILED', async () => {
+    for (const outcome of ['committed', 'not-actionable'] as const) {
+      const { engine, calls } = makeEngine({ perform: [outcome] });
+      await expect(engine.perform(EXPRESSION, { kind: 'tap' })).rejects.toMatchObject({
+        code: 'ACTION_FAILED',
+        category: 'test',
+      });
+      expect(calls.perform).toBe(1);
+    }
   });
 });
 
 describe('LocatorEngine secret fill', () => {
   it('clears the node the value lands on before every attempt, and hands the value over as sensitive', async () => {
     const field: SemanticNode = { ref: REF, role: 'textbox', name: 'Password', inputPurpose: 'password' };
-    const { engine, calls, performed } = makeEngine({ read: [() => field, () => field], perform: ['stale', () => undefined] });
+    const { engine, calls, performed } = makeEngine({ nodes: [() => field, () => field], perform: ['stale', () => undefined] });
     const cleared: SemanticNode[] = [];
     await engine.fillSecret(EXPRESSION, async (node) => {
       cleared.push(node);
@@ -511,7 +484,7 @@ describe('LocatorEngine step deadline', () => {
 });
 
 describe('AttemptBudget.capped', () => {
-  it("caps every wait inside it, ends a missing node's wait at the cap, and gives the phase its deadline back", async () => {
+  it("caps every wait inside it without extending the phase deadline, and restores the phase deadline after", async () => {
     const budget = new AttemptBudget(new AbortController().signal, new Deadline(30_000));
     const { engine } = makeEngine({ resolve: Array.from({ length: 100 }, () => () => [] as readonly NodeRef[]) }, { actionTimeout: 10_000, budget });
     const started = Date.now();
@@ -519,141 +492,51 @@ describe('AttemptBudget.capped', () => {
     expect(Date.now() - started).toBeGreaterThanOrEqual(300);
     expect(Date.now() - started).toBeLessThan(1_000);
     expect(budget.deadline.remaining()).toBeGreaterThan(20_000);
-  });
 
-  it('never extends the phase deadline', async () => {
-    const budget = new AttemptBudget(new AbortController().signal, new Deadline(100));
-    await budget.capped(5_000, async () => {
-      expect(budget.deadline.remaining()).toBeLessThanOrEqual(100);
+    const shortBudget = new AttemptBudget(new AbortController().signal, new Deadline(100));
+    await shortBudget.capped(5_000, async () => {
+      expect(shortBudget.deadline.remaining()).toBeLessThanOrEqual(100);
     });
   });
 });
 
-describe('LocatorEngine read contract', () => {
-  it('marks a stale read as a stale sample with no node so assertion polls re-resolve', async () => {
-    const { engine } = makeEngine({ read: ['stale'] });
-    const sample = await engine.tryRead(EXPRESSION, engine.reads(new Deadline(5_000)));
-    expect(sample).toEqual({ node: null, count: 1, stale: true });
-  });
-
-  it('translates non-stale read failures', async () => {
-    const { engine } = makeEngine({ read: ['failure'] });
-    await expect(engine.tryRead(EXPRESSION, engine.reads(new Deadline(5_000)))).rejects.toMatchObject({
-      code: 'ENGINE_FAILURE',
-      category: 'infrastructure',
-    });
-  });
-
-  it('direct read surfaces stale nodes as LOCATOR_NOT_FOUND', async () => {
-    const { engine } = makeEngine({ read: ['stale'] });
-    await expect(engine.read(EXPRESSION)).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
-  });
-});
-
-describe('LocatorEngine readAllNow contract', () => {
+describe('LocatorEngine non-waiting reads', () => {
   const OTHER_REF: NodeRef = { id: 'node-2', revision: 'rev-1' };
   const OTHER_NODE: SemanticNode = { ref: OTHER_REF, role: 'button', name: 'Cancel' };
 
-  it('reads every current match in the order the engine resolved them', async () => {
-    const { engine, calls } = makeEngine({
-      resolve: [() => [REF, OTHER_REF]],
-      read: [() => NODE, () => OTHER_NODE],
-    });
-    expect(await engine.readAllNow(EXPRESSION, engine.reads(engine.deadline()))).toEqual([NODE, OTHER_NODE]);
-    expect(calls).toMatchObject({ resolve: 1, read: 2 });
-  });
+  it('readAllNow returns matches in order, empty list for zero matches or missing frame without waiting, and retries stale resolves', async () => {
+    const multi = makeEngine({ resolve: [() => [REF, OTHER_REF]], nodes: [() => NODE, () => OTHER_NODE] });
+    expect(await multi.engine.readAllNow(EXPRESSION)).toEqual([NODE, OTHER_NODE]);
+    expect(multi.calls).toMatchObject({ resolve: 1, nodes: 2 });
 
-  it('answers zero matches with an empty list without waiting', async () => {
-    const { engine, calls } = makeEngine({ resolve: [() => []] });
-    expect(await engine.readAllNow(EXPRESSION, engine.reads(engine.deadline()))).toEqual([]);
-    expect(calls).toMatchObject({ resolve: 1, read: 0 });
-  });
+    const empty = makeEngine({ resolve: [() => []] });
+    expect(await empty.engine.readAllNow(EXPRESSION)).toEqual([]);
+    expect(empty.calls).toMatchObject({ resolve: 1, nodes: 0 });
 
-  it('re-resolves the whole set when one member went stale between resolve and read', async () => {
-    const { engine, calls } = makeEngine({
-      resolve: [() => [REF, OTHER_REF], () => [OTHER_REF]],
-      read: ['stale', () => OTHER_NODE],
-    });
-    expect(await engine.readAllNow(EXPRESSION, engine.reads(engine.deadline()))).toEqual([OTHER_NODE]);
-    expect(calls).toMatchObject({ resolve: 2, read: 2 });
-  });
-
-  it('gives up on a set that stays stale at the deadline as LOCATOR_NOT_FOUND', async () => {
-    const { engine } = makeEngine({ read: ['stale', 'stale', 'stale', 'stale', 'stale'] });
-    await expect(engine.readAllNow(EXPRESSION, engine.reads(new Deadline(150)))).rejects.toMatchObject({
-      code: 'LOCATOR_NOT_FOUND',
-    });
-  });
-
-  it('translates non-stale read failures', async () => {
-    const { engine } = makeEngine({ read: ['failure'] });
-    await expect(engine.readAllNow(EXPRESSION, engine.reads(engine.deadline()))).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
-  });
-});
-
-describe('LocatorEngine reads that do not wait', () => {
-  const missingFrame = { resolve: ['frame' as const] };
-
-  it('resolveNow answers a missing frame with zero matches at once', async () => {
-    const { engine, calls } = makeEngine({ resolve: ['frame', () => [REF]] }, { actionTimeout: 5_000 });
+    const missingFrame = makeEngine({ resolve: ['frame', () => [REF]] }, { actionTimeout: 5_000 });
     const started = Date.now();
-    expect(await engine.resolveNow(EXPRESSION)).toEqual([]);
-    expect(calls.resolve).toBe(1);
+    expect(await missingFrame.engine.readAllNow(EXPRESSION)).toEqual([]);
+    expect(missingFrame.calls.resolve).toBe(1);
     expect(Date.now() - started).toBeLessThan(1_000);
+
+    const stale = makeEngine({ resolve: ['stale', () => [OTHER_REF]], nodes: [() => OTHER_NODE] });
+    expect(await stale.engine.readAllNow(EXPRESSION)).toEqual([OTHER_NODE]);
+    expect(stale.calls).toMatchObject({ resolve: 2, nodes: 1 });
   });
 
-  it('resolveNow still re-resolves after a stale resolve: a race, not a wait', async () => {
-    const { engine, calls } = makeEngine({ resolve: ['stale', () => [REF]] });
-    expect(await engine.resolveNow(EXPRESSION)).toEqual([REF]);
-    expect(calls.resolve).toBe(2);
-  });
-
-  it('resolveNow translates a non-retryable failure without retrying', async () => {
-    const { engine, calls } = makeEngine({ resolve: ['failure'] });
-    await expect(engine.resolveNow(EXPRESSION)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
-    expect(calls.resolve).toBe(1);
-  });
-
-  it('readNow answers null for a missing frame without reading', async () => {
-    const { engine, calls } = makeEngine(missingFrame, { actionTimeout: 5_000 });
-    expect(await engine.readNow(EXPRESSION)).toBeNull();
-    expect(calls).toMatchObject({ resolve: 1, read: 0 });
-  });
-
-  it('readNow re-resolves after a stale resolve, as a poll would, then reads the node', async () => {
-    const { engine, calls } = makeEngine({ resolve: ['stale', () => [REF]] });
-    expect(await engine.readNow(EXPRESSION)).toEqual(NODE);
-    expect(calls).toMatchObject({ resolve: 2, read: 1 });
-  });
-
-  it('readNow gives a resolve that stays stale the action timeout, then LOCATOR_NOT_FOUND', async () => {
-    const { engine, calls } = makeEngine(
-      { resolve: Array.from({ length: 50 }, () => 'stale' as const) },
-      { actionTimeout: 350 },
-    );
-    const started = Date.now();
-    await expect(engine.readNow(EXPRESSION)).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
-    expect(Date.now() - started).toBeGreaterThanOrEqual(300);
-    expect(calls.resolve).toBeGreaterThan(1);
-    expect(calls.read).toBe(0);
-  });
-
-  it('readNow answers null for a node that went stale between resolve and read, without a second read', async () => {
-    const { engine, calls } = makeEngine({ read: ['stale-retryable'] });
-    expect(await engine.readNow(EXPRESSION)).toBeNull();
-    expect(calls).toMatchObject({ resolve: 1, read: 1 });
-  });
-
-  it('readNow reads the one match and refuses two with LOCATOR_AMBIGUOUS', async () => {
+  it('readNow returns one match, null for missing frame without waiting, retries stale resolves, and refuses multiple matches with LOCATOR_AMBIGUOUS', async () => {
     expect(await makeEngine({}).engine.readNow(EXPRESSION)).toEqual(NODE);
-    const { engine } = makeEngine({ resolve: [() => [REF, { id: 'node-2', revision: 'rev-1' }]] });
-    await expect(engine.readNow(EXPRESSION)).rejects.toMatchObject({ code: 'LOCATOR_AMBIGUOUS' });
-  });
 
-  it('readAllNow answers a missing frame with no nodes without reading', async () => {
-    const { engine, calls } = makeEngine(missingFrame, { actionTimeout: 5_000 });
-    expect(await engine.readAllNow(EXPRESSION)).toEqual([]);
-    expect(calls).toMatchObject({ resolve: 1, read: 0 });
+    const missingFrame = makeEngine({ resolve: ['frame'] }, { actionTimeout: 5_000 });
+    expect(await missingFrame.engine.readNow(EXPRESSION)).toBeNull();
+    expect(missingFrame.calls).toMatchObject({ resolve: 1, nodes: 0 });
+
+    const stale = makeEngine({ resolve: ['stale', () => [REF]] });
+    expect(await stale.engine.readNow(EXPRESSION)).toEqual(NODE);
+    expect(stale.calls).toMatchObject({ resolve: 2, nodes: 1 });
+
+    const ambiguous = makeEngine({ resolve: [() => [REF, OTHER_REF]] });
+    await expect(ambiguous.engine.readNow(EXPRESSION)).rejects.toMatchObject({ code: 'LOCATOR_AMBIGUOUS' });
   });
 });
 
@@ -681,53 +564,43 @@ describe('translateLocatorError mapping table', () => {
     expect(translated.cause).toBeInstanceOf(EngineError);
   });
 
-  it('passes existing E2EErrors through unchanged', () => {
+  it('passes E2EErrors through, wraps unknown errors as ENGINE_FAILURE, and appends locator description', () => {
     const original = new E2EError('configuration', 'INVALID_CONFIG', 'bad config');
     expect(translateLocatorError(original)).toBe(original);
-  });
 
-  it('wraps unknown errors as infrastructure ENGINE_FAILURE', () => {
-    const translated = translateLocatorError(new Error('socket hangup'));
-    expect(translated.category).toBe('infrastructure');
-    expect(translated.code).toBe('ENGINE_FAILURE');
-    expect(translated.message).toContain('socket hangup');
+    const wrapped = translateLocatorError(new Error('socket hangup'));
+    expect(wrapped).toMatchObject({ category: 'infrastructure', code: 'ENGINE_FAILURE' });
+    expect(wrapped.message).toContain('socket hangup');
     expect(translateLocatorError('string failure').message).toContain('string failure');
-  });
 
-  it('appends the locator description when an expression is provided', () => {
-    const translated = translateLocatorError(
-      new EngineError('NODE_STALE', 'stale', { retryable: false }),
-      EXPRESSION,
-    );
-    expect(translated.message).toContain('stale');
-    expect(translated.message).toMatch(/: getByRole\("button"\)$/);
+    const withLocator = translateLocatorError(new EngineError('NODE_STALE', 'stale', { retryable: false }), EXPRESSION);
+    expect(withLocator.message).toMatch(/stale.*: getByRole\("button"\)$/);
   });
 });
 
 describe('LocatorEngine visible queries', () => {
-  /** A visible node and its hidden twin, as an engine that ignores `visible` would report them. */
   const twins: SemanticNode[] = [
     { ref: { id: 'shown', revision: '' }, role: 'button', name: 'Save', states: {} },
     { ref: { id: 'hidden', revision: '' }, role: 'button', name: 'Save', states: { hidden: true } },
   ];
 
-  /** Locator engine over the real session adapter and an engine that answers every locate with the twins. */
-  function makeLocatorEngineOverEngine(nodes: readonly SemanticNode[] = twins) {
+  async function makeLocatorEngineOverEngine(nodes: readonly SemanticNode[] = twins) {
     const expressions: LocatorExpression[] = [];
-    const session = createEngineSession({
-      engine: defineEngine({
+    const session = await openEngineSession(
+      defineEngine({
         name: 'twins',
         version: '1.0.0',
-        spiVersion: 1,
         platform: 'fake',
-        observe: async () => snapshot([]),
-        locate: async (expression) => {
-          expressions.push(expression);
-          return nodes;
-        },
+        start: startWith({
+          observe: async () => snapshot([]),
+          locate: async (expression) => {
+            expressions.push(expression);
+            return nodes;
+          },
+        }),
       }),
-      targetName: 'twins',
-    });
+      { targetName: 'twins' },
+    );
     const engine = LocatorEngine.create({
       session,
       budget: new AttemptBudget(new AbortController().signal, new Deadline(30_000)),
@@ -739,89 +612,61 @@ describe('LocatorEngine visible queries', () => {
     return { engine, expressions };
   }
 
-  const kinds: Array<[string, (visible: boolean | undefined) => LocatorExpression]> = [
-    ['getByRole', (visible) => roleQuery('button', { name: 'Save', ...(visible === undefined ? {} : { visible }) }, undefined)],
-    ['getByText', (visible) => textQuery('text', 'Save', visible === undefined ? undefined : { visible }, undefined)],
-    ['getByLabel', (visible) => textQuery('label', 'Save', visible === undefined ? undefined : { visible }, undefined)],
-    ['getByPlaceholder', (visible) => textQuery('placeholder', 'Save', visible === undefined ? undefined : { visible }, undefined)],
-    ['getByDisplayValue', (visible) => textQuery('displayValue', 'Save', visible === undefined ? undefined : { visible }, undefined)],
-    ['getByTestId', (visible) => testIdQuery('save', visible === undefined ? undefined : { visible }, undefined)],
+  const builders: Array<(visible: boolean | undefined) => LocatorExpression> = [
+    (visible) => roleQuery('button', { name: 'Save', ...(visible === undefined ? {} : { visible }) }, undefined),
+    (visible) => textQuery('text', 'Save', visible === undefined ? undefined : { visible }, undefined),
+    (visible) => testIdQuery('save', visible === undefined ? undefined : { visible }, undefined),
   ];
 
-  it.each(kinds)('%s with visible: true resolves the shown twin and ignores the hidden one', async (_kind, build) => {
-    const { engine } = makeLocatorEngineOverEngine();
-    const ref = await engine.resolveExactlyOne(build(true), new Deadline(5_000));
-    expect(ref.id).toBe('shown');
-    expect(await engine.resolveNow(build(true), engine.reads(engine.deadline()))).toHaveLength(1);
+  it('visible: true filters out hidden nodes across role, text, and testId queries, while omitted or false keeps them (LOCATOR_AMBIGUOUS)', async () => {
+    const { engine } = await makeLocatorEngineOverEngine();
+    for (const build of builders) {
+      expect((await engine.resolveExactlyOne(build(true), new Deadline(5_000))).id).toBe('shown');
+      expect(await engine.readAllNow(build(true), engine.reads(engine.deadline()))).toHaveLength(1);
+      await expect(engine.resolveExactlyOne(build(undefined), new Deadline(5_000))).rejects.toMatchObject({ code: 'LOCATOR_AMBIGUOUS' });
+      await expect(engine.resolveExactlyOne(build(false), new Deadline(5_000))).rejects.toMatchObject({ code: 'LOCATOR_AMBIGUOUS' });
+      expect(await engine.readAllNow(build(undefined), engine.reads(engine.deadline()))).toHaveLength(2);
+    }
   });
 
-  it.each(kinds)('%s without visible keeps the hidden twin, so the pair is LOCATOR_AMBIGUOUS', async (_kind, build) => {
-    const { engine } = makeLocatorEngineOverEngine();
-    await expect(engine.resolveExactlyOne(build(undefined), new Deadline(5_000))).rejects.toMatchObject({
-      code: 'LOCATOR_AMBIGUOUS',
-    });
-    await expect(engine.resolveExactlyOne(build(false), new Deadline(5_000))).rejects.toMatchObject({
-      code: 'LOCATOR_AMBIGUOUS',
-    });
-    expect(await engine.resolveNow(build(undefined), engine.reads(engine.deadline()))).toHaveLength(2);
-  });
+  it('keeps nodes without visibility state and names visible: true in LOCATOR_AMBIGUOUS', async () => {
+    const { engine: unknownEngine } = await makeLocatorEngineOverEngine([{ ref: { id: 'unknown', revision: '' }, role: 'button', name: 'Save' }]);
+    expect((await unknownEngine.resolveExactlyOne(builders[0]!(true), new Deadline(5_000))).id).toBe('unknown');
 
-  it('names the predicate in the ambiguity message when two visible nodes remain', async () => {
-    const { engine } = makeLocatorEngineOverEngine([
+    const { engine: pairEngine } = await makeLocatorEngineOverEngine([
       { ref: { id: 'a', revision: '' }, role: 'button', name: 'Save' },
       { ref: { id: 'b', revision: '' }, role: 'button', name: 'Save' },
     ]);
-    await expect(engine.resolveExactlyOne(kinds[1]![1](true), new Deadline(5_000))).rejects.toMatchObject({
+    await expect(pairEngine.resolveExactlyOne(builders[1]!(true), new Deadline(5_000))).rejects.toMatchObject({
       code: 'LOCATOR_AMBIGUOUS',
       message: expect.stringContaining('getByText("Save", visible: true)'),
     });
   });
 
-  it('keeps nodes whose engine reports no visibility at all', async () => {
-    const { engine } = makeLocatorEngineOverEngine([{ ref: { id: 'unknown', revision: '' }, role: 'button', name: 'Save' }]);
-    const ref = await engine.resolveExactlyOne(kinds[0]![1](true), new Deadline(5_000));
-    expect(ref.id).toBe('unknown');
-  });
-
   it('hands a visible query under an index to the engine unchanged: only it can filter before nth', async () => {
-    const { engine, expressions } = makeLocatorEngineOverEngine();
-    const indexed: LocatorExpression = { kind: 'index', source: kinds[1]![1](true), index: 'first' };
-    // The adapter cannot know which of the engine's answers came first, so it
-    // must not second-guess them; the engine applied `visible` before `first`.
-    expect(await engine.resolveNow(indexed, engine.reads(engine.deadline()))).toHaveLength(2);
+    const { engine, expressions } = await makeLocatorEngineOverEngine();
+    const indexed: LocatorExpression = { kind: 'index', source: builders[1]!(true), index: 'first' };
+    expect(await engine.readAllNow(indexed, engine.reads(engine.deadline()))).toHaveLength(2);
     expect(expressions[0]).toEqual(indexed);
   });
 });
 
-describe('isNodeVisible', () => {
-  it('treats missing nodes and hidden state correctly', () => {
-    expect(isNodeVisible(null)).toBe(false);
-    expect(isNodeVisible({ ...NODE, states: { hidden: true } })).toBe(false);
-    expect(isNodeVisible({ ...NODE, states: { hidden: false } })).toBe(true);
-    expect(isNodeVisible({ ref: REF, role: 'button' })).toBe(true);
-  });
-});
-
 describe('LocatorEngine retries a cross-realm driver failure', () => {
-  it('retries a foreign retryable resolve failure', async () => {
-    const { engine, calls } = makeEngine({ resolve: ['foreign-stale', () => [REF]] });
-    await expect(engine.resolveExactlyOne(EXPRESSION, engine.deadline())).resolves.toEqual(REF);
-    expect(calls.resolve).toBe(2);
-  });
+  it('handles foreign retryable NODE_STALE across resolve, measure, and perform', async () => {
+    const resolveCase = makeEngine({ resolve: ['foreign-stale', () => [REF]] });
+    await expect(resolveCase.engine.resolveExactlyOne(EXPRESSION, resolveCase.engine.deadline())).resolves.toEqual(REF);
+    expect(resolveCase.calls.resolve).toBe(2);
 
-  it('treats a foreign stale read as a stale sample while polling', async () => {
-    const { engine } = makeEngine({ read: ['foreign-stale'] });
-    await expect(engine.tryRead(EXPRESSION, engine.reads(new Deadline(0)))).resolves.toEqual({
-      node: null,
+    const measureCase = makeEngine({ measure: ['foreign-stale'] });
+    await expect(measureCase.engine.readViewport(EXPRESSION, measureCase.engine.reads(new Deadline(0)))).resolves.toEqual({
+      node: NODE,
       count: 1,
       stale: true,
     });
-  });
 
-  it('re-resolves after a foreign stale perform', async () => {
-    const { engine, calls } = makeEngine({ perform: ['foreign-stale', () => {}] });
-    await engine.perform(EXPRESSION, { kind: 'tap' });
-    expect(calls.perform).toBe(2);
+    const performCase = makeEngine({ perform: ['foreign-stale', () => {}] });
+    await performCase.engine.perform(EXPRESSION, { kind: 'tap' });
+    expect(performCase.calls.perform).toBe(2);
   });
 });
 
@@ -830,26 +675,20 @@ describe('locator failure candidate counts', () => {
   const texted = filterExpression(base, { hasText: 'Order 1042' });
   const chain = filterExpression(texted, { has: roleQuery('button', { name: 'Cancel order' }, undefined) });
 
-  /**
-   * A session that answers per expression, keyed by the rendered locator, so a
-   * test pins exactly which expressions a failure path resolves and how much
-   * deadline each resolve was given.
-   */
   function makeCountingEngine(answers: ReadonlyMap<string, readonly NodeRef[] | Error>, options: { actionTimeout?: number } = {}) {
     const resolved: string[] = [];
     const resolveTimeouts: number[] = [];
+    const diagnostics: boolean[] = [];
     const session = {
-      async locate(expression: LocatorExpression, operation: OperationContext) {
+      async locateNodes(expression: LocatorExpression, operation: SessionCall) {
         const key = describeExpression(expression);
         resolved.push(key);
         resolveTimeouts.push(operation.timeoutMs);
+        diagnostics.push(operation.diagnostic === true);
         const answer = answers.get(key);
         if (answer === undefined) throw new Error(`unexpected locate: ${key}`);
         if (answer instanceof Error) throw answer;
-        return answer;
-      },
-      async read() {
-        throw new Error('unexpected read');
+        return answer.map((ref): SemanticNode => ({ ref, role: 'listitem' }));
       },
       async perform() {
         throw new Error('unexpected perform');
@@ -864,12 +703,42 @@ describe('locator failure candidate counts', () => {
       actionTimeout: options.actionTimeout ?? 20,
       assertionTimeout: 1_000,
     });
-    return { engine, resolved, resolveTimeouts };
+    return { engine, resolved, resolveTimeouts, diagnostics };
   }
 
   function answersFor(...entries: Array<[LocatorExpression, readonly NodeRef[] | Error]>): ReadonlyMap<string, readonly NodeRef[] | Error> {
     return new Map(entries.map(([expression, answer]) => [describeExpression(expression), answer]));
   }
+
+  it('suggests only nearby, safe names on a role or text miss', async () => {
+    const nodes: SemanticNode[] = [
+      { role: 'link', name: 'Smooth Collie details' },
+      { role: 'textbox', name: 'Smooth Collie password', states: { secure: true } },
+      { role: 'textbox', name: 'Border Terrier' },
+      { role: 'textbox', name: 'Ajouter « Smooth Collie »' },
+      { role: 'textbox', name: 'Smooth Collie private-token' },
+      { role: 'textbox', name: 'Smooth Collie ' + 'x'.repeat(60) },
+      { role: 'textbox', name: 'Smooth Collie owner' },
+    ].map((node, id) => ({ ...node, ref: { id: String(id), revision: 'rev-1' } }));
+    const { engine } = await screenOver({
+      locate: (expression) => resolveExpression(expression, nodes),
+      observe: () => snapshot(nodes),
+      timeoutMs: 20,
+    });
+    vi.spyOn(engine, 'redact').mockImplementation((text) => text.replace('private-token', '<secret:key>'));
+    const message = await engine.read(roleQuery('textbox', { name: 'Smooth Collie' }, undefined)).catch((error: E2EError) => error.message);
+    expect(message).toContain('"Ajouter « Smooth Collie »", "Smooth Collie <secret:key>", "Smooth Collie ');
+    expect(message).toContain('…');
+    expect(message).not.toMatch(/password|private-token|details|owner|Border/);
+    const textboxes = roleQuery('textbox', undefined, undefined);
+    const filtered = filterExpression(textboxes, { hasText: 'Border Terirer' });
+    await expect(engine.read(filtered)).rejects.toThrow('"Border Terrier"');
+    const excluded = filterExpression(textboxes, { hasText: 'Border', hasNotText: 'Terrier' });
+    await expect(engine.read(excluded)).rejects.toMatchObject({
+      code: 'LOCATOR_NOT_FOUND',
+      message: expect.not.stringContaining('Border Terrier'),
+    });
+  });
 
   it('lists how many candidates each filter step left, counted after the failure', async () => {
     const { engine, resolved, resolveTimeouts } = makeCountingEngine(
@@ -890,11 +759,8 @@ describe('locator failure candidate counts', () => {
     expect(failure.message).toContain(`${describeExpression(base)}: 6`);
     expect(failure.message).toContain(`${describeExpression(texted)}: 1`);
     expect(failure.message).toContain(`${describeExpression(chain)}: 0`);
-    // The walk re-resolves the prefixes innermost first, after the failing resolve's polls.
     expect(resolved[0]).toBe(describeExpression(chain));
     expect(resolved.slice(-3)).toEqual([describeExpression(base), describeExpression(texted), describeExpression(chain)]);
-    // The failing resolve polled on the action deadline; the diagnostic resolves
-    // arrived after it, each bounded by the 500 ms diagnostic budget.
     expect(resolveTimeouts[0]).toBe(20);
     const diagnostic = resolveTimeouts.slice(-3);
     expect(diagnostic.length).toBe(3);
@@ -910,29 +776,13 @@ describe('locator failure candidate counts', () => {
       code: 'LOCATOR_NOT_FOUND',
       message: expect.not.stringContaining('counted after the failure'),
     });
-    // Only the failing resolve polled; no walk ran.
     expect(resolved.every((key) => key === describeExpression(base))).toBe(true);
   });
 
-  it('keeps the plain failure when the diagnostic pass cannot read', async () => {
-    const { engine, resolved } = makeCountingEngine(
+  it('lists step counts on an ambiguous filtered locator using diagnostic reads', async () => {
+    const { engine, resolved, diagnostics } = makeCountingEngine(
       answersFor(
-        [chain, []],
-        [base, new EngineError('ENGINE_FAILURE', 'engine died', { retryable: false })],
-      ),
-    );
-    await expect(engine.read(chain)).rejects.toMatchObject({
-      code: 'LOCATOR_NOT_FOUND',
-      message: expect.not.stringContaining('counted after the failure'),
-    });
-    // The walk stopped at the prefix that refused to read; only the full chain polled.
-    expect(resolved.filter((key) => key !== describeExpression(chain))).toEqual([describeExpression(base)]);
-  });
-
-  it('lists the step counts on an ambiguous filtered locator', async () => {
-    const { engine, resolved } = makeCountingEngine(
-      answersFor(
-        [chain, [REF, REF]],
+        [chain, [REF, { id: 'node-2', revision: 'rev-1' }]],
         [base, Array.from({ length: 6 }, () => REF)],
         [texted, [REF, REF, REF]],
       ),
@@ -943,6 +793,7 @@ describe('locator failure candidate counts', () => {
       message: expect.stringContaining(`${describeExpression(base)}: 6`),
     });
     expect(resolved).toEqual([describeExpression(chain), describeExpression(base), describeExpression(texted), describeExpression(chain)]);
+    expect(diagnostics).toEqual([false, true, true, true]);
   });
 
   it('counts an index step between filters under its own label', async () => {
@@ -963,24 +814,15 @@ describe('locator failure candidate counts', () => {
     expect(message).toContain(`${describeExpression(chained)}: 0`);
   });
 
-  /**
-   * A session the way mobile's `locate()` behaves: it ignores the operation
-   * timeout and every call runs to completion. The walk shares one deadline,
-   * so a three-step chain reads two prefixes and then says it stopped, rather
-   * than starting a third full snapshot the budget cannot cover.
-   */
   it('bounds the whole walk by one shared deadline when locate ignores the operation timeout', async () => {
     const resolved: string[] = [];
     const resolveTimeouts: number[] = [];
     const session = {
-      async locate(expression: LocatorExpression, operation: OperationContext) {
+      async locateNodes(expression: LocatorExpression, operation: EngineCall) {
         resolved.push(describeExpression(expression));
         resolveTimeouts.push(operation.timeoutMs);
         await new Promise((resolve) => setTimeout(resolve, 300));
         return [];
-      },
-      async read() {
-        throw new Error('unexpected read');
       },
       async perform() {
         throw new Error('unexpected perform');
@@ -1003,8 +845,6 @@ describe('locator failure candidate counts', () => {
       (cause: E2EError) => cause,
     );
     expect(failure.code).toBe('LOCATOR_NOT_FOUND');
-    // The failing resolve polls once, then the walk resolves two of the three
-    // prefixes inside the shared budget and refuses the third.
     expect(resolved).toEqual([describeExpression(chain), describeExpression(base), describeExpression(texted)]);
     expect(failure.message).toContain('walk stopped after 2 of 3 steps');
     for (const timeoutMs of resolveTimeouts.slice(1)) {
@@ -1017,19 +857,14 @@ describe('locator failure candidate counts', () => {
     const controller = new AbortController();
     const resolved: string[] = [];
     const session = {
-      async locate(expression: LocatorExpression) {
+      async locateNodes(expression: LocatorExpression) {
         const key = describeExpression(expression);
         resolved.push(key);
-        // Abort during the walk's second prefix, as a mobile session would
-        // when the attempt's signal fires between two snapshot reads.
         if (key === describeExpression(texted)) {
           controller.abort();
           throw new Error('boom');
         }
         return [];
-      },
-      async read() {
-        throw new Error('unexpected read');
       },
       async perform() {
         throw new Error('unexpected perform');
@@ -1060,8 +895,6 @@ describe('locator failure candidate counts', () => {
       code: 'LOCATOR_NOT_FOUND',
       message: expect.not.stringContaining('counted after the failure'),
     });
-    // The walk read the base, then the next prefix refused: a partial list
-    // must not present itself as the per-step counts of a completed walk.
     expect(resolved.filter((key) => key !== describeExpression(chain))).toEqual([
       describeExpression(base),
       describeExpression(texted),

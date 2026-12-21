@@ -4,7 +4,6 @@ import { collectModule, test } from '../../src/collect/registry.ts';
 
 const noop = async () => {};
 
-/** Each test's placement among the parallel scopes of the file `declare` registers, by title. */
 async function placements(declare: () => void): Promise<Record<string, { declared: boolean; ordered: string | undefined; suiteHooks: boolean }>> {
   const registration = await collectModule(async () => declare());
   const file = collectFromRegistration('/project', '/project/tests/a.e2e.ts', registration);

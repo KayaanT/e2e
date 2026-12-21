@@ -1,5 +1,3 @@
-/** Runs a provider's login and keeps the result; the CLI and embedders share it. */
-
 import { getProvider, type LoginOptionsById, type ProviderId } from './providers.ts';
 import { defaultCredentialStore, EnvCredentialStore } from './store.ts';
 import type { CredentialStore, OAuthCredentials, OAuthLoginCallbacks } from './types.ts';
@@ -18,7 +16,6 @@ export async function login<Id extends ProviderId>(providerId: Id, input: LoginI
   return credentials;
 }
 
-/** Forgets a stored login; true when there was one. */
 export async function logout(providerId: ProviderId, store: CredentialStore = defaultCredentialStore()): Promise<boolean> {
   if ((await store.get(providerId)) === undefined) return false;
   await store.remove(providerId);

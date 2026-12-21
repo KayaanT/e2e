@@ -1,9 +1,3 @@
-/**
- * Pages where the runner talks to the browser rather than the DOM: a fetch
- * the network verbs intercept, a native confirm, a board with hover, drag,
- * and upload targets, a pointer pad, and an iframe with its child document.
- */
-
 const nav = [
   { path: '/network', label: 'Network' },
   { path: '/dialogs', label: 'Dialogs' },
@@ -120,8 +114,6 @@ const pages = {
        </script>`,
   }),
 
-  // Coordinate input: a pad that reports where a tap landed relative to its
-  // own top-left corner, and where a swipe went down and lifted.
   '/pointer': () => ({
     title: 'Pointer',
     body: `<h1>Pointer</h1>
@@ -191,5 +183,4 @@ const pages = {
   }),
 };
 
-/** This group's routes and the nav entries it contributes, in order. */
 export const interaction = { nav, pages };

@@ -3,7 +3,6 @@ import { secretHandle } from '@e2e-dev/core/lib/secrets';
 import type { AgentParams } from '@e2e-dev/core/lib/types';
 import type { TestLineFills } from './test-lines.ts';
 
-/** Every configured secret, including credential passwords, declared in the session step. */
 export function sessionSecretParams(config: ResolvedConfig): AgentParams | undefined {
   if (config.allSecrets.size === 0) {
     return undefined;
@@ -12,7 +11,6 @@ export function sessionSecretParams(config: ResolvedConfig): AgentParams | undef
   return Object.fromEntries([...config.allSecrets.values()].map((secret) => [secret.name, secretHandle(secret)]));
 }
 
-/** The credentials and secret names used in test lines. */
 export function sessionFills(config: ResolvedConfig): TestLineFills {
   return {
     credentials: [...config.credentials.values()].map((credential) => ({
@@ -24,7 +22,6 @@ export function sessionFills(config: ResolvedConfig): TestLineFills {
   };
 }
 
-/** Lists the configured credentials and secret names in a session opening. */
 export function sessionSecretLines(config: ResolvedConfig): string[] {
   const lines: string[] = [];
 

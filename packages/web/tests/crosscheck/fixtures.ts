@@ -1,10 +1,3 @@
-/**
- * Pages the cross-check reads on every `pnpm test`. Each one packs one
- * family of HTML and ARIA semantics the tree maps, so a change to the reader
- * that moves any node away from Chrome or Playwright shows up as a line in
- * `expected.txt`. Add a page for a bug when the family is not here yet.
- */
-
 export interface FixturePage {
   readonly name: string;
   readonly html: string;
@@ -67,7 +60,13 @@ export const FIXTURE_PAGES: readonly FixturePage[] = [
       <button aria-hidden="FALSE">Shown</button>
       <button aria-labelledby="upper-reference">Fallback</button>
       <div aria-hidden="TRUE"><span id="upper-reference">Label <i style="display:none">whole</i></span></div>
-      <div role="button">Pick <div role="listbox"><div role="option" aria-selected="true">Chosen</div><div role="option" aria-selected="false">Other</div></div></div>
+      <div role="button">Pick <div role="listbox"><div role="option" aria-selected="TRUE">Chosen</div><div role="option" aria-selected="false">Other</div></div></div>
+      <div role="checkbox" aria-checked="TRUE" tabindex="0">Remember me</div>
+      <button aria-expanded="True">Menu</button>
+      <button aria-pressed="TrUe">Bold</button>
+      <div role="Button" tabindex="0">Save</div>
+      <div role="button" aria-disabled="TRUE">Delete</div>
+      <div role="Article"><header>Card</header></div>
     `,
   },
   {

@@ -84,7 +84,7 @@ test('signs in and opens settings', async ({ app, screen, context, electron }) =
 
 ## electron 测试夹具
 
-`electron` 测试夹具用于控制应用本身：启动、窗口、主进程、按键、对话框和下载。下文逐一演示各项用法。[Electron 引擎参考](/reference/electron#the-electron-fixture)列出了每个成员的参数、默认值和错误码。
+`electron` 测试夹具用于控制应用本身：启动、窗口、主进程、按键、对话框和下载。下文逐一演示各项用法。[Electron 引擎参考](/reference/electron#context-members)列出了每个成员的参数、默认值和错误码。
 
 ## 使用按测试定制的参数启动
 
@@ -109,8 +109,6 @@ test('opens on saved settings', async ({ electron, screen }) => {
 如果想在每个测试中都以这种方式启动，请在[测试夹具](/fixtures)中调用 `electron.launch()`。
 
 ## 处理多个窗口
-
-自 `e2e` 0.27.0 与 `@e2e-dev/electron` 0.2.0 起提供：更早的版本通过 `screen` 读取当前活动窗口。
 
 每个窗口都是测试 [`context`](/reference/context) 中的一个屏幕。`screen` 在整个测试期间始终指向第一个窗口。`context.waitForScreen()` 会执行打开另一个窗口的步骤，并将其作为独立的屏幕返回：
 

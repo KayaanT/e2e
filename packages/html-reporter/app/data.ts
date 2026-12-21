@@ -1,9 +1,3 @@
-/**
- * The report as the page reads it. Every shape is derived from `Report`, the
- * report-1 document `e2e` exports, so the page follows the wire format as it
- * changes instead of restating it.
- */
-
 import type { Report } from 'e2e';
 import type { ReportMedia, ReportPayload } from '../src/payload.ts';
 
@@ -16,9 +10,9 @@ export type ReportError = NonNullable<Attempt['error']>;
 export type ResultStatus = Result['status'];
 type SerialGroup = Run['serialGroups'][number];
 
-/** One attempt as the page shows it, whether the result keeps it or its serial group does. */
 export interface AttemptView {
   readonly index: number;
+  readonly cutRetry?: boolean;
   readonly status: Attempt['status'] | 'skipped';
   readonly durationMs: number;
   readonly startedAt: string;
@@ -31,28 +25,20 @@ export interface AttemptView {
   readonly environment: Attempt['environment'];
 }
 
-/** The page's whole model, built once from the payload. */
 export interface ReportModel {
   readonly run: Run;
   readonly media: ReportMedia;
-  /** Every selected result, in the order the run declared them. */
   readonly results: readonly Result[];
   readonly attempts: (result: Result) => readonly AttemptView[];
-  /** The targets the results ran on; a run can configure more than it selects. */
   readonly targetIds: ReadonlySet<string>;
-  /** Where the run's files are, from the project root, for the copied prompt. */
   readonly resultsDir: string;
   readonly traces: Readonly<Record<string, string>>;
-  /** Test file lines around each step and error, by file then line number. */
   readonly sources: ReportPayload['sources'];
 }
 
-/** Reads the payload the reporter embedded; undefined when the page was opened unfilled. */
 export function readPayload(): ReportPayload | undefined {
-  const text = document.getElementById('e2e-report')?.textContent;
-  if (text === undefined || text === null) return undefined;
-  const value: unknown = JSON.parse(text);
-  return typeof value === 'object' && value !== null ? (value as ReportPayload) : undefined;
+  const embedded = (globalThis as { e2eReportPayload?: unknown }).e2eReportPayload;
+  return typeof embedded === 'object' && embedded !== null ? (embedded as ReportPayload) : undefined;
 }
 
 export function buildModel(payload: ReportPayload): ReportModel {
@@ -71,7 +57,6 @@ export function buildModel(payload: ReportPayload): ReportModel {
   };
 }
 
-/** A result's attempts; a serial member's live on its group's attempts, keyed by test id. */
 function attemptViews(result: Result, groups: ReadonlyMap<string, SerialGroup>): AttemptView[] {
   if (result.serialGroupId === undefined) {
     return result.attempts.map((attempt) => ({
@@ -90,13 +75,14 @@ function attemptViews(result: Result, groups: ReadonlyMap<string, SerialGroup>):
   }
   return (groups.get(result.serialGroupId)?.attempts ?? []).map((attempt) => {
     const member = attempt.members.find((candidate) => candidate.testId === result.testId);
+    const hideGroupError = member?.status === 'passed' || (member?.status === 'skipped' && member.skip?.cause !== 'hook-failed');
     return {
       index: attempt.index,
+      cutRetry: attempt.cutRetry ?? (attempt.index > 0 && attempt.status === 'interrupted'),
       status: member?.status ?? attempt.status,
       durationMs: member?.durationMs ?? 0,
       startedAt: member?.startedAt ?? attempt.startedAt,
-      // The group's error is often another member's, so a member that passed never shows it; any other falls back to it.
-      error: member?.status === 'passed' ? member.error : (member?.error ?? attempt.error),
+      error: member?.error ?? (hideGroupError ? undefined : attempt.error),
       secondaryErrors: [...(member?.secondaryErrors ?? []), ...attempt.secondaryErrors],
       steps: member?.steps ?? [],
       appLog: member?.appLog ?? [],
@@ -107,7 +93,12 @@ function attemptViews(result: Result, groups: ReadonlyMap<string, SerialGroup>):
   });
 }
 
-/** The statuses the page filters by, in tab order, each with the results it covers. */
+export function verdictAttempt(result: Result, attempts: readonly AttemptView[]): AttemptView | undefined {
+  const failed = result.status === 'failed' || result.status === 'timed-out';
+  const reached = (status: AttemptView['status']) => (failed ? status === 'failed' || status === 'timed-out' : status === result.status);
+  return attempts.findLast((attempt) => !attempt.cutRetry && reached(attempt.status)) ?? attempts.at(-1);
+}
+
 export const STATUS_FILTERS = {
   all: () => true,
   failed: (status: ResultStatus) => status === 'failed' || status === 'timed-out',
@@ -123,29 +114,20 @@ export function isStatusFilter(value: string | null): value is StatusFilter {
   return value !== null && Object.hasOwn(STATUS_FILTERS, value);
 }
 
-/** Failed first, then flaky, interrupted, passed, skipped: what needs reading comes first. */
 const STATUS_RANK: Record<ResultStatus, number> = { failed: 0, 'timed-out': 0, flaky: 1, interrupted: 2, passed: 3, skipped: 4 };
 
 export function byStatus(a: Result, b: Result): number {
   return STATUS_RANK[a.status] - STATUS_RANK[b.status];
 }
 
-/** The test's name as the terminal prints it: describe titles, then the test, joined. */
 export function testTitle(result: Result): string {
   return `${result.titlePath.join(' › ')}${repeatSuffix(result)}`;
 }
 
-/** Tells `--repeat-each` runs apart the way the terminal does: ` (repeat #2)` past the first. */
 export function repeatSuffix(result: Result): string {
   return result.repeat === undefined || result.repeat === 0 ? '' : ` (repeat #${result.repeat})`;
 }
 
-/**
- * Whether a result matches the search text: every word starts a word of its
- * title, file, tags, target, or a named agent. Matching word starts only keeps
- * a short query from matching every test through a shared path or target
- * (`ge` inside `tests-agent/`).
- */
 export function matchesSearch(result: Result, search: string): boolean {
   const words = search.toLowerCase().split(/\s+/u).filter((word) => word !== '');
   if (words.length === 0) return true;
@@ -154,37 +136,29 @@ export function matchesSearch(result: Result, search: string): boolean {
   return words.every((word) => new RegExp(`(?:^|[^\\p{L}\\p{N}])${word.replaceAll(/[\\^$.*+?()[\]{}|/]/gu, '\\$&')}`, 'u').test(haystack));
 }
 
-/** The results that ran on `target`, or every result when it names none; an unknown target answers none. */
 export function onTarget(results: readonly Result[], target: string | undefined): readonly Result[] {
   return target === undefined ? results : results.filter((result) => result.targetId === target);
 }
 
-/**
- * The target a hash names, when the page can act on it: one the run carries
- * results for, and only on a run that selected more than one, since a
- * single-target run renders no tabs and so nothing could clear the choice.
- * Anything else is no target at all, the way an unknown status falls back to
- * every status.
- */
 export function selectedTarget(targetIds: ReadonlySet<string>, value: string | null | undefined): string | undefined {
   return value != null && targetIds.size > 1 && targetIds.has(value) ? value : undefined;
 }
 
-/**
- * The status tabs to render, in `STATUS_FILTERS` order: every status with
- * results, plus the active one even at 0, so a filter never strands itself
- * on a tab it hid.
- */
+export interface LoadWarning {
+  readonly shard?: number;
+  readonly text: string;
+}
+
+export function loadWarnings(run: Run): LoadWarning[] {
+  const own = run.systemLoad?.warning === undefined ? [] : [{ text: run.systemLoad.warning }];
+  const shards = (run.merge?.shards ?? []).flatMap(({ index, systemLoad }) => (systemLoad?.warning === undefined ? [] : [{ shard: index, text: systemLoad.warning }]));
+  return [...own, ...shards];
+}
+
 export function statusTabs(counts: Readonly<Record<StatusFilter, number>>, active: StatusFilter): StatusFilter[] {
   return (Object.keys(STATUS_FILTERS) as StatusFilter[]).filter((name) => name === 'all' || counts[name] > 0 || name === active);
 }
 
-/**
- * The URL an artifact opens at, by the payload's media mode: its file under
- * the link base, each segment encoded, or its embedded bytes. A hosted
- * video's own `http(s)` URL serves in either. Undefined when the page has
- * no media, or the artifact has nothing it can open.
- */
 export function artifactUrl(artifact: Artifact, media: ReportMedia): string | undefined {
   if (media.mode === 'none') return undefined;
   if (artifact.path !== undefined) {
@@ -196,54 +170,40 @@ export function artifactUrl(artifact: Artifact, media: ReportMedia): string | un
   return undefined;
 }
 
-/** Blob URLs of embedded files, made on first use: decoding every video up front would stall the page. */
 const blobUrls = new Map<string, string>();
 
-/** An embedded file as a blob URL, which a video can seek in; undefined when the reporter could not embed it. */
 function embeddedUrl(artifactPath: string, files: Readonly<Record<string, string>>): string | undefined {
   const cached = blobUrls.get(artifactPath);
   if (cached !== undefined) return cached;
   const dataUrl = Object.hasOwn(files, artifactPath) ? files[artifactPath] : undefined;
   const match = dataUrl === undefined ? null : /^data:([^;,]+);base64,/u.exec(dataUrl);
   if (dataUrl === undefined || match === null) return undefined;
-  const binary = atob(dataUrl.slice(match[0].length));
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
-  const url = URL.createObjectURL(new Blob([bytes], { type: match[1] ?? '' }));
-  blobUrls.set(artifactPath, url);
-  return url;
+  try {
+    const binary = atob(dataUrl.slice(match[0].length));
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+    const url = URL.createObjectURL(new Blob([bytes], { type: match[1] ?? '' }));
+    blobUrls.set(artifactPath, url);
+    return url;
+  } catch {
+    return dataUrl;
+  }
 }
 
-/** A video segment of an attempt and the span of the run it covers. */
 export interface TimedVideo {
   readonly artifact: Artifact;
   readonly url: string;
   readonly startsAt: number;
-  readonly endsAt: number;
 }
 
-/**
- * The attempt's playable videos in recording order, each ending where the
- * next of its session begins: a session the test opened beside its own
- * records at the same time as the test's, so its video ends no other's.
- */
 export function timedVideos(artifacts: readonly Artifact[], media: ReportMedia): TimedVideo[] {
   const videos = artifacts.flatMap((artifact) => {
     const url = artifact.kind === 'video' ? artifactUrl(artifact, media) : undefined;
     return url === undefined || artifact.startedAt === undefined ? [] : [{ artifact, url, startsAt: Date.parse(artifact.startedAt) }];
   });
-  const sorted = videos.toSorted((a, b) => a.startsAt - b.startsAt);
-  return sorted.map((video, index) => ({
-    ...video,
-    endsAt: sorted.slice(index + 1).find((next) => next.artifact.actor === video.artifact.actor)?.startsAt ?? Infinity,
-  }));
+  return videos.toSorted((a, b) => a.startsAt - b.startsAt);
 }
 
-/**
- * What a recording is called among an attempt's: the session's name for one
- * of a session the test opened beside its own, else `test` beside such
- * recordings, and its part number when the test's own video came in parts.
- */
 export function videoName(video: TimedVideo, videos: readonly TimedVideo[]): string {
   const { actor } = video.artifact;
   const own = videos.filter((candidate) => candidate.artifact.actor === actor);
@@ -252,29 +212,21 @@ export function videoName(video: TimedVideo, videos: readonly TimedVideo[]): str
   return own.length === videos.length ? part.trim() : `test${part}`;
 }
 
-/**
- * Where a step starts in the recording that was running then: the segment
- * and the second into it. A step before its session's first segment began
- * is at that segment's start, the way the trace page reads it.
- */
 export function videoPosition(step: Step, videos: readonly TimedVideo[]): { readonly video: number; readonly seconds: number } | undefined {
   const at = Date.parse(step.startedAt);
-  // A step is in the recording of the session it ran on, never in one of a session beside it.
   const ofSession = (video: TimedVideo): boolean => video.artifact.actor === step.actor;
-  const index = videos.findLastIndex((video) => ofSession(video) && video.startsAt <= at && at < video.endsAt);
+  const index = videos.findLastIndex((video) => ofSession(video) && video.startsAt <= at);
   if (index !== -1) return { video: index, seconds: (at - (videos[index]?.startsAt ?? at)) / 1000 };
   const first = videos.findIndex(ofSession);
   return first !== -1 && at < (videos[first]?.startsAt ?? 0) ? { video: first, seconds: 0 } : undefined;
 }
 
-/** How many `test.step` calls a step ran inside, for every step of `steps`. A step follows the one it ran in, so one pass counts them. */
 export function stepDepths(steps: readonly Step[]): (step: Step) => number {
   const depths = new Map<number, number>();
   for (const step of steps) depths.set(step.index, step.parent === undefined ? 0 : (depths.get(step.parent) ?? 0) + 1);
   return (step) => depths.get(step.index) ?? 0;
 }
 
-/** A step's api as the page names it: under the session it ran on when that is not the test's own. */
 export function stepCall(step: Step): string {
   return step.actor === undefined ? step.api : `${step.actor} › ${step.api}`;
 }
@@ -288,7 +240,6 @@ export function formatDuration(ms: number): string {
   return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
-/** A position in a video, to the tenth of a second: steps are often under one apart. `1:04.2`. */
 export function formatClock(seconds: number): string {
   const tenths = Math.floor(seconds * 10);
   return `${Math.floor(tenths / 600)}:${((tenths % 600) / 10).toFixed(1).padStart(4, '0')}`;

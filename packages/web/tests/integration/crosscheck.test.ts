@@ -1,11 +1,3 @@
-/**
- * The engine's tree against Chrome's accessibility tree and Playwright's
- * `getByRole` on the fixture pages, and on every web-benchmark scenario when
- * `CROSSCHECK_BENCHMARK_URL` names a running benchmark app. Disagreements
- * must match `tests/crosscheck/expected.txt`; `E2E_CROSSCHECK_UPDATE=1`
- * rewrites it (see `tests/crosscheck/expectations.ts`).
- */
-
 import path from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -36,7 +28,6 @@ afterAll(async () => {
   await browser?.close();
 });
 
-/** Checks the page as loaded and records its disagreements under `name`. */
 async function check(name: string): Promise<void> {
   const result = await crossCheck(page);
   expect(result.compared, `${name} compared no node`).toBeGreaterThan(0);

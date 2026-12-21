@@ -2,8 +2,8 @@ import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
 test.describe('price sorting', () => {
-  test.beforeEach(async ({ app }) => {
-    await app.open('/e/price-sorting');
+  test.beforeEach(async ({ screen }) => {
+    await screen.navigate('/e/price-sorting');
   });
 
   test('opens in the featured order with sale prices struck through', async ({ screen }) => {
@@ -25,8 +25,6 @@ test.describe('price sorting', () => {
     const sort = screen.getByLabel('Sort by');
     await sort.selectOption({ value: 'price-asc' });
     await expect(sort).toHaveValue('price-asc');
-    // Paid prices are socks 18, bottle 25, mug 12, lantern 54, backpack 49: a
-    // correct sort opens with the $12 mug. The page sorts the struck prices.
     await expect(screen.getByTestId('product-list').getByRole('listitem')).toContainText([
       'Merino Hiking Socks',
       'Steel Water Bottle',

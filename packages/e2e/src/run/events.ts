@@ -1,32 +1,12 @@
-/**
- * Structured run events: the run's single event spine.
- *
- * Every event is plain JSON data — the same records the report persists and
- * the worker IPC already carries, so a sink can forward them over any wire
- * without touching live handles. The list reporter consumes exactly this
- * stream (`ListReporter.handle`, report/list.ts), so no two consumers can
- * drift: there is one dispatch, not two. The report stays the canonical
- * record; the stream exists so consumers can render progress while the run
- * is still going.
- *
- * The emitter is the single writer: it stamps `seq` and `at`, so ordering
- * survives any transport that preserves per-connection order. A sink that
- * throws is quarantined for the rest of the run; a sink whose returned
- * promise rejects is quarantined once the rejection settles, so events
- * emitted before then may still reach it. Either way the quarantine is one
- * stderr line naming the sink and the event, and a broken consumer can never
- * fail the run.
- */
-
 import type { ExploreProgress } from '../explore/progress.ts';
 import { errorMessage, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
 import { timestamp } from '@e2e-dev/core/lib/internal/ids';
-import type { FilterOutcome } from '../report/build.ts';
+import type { FilterOutcome, ReportSystemLoad } from '../report/build.ts';
 import type { MachineInfo, RunnerInfo } from '../report/run-context.ts';
 import type { CiInfo } from '../internal/ci.ts';
 import type { GitInfo } from '../internal/git-info.ts';
-import { encodeResult, type AttemptRecord, type ResultRecord, type SerialGroupRecord, type WireResultRecord } from '@e2e-dev/core/lib/run/records';
-import type { StepProgress } from '@e2e-dev/core/lib/run/steps';
+import { encodeResult, type AttemptRecord, type ResultRecord, type SerialGroupRecord, type WireResultRecord } from './records.ts';
+import type { StepProgress } from './records.ts';
 import type { SourceLocation } from '@e2e-dev/core/lib/internal/source';
 
 /** The closed set of process exit codes a run can end with. */
@@ -170,7 +150,7 @@ export type RunEventFact =
   | {
       /**
        * What the run will execute, emitted once collection, selection, and
-       * every target's `prepare` are done: from here the run executes, so
+       * every target's `provision` are done: from here the run executes, so
        * this event's `at` is the run's start (the report's `startedAt`, the
        * list reporter's `Start at`), and a first-run download narrated
        * before it is not on the clock. `total` counts every test-target
@@ -236,7 +216,7 @@ export type RunEventFact =
       /**
        * One step of the run's setup, before any test: `started` as it begins,
        * `finished` once it is done, with how long it took. Collection and each
-       * target's engine `prepare` come before `collected`; the services and app
+       * target's engine `provision` come before `collected`; the services and app
        * commands start after it. A step that fails ends as a `run-error`
        * instead, and a step the interrupt cuts short reports nothing more.
        */
@@ -401,6 +381,8 @@ export type RunEventFact =
        * result id, as a path from the project root.
        */
       readonly traces?: Readonly<Record<string, string>>;
+      /** How hard the runner machine worked while tests ran, as in `report.json`. */
+      readonly systemLoad?: ReportSystemLoad | undefined;
     };
 
 /** Envelope stamped by the emitter: monotonic order and wall-clock time. */
@@ -422,25 +404,20 @@ export type RunEventOf<Type extends RunEventFact['type']> = Extract<RunEventFact
  */
 export type RunEventSink = (event: RunEvent) => void | Promise<void>;
 
-/** A sink with the label the stderr line names should it be quarantined. */
 export interface RunEventSubscriber {
   readonly name: string;
   readonly onEvent: RunEventSink;
-  /** Set for a sink that shows the run: it also gets the events emitted for `'viewers'` alone. */
   readonly viewer?: true;
-  /** Called once when the sink is quarantined, before the stderr line. */
   readonly onQuarantine?: () => void;
 }
 
 /** What `attempt-finished` carries of the attempt: its outcome, not its steps or artifacts. */
 export type RunEventAttempt = Pick<AttemptRecord, 'id' | 'index' | 'status' | 'startedAt' | 'durationMs' | 'error'>;
 
-/** The outcome of a finished attempt, as `attempt-finished` carries it. */
 export function toEventAttempt({ id, index, status, startedAt, durationMs, error }: AttemptRecord): RunEventAttempt {
   return { id, index, status, startedAt, durationMs, ...(error === undefined ? {} : { error }) };
 }
 
-/** Strips the live target from a result, keeping its stable identity. */
 export function toEventResult(record: ResultRecord): RunEventResult {
   return {
     ...encodeResult(record),
@@ -448,35 +425,17 @@ export function toEventResult(record: ResultRecord): RunEventResult {
   };
 }
 
-/**
- * Builds the run's single event writer over every configured sink. Sinks are
- * quarantined independently, so one broken sink cannot silence the
- * list reporter or vice versa, and each quarantine is one stderr line naming
- * the sink, the event, and the error.
- *
- * Each event is frozen before any sink sees it: every sink is handed the
- * same object, and none may rewrite it for the next. The freeze is one
- * level deep; the records an event carries are shared, read-only by contract.
- *
- * An event emitted for `'viewers'` reaches only the sinks that show the run:
- * what a sink prints while it is handed output, which must not come back to
- * it or to another sink that would print it again.
- */
 export function createRunEventEmitter(
   subscribers: readonly RunEventSubscriber[],
   warn: (line: string) => void,
 ): (fact: RunEventFact, audience?: 'viewers') => void {
   let seq = 0;
-  // A sink that emits while it is handed an event, as one that prints does,
-  // waits its turn: every sink sees the events in `seq` order.
   const pending: { readonly event: RunEvent; readonly viewers: boolean }[] = [];
   let delivering = false;
   const quarantined = new Set<RunEventSubscriber>();
   const quarantine = (subscriber: RunEventSubscriber, event: RunEvent, cause: unknown): void => {
-    // Several pending promises of one sink may reject; the first names it, the rest are already quarantined.
     if (quarantined.has(subscriber)) return;
     quarantined.add(subscriber);
-    // Told first: the line below is output the sink no longer shows.
     subscriber.onQuarantine?.();
     warn(`e2e: reporter "${subscriber.name}" threw on ${event.type}: ${errorMessage(cause)}; ignoring it for the rest of the run\n`);
   };
@@ -485,8 +444,6 @@ export function createRunEventEmitter(
       if (quarantined.has(subscriber) || (viewers && subscriber.viewer !== true)) continue;
       try {
         const result = subscriber.onEvent(event);
-        // An async sink's rejection must neither surface as an unhandled
-        // rejection nor keep the sink subscribed.
         if (result instanceof Promise) result.catch((cause: unknown) => quarantine(subscriber, event, cause));
       } catch (cause) {
         quarantine(subscriber, event, cause);

@@ -5,22 +5,10 @@ type Shape = "circle" | "square" | "diamond";
 
 const SEQUENCE: Shape[] = ["square", "circle", "diamond"];
 
-/**
- * Simulates a canvas-rendered app (Flutter, game engines, custom renderers):
- * the entire subtree is removed from the accessibility tree on both platforms
- * via `accessibilityElementsHidden` and `importantForAccessibility`, so a
- * hierarchy snapshot returns nothing actionable. The agent has to read the
- * on-screen instruction and tap the shapes in the right order purely from
- * pixels.
- */
 export default function VisionOnly() {
   const [progress, setProgress] = useState(0);
   const [failed, setFailed] = useState(false);
 
-  /**
-   * Advances the sequence when the tapped shape matches the next expected
-   * one; any wrong tap resets progress and shows a visual error flash.
-   */
   const handleTap = (shape: Shape) => {
     if (shape === SEQUENCE[progress]) {
       setFailed(false);

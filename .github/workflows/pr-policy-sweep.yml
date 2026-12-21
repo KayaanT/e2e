@@ -1,6 +1,6 @@
 name: pr-policy-sweep
 
-# Closes community PRs still flagged by pr-policy after 72 hours, and ones open
+# Closes community PRs still flagged by pr-triage after 72 hours, and ones open
 # for over a month with fewer than 2 positive reactions unless they carry
 # `needs:maintainer-decision`. `maintainer takeover` exempts a PR from both
 # (scripts/pr-policy/sweep.ts). A manual run is a dry run unless told otherwise.
@@ -35,6 +35,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: |
+            scripts/github
             scripts/pr-policy
             .github/actions/node
           persist-credentials: false

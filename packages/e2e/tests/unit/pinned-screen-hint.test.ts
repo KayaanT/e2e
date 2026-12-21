@@ -1,13 +1,6 @@
-/**
- * The hint on a locator or an assertion that found nothing on the pinned
- * `screen` while another screen is the active one: `screen` stays on the
- * first, and the element the test looks for is likely on the one the app
- * opened.
- */
-
 import { describe, expect, it } from 'vitest';
 import type { SemanticNode } from '@e2e-dev/core/lib/engine/index';
-import type { WindowContext } from '@e2e-dev/core/lib/types';
+import type { TestWindowContext as WindowContext } from '../../src/types/context.ts';
 import { expect as expectFixture } from '../../src/expect/index.ts';
 import { attemptFixtures } from '../helpers/attempt-fixtures.ts';
 import { engineFailure } from '../helpers/engine-runtime.ts';
@@ -15,15 +8,13 @@ import { createFakeEngine, type FakeEngineBehavior } from '../helpers/fake-engin
 
 const SUBMIT: SemanticNode = { ref: { id: 'node-1', revision: '' }, role: 'button', name: 'Submit', states: { hidden: false } };
 
-/** One Submit button matches every locator but the Download button's, which is on no screen. */
 const locate: NonNullable<FakeEngineBehavior['locate']> = (expression) => (JSON.stringify(expression).includes('Download') ? [] : [SUBMIT]);
 
 const HINT = 'screen stays on the first screen, and "Receipt" is active: take it with context.waitForScreen() or context.screens({ title: \'Receipt\' })';
 
-/** An attempt whose app opened a second screen titled `title`, active when `activate` says so. */
 async function withSecondScreen(title: string, activate: boolean, behavior: FakeEngineBehavior = { screens: {} }, signal?: AbortSignal) {
   const fake = createFakeEngine({ locate, ...behavior });
-  const { fixtures } = attemptFixtures(fake.engine, signal === undefined ? {} : { signal });
+  const { fixtures } = await attemptFixtures(fake.engine, signal === undefined ? {} : { signal });
   const context = fixtures.context as WindowContext;
   if (fake.screens !== undefined) {
     fake.screens.add(title);
@@ -87,7 +78,6 @@ describe('a locator that finds nothing on the pinned screen', () => {
     expect(await messageOf(single.fixtures.screen.getByRole('button', 'Download').tap({ timeout: 50 }))).not.toContain('screen stays');
     expect(single.listings()).toBe(0);
 
-    // A node that is there and fails the assertion is no element looked for on the wrong screen.
     const before = listings();
     const mismatch = await messageOf(expectFixture(fixtures.screen.getByRole('button', 'Submit')).toHaveAccessibleName('Sent', { timeout: 50 }));
     expect(mismatch).toContain('(match count 1)');

@@ -1,19 +1,10 @@
-/**
- * The emitted declarations are the public API. `tests/types/sdk-types.ts`
- * pins the removals against `src/`; this pins them against what the package
- * ships, so a re-export that creeps back through a barrel or a type alias
- * fails here even when the source assertions still hold.
- */
-
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-/** One built declaration file, read as text. */
 function declaration(relative: string): string {
   return readFileSync(new URL(`../../dist/${relative}`, import.meta.url), 'utf8');
 }
 
-/** Whether `text` mentions `name` as a whole word, in an export list or anywhere else. */
 function mentions(text: string, name: string): boolean {
   return new RegExp(`\\b${name}\\b`, 'u').test(text);
 }
@@ -29,7 +20,6 @@ describe('the built declarations', () => {
   });
 
   it('export nothing outside the runner consumed from e2e/agent', () => {
-    // `e2e/agent` re-exports the module `@e2e-dev/core` builds it in, so that module is what ships.
     expect(declaration('agent/public.d.ts')).toMatch(/export \* from '@e2e-dev\/core\/lib\/agent\/public';/u);
     const agent = readFileSync(new URL(import.meta.resolve('@e2e-dev/core/lib/agent/public').replace(/\.js$/u, '.d.ts')), 'utf8');
     expect(mentions(agent, 'defineTool')).toBe(true);

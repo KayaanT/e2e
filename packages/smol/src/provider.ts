@@ -1,5 +1,3 @@
-/** Chromium in smol machines as a `BrowserProvider` for the web engine. */
-
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:net';
 import path from 'node:path';
@@ -7,34 +5,23 @@ import type { BrowserLease, BrowserProvider, BrowserProviderScope, BrowserReleas
 import { ConfigurationError } from 'e2e/engine';
 import { smolMachines, type SmolMachine, type SmolMachines } from './machines.ts';
 
-/**
- * The browser's published port reaches its guest only when its source
- * published that port too. A TCP relay listens here before the browser is
- * ready and stays alive in every branch of the warm machine.
- */
-const IMAGE = 'mcr.microsoft.com/playwright:v1.65.2-noble';
+const IMAGE = 'mcr.microsoft.com/playwright:v1.66.0-noble';
 const GUEST_PORT = 80;
-/** Chromium's new headless mode binds DevTools to loopback whatever it is told, hence the relay. */
 const CHROMIUM_CDP_PORT = 9229;
 
-/** Where each browser saves downloads on its machine's own disk, read back through the SDK. */
 const DOWNLOADS_DIR = '/tmp/e2e-downloads';
 
 const DEFAULT_CPUS = 2;
 const DEFAULT_MEMORY_MB = 2048;
 
-/** How long a new browser has to answer on its DevTools endpoint. */
 const CDP_READY_MS = 60_000;
 
-/** How often, and how far apart, `sweep` tries to delete one machine. */
 const SWEEP_ATTEMPTS = 5;
 const SWEEP_RETRY_MS = 2_000;
 
-/** Where the app's source is mounted, and where the copy it runs from lives. */
 const APP_SOURCE_MOUNT = '/e2e-source';
 const APP_DIR = '/app';
 const APP_LOG = '/tmp/e2e-app.log';
-/** How long the app has to answer after `start`, in seconds. */
 const APP_READY_SECONDS = 180;
 
 /**
@@ -109,18 +96,15 @@ export interface SmolOptions {
   readonly app?: SmolApp | undefined;
 }
 
-/** A browser machine and the DevTools endpoint it publishes on this computer. */
 interface Browser {
   readonly machine: SmolMachine;
   readonly endpoint: string;
 }
 
-/** A short stable digest, for machine names the engine's socket paths can hold. */
 function digest(value: string): string {
   return createHash('sha256').update(value).digest('hex').slice(0, 8);
 }
 
-/** A port on this computer's loopback that nothing listens on right now. */
 async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = createServer();
@@ -133,7 +117,6 @@ async function freePort(): Promise<number> {
   });
 }
 
-/** Resolves once the DevTools endpoint answers, rejecting after `CDP_READY_MS` or on `signal`. */
 async function waitForCdp(endpoint: string, signal: AbortSignal): Promise<void> {
   const deadline = Date.now() + CDP_READY_MS;
   let last = 'no answer';
@@ -152,12 +135,10 @@ async function waitForCdp(endpoint: string, signal: AbortSignal): Promise<void> 
   throw new Error(`browser at ${endpoint} did not answer within ${CDP_READY_MS / 1000}s (${last})`);
 }
 
-/** Runs `command` in the background, past the end of the exec that starts it. */
 function detached(command: string, log = '/dev/null'): string {
   return `nohup setsid ${command} </dev/null >${log} 2>&1 &`;
 }
 
-/** Forward raw TCP so DevTools WebSocket upgrades keep their Host header and connection state. */
 const TCP_RELAY = `const net = require('node:net');
 const [listen, host, port, bind] = process.argv.slice(1);
 net.createServer((client) => {
@@ -172,12 +153,10 @@ net.createServer((client) => {
   peer.pipe(client);
 }).listen(Number(listen), bind);`;
 
-/** Run a TCP relay in the guest after the shell command returns. */
 function tcpRelay(listen: number, host: string, port: number, bind: string, log = '/dev/null'): string {
   return detached(`node -e ${shellQuote(TCP_RELAY)} ${listen} ${shellQuote(host)} ${port} ${shellQuote(bind)}`, log);
 }
 
-/** Start the pinned Chromium build and relay its DevTools and requested host ports. */
 function startScript(setup: string | undefined, hostPorts: readonly number[]): string {
   return [
     'set -e',
@@ -185,11 +164,8 @@ function startScript(setup: string | undefined, hostPorts: readonly number[]): s
     `mkdir -p ${DOWNLOADS_DIR}`,
     'chrome=$(find /ms-playwright -maxdepth 3 -type f -name chrome | head -n 1)',
     '[ -x "$chrome" ] || { echo "Playwright Chromium is missing from the browser image" >&2; exit 1; }',
-    // The machine's loopback is its own; the host's is behind host.smolvm.internal.
     ...hostPorts.map((port) => tcpRelay(port, 'host.smolvm.internal', port, '127.0.0.1')),
     tcpRelay(GUEST_PORT, '127.0.0.1', CHROMIUM_CDP_PORT, '0.0.0.0', '/tmp/e2e-cdp-relay.log'),
-    // A history restore from Chromium's back/forward cache emits no load event
-    // over CDP, so Playwright goBack({ waitUntil: 'load' }) otherwise hangs.
     detached(
       `"$chrome" --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage --no-first-run --no-default-browser-check --disable-features=BackForwardCache --remote-debugging-port=${CHROMIUM_CDP_PORT} --user-data-dir=/tmp/e2e-chromium about:blank`,
       '/tmp/e2e-chromium.log',
@@ -199,12 +175,11 @@ function startScript(setup: string | undefined, hostPorts: readonly number[]): s
   ].join('\n');
 }
 
-/** A shell variable name, the only form `app.env` names are exported under. */
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-/** Refuses a port the machine cannot give the browser's `localhost`: out of range, or one the browser itself uses. */
 function checkPort(what: string, port: unknown): void {
-  if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65_535 || port === GUEST_PORT || port === CHROMIUM_CDP_PORT) {
+  const valid = typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65_535;
+  if (!valid || port === GUEST_PORT || port === CHROMIUM_CDP_PORT) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
       `smol: ${what} must be a port from 1 to 65535 other than ${GUEST_PORT} and ${CHROMIUM_CDP_PORT}, which the browser uses; got ${JSON.stringify(port)}`,
@@ -212,12 +187,10 @@ function checkPort(what: string, port: unknown): void {
   }
 }
 
-/** `value` as one single-quoted shell word. */
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", String.raw`'\''`)}'`;
 }
 
-/** The script that copies the app in, runs its `setup`, starts it, and waits until it answers. */
 function appScript(app: SmolApp): string {
   const exports = Object.entries(app.env ?? {}).map(([name, value]) => `export ${name}=${shellQuote(value)}`);
   return [
@@ -228,7 +201,6 @@ function appScript(app: SmolApp): string {
     `cd ${APP_DIR}`,
     ...(app.setup === undefined ? [] : [app.setup]),
     detached(`sh -c ${shellQuote(app.start)}`, APP_LOG),
-    // Any HTTP status means the app answered; connection failures report 000.
     `ready=; for i in $(seq ${APP_READY_SECONDS * 4}); do code=$(curl -s -o /dev/null --max-time 1 -w '%{http_code}' http://127.0.0.1:${app.port}/) || true; if [ -n "$code" ] && [ "$code" != 000 ]; then ready=1; break; fi; sleep 0.25; done`,
     `[ -n "$ready" ] || { echo "the app did not answer on port ${app.port} within ${APP_READY_SECONDS}s:" >&2; tail -20 ${APP_LOG} >&2; exit 1; }`,
   ].join('\n');
@@ -259,13 +231,11 @@ export function smol(options: SmolOptions = {}): BrowserProvider {
   }
   const appSource = app === undefined ? undefined : path.resolve(app.source ?? '.');
   if (prepare !== undefined && scope === 'worker') {
-    // A worker-scope browser gives every attempt a new context, which never sees what prepare left in the default one.
     throw new ConfigurationError('INVALID_CONFIG', 'smol: prepare needs scope "attempt"; with scope "worker" every attempt gets a new browser context, so use sessions there');
   }
   const machines: SmolMachines = smolMachines();
   const prefixFor = (runId: string, targetName: string) => `e2e-${digest(`${runId}\n${targetName}`)}`;
 
-  /** Boots one browser machine, starts Chromium in it, and runs `prepare` on it. */
   const boot = async (request: BrowserRequest, name: string): Promise<Browser> => {
     request.signal.throwIfAborted();
     const hostPort = await freePort();
@@ -277,7 +247,6 @@ export function smol(options: SmolOptions = {}): BrowserProvider {
       memoryMb,
       port: { host: hostPort, guest: GUEST_PORT },
       labels: { e2e_run: request.runId, e2e_target: request.targetName },
-      // A worker-scope browser is made in the runner and read from a worker; an attempt-scope one lives and dies with its worker, so the engine deletes it when the worker exits however it exits.
       persistent: scope === 'worker',
       ...(appSource === undefined ? {} : { mount: { source: appSource, target: APP_SOURCE_MOUNT } }),
     });
@@ -288,24 +257,25 @@ export function smol(options: SmolOptions = {}): BrowserProvider {
       if (app !== undefined) await machine.shell(appScript(app), request.signal);
       await waitForCdp(endpoint, request.signal);
       if (prepare !== undefined) await prepare(endpoint);
+      request.signal.throwIfAborted();
       return { machine, endpoint };
     } catch (cause) {
+      const failure: unknown = request.signal.aborted ? request.signal.reason : cause;
       await machines.delete(name).catch(() => false);
-      throw cause;
+      throw failure;
     }
   };
 
-  /** Each slot's warm browser in this process, booted by the first attempt that needs it. */
-  const warm = new Map<string, Promise<Browser>>();
-  const warmFor = (request: BrowserRequest): Promise<Browser> => {
+  const warm = new Map<string, { readonly browser: Promise<Browser>; readonly signal: AbortSignal }>();
+  const warmFor = async (request: BrowserRequest): Promise<Browser> => {
     const slot = `${prefixFor(request.runId, request.targetName)}-w${request.slot}`;
-    let browser = warm.get(slot);
-    if (browser === undefined) {
-      // Use a new name even when a failed boot left an undeletable machine.
-      browser = boot(request, `${slot}-${randomBytes(6).toString('hex')}`);
-      warm.set(slot, browser);
-      // A timed-out attempt must not lend its still-running boot to a replacement worker.
-      const discard = () => { if (warm.get(slot) === browser) warm.delete(slot); };
+    let booting = warm.get(slot);
+    if (booting === undefined) {
+      const browser = boot(request, `${slot}-${randomBytes(6).toString('hex')}`);
+      const started = { browser, signal: request.signal };
+      booting = started;
+      warm.set(slot, started);
+      const discard = () => { if (warm.get(slot) === started) warm.delete(slot); };
       request.signal.addEventListener('abort', discard, { once: true });
       if (request.signal.aborted) discard();
       void browser.then(
@@ -313,7 +283,12 @@ export function smol(options: SmolOptions = {}): BrowserProvider {
         () => { request.signal.removeEventListener('abort', discard); discard(); },
       );
     }
-    return browser;
+    try {
+      return await booting.browser;
+    } catch (cause) {
+      if (booting.signal.aborted && cause === booting.signal.reason && !request.signal.aborted) return warmFor(request);
+      throw cause;
+    }
   };
 
   return {
@@ -321,20 +296,20 @@ export function smol(options: SmolOptions = {}): BrowserProvider {
     scope,
     async acquire(request: BrowserRequest): Promise<BrowserLease> {
       if (scope === 'worker') {
-        // A worker whose browser dropped leases a replacement for its slot while the dropped one is still held,
-        // in this process or the runner's, so every lease gets a name of its own.
         const name = `${prefixFor(request.runId, request.targetName)}-s${request.slot}-${randomBytes(3).toString('hex')}`;
         const { endpoint } = await boot(request, name);
         request.log(`browser machine ${name}`);
         return { id: name, cdpEndpoint: endpoint };
       }
+      const { attemptId } = request;
+      if (attemptId === undefined) throw new Error('smol attempt scope requires an attemptId');
+
       const source = await warmFor(request);
-      const name = `${source.machine.name}-${digest(request.attemptId ?? String(Date.now()))}`;
+      const name = `${source.machine.name}-${digest(attemptId)}`;
       const hostPort = await freePort();
       const started = Date.now();
       const endpoint = `http://127.0.0.1:${hostPort}`;
       try {
-        // A branch that fails partway can still leave a machine under its name.
         await source.machine.branch(name, { host: hostPort, guest: GUEST_PORT });
         await waitForCdp(endpoint, request.signal);
       } catch (cause) {
@@ -349,12 +324,10 @@ export function smol(options: SmolOptions = {}): BrowserProvider {
     },
     async sweep(context: BrowserReleaseContext): Promise<readonly string[]> {
       const prefix = prefixFor(context.runId, context.targetName);
-      // Longest name first, so a branch goes before the warm browser it came from.
       const open = (await machines.list()).filter((name) => name.startsWith(`${prefix}-`)).toSorted((a, b) => b.length - a.length);
       const deleted: string[] = [];
       const failed: string[] = [];
       for (const name of open) {
-        // A worker that just exited may still have the engine stopping its machines; a delete then fails until the stop settles.
         for (let attempt = 1; ; attempt += 1) {
           try {
             if (await machines.delete(name)) deleted.push(name);

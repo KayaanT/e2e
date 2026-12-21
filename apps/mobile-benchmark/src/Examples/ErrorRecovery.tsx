@@ -5,11 +5,6 @@ const LOAD_MS = 1500;
 
 type Phase = "loading" | "error" | "loaded";
 
-/**
- * Deterministic error-and-recovery loop: the first load always fails with a
- * retryable error banner, the retry always succeeds, and finishing the flow
- * requires confirming a destructive action through a modal.
- */
 export default function ErrorRecovery() {
   const [phase, setPhase] = useState<Phase>("loading");
   const [confirmVisible, setConfirmVisible] = useState(false);
@@ -24,9 +19,6 @@ export default function ErrorRecovery() {
     return () => clearTimeout(timer);
   }, []);
 
-  /**
-   * Retries the failed load; the second attempt deterministically succeeds.
-   */
   const handleRetry = () => {
     setPhase("loading");
     setTimeout(() => {

@@ -3,18 +3,13 @@ import type { Credential } from 'e2e';
 import { expect, openScenario, test } from './fixtures.ts';
 
 test.describe('login form', () => {
-  // The scenario's hardcoded account, declared once in e2e.config.ts. Every
-  // "valid" value below comes from here; only the invalid ones are literals.
   let account: Credential;
 
-  test.beforeEach(async ({ app, device, screen }) => {
+  test.beforeEach(async ({ context }) => {
     account = credentials.user('benchmark');
-    await openScenario({ app, device, screen }, 'Login Form');
+    await openScenario(context, 'Login Form');
   });
 
-  // With the keyboard open, iOS spends the first tap on dismissing it, and
-  // an iPhone keyboard has no dismiss key, so Return on the last field (which
-  // blurs a single-line input) dismisses it before every submit.
   test('rejects a malformed email', async ({ screen }) => {
     await screen.getByTestId('email-input').fill('not-an-email');
     await screen.getByTestId('password-input').fill(account.password);
@@ -36,11 +31,6 @@ test.describe('login form', () => {
     await screen.getByTestId('password-input').fill(account.password);
     await screen.getByTestId('password-input').press('Enter');
     await screen.getByTestId('login-button').tap();
-    // Submitting a secure field makes iOS offer to save the password in a
-    // sheet hosted by Safari over the app, a moment after the logged-in
-    // screen is up. It is not an alert to the engine, but its buttons are in
-    // the tree, and while it is up the app's are not. Android offers nothing,
-    // so the wait for the sheet is bounded.
     const notNow = screen.getByRole('button', 'Not Now');
     const offered = await notNow.waitFor({ timeout: 5_000 }).then(
       () => true,

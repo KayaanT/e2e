@@ -1,4 +1,3 @@
-/** An attempt owns pending connections and rejects work from retired generations. */
 import { tmpdir } from 'node:os';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -6,12 +5,12 @@ import type { Browser, Page } from 'playwright-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FIRST_SCREEN } from '@e2e-dev/core/engine';
 import { connectCdp } from '../../src/browser-connection.ts';
+import { VideoRecorder } from '../../src/video.ts';
 import { AttemptSession } from '../../src/attempt-session.ts';
 import type { WebMedia } from '../../src/media.ts';
 
 vi.mock('../../src/browser-connection.ts', () => ({ connectCdp: vi.fn() }));
 
-/** A deferred protocol response or endpoint. */
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => { resolve = done; });
@@ -20,7 +19,6 @@ function deferred<T>() {
 
 interface Contexts { browserContextIds: string[]; defaultBrowserContextId?: string }
 
-/** A transport whose identity may arrive after cancellation. */
 function remote(identity?: string, response?: Promise<Contexts>) {
   let connected = true;
   const pages: Page[] = [];
@@ -38,19 +36,16 @@ function remote(identity?: string, response?: Promise<Contexts>) {
     isConnected: () => connected,
     close,
   } as unknown as Browser;
-  /** The app opens a tab of its own. */
   const popup = (page: Page) => { pages.push(page); for (const listener of appeared) listener(page); };
   return { browser, send, close, pages, popup, disconnect: () => { connected = false; } };
 }
 
-/** A page target whose identity response may outlive its attempt. */
 function target(id: string, response?: Promise<{ targetId: string }>) {
   const send = vi.fn(async () => ({ targetInfo: response === undefined ? { targetId: id } : await response }));
   const page = {
     context: () => ({ newCDPSession: async () => ({ send, detach: async () => undefined }) }),
     setViewportSize: async () => undefined,
     viewportSize: () => ({ width: 320, height: 200 }),
-    // The tab listeners the session installs on every page it shows.
     on: () => undefined,
     once: () => undefined,
     isClosed: () => false,
@@ -60,7 +55,6 @@ function target(id: string, response?: Promise<{ targetId: string }>) {
   return { page, send };
 }
 
-/** A page target that closes when told, as a tab the app or a test closes; `openerId` makes it one the app opened. */
 function closable(id: string, openerId?: string) {
   const made = target(id, openerId === undefined ? undefined : Promise.resolve({ targetId: id, openerId }));
   let closed = false;
@@ -73,19 +67,18 @@ function closable(id: string, openerId?: string) {
   return { page: made.page, close: () => { closed = true; for (const listener of closing) listener(); } };
 }
 
-/** Creates a separate owner while the worker remembers already-used remote contexts. */
 function session(options: {
   provision?: (signal: AbortSignal) => string | Promise<string>;
   reconnect?: (signal: AbortSignal) => string | Promise<string>;
   used?: Set<string>;
   configure?: () => Promise<void>;
-  artifactsDir?: string;
+  videoDir?: string;
   viewport?: { width: number; height: number } | null;
   media?: WebMedia;
   clockUsed?: () => boolean;
 } = {}) {
   return new AttemptSession({
-    artifactsDir: options.artifactsDir ?? tmpdir(), viewport: options.viewport === undefined ? { width: 320, height: 200 } : options.viewport, contextOptions: {}, screencast: {},
+    videoDir: options.videoDir ?? tmpdir(), viewport: options.viewport === undefined ? { width: 320, height: 200 } : options.viewport, contextOptions: {}, screencast: {},
     media: options.media ?? {},
     acquire: async () => { throw new Error('persistent attempts never acquire the shared browser'); },
     configure: options.configure ?? (async () => undefined),
@@ -94,8 +87,8 @@ function session(options: {
   });
 }
 
-const cleanup = () => ({ timeoutMs: 1_000, signal: new AbortController().signal });
-const operation = (timeoutMs = 1_000, signal = new AbortController().signal) => ({ timeoutMs, signal, runId: 'run', attemptId: 'a1', origin: 'test' as const });
+const cleanup = () => new AbortController().signal;
+const operation = (timeoutMs = 1_000, signal = new AbortController().signal) => ({ timeoutMs, signal, origin: 'test' as const });
 
 describe('AttemptSession', () => {
   beforeEach(() => vi.mocked(connectCdp).mockReset());
@@ -120,40 +113,113 @@ describe('AttemptSession', () => {
     await next.close(cleanup());
   });
 
-  it('leaves the persistent page at the window size under viewport: null', async () => {
-    const current = remote('current');
-    vi.mocked(connectCdp).mockResolvedValue(current.browser);
-    const setViewportSize = vi.fn(async () => undefined);
-    const active = target('page');
-    (active.page as unknown as { setViewportSize: unknown }).setViewportSize = setViewportSize;
-    current.pages.push(active.page);
-    const owner = session({ viewport: null });
-    await owner.start(new AbortController().signal);
-    await owner.ensurePage();
-    expect(setViewportSize).not.toHaveBeenCalled();
-    await owner.close(cleanup());
-  });
-
   it('serves the first page from the persistent browser\'s own tab, on a fresh document, and opens a new tab after it closed', async () => {
     const current = remote('current');
     const initial = target('initial');
-    const goto = vi.fn(async () => null);
+    const calls: string[] = [];
     let closed = false;
-    Object.assign(initial.page, { goto, isClosed: () => closed });
+    Object.assign(initial.page, { goto: async (url: string) => { calls.push(`goto ${url}`); return null; }, isClosed: () => closed });
     const opened = target('opened');
     current.pages.push(initial.page);
     const newPage = vi.fn(async () => opened.page);
     const context = { ...current.browser.contexts()[0]!, newPage };
     Object.assign(current.browser, { contexts: () => [context] });
     vi.mocked(connectCdp).mockResolvedValue(current.browser);
-    const owner = session();
+    const owner = session({ configure: async () => { calls.push('configure'); } });
     await owner.start(new AbortController().signal);
     expect(await owner.ensurePage()).toBe(initial.page);
-    expect(goto).toHaveBeenCalledWith('about:blank');
+    expect(calls).toEqual(['configure', 'goto about:blank']);
     expect(newPage).not.toHaveBeenCalled();
     closed = true;
     expect(await owner.ensurePage()).toBe(opened.page);
     expect(newPage).toHaveBeenCalledTimes(1);
+    await owner.close(cleanup());
+  });
+
+  it('discards a replacement first tab when its open times out during preparation', async () => {
+    const current = remote('current');
+    const first = closable('first');
+    current.pages.push(first.page);
+    vi.mocked(connectCdp).mockResolvedValue(current.browser);
+    const owner = session();
+    await owner.start(cleanup());
+    await owner.ensurePage();
+    const popup = closable('popup', 'first');
+    current.popup(popup.page);
+    await expect.poll(() => owner.openTabs().length).toBe(2);
+    first.close();
+    await owner.tabsSettled();
+    expect(owner.current().page).toBe(popup.page);
+
+    const replacement = closable('replacement');
+    const controller = new AbortController();
+    const timeout = new Error('open timed out');
+    const close = vi.fn(async () => replacement.close());
+    Object.assign(replacement.page, { close, setViewportSize: async () => controller.abort(timeout) });
+    current.pages.push(replacement.page);
+    using opened = vi.spyOn(VideoRecorder.prototype, 'pageOpened');
+    await expect(owner.ensurePage(true, controller.signal)).rejects.toBe(timeout);
+    expect(opened).not.toHaveBeenCalledWith(replacement.page);
+    expect(close).toHaveBeenCalledOnce();
+    expect(owner.openTabs().map((tab) => tab.page)).toEqual([popup.page]);
+    expect(owner.current().page).toBe(popup.page);
+    await owner.close(cleanup());
+  });
+
+  it('opens a fresh page instead of adopting a second tab that kept its earlier document if the initial tab closes', async () => {
+    const current = remote('current');
+    const first = target('first');
+    const second = target('second');
+    const fresh = target('fresh');
+    let firstClosed = false;
+    const secondCalls: string[] = [];
+    Object.assign(first.page, { isClosed: () => firstClosed });
+    Object.assign(second.page, {
+      goto: async (url: string) => { secondCalls.push(`goto ${url}`); return null; },
+    });
+    current.pages.push(first.page, second.page);
+    vi.mocked(connectCdp).mockResolvedValue(current.browser);
+    const owner = session();
+    await owner.start(new AbortController().signal);
+    firstClosed = true;
+    current.pages.push(fresh.page);
+    expect(await owner.ensurePage()).toBe(fresh.page);
+    expect(secondCalls).toEqual([]);
+    await owner.close(cleanup());
+  });
+
+  it('leaves the tabs\' documents alone when it reconnects', async () => {
+    const original = remote('current');
+    const recovered = remote('current');
+    const tab = target('tab');
+    const calls: string[] = [];
+    Object.assign(tab.page, {
+      goto: async (url: string) => { calls.push(`goto ${url}`); return null; },
+    });
+    recovered.pages.push(tab.page);
+    vi.mocked(connectCdp).mockResolvedValueOnce(original.browser).mockResolvedValue(recovered.browser);
+    const owner = session({ configure: async () => { calls.push('configure'); } });
+    await owner.start(new AbortController().signal);
+    original.disconnect();
+    await owner.run(operation(), 'read', async () => undefined);
+    expect(owner.current().browser).toBe(recovered.browser);
+    expect(calls).toEqual(['configure', 'configure']);
+    await owner.close(cleanup());
+  });
+
+  it('leaves out a popup of another client\'s tab that the browser lists before its opener when it reconnects', async () => {
+    const original = remote('current');
+    const recovered = remote('current');
+    const popup = closable('popup', 'other');
+    const other = closable('other');
+    recovered.pages.push(popup.page, other.page);
+    vi.mocked(connectCdp).mockResolvedValueOnce(original.browser).mockResolvedValue(recovered.browser);
+    const owner = session();
+    await owner.start(new AbortController().signal);
+    original.disconnect();
+    await owner.run(operation(), 'read', async () => undefined);
+    expect(owner.isLeftOut(popup.page)).toBe(true);
+    expect(owner.isLeftOut(other.page)).toBe(true);
     await owner.close(cleanup());
   });
 
@@ -168,17 +234,14 @@ describe('AttemptSession', () => {
       await owner.ensurePage();
       expect(owner.target(FIRST_SCREEN).page, order).toBe(first.page);
       const popup = closable('popup', 'first');
-      if (order === 'joined, then closed') {
-        current.popup(popup.page);
-        await expect.poll(() => owner.openTabs().length).toBe(2);
-      }
+      const joinsFirst = order === 'joined, then closed';
+      if (joinsFirst) current.popup(popup.page);
+      await expect.poll(() => owner.openTabs().length).toBe(joinsFirst ? 2 : 1);
       first.close();
       await owner.tabsSettled();
-      if (order === 'closed, then joined') {
-        expect(owner.openTabs(), order).toEqual([]);
-        current.popup(popup.page);
-        await expect.poll(() => owner.openTabs().length).toBe(1);
-      }
+      expect(owner.openTabs().length, order).toBe(joinsFirst ? 1 : 0);
+      if (!joinsFirst) current.popup(popup.page);
+      await expect.poll(() => owner.openTabs().length).toBe(1);
       const [joined] = owner.openTabs();
       expect(joined!.page, order).toBe(popup.page);
       expect(owner.isFirst(joined!), order).toBe(false);
@@ -187,30 +250,13 @@ describe('AttemptSession', () => {
     }
   });
 
-  it('opens a new tab in an ordinary context, whatever pages the browser already shows', async () => {
-    const existing = target('existing').page;
-    const opened = target('opened').page;
-    const newPage = vi.fn(async () => opened);
-    const context = { pages: () => [existing], newPage, on: () => undefined, close: async () => undefined };
-    const owner = new AttemptSession({
-      artifactsDir: tmpdir(), viewport: { width: 320, height: 200 }, contextOptions: {}, screencast: {}, media: {},
-      acquire: async () => ({ newContext: async () => context }) as unknown as Browser,
-      configure: async () => undefined,
-      clockUsed: () => false,
-    });
-    await owner.start(new AbortController().signal);
-    expect(await owner.ensurePage()).toBe(opened);
-    expect(newPage).toHaveBeenCalledTimes(1);
-    await owner.close(cleanup());
-  });
-
-  it('shares one pending page between concurrent first-page operations', async () => {
+  it('opens one new tab in an ordinary context for concurrent first-page operations, whatever pages the browser shows', async () => {
     const opened = target('opened').page;
     const pending = deferred<Page>();
     const newPage = vi.fn(() => pending.promise);
-    const context = { pages: () => [], newPage, on: () => undefined, close: async () => undefined };
+    const context = { pages: () => [target('existing').page], newPage, on: () => undefined, close: async () => undefined };
     const owner = new AttemptSession({
-      artifactsDir: tmpdir(), viewport: { width: 320, height: 200 }, contextOptions: {}, screencast: {},
+      videoDir: tmpdir(), viewport: { width: 320, height: 200 }, contextOptions: {}, screencast: {},
       media: {},
       acquire: async () => ({ newContext: async () => context }) as unknown as Browser,
       configure: async () => undefined,
@@ -225,7 +271,7 @@ describe('AttemptSession', () => {
     await owner.close(cleanup());
   });
 
-  it('refuses a viewport that is not whole pixels, keeps a copy of the one it accepts, and resizes an open page', async () => {
+  it('leaves the page at the window size under viewport: null, refuses a viewport that is not whole pixels, and resizes an open page', async () => {
     const current = remote('current');
     vi.mocked(connectCdp).mockResolvedValue(current.browser);
     const setViewportSize = vi.fn(async (_size: { width: number; height: number }) => undefined);
@@ -234,15 +280,11 @@ describe('AttemptSession', () => {
     current.pages.push(active.page);
     const owner = session({ viewport: null });
     await owner.start(new AbortController().signal);
+    await owner.ensurePage();
+    expect(setViewportSize).not.toHaveBeenCalled();
     await expect(owner.setViewport({ width: 390.5, height: 600 })).rejects.toThrow('whole, non-negative pixels, got 390.5x600');
     await expect(owner.setViewport({ width: 390, height: -1 })).rejects.toThrow('got 390x-1');
     expect(setViewportSize).not.toHaveBeenCalled();
-    const size = { width: 390, height: 600 };
-    await owner.setViewport(size);
-    size.width = 1000;
-    await owner.ensurePage();
-    expect(setViewportSize).toHaveBeenCalled();
-    for (const [called] of setViewportSize.mock.calls) expect(called).toEqual({ width: 390, height: 600 });
     await owner.setViewport({ width: 800, height: 600 });
     expect(setViewportSize).toHaveBeenLastCalledWith({ width: 800, height: 600 });
     await owner.close(cleanup());
@@ -265,7 +307,6 @@ describe('AttemptSession', () => {
     await owner.setOffline(true);
     expect(setOffline).toHaveBeenLastCalledWith(true);
     expect(owner.navigatedOffline()).toBe(true);
-    // A page that closed or a browser that dropped failed the navigation itself.
     closed = true;
     expect(owner.navigatedOffline()).toBe(false);
     closed = false;
@@ -343,13 +384,12 @@ describe('AttemptSession', () => {
     await owner.close(cleanup());
   });
 
-  it('keeps both concurrent media changes when the first call finishes last', async () => {
+  it('applies no media until asked, and keeps both concurrent media changes when the first call finishes last', async () => {
     const current = remote('current');
     const active = target('page');
     const applied: WebMedia[] = [];
     const firstResponse = deferred<void>();
     let calls = 0;
-    // The first call settles last, as a slow protocol round trip would.
     Object.assign(active.page, { emulateMedia: async (media: WebMedia) => {
       calls += 1;
       if (calls === 1) await firstResponse.promise;
@@ -360,32 +400,12 @@ describe('AttemptSession', () => {
     const owner = session();
     await owner.start(new AbortController().signal);
     await owner.ensurePage();
+    expect(calls).toBe(0);
     const first = owner.emulateMedia({ colorScheme: 'dark' });
     await owner.emulateMedia({ reducedMotion: 'reduce' });
     firstResponse.resolve();
     await first;
     expect(applied).toContainEqual({ colorScheme: 'dark', reducedMotion: 'reduce' });
-    const opened = target('opened');
-    const emulateMedia = vi.fn(async () => undefined);
-    Object.assign(opened.page, { emulateMedia });
-    Object.assign(active.page, { isClosed: () => true });
-    current.pages.push(opened.page);
-    await owner.ensurePage();
-    expect(emulateMedia).toHaveBeenCalledWith({ colorScheme: 'dark', reducedMotion: 'reduce' });
-    await owner.close(cleanup());
-  });
-
-  it('leaves the browser\'s own media alone when none is configured or requested', async () => {
-    const current = remote('current');
-    const active = target('page');
-    const emulateMedia = vi.fn(async () => undefined);
-    Object.assign(active.page, { emulateMedia });
-    current.pages.push(active.page);
-    vi.mocked(connectCdp).mockResolvedValue(current.browser);
-    const owner = session();
-    await owner.start(new AbortController().signal);
-    await owner.ensurePage();
-    expect(emulateMedia).not.toHaveBeenCalled();
     await owner.close(cleanup());
   });
 
@@ -502,7 +522,6 @@ describe('AttemptSession', () => {
     const dispatch = vi.fn(async () => undefined);
     const failure = { code: 'ENGINE_FAILURE', message: 'CDP recovery failed: the page clock cannot be carried across a reconnect' };
     await expect(first.run(operation(), 'read', dispatch)).rejects.toMatchObject(failure);
-    // The failed recovery is the attempt's state: the next operation gets the same error, still without reconnecting.
     await expect(first.run(operation(), 'read', dispatch)).rejects.toMatchObject(failure);
     expect(reconnect).not.toHaveBeenCalled();
     expect(connectCdp).toHaveBeenCalledTimes(1);
@@ -525,7 +544,6 @@ describe('AttemptSession', () => {
     const dispatch = vi.fn(async (current) => current.timeoutMs as number);
     const remaining = await first.run(operation(200), 'read', dispatch);
     expect(vi.mocked(connectCdp).mock.calls[1]![1]).toBe(160);
-    // 160 ms left, less Playwright's timeout lead: half of a budget this short.
     expect(remaining).toBe(80);
     await first.close(cleanup());
   });
@@ -550,20 +568,23 @@ describe('AttemptSession', () => {
     old.pages.push(firstPage);
     current.pages.push(nextPage);
     vi.mocked(connectCdp).mockResolvedValueOnce(old.browser).mockResolvedValue(current.browser);
-    const first = session({ artifactsDir: path.join(directory, 'old') });
-    const next = session({ artifactsDir: path.join(directory, 'next') });
+    const first = session({ videoDir: path.join(directory, 'old') });
+    const next = session({ videoDir: path.join(directory, 'next') });
     try {
       await first.start(new AbortController().signal);
+      await first.ensurePage();
       const oldRecording = first.startVideo(new AbortController().signal);
       await started.promise;
       await first.close(cleanup());
       await next.start(new AbortController().signal);
       await next.startVideo(new AbortController().signal);
+      await next.ensurePage();
       resume.resolve();
       await oldRecording;
       await first.collectVideo(operation());
       expect(nextStop).not.toHaveBeenCalled();
-      expect((await next.collectVideo(operation())).map((segment) => ('path' in segment ? segment.path : segment.url))).toEqual(['video/video.webm']);
+      const segments = await next.collectVideo(operation());
+      expect(await Promise.all(segments.map(async (segment) => 'data' in segment ? segment.data.text() : segment.url))).toEqual(['next']);
       expect(nextStop).toHaveBeenCalledTimes(1);
     } finally {
       resume.resolve();

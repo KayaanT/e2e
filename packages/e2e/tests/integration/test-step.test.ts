@@ -1,13 +1,7 @@
-/**
- * `test.step()` in a real run: the report nests the calls a step made under
- * it, a failed call fails the steps around it, and a hook's step is a step
- * of the test like any other.
- */
-
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
-import { resultByTitle, runProject, type FixtureProject, type RunOutcome } from '../helpers/run-project.ts';
+import { counterTarget, resultByTitle, runProject, type FixtureProject, type RunOutcome } from '../helpers/run-project.ts';
 
 const SUITE = `import { test } from '@e2e-dev/web';
 
@@ -64,7 +58,7 @@ describe('test.step in a run', () => {
   });
 
   const steps = (title: string) =>
-    resultByTitle(outcome, title).attempts[0]!.steps.map((step) => [step.index, step.kind, step.api, step.label === '' ? '' : step.kind === 'step' ? step.label : '...', step.parent, step.phase, step.status]);
+    resultByTitle(outcome, title).attempts[0]!.steps.map((step) => [step.index, step.kind, step.api, step.label === '' || step.kind === 'step' ? step.label : '...', step.parent, step.phase, step.status]);
 
   it('records each step with the calls inside it as its children, in a report the schema takes', () => {
     const result = resultByTitle(outcome, 'reads the heading');
@@ -72,7 +66,7 @@ describe('test.step in a run', () => {
     assertValidReport(outcome.report);
     expect(steps('reads the heading')).toEqual([
       [0, 'step', 'test.step', 'Open the app', undefined, 'beforeEach', 'passed'],
-      [1, 'app', 'app.open', '...', 0, 'beforeEach', 'passed'],
+      [1, 'app', 'app.open', '', 0, 'beforeEach', 'passed'],
       [2, 'step', 'test.step', 'Read the heading', undefined, undefined, 'passed'],
       [3, 'step', 'test.step', 'Find it', 2, undefined, 'passed'],
       [4, 'locator', 'locator.waitFor', '...', 3, undefined, 'passed'],
@@ -108,7 +102,7 @@ describe('test.step in a run', () => {
   });
 });
 
-const TIMEOUTS = `import { test } from '@e2e-dev/web';
+const TIMEOUTS = `import { test } from 'e2e';
 
 test('times out in a call', { timeout: 1000 }, async ({ app, screen }) => {
   await app.open();
@@ -125,30 +119,28 @@ test('times out, then steps late', { timeout: 1000 }, async ({ app }) => {
 
 test('runs next', async ({ app, screen }) => {
   await app.open();
-  await screen.getByRole('heading').first().waitFor();
+  await screen.getByRole('button', 'Increment').waitFor();
   await new Promise((resolve) => setTimeout(resolve, 2500));
 });
 `;
 
 describe('test.step around a test timeout', () => {
-  let app: FixtureApp;
   let outcome: RunOutcome;
   let project: FixtureProject;
 
   beforeAll(async () => {
-    app = await startFixtureApp();
-    ({ outcome, project } = await runProject({ 'tests/timeouts.e2e.ts': TIMEOUTS }, { appUrl: app.url }));
+    ({ outcome, project } = await runProject({ 'tests/timeouts.e2e.ts': TIMEOUTS }, { config: { targets: [counterTarget('counter')] } }));
   });
 
-  afterAll(async () => {
+  afterAll(() => {
     project?.cleanup();
-    await app?.close();
   });
 
   const steps = (title: string) => resultByTitle(outcome, title).attempts[0]!.steps.map((step) => [step.api, step.status, step.error?.code]);
 
   it('cuts the call running in a step as the timeout cuts any call, not as one the test did not await', () => {
-    expect(resultByTitle(outcome, 'times out in a call').status).toBe('timed-out');
+    const result = resultByTitle(outcome, 'times out in a call');
+    expect(result.status, JSON.stringify(result.attempts[0]?.error)).toBe('timed-out');
     expect(steps('times out in a call').slice(1)).toEqual([
       ['test.step', 'cancelled', undefined],
       ['locator.waitFor', 'cancelled', 'CANCELLED'],

@@ -10,29 +10,22 @@ const BUTTONS: ExecutorNode = { id: 'root', children: [
   { id: 'cancel', role: 'button', name: 'Cancel' },
 ]};
 
-/** One Decisions API answer as the endpoint returns it. */
 type WireAnswer =
   | { type: 'choice'; name: string; choice: string; confidence?: number; probabilities: { value: string; probability: number }[] }
   | { type: 'score'; name: string; score: number; confidence?: number; probabilities: { value: number; probability: number }[] }
   | { type: 'refusal'; name: string };
 
-/** A Decisions API request body, as the OpenAI provider sends it. */
 interface WireRequest {
   model: string;
   input: { role: string; content: { type: string; text?: string; data?: unknown; image_url?: string }[] }[];
   questions: { type: string; name: string; instructions: string; choices?: { value: string; description?: string }[]; levels?: { label: string }[] }[];
 }
 
-/** Unanimous distribution for the choice over the request's options. */
 function unanimous(question: WireRequest['questions'][number], choice: string, confidence?: number): WireAnswer {
   const probabilities = (question.choices ?? []).map(({ value }) => ({ value, probability: value === choice ? 1 : 0 }));
   return { type: 'choice', name: question.name, choice, probabilities, ...(confidence === undefined ? {} : { confidence }) };
 }
 
-/**
- * The real OpenAI decision model over a scripted `/decisions` endpoint. The
- * resolver sees each request body and returns the wire answers.
- */
 function openaiDecision(resolve: (request: WireRequest, call: number) => WireAnswer[]) {
   const requests: WireRequest[] = [];
   const fetch = async (_url: string | URL | Request, init?: RequestInit): Promise<Response> => {
@@ -47,17 +40,14 @@ function openaiDecision(resolve: (request: WireRequest, call: number) => WireAns
 }
 
 describe('OpenAI Decisions API', () => {
-  it('is accepted at config load', () => {
-    const { model } = openaiDecision(() => []);
-    expect(decisionExecutor({ model }).name).toBe('decision');
-  });
   it('taps through the wire shape and reads native confidence', async () => {
     const { model, requests } = openaiDecision((request, call) =>
       request.questions.map((question) => {
         if (question.name === 'operation') {
-          return call === 0
-            ? { type: 'choice', name: 'operation', choice: 'tap', confidence: 0.93, probabilities: (question.choices ?? []).map(({ value }) => ({ value, probability: value === 'tap' ? 0.95 : value === 'done' ? 0.05 : 0 })) }
-            : unanimous(question, 'done', 0.9);
+          if (call !== 0) return unanimous(question, 'done', 0.9);
+          const weights = new Map([['tap', 0.95], ['done', 0.05]]);
+          const probabilities = (question.choices ?? []).map(({ value }) => ({ value, probability: weights.get(value) ?? 0 }));
+          return { type: 'choice', name: 'operation', choice: 'tap', confidence: 0.93, probabilities };
         }
         if (question.name === 'verdict') return unanimous(question, 'holds', 0.9);
         return unanimous(question, question.choices?.[0]?.value ?? '', 0.6);

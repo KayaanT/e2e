@@ -1,8 +1,5 @@
-/** The document shell every playground page shares: the stylesheet and the nav. */
-
 import { nav } from './pages/index.mjs';
 
-/** One page's content in the shell; the nav lists every registered page. */
 export function layout(title, body) {
   return `<!doctype html>
 <html lang="en">

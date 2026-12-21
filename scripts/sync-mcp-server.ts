@@ -1,9 +1,3 @@
-/**
- * Keep packages/e2e/server.json, the MCP Registry entry, on the runner's
- * version and name. `version-packages` runs it after `changeset version`, so
- * the release commit carries the entry `mcp-registry.yml` publishes. Use
- * --check in CI to report a stale entry.
- */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import runner from '../packages/e2e/package.json' with { type: 'json' };

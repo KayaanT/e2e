@@ -1,45 +1,29 @@
-/** The surface hands its launch the `chromiumSandbox` option, or the platform default without one. */
-import type { Browser } from 'playwright-core';
 import { afterEach, expect, it, vi } from 'vitest';
 import { defaultChromiumSandbox } from '../../src/browser-connection.ts';
-import { PlaywrightSurface, type WebOptions } from '../../src/surface.ts';
+import type { LaunchedChromium } from '../../src/chromium/launch.ts';
+import type { WebOptions } from '../../src/options.ts';
+import { startWorker, type AnyWorker } from '../helpers/harness.ts';
 
 const acquire = vi.hoisted(() => vi.fn());
-vi.mock('../../src/browser-connection.ts', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/browser-connection.ts')>()),
-  BrowserConnection: class {
-    acquire = acquire;
-    dispose = async () => undefined;
-  },
+vi.mock('../../src/chromium/launch.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/chromium/launch.ts')>()),
+  launchChromium: acquire,
 }));
 
-let surfaces: PlaywrightSurface[] = [];
+let workers: AnyWorker[] = [];
 
 async function launchedSandbox(options: WebOptions): Promise<unknown> {
   acquire.mockReset();
-  acquire.mockResolvedValue({} as unknown as Browser);
-  const surface = new PlaywrightSurface(options);
-  surfaces.push(surface);
-  await surface.init({
-    runId: 'run',
-    targetName: 'web',
-    projectRoot: process.cwd(),
-    app: {},
-    env: {},
-    headed: false,
-    workerSlot: 0,
-    signal: new AbortController().signal,
-    log: () => undefined,
-  });
+  acquire.mockResolvedValue({ close: async () => undefined } as unknown as LaunchedChromium);
+  const { worker } = await startWorker(options);
+  workers.push(worker);
   expect(acquire).toHaveBeenCalledOnce();
   return (acquire.mock.calls[0]![0] as { chromiumSandbox: unknown }).chromiumSandbox;
 }
 
 afterEach(async () => {
-  for (const surface of surfaces) {
-    await surface.dispose({ timeoutMs: 1_000, signal: new AbortController().signal });
-  }
-  surfaces = [];
+  for (const worker of workers) await worker.dispose({ signal: AbortSignal.timeout(1_000) });
+  workers = [];
 });
 
 it('launches with the platform default when the option is omitted', async () => {

@@ -1,4 +1,3 @@
-/** Links to a YouTube video in a new tab: thumbnail on the left, title and subtitle on the right. */
 export const VideoCard = ({ id, title, subtitle }) => (
   <a
     className="video-card"

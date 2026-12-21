@@ -1,10 +1,3 @@
-/**
- * Lazy loader for the optional `ai` peer dependency. Deterministic suites and custom
- * executors never load the AI SDK; everything model-backed funnels through
- * here, so the install weight is opt-in and the failure mode is one clear
- * MODEL_UNAVAILABLE instead of a module-resolution crash at startup.
- */
-
 import type { LanguageModel } from 'ai';
 import { isModelInstance } from '../config/agent.ts';
 import { ConfigurationError } from '../internal/errors.ts';
@@ -12,23 +5,11 @@ import { realmSlot } from '../internal/realm-slot.ts';
 import type { ModelInstance } from '../types.ts';
 import { AgentError } from './error.ts';
 
-/**
- * The SDK as every release in the `ai@^7` peer range exports it. Exports added
- * in a later 7.x minor are left out, so reading one is a type error rather
- * than an undefined at runtime; match those errors by name instead.
- */
 export type AiSdk = Omit<typeof import('ai'), 'ToolChoiceViolationError'>;
 
 /** A live AI SDK language model, as accepted by `generateText`. */
 export type SdkLanguageModel = Exclude<LanguageModel, string>;
 
-/**
- * Narrows a structurally verified model instance to the SDK model type. The
- * one place this cast lives; everything downstream takes the checked type.
- * It sits here, at the SDK boundary, and not in config resolution: the
- * resolved config is in the type closure of the `e2e` entry, and this is the
- * only module the `ai` types may enter from.
- */
 export function asSdkLanguageModel(instance: ModelInstance): SdkLanguageModel {
   if (!isModelInstance(instance)) {
     throw new ConfigurationError(
@@ -39,14 +20,6 @@ export function asSdkLanguageModel(instance: ModelInstance): SdkLanguageModel {
   return instance as SdkLanguageModel;
 }
 
-/**
- * The cache lives on `globalThis`, not in module state: config and test
- * modules may import a copy of e2e other than the runner's, so an executor
- * constructed in config code and the runner's own model plumbing would
- * otherwise hold two separate caches, and two separate `ai` module instances
- * whose error classes fail each other's instanceof checks. One slot, one SDK
- * instance, every copy.
- */
 const cacheSlot = realmSlot<{ loaded?: AiSdk; failure?: Error }>('e2e.ai-sdk.v1');
 
 function cache(): { loaded?: AiSdk; failure?: Error } {
@@ -58,7 +31,6 @@ function cache(): { loaded?: AiSdk; failure?: Error } {
   return state;
 }
 
-/** Loads and caches the AI SDK, or fails with MODEL_UNAVAILABLE. */
 export async function loadAiSdk(): Promise<AiSdk> {
   const state = cache();
   if (state.loaded !== undefined) return state.loaded;
@@ -72,23 +44,14 @@ export async function loadAiSdk(): Promise<AiSdk> {
   }
 }
 
-/**
- * The SDK when the optional peer is installed, else undefined: for the seams
- * that have a way to do their job without it.
- */
 export async function loadAiSdkIfInstalled(): Promise<AiSdk | undefined> {
   return loadAiSdk().catch(() => undefined);
 }
 
-/** The SDK when an earlier call loaded it, else undefined; never loads it. */
 export function loadedAiSdk(): AiSdk | undefined {
   return cache().loaded;
 }
 
-/**
- * The already-loaded SDK, for the few synchronous seams (error-class checks)
- * that run strictly after an async caller primed the cache.
- */
 export function aiSdk(): AiSdk {
   const state = cache();
   if (state.loaded === undefined) {

@@ -1,24 +1,3 @@
-/**
- * Puts every public package's peer on another public package back to the
- * wide range main keeps.
- *
- * `changeset version --snapshot canary` pins those peers to the siblings'
- * exact canary versions: a prerelease satisfies no `>=x <1` range, so
- * changesets treats the sibling as out of range and rewrites the peer. The
- * published tarballs need the pin (`init` installs the matching runner
- * canary); the `chore: release` commit must not keep it, or every later
- * release of the sibling cascades a patch to each dependent and a consumer who
- * updates the sibling alone hits an unmet peer. A pin becomes
- * `>=<major.minor.patch> <major+1>` of the sibling as versioned, the
- * prerelease suffix dropped. A peer already in that shape keeps its floor: an
- * engine a runner minor left alone still names the runner it was built
- * against.
- *
- * Usage: `node scripts/restore-peer-ranges.ts`, after `changeset publish` and
- * before the commit; `pnpm run canary:publish` runs it. `check-peer-ranges.ts`
- * in `pnpm check` fails on anything but this shape.
- */
-
 import { writeFileSync } from 'node:fs';
 import { isWidePeerRange, publicPackages, siblingPeers, widePeerRange } from './public-packages.ts';
 

@@ -1,19 +1,11 @@
-/**
- * The agent verbs the hard scenarios never reach, each on the plain control
- * built for it: check, on a radio the pick replaces too, the long press and the double click, a context menu
- * that opens on right-click only, a file input, the browser history, a scroll
- * into view. One step per verb, so a red test names the verb, and a locator
- * check pins each outcome the way the deterministic twin reads it.
- */
-
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
 const TAGS = { tags: ['control-inventory'] };
 
 test.describe('control inventory', () => {
-  test.beforeEach(async ({ app }) => {
-    await app.open('/e/control-inventory');
+  test.beforeEach(async ({ screen }) => {
+    await screen.navigate('/e/control-inventory');
   });
 
   test('check sets the checkbox and the radio', TAGS, async ({ agent, screen }) => {
@@ -44,9 +36,9 @@ test.describe('control inventory', () => {
     await expect(screen.getByLabel('Attachments state')).toHaveText('attachment.txt, second.txt');
   });
 
-  test('back returns from the details view to the inventory', TAGS, async ({ agent, screen, browser }) => {
+  test('back returns from the details view to the inventory', TAGS, async ({ agent, screen }) => {
     await agent.act('open the details, then return to the inventory through the browser history');
-    await expect(browser).toHaveURL('/e/control-inventory');
+    await expect(screen).toHaveURL('/e/control-inventory');
     await expect(screen.getByLabel('Navigation state')).toHaveText('back on the inventory');
   });
 

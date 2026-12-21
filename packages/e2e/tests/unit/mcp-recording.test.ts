@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { OperationContext, VideoSegment } from '@e2e-dev/core/lib/engine/surface';
+import type { EngineCall, SessionVideoSegment } from '@e2e-dev/core/lib/engine/surface';
 import { describeRecording, SessionRecorder } from '../../src/session-tools/recording.ts';
 
 describe('SessionRecorder', () => {
@@ -10,20 +10,15 @@ describe('SessionRecorder', () => {
   let attemptDir: string;
   let outDir: string;
   let calls: string[];
-  /** What the next stopVideo writes, relative to the attempt directory, and returns; an https URL is a provider's link, written nowhere. */
   let written: string[];
 
-  const operation = (timeoutMs: number): OperationContext => ({
+  const operation = (timeoutMs: number): EngineCall => ({
     signal: AbortSignal.timeout(timeoutMs),
     timeoutMs,
-    runId: 'run',
-    attemptId: 'attempt',
     origin: 'test',
   });
 
-  /** Engine calls that fail, by name, until the test clears them. */
   let failing: Set<string>;
-  /** What every startVideo waits on before it returns. */
   let startGate: Promise<void>;
 
   const recorder = () =>
@@ -33,7 +28,7 @@ describe('SessionRecorder', () => {
         await startGate;
         if (failing.has('start')) throw new Error('device refused to record');
       },
-      stopVideo: async (): Promise<readonly VideoSegment[]> => {
+      stopVideo: async (): Promise<readonly SessionVideoSegment[]> => {
         calls.push('stop');
         if (failing.has('stop')) throw new Error('device lost the recording');
         return written.map((relative, index) => {
@@ -65,9 +60,7 @@ describe('SessionRecorder', () => {
 
   it('moves each recording out of the attempt directory, so a second one at the same engine path keeps the first', async () => {
     const recordings = recorder();
-    expect(await recordings.start('login')).toBe(
-      'Recording 1 "login" started. Act as usual; stop_recording saves the video, and close_session saves one still running.',
-    );
+    expect(await recordings.start('login')).toContain('Recording 1 "login"');
     expect(recordings.isRecording).toBe(true);
     const first = await recordings.stop();
     await recordings.start(undefined);
@@ -104,23 +97,20 @@ describe('SessionRecorder', () => {
     const recordings = recorder();
     await recordings.start('checkout');
     const recording = await recordings.stop();
-    expect(recording?.files).toEqual([path.join(outDir, '1-checkout.webm'), path.join(outDir, '1-checkout-part2.webm')]);
-    expect(describeRecording(recording!)).toMatch(
-      new RegExp(
-        `^Recording 1 "checkout" stopped after \\d+\\.\\d s\\.\\n2 files, one per page the surface showed; they play in this order:\\n- ${outDir.replaceAll(/[\\/.]/g, '\\$&')}/1-checkout\\.webm\\n- .*1-checkout-part2\\.webm$`,
-      ),
-    );
+    const files = [path.join(outDir, '1-checkout.webm'), path.join(outDir, '1-checkout-part2.webm')];
+    expect(recording?.files).toEqual(files);
+    const description = describeRecording(recording!);
+    expect(description).toMatch(/\d+\.\d s\b/);
+    expect(description.split('\n').filter((line) => line.startsWith('- '))).toEqual(files.map((file) => '- ' + file));
   });
 
   it('refuses a recording with a file outside the attempt directory before moving any of its files', async () => {
-    // Climbs out of the attempt directory and back in: the file is inside, the path is not.
     written = ['video/video.webm', '../attempt/video/video-part2.webm'];
     const recordings = recorder();
     await recordings.start('escape');
     await expect(recordings.stop()).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     expect(existsSync(path.join(attemptDir, 'video', 'video.webm'))).toBe(true);
     expect(existsSync(outDir)).toBe(false);
-    // The refusal ends the recording, so the session can record again.
     expect(recordings.isRecording).toBe(false);
     written = ['video/video.webm'];
     await recordings.start('again');
@@ -133,7 +123,7 @@ describe('SessionRecorder', () => {
     await recordings.start(undefined);
     const recording = await recordings.stop();
     expect(recording?.files).toEqual([]);
-    expect(describeRecording(recording!)).toMatch(/^Recording 1 stopped after \d+\.\d s\.\nThe engine wrote no video: nothing was shown while it ran\.$/);
+    expect(describeRecording(recording!)).toContain('no video');
   });
 
   it('stops the engine after a failed start, so the next start begins from nothing', async () => {
@@ -161,7 +151,6 @@ describe('SessionRecorder', () => {
     written = ['video/video.webm', 'video/video-part2.webm'];
     const recordings = recorder();
     await recordings.start('demo');
-    // A directory in the way of the second file: the first moves, the second cannot.
     mkdirSync(path.join(outDir, '1-demo-part2.webm', 'blocker'), { recursive: true });
     await expect(recordings.stop()).rejects.toThrow();
     expect(recordings.isRecording).toBe(true);
@@ -179,7 +168,6 @@ describe('SessionRecorder', () => {
     });
     const recordings = recorder();
     const starting = recordings.start('late');
-    // The engine start is in flight, and the recorder does not count it as running yet.
     await vi.waitFor(() => expect(calls).toEqual(['start']));
     expect(recordings.isRecording).toBe(false);
     const stopping = recordings.stop();

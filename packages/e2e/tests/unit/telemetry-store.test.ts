@@ -8,7 +8,6 @@ import { NOTICE_VERSION } from '../../src/telemetry/telemetry.ts';
 const temporaries: string[] = [];
 const restores: (() => void)[] = [];
 
-/** Root ignores file modes and Windows has none to speak of, so a read-only directory proves nothing there. */
 const cannotRevokeWrite = process.platform === 'win32' || process.getuid?.() === 0;
 
 function tempDir(): string {
@@ -17,14 +16,12 @@ function tempDir(): string {
   return dir;
 }
 
-/** A path whose parent is a file, so no directory can be created there. */
 function unwritableDir(): string {
   const blocker = path.join(tempDir(), 'blocker');
   writeFileSync(blocker, '');
   return path.join(blocker, 'e2e');
 }
 
-/** Takes write permission away from `dir` until the test ends. */
 function makeReadOnly(dir: string): void {
   chmodSync(dir, 0o500);
   restores.push(() => chmodSync(dir, 0o700));
@@ -44,7 +41,6 @@ describe('telemetry store', () => {
     expect(store.anonymousId).toMatch(/^[a-f0-9]{32}$/u);
     const saved = JSON.parse(readFileSync(preferencesPath(dir), 'utf8')) as { salt: string; createdAt: string };
     expect(Date.parse(saved.createdAt)).not.toBeNaN();
-    // Older versions replace the id of a file without a salt, so it is still written.
     expect(saved.salt).toMatch(/^[a-f0-9]{32}$/u);
     expect(saved.salt).not.toBe(store.anonymousId);
     expect(saved).toEqual({ anonymousId: store.anonymousId, salt: saved.salt, createdAt: saved.createdAt });
@@ -117,7 +113,6 @@ describe('telemetry store', () => {
     const second = TelemetryStore.open(dir)!;
     expect(second.enabled).toBe(true);
     expect(second.anonymousId).toBe(first.anonymousId);
-    // A choice that cannot reach the file says so.
     expect(second.saveEnabled(false)).toBe(false);
   });
 
@@ -126,7 +121,6 @@ describe('telemetry store', () => {
     const running = TelemetryStore.open(dir)!;
     const disabler = TelemetryStore.open(dir)!;
     expect(disabler.saveEnabled(false)).toBe(true);
-    // Reading the ids writes nothing, so the file still says off.
     expect(running.anonymousId).toBe(disabler.anonymousId);
     expect(TelemetryStore.open(dir)!.enabled).toBe(false);
     expect(running.enabled).toBe(true);

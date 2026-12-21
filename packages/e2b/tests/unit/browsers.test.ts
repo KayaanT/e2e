@@ -1,12 +1,3 @@
-/**
- * `e2bBrowsers()` against a mocked `e2b` SDK, tunnel, and `fetch`: the create
- * body and its metadata, a sandbox closed to public traffic with its Host
- * masked as localhost, Chromium started on the sandbox's loopback, the tunnel
- * that carries the traffic token and the bare loopback endpoint it gives,
- * kill and tunnel close on release and after a failed start, sweep by run
- * and target, downloads read back from the sandbox, and refused options.
- */
-
 import type { BrowserReleaseContext, BrowserRequest } from '@e2e-dev/web';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { e2bBrowsers } from '../../src/web.ts';
@@ -18,11 +9,8 @@ const sdk = vi.hoisted(() => {
     }
   }
   const state = {
-    /** Commands run to completion, as opposed to `started` ones left running. */
     ran: [] as string[],
-    /** Whether the template lacks Playwright's Chromium: the lookup then runs for real, here, where `/ms-playwright` does not exist. */
     noChromium: false,
-    /** What the Chromium lookup prints. */
     chromiumPath: '/ms-playwright/chromium-1248/chrome-linux64/chrome',
     created: [] as { template: string; opts: Record<string, unknown> }[],
     started: [] as { command: string; opts: Record<string, unknown> }[],
@@ -31,9 +19,7 @@ const sdk = vi.hoisted(() => {
     disconnected: [] as string[],
     listed: [] as unknown[],
     running: [] as string[],
-    /** What `tail` of a log in the sandbox prints. */
     log: '',
-    /** Ids whose kill fails. */
     killFails: [] as string[],
     counter: 0,
   };
@@ -109,7 +95,6 @@ vi.mock('../../src/tunnel.ts', () => ({
   },
 }));
 
-/** Answers `/json/version` the way Chromium does behind the masked Host: its WebSocket URL on localhost. */
 async function chromiumVersion(): Promise<Response> {
   return Response.json({ Browser: 'HeadlessChrome', webSocketDebuggerUrl: 'ws://localhost:9222/devtools/browser/b1' });
 }
@@ -161,7 +146,6 @@ describe('e2bBrowsers()', () => {
     ]);
     expect(sdk.state.ran).toEqual([expect.stringContaining('find /ms-playwright')]);
     expect(sdk.state.started.map((started) => started.command)).toEqual([expect.stringMatching(/^exec \/ms-playwright\/chromium-1248\/chrome-linux64\/chrome .*--remote-debugging-port=9222/)]);
-    // Chromium keeps running; only the SDK's output stream for it is closed.
     expect(sdk.state.disconnected).toEqual(sdk.state.started.map((started) => started.command));
     expect([...tunnels.open.values()]).toEqual([{ host: '9222-sbx1.e2b.test', trafficToken: 'tat-sbx1' }]);
     expect(lease).toEqual({ id: 'sbx1', cdpEndpoint: 'ws://tunnel.9222-sbx1.e2b.test/devtools/browser/b1' });

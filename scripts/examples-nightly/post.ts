@@ -1,21 +1,3 @@
-/**
- * Posts the nightly examples run to Slack as one message
- * (`.github/workflows/examples.yml`, the `summary` job).
- *
- * Reads every `outcome.json` (and the `report.json` beside it, when the tests
- * ran, and `first-pass/second-pass`, when `run-tests.sh` gave the suite a
- * second pass) under the directory given as the first argument, one directory per
- * matrix job, as `actions/download-artifact` lays them out. Lists the run's
- * jobs through the API to link each line to its log and to name a job that
- * ended without writing an outcome.
- *
- * Environment: `SLACK_EXAMPLES_NIGHTLY_WEBHOOK_URL` (an incoming webhook; without it the
- * message is printed and the script exits 1), `GITHUB_TOKEN`,
- * `GITHUB_REPOSITORY`, `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`,
- * `GITHUB_SERVER_URL`, `GITHUB_SHA`, `PACK_RESULT` (the `pack` job's
- * result), and `PACK_CREDENTIAL` (`missing` when the model key stopped it). `--dry-run` prints the message and posts nothing.
- */
-
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { formatMessage, type Outcome, type ReportCounts, type Row, type SecondPass } from './format.ts';
@@ -26,7 +8,6 @@ type NightlyReport = {
   run: { durationMs?: number; summary: Omit<ReportCounts, 'durationMs'> };
 };
 
-/** The counts and duration of one `report-1` file. */
 function readReport(path: string): ReportCounts | undefined {
   if (!existsSync(path)) return undefined;
   const { run }: NightlyReport = JSON.parse(readFileSync(path, 'utf8'));
@@ -41,14 +22,12 @@ function readReport(path: string): ReportCounts | undefined {
   };
 }
 
-/** The second pass `run-tests.sh` recorded, if the suite needed one. */
 function readSecondPass(path: string): SecondPass | undefined {
   if (!existsSync(path)) return undefined;
   const kind = readFileSync(path, 'utf8').trim();
   return kind === 'last-failed' || kind === 'full' ? kind : undefined;
 }
 
-/** The run's jobs by name, with their log URLs; undefined when the API cannot be read. */
 async function listJobs(): Promise<Map<string, string> | undefined> {
   const { GITHUB_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env;
   if (!GITHUB_TOKEN || !GITHUB_REPOSITORY || !GITHUB_RUN_ID) return undefined;
@@ -68,7 +47,6 @@ async function listJobs(): Promise<Map<string, string> | undefined> {
   return jobs;
 }
 
-/** Why the `pack` job stopped the run, if it did. */
 function packBlocked(): 'credential' | 'pack' | undefined {
   const result = process.env.PACK_RESULT;
   if (result === undefined || result === 'success') return undefined;

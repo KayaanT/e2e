@@ -1,9 +1,7 @@
-/** The web engine's `e2e doctor` checks: the browser a local launch needs, and the init scripts `prepare` reads. */
-
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { EngineDoctorInfo } from '@e2e-dev/core/engine';
+import type { EngineDoctorOptions } from '@e2e-dev/core/engine';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { web, type BrowserProvider } from '../../src/index.ts';
 
@@ -17,14 +15,12 @@ afterEach(() => {
   rmSync(projectRoot, { recursive: true, force: true });
 });
 
-const info = (): EngineDoctorInfo => ({
-  targetName: 'web',
+const info = (): EngineDoctorOptions => ({
   projectRoot,
-  app: {},
-  env: process.env,
+  app: { declared: {} },
   headed: false,
   signal: new AbortController().signal,
-  log: () => {},
+  onEvent: () => {},
 });
 
 const provider: BrowserProvider = {

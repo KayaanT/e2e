@@ -1,9 +1,3 @@
-/**
- * Transcript elision: superseded full screens and screenshots become notices
- * in one batch once they outgrow their budget; change updates and every text
- * survive verbatim.
- */
-
 import type { ModelMessage, ToolResultPart } from 'ai';
 import { describe, expect, it } from 'vitest';
 import { compactScreenHistory, compactScreenshotHistory } from '@e2e-dev/core/lib/agent/transcript-compaction';
@@ -25,7 +19,6 @@ function fullScreenResult(id: string, revision: string): ModelMessage {
   };
 }
 
-/** A grammar result once the step shows pixels: the full screen, `rows` deep, and the screenshot note as one text item, then the image. */
 function pixelScreenResult(id: string, revision: string, rows = 1): ModelMessage {
   const tree = Array.from({ length: rows }, (_, index) => ` #n${String(index + 2)} heading "X${String(index)}"`).join('\n');
   return {
@@ -47,13 +40,11 @@ function pixelScreenResult(id: string, revision: string, rows = 1): ModelMessage
   };
 }
 
-/** The output of a tool message's one result. */
 function toolOutput(message: ModelMessage): ToolResultPart['output'] {
   const [part] = message.content as ToolResultPart[];
   return part!.output;
 }
 
-/** Characters of text a transcript carries, the text beside a screenshot included; the overflow retry's measure. */
 function textChars(messages: readonly ModelMessage[]): number {
   return messages.reduce((total, message) => {
     if (typeof message.content === 'string') return total + message.content.length;
@@ -112,8 +103,6 @@ describe('compactScreenHistory', () => {
     expect(compacted[0]!.content).toBe(
       'Execute this test step: do the thing\n[earlier screen elided; the newest "Current screen" plus the changes after it describe the screen]',
     );
-    // The middle full screen is elided down to its lead; the newest full
-    // screen and every change update survive verbatim.
     const middle = compacted[2]!.content as Extract<ModelMessage, { role: 'tool' }>['content'];
     expect(middle[0]).toMatchObject({
       output: { type: 'text', value: expect.stringMatching(/^Tapped #n3\.\n\nThe screen changed substantially since revision b0\.\n\[earlier screen elided/) },
@@ -159,7 +148,6 @@ describe('compactScreenHistory', () => {
     expect(kept).toBe(messages);
     const shrunk = compactScreenHistory(kept, { keepStaleBytes: 0 });
     expect(textChars(shrunk)).toBeLessThan(textChars(kept));
-    // Text and pixel screens elide alike; the change update and the newest screen survive whole.
     expect(toolOutput(shrunk[3]!)).toMatchObject({ type: 'text', value: expect.stringContaining('[earlier screen elided') });
     expect(shrunk[2]).toEqual(messages[2]);
     expect(shrunk[4]).toEqual(messages[4]);

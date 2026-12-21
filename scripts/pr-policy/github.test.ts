@@ -1,20 +1,18 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it, mock } from 'node:test';
-import { COMPLIANCE_LABEL, COMPLIANCE_MARKER, TAKEOVER_MARKER, complianceComment } from './rules.ts';
+import type { Comment } from '../github/client.ts';
 import {
-  addLabel,
   announceTakeover,
   clear,
   closeWithComment,
   flag,
-  graphql,
   labeledBy,
   livePullRequest,
   policyComment,
   takeoverAnnouncement,
   withdrawTakeover,
-  type Comment,
 } from './github.ts';
+import { COMPLIANCE_LABEL, COMPLIANCE_MARKER, TAKEOVER_MARKER, complianceComment } from './rules.ts';
 
 const TOKEN = 'test-token';
 
@@ -26,18 +24,12 @@ interface Call {
 
 type Reply = { status?: number; json?: unknown };
 
-/** The call at `index`, failing the test when fewer calls landed. */
 function nth(calls: Call[], index: number): Call {
   const call = calls[index];
   assert.ok(call !== undefined);
   return call;
 }
 
-/**
- * Answers every fetch from a table keyed by `METHOD path`, with a function
- * for the calls whose reply depends on the request. Collects the calls so a
- * test can assert what was sent and in which order.
- */
 function stubFetch(respond: (call: Call) => Reply): Call[] {
   const calls: Call[] = [];
   mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
@@ -50,19 +42,14 @@ function stubFetch(respond: (call: Call) => Reply): Call[] {
     calls.push(call);
     const reply = respond(call);
     const status = reply.status ?? 200;
-    return {
-      ok: status >= 200 && status < 300,
-      status,
-      json: async () => reply.json,
-      text: async () => JSON.stringify(reply.json ?? {}),
-    } as Response;
+    return status === 204 ? new Response(null, { status }) : Response.json(reply.json ?? {}, { status });
   });
   return calls;
 }
 
 const comment = (id: number, login: string, body: string): Comment => ({ id, body, created_at: '2026-10-01T00:00:00Z', user: { login } });
 
-describe('pr-policy GitHub layer', () => {
+void describe('pr-policy GitHub layer', () => {
   let originalToken: string | undefined;
   let originalRepository: string | undefined;
 
@@ -81,7 +68,7 @@ describe('pr-policy GitHub layer', () => {
     else process.env.GITHUB_REPOSITORY = originalRepository;
   });
 
-  it('graphql posts to the repository with owner and name bound, and unwraps data', async () => {
+  void it('graphql posts to the repository with owner and name bound, and unwraps data', async () => {
     const calls = stubFetch(() => ({
       json: { data: { repository: { pullRequest: { title: 'x', body: 'y', closingIssuesReferences: { totalCount: 2 }, labels: { nodes: [{ name: 'l' }] } } } } },
     }));
@@ -98,14 +85,7 @@ describe('pr-policy GitHub layer', () => {
     assert.deepEqual(data, { title: 'x', body: 'y', closingIssues: 2, labels: ['l'] });
   });
 
-  it('graphql joins the messages of a GraphQL error and refuses a response without data', async () => {
-    stubFetch(() => ({ json: { errors: [{ message: 'bad' }, { message: 'worse' }] } }));
-    await assert.rejects(graphql('query {}'), /bad; worse/);
-    stubFetch(() => ({ json: {} }));
-    await assert.rejects(graphql('query {}'), /without data/);
-  });
-
-  it('policyComment pages until a short page and finds only the bot marker comment', async () => {
+  void it('policyComment pages until a short page and finds only the bot marker comment', async () => {
     const filler = Array.from({ length: 100 }, (_, index) => comment(index, 'someone', 'filler'));
     const calls = stubFetch((call) => ({
       json:
@@ -124,7 +104,7 @@ describe('pr-policy GitHub layer', () => {
     assert.equal(nth(calls, 0).url.searchParams.get('per_page'), '100');
   });
 
-  it('flag rewrites the comment in place on a labeled PR and adds no label', async () => {
+  void it('flag rewrites the comment in place on a labeled PR and adds no label', async () => {
     const calls = stubFetch(() => ({ json: {} }));
     await flag(9, ['a problem'], true, comment(55, 'github-actions[bot]', 'old body'));
     assert.deepEqual(
@@ -133,14 +113,14 @@ describe('pr-policy GitHub layer', () => {
     );
   });
 
-  it('flag keeps an identical comment alone on a labeled PR', async () => {
+  void it('flag keeps an identical comment alone on a labeled PR', async () => {
     const calls = stubFetch(() => ({ json: {} }));
     await flag(9, ['a problem'], true, comment(55, 'github-actions[bot]', complianceComment(['a problem'])));
     assert.equal(calls.length, 0);
   });
 
-  it('flag deletes a stale comment, posts a new one, and labels an unlabeled PR', async () => {
-    const calls = stubFetch(() => ({ json: {} }));
+  void it('flag deletes a stale comment, posts a new one, and labels an unlabeled PR', async () => {
+    const calls = stubFetch((call) => (call.url.pathname.endsWith('/labels') ? { status: 204, json: undefined } : { json: {} }));
     await flag(9, ['a problem'], false, comment(55, 'github-actions[bot]', 'stale text'));
     assert.deepEqual(
       calls.map(({ method, url }) => [method, url.pathname]),
@@ -151,12 +131,12 @@ describe('pr-policy GitHub layer', () => {
       ],
     );
     assert.deepEqual(nth(calls, 2).body, { labels: [COMPLIANCE_LABEL] });
-    const posted = String((nth(calls, 1).body as { body: string }).body);
+    const posted = (nth(calls, 1).body as { body: string }).body;
     assert.match(posted, /a problem/);
     assert.ok(posted.includes(COMPLIANCE_MARKER));
   });
 
-  it('clear drops the comment and the label, tolerating a label that is not there', async () => {
+  void it('clear drops the comment and the label, tolerating a label that is not there', async () => {
     const calls = stubFetch((call) =>
       call.url.pathname.endsWith(`/labels/${encodeURIComponent(COMPLIANCE_LABEL)}`) ? { status: 404, json: { message: 'Not Found' } } : { json: {} },
     );
@@ -170,12 +150,12 @@ describe('pr-policy GitHub layer', () => {
     );
   });
 
-  it('clear still fails on an API error that is not a missing label', async () => {
+  void it('clear still fails on an API error that is not a missing label', async () => {
     stubFetch(() => ({ status: 500, json: { message: 'boom' } }));
     await assert.rejects(clear(9, undefined), /500/);
   });
 
-  it('closeWithComment comments first, then closes', async () => {
+  void it('closeWithComment comments first, then closes', async () => {
     const calls = stubFetch(() => ({ json: {} }));
     await closeWithComment(9, 'closing note');
     assert.deepEqual(
@@ -188,14 +168,7 @@ describe('pr-policy GitHub layer', () => {
     assert.deepEqual(nth(calls, 1).body, { state: 'closed' });
   });
 
-  it('addLabel posts the label under the issues path', async () => {
-    const calls = stubFetch(() => ({ status: 204, json: undefined }));
-    await addLabel(9, COMPLIANCE_LABEL);
-    assert.deepEqual(calls, [{ url: nth(calls, 0).url, method: 'POST', body: { labels: [COMPLIANCE_LABEL] } }]);
-    assert.equal(nth(calls, 0).url.pathname, '/repos/e2e-inc/e2e/issues/9/labels');
-  });
-
-  it('announceTakeover posts a new announcement, rewrites one that is there, and assigns the maintainer', async () => {
+  void it('announceTakeover posts a new announcement, rewrites one that is there, and assigns the maintainer', async () => {
     const calls = stubFetch(() => ({ json: {} }));
     await announceTakeover(9, 'maintainer', 'taken', undefined);
     await announceTakeover(9, 'other', 'taken by other', comment(70, 'github-actions[bot]', 'taken'));
@@ -212,12 +185,12 @@ describe('pr-policy GitHub layer', () => {
     assert.deepEqual(nth(calls, 2).body, { body: 'taken by other' });
   });
 
-  it('takeoverAnnouncement finds only the bot comment with the marker', async () => {
+  void it('takeoverAnnouncement finds only the bot comment with the marker', async () => {
     stubFetch(() => ({ json: [comment(71, 'someone', TAKEOVER_MARKER), comment(70, 'github-actions[bot]', TAKEOVER_MARKER)] }));
     assert.equal((await takeoverAnnouncement(9))?.id, 70);
   });
 
-  it('withdrawTakeover deletes the announcement', async () => {
+  void it('withdrawTakeover deletes the announcement', async () => {
     const calls = stubFetch(() => ({ json: {} }));
     await withdrawTakeover(comment(70, 'github-actions[bot]', TAKEOVER_MARKER));
     assert.deepEqual(
@@ -226,7 +199,7 @@ describe('pr-policy GitHub layer', () => {
     );
   });
 
-  it('labeledBy names whoever added the label last', async () => {
+  void it('labeledBy names whoever added the label last', async () => {
     const event = (login: string | null, name: string) => ({ actor: login === null ? null : { login }, label: { name } });
     stubFetch(() => ({
       json: {

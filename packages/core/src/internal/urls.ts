@@ -1,5 +1,3 @@
-/** URL normalization and origin policy helpers. */
-
 import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,13 +12,6 @@ export interface NormalizedBaseUrl {
   readonly basePath: string;
 }
 
-/**
- * Parses and normalizes the app base URL. Rejects userinfo, query, and
- * fragment. WHATWG parsing handles IDNA ASCII hosts, dot segments, and
- * default-port removal. A URL without a scheme gets `https://`, or `http://`
- * for a loopback host, so `tester.army` and `localhost:3000` both work as-is.
- * A `file:` URL names one file on this machine (see `fileBase`).
- */
 export function normalizeBaseUrl(raw: string): NormalizedBaseUrl {
   let url: URL;
   try {
@@ -56,13 +47,6 @@ export function normalizeBaseUrl(raw: string): NormalizedBaseUrl {
   return { href: url.href, origin: url.origin, basePath: url.pathname };
 }
 
-/**
- * A `file:` app URL: one file on this machine, which the browser opens
- * itself. A host is refused, since a share is another machine's file, and so
- * is a directory: a browser lists it with a link to its parent, and from
- * there to every file the user can read. The file may not exist when the
- * config loads; opening it checks again.
- */
 function fileBase(url: URL, raw: string): NormalizedBaseUrl {
   if (url.hostname !== '') {
     throw new ConfigurationError('INVALID_APP_URL', `a file app URL names a file on this machine, with no host, such as file:///path/to/index.html: ${raw}`);
@@ -74,35 +58,17 @@ function fileBase(url: URL, raw: string): NormalizedBaseUrl {
   return base;
 }
 
-/**
- * The origin a file app is given. `URL.origin` of a file is the opaque
- * `null`, which every `data:` and `blob:` URL shares; the bare scheme equals
- * no URL's origin, so nothing is ever mistaken for being on the app's.
- */
 const FILE_ORIGIN = 'file://';
 
-/**
- * Whether an app URL, as declared, names a file: the one reading of the
- * scheme, shared with `normalizeBaseUrl`, so `file:8443/report` stays the
- * host `file` on port 8443. An unparseable URL names none; `normalizeBaseUrl`
- * says why.
- */
 export function namesFile(raw: string): boolean {
   const spelled = withScheme(raw);
   return URL.canParse(spelled) && new URL(spelled).protocol === 'file:';
 }
 
-/** True when the app is a file the browser opens from disk: it has no origin, port, or host. */
 export function isFileBase(base: NormalizedBaseUrl): boolean {
   return base.origin === FILE_ORIGIN;
 }
 
-/**
- * The path a `file:` URL names on this machine, or undefined when it names
- * none: a host, or a form `fileURLToPath` refuses, such as an encoded path
- * separator, which a browser decodes into a path the URL's own segments do
- * not show.
- */
 function localFile(url: URL): string | undefined {
   try {
     return url.hostname === '' ? fileURLToPath(url) : undefined;
@@ -111,11 +77,6 @@ function localFile(url: URL): string | undefined {
   }
 }
 
-/**
- * `file` with every symbolic link on the way resolved. A path that does not
- * exist yet resolves as far as it does exist, so a new file under a linked
- * directory is still placed where it would be created.
- */
 function realPath(file: string): string {
   let existing = file;
   let rest = '';
@@ -132,15 +93,6 @@ function realPath(file: string): string {
   }
 }
 
-/**
- * Where a `file:` URL lies for a file app: `inside` for a file in the
- * directory of the app's file or below it, `directory` for a directory
- * there, `outside` for everything else. Paths are compared decoded and with
- * symbolic links resolved, so neither an encoded separator nor a link in the
- * directory leads out of it. A path this machine cannot resolve (a NUL, a
- * name too long, a directory it may not search) is `outside`: the rule
- * fails closed.
- */
 function fileScope(url: URL, base: NormalizedBaseUrl): 'inside' | 'directory' | 'outside' {
   const file = localFile(url);
   const appFile = localFile(new URL(base.href));
@@ -156,11 +108,6 @@ function fileScope(url: URL, base: NormalizedBaseUrl): 'inside' | 'directory' | 
   }
 }
 
-/**
- * Why a file app must not show a `file:` location, or undefined when it may:
- * a file outside the directory of the app's file, or a directory. `what`
- * names what asked.
- */
 function fileScopeProblem(url: URL, base: NormalizedBaseUrl, what: string): string | undefined {
   const scope = fileScope(url, base);
   if (scope === 'outside') return `${what} stays in the directory of the app's file: file://${url.pathname} is outside it`;
@@ -168,46 +115,25 @@ function fileScopeProblem(url: URL, base: NormalizedBaseUrl, what: string): stri
   return undefined;
 }
 
-/**
- * Why the screen at `location` is not one a file app may show, or undefined
- * when it is: a link or a script in a local page can take the browser to any
- * file the user can read, where a typed URL cannot. Every sink that keeps or
- * sends a screen on its own asks this: a model's observation
- * (`checkObservedLocation`), the trace's step screens, and the evidence of a
- * failure. Any other location, and any other app, passes.
- */
 export function leftFileApp(location: string | undefined, base: NormalizedBaseUrl | undefined): string | undefined {
   if (location === undefined || base === undefined || !isFileBase(base) || !URL.canParse(location)) return undefined;
   const url = new URL(location);
   return url.protocol === 'file:' ? fileScopeProblem(url, base, 'a file app') : undefined;
 }
 
-/** Refuses the location an observation taken for a model was at when a file app has left the directory of its file; see `leftFileApp`. */
 export function checkObservedLocation(location: string | undefined, base: NormalizedBaseUrl | undefined): void {
   const problem = leftFileApp(location, base);
   if (problem !== undefined) throw new ConfigurationError('POLICY_DENIED', problem);
 }
 
-/**
- * True for a literal loopback address, `127.x.x.x` or `[::1]`. A free port is
- * free on one address family only, so a port-0 URL must name the address the
- * command binds rather than a name that may resolve to either.
- */
 export function isLoopbackAddress(hostname: string): boolean {
   return hostname === '[::1]' || /^127(\.\d{1,3}){3}$/.test(hostname);
 }
 
-/** True when the URL was declared with port 0: the run picks a free port on its address and substitutes it. */
 export function requestsFreePort(base: NormalizedBaseUrl): boolean {
   return new URL(base.href).port === '0';
 }
 
-/** The base URL as a test reads it: `href` without its trailing slash, so `${baseUrl}/path` joins with one slash. */
-export function baseUrlOf(base: NormalizedBaseUrl): string {
-  return base.href.endsWith('/') ? base.href.slice(0, -1) : base.href;
-}
-
-/** The port the base URL is served on: the explicit one, else the scheme's default; none for a file. */
 export function portOf(base: NormalizedBaseUrl): number | undefined {
   if (isFileBase(base)) return undefined;
   const url = new URL(base.href);
@@ -215,20 +141,12 @@ export function portOf(base: NormalizedBaseUrl): number | undefined {
   return url.protocol === 'https:' ? 443 : 80;
 }
 
-/** The base URL re-serialized on another port; everything else is kept. */
 export function withPort(base: NormalizedBaseUrl, port: number): NormalizedBaseUrl {
   const url = new URL(base.href);
   url.port = String(port);
   return { href: url.href, origin: url.origin, basePath: url.pathname };
 }
 
-/**
- * Prepends a scheme to a schemeless URL. `localhost:3000` parses as scheme
- * `localhost:` under WHATWG rules, so a `scheme:` prefix counts as explicit
- * only when what follows the colon is not a port (`file:/tmp/app` stays a
- * file URL and is rejected downstream; `localhost:3000/app` is a host). The
- * loopback check runs on the host the string would have under a scheme.
- */
 function withScheme(raw: string): string {
   if (/^[a-z][a-z0-9+.-]*:(?!\d+(?:[/?#]|$))/i.test(raw)) return raw;
   let probe: URL;
@@ -240,16 +158,145 @@ function withScheme(raw: string): string {
   return `${isLoopbackHost(probe.hostname) ? 'http' : 'https'}://${raw}`;
 }
 
-/** True for loopback hosts where plain HTTP is allowed. */
-/** `url` without userinfo, query, or fragment, any of which may carry a credential: safe to print. */
 export function printableUrl(url: string): string {
   const parsed = new URL(url);
-  return `${parsed.origin}${parsed.pathname}`;
+  parsed.username = '';
+  parsed.password = '';
+  parsed.search = '';
+  parsed.hash = '';
+  return parsed.href;
 }
 
-// A final DNS root dot does not change a hostname's reserved-domain status.
-// Keep the URL itself unchanged so origin serialization remains WHATWG-based.
 const withoutRootDot = (hostname: string): string => hostname.endsWith('.') ? hostname.slice(0, -1) : hostname;
+
+const SCHEME_CHAR = /[a-zA-Z0-9+.-]/;
+const SCHEME_START = /[a-zA-Z]/;
+
+function schemeStartBefore(text: string, sep: number, floor: number): number | undefined {
+  let start = sep;
+  while (start > floor && SCHEME_CHAR.test(text[start - 1]!)) start -= 1;
+  while (start < sep && !SCHEME_START.test(text[start]!)) start += 1;
+  return start < sep ? start : undefined;
+}
+
+function findUrlSpans(text: string): { readonly start: number; readonly end: number; readonly raw: string }[] {
+  const spans: { readonly start: number; readonly end: number; readonly raw: string }[] = [];
+  let search = 0;
+  while (search < text.length) {
+    const sep = text.indexOf('://', search);
+    if (sep === -1) break;
+    const start = schemeStartBefore(text, sep, search);
+    if (start === undefined) {
+      search = sep + 3;
+      continue;
+    }
+    const openQuote = start > 0 ? text[start - 1] : undefined;
+    const nextSep = text.indexOf('://', sep + 3);
+    let cap = text.length;
+    if (nextSep !== -1) {
+      const nextStart = schemeStartBefore(text, nextSep, sep + 3);
+      if (nextStart !== undefined) {
+        let hasQueryOrHash = false;
+        for (let i = sep + 3; i < nextStart; i += 1) {
+          const c = text[i]!;
+          if (c === '?' || c === '#') {
+            hasQueryOrHash = true;
+            break;
+          }
+          if (/\s/.test(c) || c === '"' || c === '<' || c === '>') break;
+        }
+        if (!hasQueryOrHash) cap = nextStart;
+      }
+    }
+    let end = sep + 3;
+    while (end < cap) {
+      const ch = text[end]!;
+      if (/\s/.test(ch) || ch === '"' || ch === '<' || ch === '>') break;
+      const isClosingQuote = (ch === "'" || ch === '`') && ch === openQuote;
+      if (isClosingQuote && (end + 1 === cap || /\s/.test(text[end + 1]!))) break;
+      end += 1;
+    }
+    const advanceTo = end;
+    while (end > sep + 3 && /[),.;:!?]/.test(text[end - 1]!)) end -= 1;
+    spans.push({ start, end, raw: text.slice(start, end) });
+    search = advanceTo > sep + 3 ? advanceTo : sep + 3;
+  }
+  return spans;
+}
+
+function isSensitiveParsedUrl(parsed: URL): boolean {
+  return parsed.username !== '' || parsed.password !== '' || parsed.search !== '' || parsed.hash !== '';
+}
+
+function isSensitiveRawUrl(raw: string): boolean {
+  const sep = raw.indexOf('://');
+  if (sep === -1) return false;
+  const body = raw.slice(sep + 3);
+  const slash = body.indexOf('/');
+  const authority = slash === -1 ? body : body.slice(0, slash);
+  return authority.includes('@') || body.includes('?') || body.includes('#');
+}
+
+const RESIDUAL_QUERY_OR_HASH = /\S[?#]\S/;
+const PROTOCOL_RELATIVE_USERINFO = /(?:^|[\s"'`(,=<:])\/\/[^\s"<>/?#]+@/;
+
+export function hasResidualSensitiveUrl(text: string): boolean {
+  return RESIDUAL_QUERY_OR_HASH.test(text) || PROTOCOL_RELATIVE_USERINFO.test(text);
+}
+
+export function containsSensitiveUrl(text: string): boolean {
+  for (const { raw } of findUrlSpans(text)) {
+    const parsed = URL.parse(raw);
+    if (parsed !== null ? isSensitiveParsedUrl(parsed) : isSensitiveRawUrl(raw)) return true;
+  }
+  return hasResidualSensitiveUrl(text);
+}
+
+export function redactUrlsInText(text: string): string {
+  const spans = findUrlSpans(text);
+  if (spans.length === 0) return text;
+  let out = '';
+  let cursor = 0;
+  for (const { start, end, raw } of spans) {
+    const parsed = URL.parse(raw);
+    if (parsed !== null) {
+      if (!isSensitiveParsedUrl(parsed)) continue;
+      parsed.username = '';
+      parsed.password = '';
+      parsed.search = '';
+      parsed.hash = '';
+      out += text.slice(cursor, start) + parsed.href;
+    } else {
+      if (!isSensitiveRawUrl(raw)) continue;
+      out += text.slice(cursor, start) + '<redacted-url>';
+    }
+    cursor = end;
+  }
+  return cursor === 0 ? text : out + text.slice(cursor);
+}
+
+/**
+ * Shared redaction rule for HTTP(S) URLs and custom-scheme deep links:
+ * strips credentials, query strings, and fragments; keeps relative paths as
+ * written unless joined to a bare custom-scheme base or carrying userinfo.
+ */
+export function navigationLabel(input: unknown, base?: string): string {
+  if (typeof input !== 'string') return '';
+  const trimmed = input.trim();
+  if (base === undefined && /^\/[^/?#]*:[^/?#]*@/.test(trimmed)) return '';
+  const bareSchemeBase = base !== undefined && base.endsWith('://');
+  const joined = bareSchemeBase && !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(trimmed) ? `${base}${trimmed.replace(/^\/+/, '')}` : trimmed;
+  const parsed = URL.parse(joined, base !== undefined && !bareSchemeBase ? base : 'https://example.invalid/');
+  if (parsed === null) return '';
+  if (parsed.username !== '' || parsed.password !== '' || bareSchemeBase) {
+    parsed.username = '';
+    parsed.password = '';
+    parsed.search = '';
+    parsed.hash = '';
+    return parsed.href;
+  }
+  return joined.split(/[?#]/, 1)[0] ?? '';
+}
 
 export function isLoopbackHost(hostname: string): boolean {
   const host = withoutRootDot(hostname);
@@ -259,14 +306,12 @@ export function isLoopbackHost(hostname: string): boolean {
   return false;
 }
 
-/** True when environment may default to `test` (loopback, .localhost, .test hosts). */
 export function isImplicitTestHost(hostname: string): boolean {
   return isLoopbackHost(hostname) || withoutRootDot(hostname).endsWith('.test');
 }
 
 const NAVIGABLE_PROTOCOLS = new Set(['http:', 'https:']);
 
-/** The one non-http(s) page navigation opens: empty, with no local or inline content. */
 const BLANK_PAGE = 'about:blank';
 
 /**
@@ -289,8 +334,6 @@ export function resolveNavigationUrl(input: string, base: NormalizedBaseUrl | un
   try {
     url = new URL(input, base?.href);
   } catch {
-    // A relative reference has nothing to resolve against on a target whose
-    // target declares no URL; that is a missing URL, not a malformed one.
     if (base === undefined && !URL.canParse(input)) {
       throw new ConfigurationError(
         'APP_URL_REQUIRED',
@@ -310,15 +353,6 @@ export function resolveNavigationUrl(input: string, base: NormalizedBaseUrl | un
   return { url: url.href };
 }
 
-/**
- * The site a hostname belongs to: its registrable domain, approximated
- * without a public suffix list as the last two labels, or the last three
- * when the last is a two-letter country code and the one before it a short
- * second-level label (`example.co.uk`, `shop.com.au`). An IP literal or a
- * single-label host such as `localhost` is a site of its own. Where the
- * approximation errs it errs narrow, except on shared hosting suffixes such
- * as `vercel.app`, which it reads as one site.
- */
 export function siteOf(hostname: string): string {
   const host = hostname.toLowerCase();
   if (host.startsWith('[') || /^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return host;
@@ -355,7 +389,7 @@ export function sameSite(url: string | URL, site: string): boolean {
 export function urlMatches(
   current: string,
   expected: string | RegExp,
-  baseHref: string,
+  baseHref?: string,
   ignoreCase?: boolean,
 ): boolean {
   const pattern = withIgnoreCase(toTextPattern(expected), ignoreCase);
@@ -383,14 +417,15 @@ function serializeForComparison(url: string): string {
 }
 
 
-/** The schemes a device link may not take: the ones that read local content or inline a document, and the browser wrappers that carry one inside. */
-const REFUSED_LINK_SCHEMES: ReadonlySet<string> = new Set(['file:', 'data:', 'javascript:', 'view-source:', 'blob:', 'filesystem:']);
+const MAX_VIDEO_URL_CHARS = 2048;
 
-/**
- * Whether a link's scheme (`URL.protocol`, with its colon) is one no app
- * link may take. A device link is any app's custom scheme, so links are
- * checked against this list rather than the http(s) rule navigation follows.
- */
-export function isRefusedLinkScheme(protocol: string): boolean {
-  return REFUSED_LINK_SCHEMES.has(protocol.toLowerCase());
+export function hostedVideoUrl(url: unknown): string | undefined {
+  if (typeof url !== 'string') return undefined;
+  try {
+    const parsed = new URL(url);
+    const hosted = (parsed.protocol === 'https:' || parsed.protocol === 'http:') && parsed.host !== '';
+    return hosted && parsed.href.length <= MAX_VIDEO_URL_CHARS ? parsed.href : undefined;
+  } catch {
+    return undefined;
+  }
 }

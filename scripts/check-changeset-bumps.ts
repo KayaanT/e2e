@@ -1,12 +1,3 @@
-/**
- * Fails when a pending changeset bumps a `0.x` package by `minor` without a
- * summary opening `**Breaking:**` or `**Release:**`, or by `major` without
- * `**Release:**` (`changeset-bumps.ts` says why).
- *
- * Usage: `node scripts/check-changeset-bumps.ts`, part of `pnpm check`. Exits
- * 1 listing every offending changeset.
- */
-
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseChangesetFile } from '@changesets/parse';

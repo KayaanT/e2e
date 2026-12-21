@@ -1,8 +1,3 @@
-/**
- * `screen.tree()` in a real run: a secret the screen shows reads as its
- * placeholder, as it does in the trace's screen at failure.
- */
-
 import { afterEach, describe, expect, it } from 'vitest';
 import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
 import { resultByTitle, runProject, type FixtureProject } from '../helpers/run-project.ts';

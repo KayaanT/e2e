@@ -52,26 +52,9 @@ export type Example = {
   slug: string;
   name: string;
   description: string;
-  /**
-   * The intentional product bug a correct test must catch. Present only on
-   * bug-book scenarios; never rendered anywhere a test or an agent can read it.
-   * Keep slug, name, and description flow-neutral so they do not leak the bug.
-   */
   plantedBug?: string;
 };
 
-/**
- * Registry of benchmark examples. Two kinds of entries:
- *
- * - Task scenarios: self-contained flows to write tests against; each ends in
- *   a deterministic success state (data-testid "success-message" where the DOM
- *   semantics are intact, on-screen success text where they are deliberately
- *   broken). Add one whenever a hard surface needs permanent coverage.
- * - Bug-book scenarios (plantedBug set): flows with exactly one intentional,
- *   deterministic product bug. A test asserting the correct behavior must fail
- *   here; the rest of the flow works so a pass is a missed bug, not a
- *   blockage. Never "fix" a planted bug.
- */
 export const examples: Example[] = [
   {
     component: LoginForm,

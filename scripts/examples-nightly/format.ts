@@ -1,27 +1,15 @@
-/**
- * The Slack message for one nightly run of the examples
- * (`.github/workflows/examples.yml`): a headline, then one line per example
- * and platform saying how far it got and what its report counted.
- */
-
-/** The step outcomes GitHub reports (`steps.<id>.outcome`); empty for a step the job does not have. */
 export type StepOutcome = 'success' | 'failure' | 'cancelled' | 'skipped' | '';
 
-/** What one matrix job of the examples workflow writes to `outcome.json`. */
 export interface Outcome {
-  /** The matrix id, e.g. `flutter`. */
   id: string;
-  /** The example's display name, e.g. `Flutter`. */
   name: string;
   platform: 'web' | 'desktop' | 'android' | 'ios';
-  /** The job's name, as GitHub lists it, to link the line to its log. */
   job: string;
   setup: StepOutcome;
   build: StepOutcome;
   test: StepOutcome;
 }
 
-/** The counts the run's `report.json` (`report-1`) carries in `run.summary`, plus its duration. */
 export interface ReportCounts {
   passed: number;
   failed: number;
@@ -31,30 +19,20 @@ export interface ReportCounts {
   durationMs?: number;
 }
 
-/**
- * The second pass `run-tests.sh` gave the suite after an infrastructure
- * failure: the tests the first pass did not pass, or the whole suite when it
- * wrote no report.
- */
 export type SecondPass = 'last-failed' | 'full';
 
 export interface Row {
   outcome: Outcome;
-  /** The last pass's report: after a `last-failed` second pass, it counts only the tests that pass ran. */
   report?: ReportCounts;
   secondPass?: SecondPass;
-  /** The job's log, when the API listed it. */
   jobUrl?: string;
 }
 
 export interface RunInfo {
   runUrl: string;
   sha: string;
-  /** Why no example ran: the model key is missing, or the packages did not build from main. */
   blocked?: 'credential' | 'pack';
-  /** Jobs that ended without writing an outcome (a runner lost mid-job). */
   missing?: string[];
-  /** Set when the run's jobs could not be listed, so `missing` may be incomplete. */
   jobsUnknown?: boolean;
 }
 
@@ -68,19 +46,16 @@ const SECOND_PASS: Record<SecondPass, string> = {
   full: 'infrastructure failure before any report, then the suite once more: ',
 };
 
-/** Escapes the three characters Slack's mrkdwn treats as markup. */
 function escape(text: string): string {
   return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 
-/** `1m 05s`, or `42s` under a minute. */
 function duration(ms: number): string {
   const seconds = Math.round(ms / 1000);
   const minutes = Math.floor(seconds / 60);
   return minutes > 0 ? `${minutes}m ${String(seconds % 60).padStart(2, '0')}s` : `${seconds}s`;
 }
 
-/** The counts worth showing, biggest news first. */
 function counts(report: ReportCounts): string {
   const parts = [
     report.failed > 0 ? `${report.failed} failed` : '',
@@ -92,7 +67,6 @@ function counts(report: ReportCounts): string {
   return parts.filter((part) => part !== '').join(', ');
 }
 
-/** How one example did, and the words for it. */
 function judge(row: Row): { verdict: Verdict; detail: string } {
   const { outcome, report } = row;
   const stages = [outcome.setup, outcome.build, outcome.test];
@@ -112,7 +86,6 @@ function judge(row: Row): { verdict: Verdict; detail: string } {
   return { verdict, detail: `${pass}${counts(report)}${time}` };
 }
 
-/** The whole message, as Slack mrkdwn. */
 export function formatMessage(rows: readonly Row[], run: RunInfo): string {
   const link = `<${run.runUrl}|run>`;
   const commit = `\`main@${escape(run.sha.slice(0, 7))}\``;

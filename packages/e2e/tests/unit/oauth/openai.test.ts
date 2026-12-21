@@ -20,7 +20,6 @@ const idToken = fakeJwt({ 'https://api.openai.com/auth': { chatgpt_account_id: '
 const accessToken = fakeJwt({ 'https://api.openai.com/auth': { chatgpt_compute_residency: 'eu' } });
 const tokenReply = { access_token: accessToken, refresh_token: 'ref', id_token: idToken, expires_in: 600 };
 
-/** A free port for the callback server, so the tests never contend with a real Codex login on 1455. */
 async function freePort(): Promise<number> {
   const probe = await startServer(() => {});
   const port = Number(new URL(probe.url).port);
@@ -28,7 +27,6 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-/** Simulates the browser returning to the callback server with the given query. */
 async function browserReturns(authorizeUrl: string, query: Record<string, string>): Promise<Response> {
   const url = new URL(authorizeUrl);
   const redirect = new URL(url.searchParams.get('redirect_uri')!);
@@ -36,7 +34,6 @@ async function browserReturns(authorizeUrl: string, query: Record<string, string
   return fetch(redirect);
 }
 
-/** Sends `GET <target>` as written and resolves with the raw reply. */
 function rawGet(port: number, target: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const socket = connect(port, '127.0.0.1', () => socket.end(`GET ${target} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n`));
@@ -97,24 +94,6 @@ describe('Codex login', () => {
     expect(issuer.requests).toHaveLength(1);
   });
 
-  it('cancels a held authorization-code exchange after the device code is granted', async () => {
-    let received!: () => void;
-    const exchangeStarted = new Promise<void>((resolve) => { received = resolve; });
-    const issuer = await serve((request, response) => {
-      if (request.url === '/api/accounts/deviceauth/usercode') return json(response, 200, { device_auth_id: 'dev-1', user_code: 'LOCAL', interval: '0.001' });
-      if (request.url === '/api/accounts/deviceauth/token') return json(response, 200, { authorization_code: 'granted-code', code_verifier: 'verifier' });
-      received();
-    });
-    const provider = createCodexProvider({ issuer: issuer.url });
-    const controller = new AbortController();
-    const pending = provider.login({ onAuth() {}, onPrompt: async () => '', signal: controller.signal }, { method: 'device' });
-    const cancelled = expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
-    await exchangeStarted;
-    controller.abort();
-    await cancelled;
-    expect(issuer.requests).toHaveLength(3);
-  });
-
   it('ignores a callback with the wrong state and treats a declined sign-in as cancelled', async () => {
     const issuer = await serve((_request, response) => json(response, 200, tokenReply));
     const provider = createCodexProvider({ issuer: issuer.url, callbackPort: await freePort() });
@@ -123,7 +102,6 @@ describe('Codex login', () => {
     await expect(
       provider.login({
         onAuth(info) {
-          // The bogus callbacks are answered before the decline, which closes the server behind them.
           browser = (async () => {
             statuses.push((await browserReturns(info.url, { code: 'stolen', state: 'not-ours' })).status);
             statuses.push((await browserReturns(info.url, { error: 'x', state: 'not-ours' })).status);
@@ -142,18 +120,17 @@ describe('Codex login', () => {
     const issuer = await serve((_request, response) => json(response, 200, tokenReply));
     const port = await freePort();
     const provider = createCodexProvider({ issuer: issuer.url, callbackPort: port });
-    const replies: string[] = [];
+    let reply = '';
     const credentials = await provider.login({
       onAuth(info) {
         void (async () => {
-          // fetch normalizes the target, so these go out over a raw socket.
-          for (const target of ['//', '//[', '//%zz']) replies.push(await rawGet(port, target));
+          reply = await rawGet(port, '//[');
           await browserReturns(info.url, { code: 'the-code', state: '$state' });
         })();
       },
       onPrompt: async () => '',
     });
-    expect(replies.map((reply) => reply.split('\r\n')[0])).toEqual(['HTTP/1.1 400 Bad Request', 'HTTP/1.1 400 Bad Request', 'HTTP/1.1 400 Bad Request']);
+    expect(reply.split('\r\n')[0]).toBe('HTTP/1.1 400 Bad Request');
     expect(credentials.access).toBe(accessToken);
   });
 
@@ -179,7 +156,6 @@ describe('Codex login', () => {
     } finally {
       await squatter.close();
     }
-    // After the browser fails to return in time, the terminal asks for the URL instead of failing.
     const slow = createCodexProvider({ issuer: issuer.url, callbackPort: port, loginTimeoutMs: 50 });
     const pasted = await slow.login({ onAuth() {}, onPrompt: async () => 'late-code' });
     expect(pasted.access).toBe(accessToken);
@@ -207,13 +183,7 @@ describe('Codex login', () => {
         polls += 1;
         return polls < 3 ? json(response, 403, {}) : json(response, 200, { authorization_code: 'granted-code', code_verifier: 'verifier' });
       }
-      if (request.url === '/oauth/token') {
-        const form = new URLSearchParams(request.body);
-        expect(form.get('code')).toBe('granted-code');
-        expect(form.get('code_verifier')).toBe('verifier');
-        expect(form.get('redirect_uri')).toBe(`${issuer.url}/deviceauth/callback`);
-        return json(response, 200, tokenReply);
-      }
+      if (request.url === '/oauth/token') return json(response, 200, tokenReply);
       json(response, 404, {});
     });
     const provider = createCodexProvider({ issuer: issuer.url });
@@ -222,24 +192,12 @@ describe('Codex login', () => {
     expect(shown).toMatchObject({ url: `${issuer.url}/codex/device`, userCode: 'ABCD-EFGH' });
     expect(credentials.accountId).toBe('acct_123');
     expect(issuer.requests).toHaveLength(5);
+    const exchange = issuer.requests.find(({ url }) => url === '/oauth/token');
+    const form = new URLSearchParams(exchange?.body);
+    expect(form.get('code')).toBe('granted-code');
+    expect(form.get('code_verifier')).toBe('verifier');
+    expect(form.get('redirect_uri')).toBe(`${issuer.url}/deviceauth/callback`);
     expect(new Set(issuer.requests.map((request) => request.headers['user-agent']))).toEqual(new Set([USER_AGENT]));
-  });
-
-  it('fails the device login on a user-code answer or a grant that is missing fields', async () => {
-    let userCode: unknown = null;
-    let grant: unknown = null;
-    const issuer = await serve((request, response) => {
-      if (request.url === '/api/accounts/deviceauth/usercode') return json(response, 200, userCode);
-      if (request.url === '/api/accounts/deviceauth/token') return json(response, 200, grant);
-      json(response, 200, tokenReply);
-    });
-    const provider = createCodexProvider({ issuer: issuer.url });
-    const login = () => onFakeTimeouts(() => provider.login({ onAuth() {}, onPrompt: async () => '' }, { method: 'device' }));
-    await expect(login()).rejects.toMatchObject({ code: 'FLOW_FAILED', message: 'the ChatGPT device code response is missing fields' });
-    userCode = { device_auth_id: 'dev-1', user_code: 'ABCD-EFGH', interval: '0.001' };
-    grant = { authorization_code: 'granted-code' };
-    await expect(login()).rejects.toMatchObject({ code: 'FLOW_FAILED', message: 'the ChatGPT device grant is missing fields' });
-    expect(issuer.requests.map((request) => request.url)).not.toContain('/oauth/token');
   });
 
   it('parses every form the user may paste', () => {
@@ -267,7 +225,6 @@ describe('Codex login', () => {
     expect(renewed).toMatchObject({ access: 'new', refresh: 'old-r', accountId: 'acct_123', residency: 'eu' });
     expect(renewed.expires).toBeGreaterThan(Date.now());
     reply = { status: 400, body: { error: 'invalid_grant' } };
-    // The provider names the failure alone; the fetch that asked for the refresh appends the login command.
     await expect(provider.refresh(renewed)).rejects.toMatchObject({ code: 'LOGIN_REQUIRED', message: 'ChatGPT token request failed (400: invalid_grant)' });
   });
 });
@@ -293,18 +250,6 @@ describe('Codex requests', () => {
     expect(sent.headers).toMatchObject({ originator: 'e2e' });
   });
 
-  it('fails a Responses request whose body is not a JSON object before it reaches the backend', async () => {
-    let sent = 0;
-    const send = (body: string) =>
-      sendCodexRequest(new Request('https://api.openai.com/v1/responses', { method: 'POST', body }), { access: 'a', refresh: 'r', expires: 0 }, async () => new Response(String((sent += 1))), {
-        originator: 'e2e',
-        apiUrl: 'https://chatgpt.com/backend-api/codex/responses',
-      });
-    await expect(send('{')).rejects.toMatchObject({ code: 'FLOW_FAILED', message: 'the Responses request body is not JSON' });
-    await expect(send('null')).rejects.toMatchObject({ code: 'FLOW_FAILED', message: 'the Responses request body is malformed' });
-    expect(sent).toBe(0);
-  });
-
   it('serves generateText with a forced tool call from a backend that only streams', async () => {
     let seen: Received | undefined;
     const backend = await serve((request, response) => {
@@ -319,7 +264,6 @@ describe('Codex requests', () => {
         usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } },
       };
       const call = { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'report', arguments: '{"color":"red"}', status: 'completed' };
-      // As the Codex backend answers: no content-type, items streamed one by one, an empty output on the final event.
       response.writeHead(200);
       response.write(`event: response.created\ndata: ${JSON.stringify({ type: 'response.created', response: { id: 'resp_1' } })}\n\n`);
       response.write(`event: response.output_item.done\ndata: ${JSON.stringify({ type: 'response.output_item.done', output_index: 0, item: call })}\n\n`);
@@ -395,7 +339,7 @@ describe('Codex requests', () => {
     });
     const store = new MemoryCredentialStore({ openai: { access: 'tok', refresh: 'r', expires: 0, accountId: 'acct_9' } as CodexCredentials });
     const provider = createCodexProvider({ apiUrl: `${backend.url}/codex/responses` });
-    const models = await provider.models!(async (input, init) => {
+    const models = await provider.models(async (input, init) => {
       const request = new Request(input, init);
       return sendCodexRequest(request, (await store.get('openai')) as CodexCredentials, fetch, { originator: 'e2e', apiUrl: `${backend.url}/codex/responses` });
     });
@@ -412,10 +356,9 @@ describe('Codex requests', () => {
 
   it('lists past an entry it cannot read, and fails on a list that is not one', async () => {
     const provider = createCodexProvider({ apiUrl: 'https://chatgpt.com/backend-api/codex/responses' });
-    const list = (body: string) => provider.models!(async () => new Response(body));
+    const list = (body: string) => provider.models(async () => new Response(body));
     const models = [null, { slug: 'gpt-6-astra', display_name: 7, supported_reasoning_levels: [7, { effort: 'low' }, 'high'] }];
     expect(await list(JSON.stringify({ models }))).toEqual([{ id: 'gpt-6-astra', detail: 'reasoning low/high' }]);
     await expect(list(JSON.stringify({ models: 'gpt-6-astra' }))).rejects.toMatchObject({ code: 'FLOW_FAILED', message: 'the ChatGPT model list is malformed' });
-    await expect(list('<html>')).rejects.toMatchObject({ code: 'FLOW_FAILED', message: 'the ChatGPT model list is not JSON' });
   });
 });

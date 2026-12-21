@@ -1,17 +1,8 @@
-/**
- * Runner-owned agent policy and prompt construction.
- *
- * System policy always precedes trusted project context, which always precedes
- * untrusted evidence. Nothing below the policy can add tools, origins,
- * credentials, or budget.
- */
-
 import { bound } from '../internal/text.ts';
 import type { JsonValue } from '../types.ts';
 import type { ExecutorPixels } from './executor.ts';
 import type { AgentObservation } from './observation.ts';
 
-/** Immutable agent policy version recorded in every model-backed step. */
 export const POLICY_VERSION = 'policy-0.3';
 
 const POLICY = [
@@ -32,7 +23,6 @@ const POLICY = [
   '  schema rather than guessing.',
 ].join('\n');
 
-/** Builds the trusted system message: runner policy followed by project context. */
 export function buildSystem(task: string, context: string | undefined): string {
   const sections = [POLICY, '', `Current task type: ${task}`];
   if (context !== undefined && context.trim() !== '') {
@@ -41,51 +31,27 @@ export function buildSystem(task: string, context: string | undefined): string {
   return sections.join('\n');
 }
 
-/**
- * The line naming the test a step runs in, `Test: billing > upgrades the tier`,
- * or `undefined` outside one. It goes in the user message, never the system
- * message, so the prefix a provider's prompt cache serves stays the same
- * across tests. A provider caches a prefix only past a minimum length, which
- * a judgment's fixed part can fall short of without project context.
- */
 export function testTitleLine(titlePath: readonly string[]): string | undefined {
   return titlePath.length === 0 ? undefined : `Test: ${titlePath.join(' > ')}`;
 }
 
 export interface PromptInput {
-  /** The test's title path, outermost first; empty outside a test. */
   readonly titlePath?: readonly string[] | undefined;
-  /** The runner's request, describing what to select or judge. */
   readonly request: string;
-  /** Untrusted test-author instruction or condition. */
   readonly instruction: string;
-  /** The values the instruction refers to, projected and redacted; fenced with it. */
   readonly params?: Readonly<Record<string, JsonValue>> | undefined;
   readonly observation?: AgentObservation | undefined;
-  /**
-   * Leaves the attached screenshot as the only evidence in the request, for
-   * `vision: 'only'`. The observation is still captured — the runner hit-tests
-   * and reports against it — it just does not reach the model, because a tree
-   * sent next to pixels is a cheaper path to an answer than looking.
-   */
   readonly withholdTree?: boolean | undefined;
   readonly repair?:
     | {
         readonly issue: string;
         readonly rawText: string | undefined;
-        /** Top-level fields the caller's schema requires, derived from issue paths. */
         readonly requiredFields?: readonly string[] | undefined;
-        /** What to answer instead when no correction the evidence supports can satisfy the errors. */
         readonly outlet?: string | undefined;
       }
     | undefined;
 }
 
-/**
- * Builds the user message: the request, the test's title, then clearly fenced
- * untrusted evidence. The request is the same for every call of a kind, so it
- * comes first and extends the prefix a provider can cache.
- */
 export function buildPrompt(input: PromptInput): string {
   const title = testTitleLine(input.titlePath ?? []);
   const sections: string[] = [
@@ -140,12 +106,10 @@ export function buildPrompt(input: PromptInput): string {
   return sections.join('\n');
 }
 
-/** Where the screen is, quoted as a node's text is: a device's location holds the app's own screen title. */
 function locationAttribute(location: string | undefined): string {
   return location === undefined ? '' : ` location=${JSON.stringify(location)}`;
 }
 
-/** Describes the attached screenshot and its relation to the tree evidence. */
 function describePixels(
   pixels: ExecutorPixels,
   soleEvidence: boolean,
@@ -157,8 +121,6 @@ function describePixels(
       ? [
           'It is the only evidence in this request: no accessibility tree is attached, on purpose.',
           'Answer from what the screenshot shows, and say so when it does not show enough.',
-          // The tree normally carries the revision, and a target has to quote it
-          // so a stale answer is detectable. Without a tree it is stated here.
           `Its observation revision is "${revision}".`,
         ]
       : []),
@@ -176,12 +138,6 @@ function describePixels(
   ].join('\n');
 }
 
-/**
- * Request text for a judgment. The judge sees the instruction and the current
- * observation with its location, and nothing about how the screen was reached: no prior steps,
- * no acting agent's account of what it did. A judgment is evidence-only, and
- * the third verdict is what keeps it honest when the evidence is thin.
- */
 export const JUDGMENT_REQUEST = [
   'Decide whether the instruction is true for the observation right now.',
   'Answer "holds" only when the observation shows it is true, and "fails" only when the observation shows it is false.',
@@ -195,11 +151,12 @@ export const JUDGMENT_REQUEST = [
   'Respond with { "protocolVersion": "agent-judgment-2", "explanation": <short reason grounded in the observation>, "verdict": "holds" | "fails" | "inconclusive" }.',
 ].join('\n');
 
-/**
- * Request text for structured extraction. The envelope's `found: false` is
- * the answer for data the screen does not show, so a required field is never
- * filled with a placeholder to fit the schema.
- */
+export const PLAN_REQUEST = [
+  'Choose the next step or conclude the exploration using the goal, the run so far, and the current observation.',
+  'You can plan a check before its outcome is visible. Base any assessment on what was actually observed.',
+  'Return the decision as one JSON object with every field present.',
+].join('\n');
+
 export const EXTRACT_REQUEST = [
   'Extract the requested data from the observation.',
   'Respond with one JSON object and nothing else: no prose, no code fence.',
@@ -214,6 +171,5 @@ export const EXTRACT_REQUEST = [
   'the shape the instruction implies. Rejections list the errors and the required field paths.',
 ].join('\n');
 
-/** The extraction's answer to a rejection the screen cannot satisfy: say so rather than change the data. */
 export const EXTRACT_REPAIR_OUTLET =
   'Correct a misread or a wrong shape. When the data the observation shows cannot satisfy the errors, respond with "found": false and say why in "missing" rather than change a value to fit.';

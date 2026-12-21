@@ -7,7 +7,6 @@ import type { DriverBinding, DriverRequest } from './driver.ts';
 
 const exec = promisify(execFile);
 
-/** Resolve the package's declared CLI, without importing its private daemon entry. */
 function installation(): { version: string; bin: string } {
   let directory = path.dirname(fileURLToPath(import.meta.resolve('agent-device')));
   while (true) {
@@ -15,7 +14,7 @@ function installation(): { version: string; bin: string } {
     let manifest: unknown;
     try {
       manifest = JSON.parse(readFileSync(file, 'utf8'));
-    } catch { /* The entry may be several directories below its package. */ }
+    } catch { }
     if (isRecord(manifest) && manifest['name'] === 'agent-device') {
       const version = manifest['version'];
       const bin = isRecord(manifest['bin']) ? manifest['bin']['agent-device'] : undefined;
@@ -28,7 +27,6 @@ function installation(): { version: string; bin: string } {
   }
 }
 
-/** A plain JSON object, not an array or `null`. */
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

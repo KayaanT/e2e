@@ -1,5 +1,3 @@
-/** The home page and the plain control pages most suites open. */
-
 import { constant, type PageRenderer } from './page.ts';
 
 export const HOME_PAGES: Record<string, PageRenderer> = {
@@ -80,7 +78,6 @@ line2  </textarea>
   </script>
 </body>
 </html>`),
-  // Composite widgets under the roles a ported Playwright test names.
   '/roles': constant(`<!doctype html>
 <html>
 <head><title>Roles</title></head>
@@ -117,9 +114,6 @@ line2  </textarea>
   </script>
 </body>
 </html>`),
-  // Class assertions: a node that arrives late, duplicates, and the two
-  // shapes of an empty class. Its own page so the late node never lands in
-  // another suite's screen diff.
   '/classes': constant(`<!doctype html>
 <html>
 <head><title>Classes</title></head>
@@ -163,7 +157,6 @@ line2  </textarea>
   </script>
 </body>
 </html>`),
-  // A canvas whose nodes have only a random test id; `?seeded` starts with one.
   '/graph': constant(`<!doctype html>
 <html>
 <head><title>Graph</title></head>
@@ -236,9 +229,6 @@ line2  </textarea>
   <output id="file-name" aria-label="File name"></output>
 </body>
 </html>`),
-  // Rich-text editors: a bare contenteditable host named through
-  // aria-labelledby, and one that also carries the explicit role Playwright's
-  // role selector needs to find it.
   '/editor': constant(`<!doctype html>
 <html>
 <head><title>Editor</title></head>
@@ -252,8 +242,6 @@ line2  </textarea>
   <div id="code" contenteditable style="white-space: pre-wrap" aria-labelledby="code-label" data-testid="code">  keep spaces  </div>
 </body>
 </html>`),
-  // A plain (not password) field that selects characters 5 to 45 of whatever
-  // is typed into it and keeps focus, so the observation reads a selection.
   '/select-part': constant(`<!doctype html>
 <html>
 <head><title>Select part</title></head>
@@ -275,8 +263,6 @@ line2  </textarea>
   <output id="answer" aria-label="Answer"></output>
 </body>
 </html>`),
-  // The flags as a script the document waits for: a route on it is invoked
-  // before the page's load event, so before the navigation returns.
   '/script-flags': constant(`<!doctype html>
 <html>
 <head><title>Flags</title><script src="/api/flags.js"></script></head>
@@ -302,8 +288,6 @@ line2  </textarea>
   </script>
 </body>
 </html>`),
-  // One `value` attribute on a password input, the same on a text input, and
-  // a text input without one.
   '/value-attributes': constant(`<!doctype html>
 <html>
 <head><title>Value attributes</title></head>
@@ -313,8 +297,6 @@ line2  </textarea>
   <input aria-label="Blank" type="text" />
 </body>
 </html>`),
-  // What toHaveRole reads: roles from markup and from ARIA, and the one the
-  // vocabulary spells its own way (ARIA's img is image).
   '/role-matcher': constant(`<!doctype html>
 <html>
 <head><title>Role matcher</title></head>
@@ -328,9 +310,6 @@ line2  </textarea>
   <div data-testid="plain">Plain</div>
 </body>
 </html>`),
-  // What toBeEmpty reads, as Playwright decides it: an input or textarea is
-  // empty when its value is, any other element when its trimmed text content
-  // is, hidden text included.
   '/empty-matcher': constant(`<!doctype html>
 <html>
 <head><title>Empty matcher</title></head>
@@ -364,10 +343,6 @@ line2  </textarea>
   <input data-testid="checkbox" type="checkbox" aria-label="Agree" />
 </body>
 </html>`),
-  // What toBeEditable reads: native readonly, aria-readonly, the disabled
-  // state a fieldset gives, an editing host and what is inside it, and a role
-  // that cannot be read-only. A native tag reads readonly alone, an ARIA role
-  // aria-readonly alone, as Playwright's getReadonly does.
   '/editable-matcher': constant(`<!doctype html>
 <html>
 <head><title>Editable matcher</title></head>
@@ -395,8 +370,6 @@ line2  </textarea>
     '<!doctype html><html><head><title>Downloads</title></head><body><h1>Downloads</h1>' +
       '<a href="/report.csv" download>Download report</a></body></html>',
   ),
-  // An export that carries what the form was filled with: the link downloads
-  // a CSV echoing the key field, the way an app's export includes its data.
   '/exports': constant(`<!doctype html><html><head><title>Exports</title></head><body>
   <h1>Exports</h1>
   <label for="export-key">Export key</label>
@@ -409,10 +382,6 @@ line2  </textarea>
     });
   </script>
 </body></html>`),
-  // Echoes the Source field after filler long enough that an observation's
-  // text (512) and name (256) limits cut the value's last character, next to
-  // a plain value placed the same way. An editor echoes it upper-cased by CSS:
-  // its value is read as rendered and cut at the text limit too.
   '/echo-cut': constant(`<!doctype html>
 <html>
 <head><title>Echo cut</title></head>

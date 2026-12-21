@@ -1,11 +1,9 @@
-/** The list reporter through the built runner: what a piped log shows, with no terminal to size against. */
-
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { defineEngine } from '@e2e-dev/core/lib/engine/index';
-import { createFakeEngine } from '../helpers/fake-engine.ts';
+import { createFakeEngine, startWith } from '../helpers/fake-engine.ts';
 import { engineConfig } from '../helpers/fixture-config.ts';
 import { runProject, type FixtureProject } from '../helpers/run-project.ts';
 import { snapshot } from '../helpers/snapshot.ts';
@@ -33,7 +31,7 @@ describe('list reporter output', () => {
         {
           appUrl: 'http://127.0.0.1:4599',
           config: {
-            targets: [{ name: 'fake', engine: defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom', observe: async () => snapshot([]) }) }],
+            targets: [{ name: 'fake', engine: defineEngine({ name: 'fake', version: '1', start: startWith({ observe: async () => snapshot([]) }), platform: 'custom'}) }],
             cache: 'off',
             workers: 1,
             retries: 1,
@@ -45,8 +43,6 @@ describe('list reporter output', () => {
       stdoutWrite.mockRestore();
       const output = stripVTControlCharacters(written.join(''));
       expect(output).toMatch(/Repeats {2}1 of 2 tests passed all 3 runs\n/u);
-      // The target badge is `|fake|` without color and ` fake ` on a background with it.
-      // Repeat 0 passes at once; 1 and 2 fail their first attempt and pass the retry.
       const line = '1/3 passed · repeat 1 flaky (ASSERTION_FAILED) · repeat 2 flaky (ASSERTION_FAILED)';
       expect(output).toMatch(new RegExp(`× [| ]fake[| ] tests/repeat\\.e2e\\.ts > fails every other <b>attempt</b> {2}${line.replaceAll('(', '\\(').replaceAll(')', '\\)')}\n`, 'u'));
       const summary = readFileSync(path.join(project.dir, '.e2e', 'summary.md'), 'utf8');
@@ -67,13 +63,13 @@ describe('list reporter output', () => {
     let project: FixtureProject | undefined;
     try {
       const fake = createFakeEngine({
-        onEndAttempt() {
+        onClose() {
           throw new Error('close exploded');
         },
       });
       const run = await runProject(
         {
-          'tests/close-fail.e2e.ts': `import { test } from 'e2e';\n\ntest('taps a node', async ({ app, screen }) => {\n  await app.open('/');\n  await screen.getByRole('button', { name: 'Submit' }).tap();\n});\n`,
+          'tests/close-fail.e2e.ts': `import { test } from 'e2e';\n\ntest('taps a node', async ({ screen }) => {\n  await screen.navigate('/');\n  await screen.getByRole('button', { name: 'Submit' }).tap();\n});\n`,
         },
         {
           appUrl: 'http://127.0.0.1:4599',
@@ -86,8 +82,8 @@ describe('list reporter output', () => {
       const output = stripVTControlCharacters(written.join(''));
       expect(run.outcome.exitCode).toBe(3);
       expect(output).toMatch(/✓ .+ tests\/close-fail\.e2e\.ts > taps a node/);
-      expect(output).toMatch(/cleanup failed: ENGINE_FAILURE: attempt end failed: close exploded/);
-      expect(output).toMatch(/Cleanup +1 cleanup failure: ENGINE_FAILURE: attempt end failed: close exploded/);
+      expect(output).toMatch(/cleanup failed: ENGINE_FAILURE: disposing the handle failed: close exploded/);
+      expect(output).toMatch(/Cleanup +1 cleanup failure: ENGINE_FAILURE: disposing the handle failed: close exploded/);
     } finally {
       stdoutWrite.mockRestore();
       project?.cleanup();

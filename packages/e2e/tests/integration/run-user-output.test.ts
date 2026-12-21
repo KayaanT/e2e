@@ -1,13 +1,3 @@
-/**
- * `e2e run` with user code that prints a configured secret outside any test
- * body: the config's top-level code (in the runner and again in each
- * worker), a test file's top level while the runner collects it, a custom
- * reporter, and timers or exit hooks any of them leave to print after the
- * run. What each prints reaches the terminal redacted, as a test's
- * output does. A config that prints a secret and then fails to load has no
- * secrets anyone knows, so what it printed is withheld, not passed on raw.
- */
-
 import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -22,7 +12,6 @@ const CLI = fileURLToPath(new URL('../../dist/cli/bin.js', import.meta.url));
 
 const TOKEN = 'run-output-token-42';
 
-/** Prints once the run is over. */
 const AFTER_RUN = `process.once('beforeExit', () => {
   console.log(\`after the run: \${token}\`);
   process.stdout.write(\`after the run, unfinished: \${token.slice(0, 9)}\`);
@@ -38,7 +27,7 @@ process.stdout.write(\`config split: \${token.slice(0, 9)}\`);
 process.stdout.write(\`\${token.slice(9)}\\n\`);
 ${AFTER_RUN}
 export default {
-  targets: [{ name: 'headless', engine: defineEngine({ name: 'noop', version: '1', spiVersion: 1, platform: 'test' }) }],
+  targets: [{ name: 'headless', engine: defineEngine({ name: 'noop', version: '1', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }), platform: 'test' }) }],
   workers: 1,
   secrets: { apiToken: token },
   reporters: ['list', {
@@ -74,7 +63,6 @@ afterEach(() => {
   for (const project of projects.splice(0)) project.cleanup();
 });
 
-/** An embedded run: `run` from `e2e/runner`, which is quiet. */
 const EMBEDDED = ['--input-type=module', '-e', "import { run } from 'e2e/runner'; process.exitCode = (await run({ cwd: process.cwd() })).exitCode;"];
 
 function runCli(files: Record<string, string>, args: readonly string[] = [], command: readonly string[] = [CLI, 'run']) {
@@ -96,7 +84,6 @@ describe('e2e run redacts what user code prints outside a test', () => {
     expect(cli.status, cli.stdout + cli.stderr).toBe(0);
     const output = `${cli.stdout}\n${cli.stderr}`;
     expect(output).not.toContain(TOKEN);
-    // The runner prints nothing on stdout itself, not even what user code leaves for after the run.
     expect(cli.stderr).toContain(`after the run, unfinished: ${TOKEN.slice(0, 9)}`);
     const lines = output.split('\n');
     for (const line of [
@@ -134,7 +121,6 @@ describe('e2e run redacts what user code prints outside a test', () => {
     expect(mirror).toContainEqual({ stream: 'stdout', text: 'test file top level: <secret:apiToken>\n' });
     expect(mirror).toContainEqual(expect.objectContaining({ stream: 'stdout', text: 'test body: <secret:apiToken>\n', target: 'headless', pair: expect.objectContaining({ repeat: 0 }) }));
     expect(JSON.stringify(mirror)).not.toContain(TOKEN);
-    // list still shows both.
     expect(cli.stdout.split('\n')).toEqual(expect.arrayContaining(['test file top level: <secret:apiToken>', 'test body: <secret:apiToken>']));
   });
 
@@ -152,7 +138,6 @@ describe('e2e run redacts what user code prints outside a test', () => {
     expect(listed.stdout.split('\n').filter((line) => line === saw)).toHaveLength(1);
     expect(listed.stderr).not.toContain('LOGGER saw');
 
-    // Without list the runner prints both, the test's line before what the logger said of it.
     const plain = runCli({ 'e2e.config.ts': beside('junit'), 'tests/print.e2e.ts': TEST });
     expect(plain.status, plain.stdout + plain.stderr).toBe(0);
     const lines = plain.stderr.split('\n');
@@ -177,12 +162,11 @@ describe('e2e run redacts what user code prints outside a test', () => {
     const cli = runCli({ 'e2e.config.ts': mirrored, 'tests/print.e2e.ts': TEST }, ['--reporter', 'json']);
     expect(cli.status, cli.stdout + cli.stderr).toBe(0);
     expect(JSON.parse(cli.stdout)).toMatchObject({ schemaVersion: 'report-1' });
-    expect(cli.stderr.split('\n')).toEqual(expect.arrayContaining(['test file top level: <secret:apiToken>', 'reporter onEvent: <secret:apiToken>', 'test body: <secret:apiToken>']));
-    // Each test write reaches the mirror once, naming its test.
+    expect(cli.stderr.split('\n')).toEqual(expect.arrayContaining(['config console.log: <secret:apiToken>', 'test file top level: <secret:apiToken>', 'reporter onEvent: <secret:apiToken>', 'test body: <secret:apiToken>']));
+    expect(cli.stderr).not.toContain(TOKEN);
     const project = projects.at(-1)!;
     const mirror = readFileSync(path.join(project.dir, 'mirror.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
     expect(mirror.filter((output) => output.text === 'test body: <secret:apiToken>\n')).toEqual([expect.objectContaining({ target: 'headless' })]);
-    // What it prints later, from a timer it started there, never comes back to it.
     expect(mirror.map((output) => output.text)).not.toContain('echo\n');
     expect(cli.stderr).toContain('echo\n');
   });
@@ -197,7 +181,6 @@ describe('e2e run redacts what user code prints outside a test', () => {
     const lines = cli.stderr.split('\n');
     expect(lines).toContain('e2e: reporter "broken-view" threw on output: VIEW_BOOM; ignoring it for the rest of the run');
     expect(lines).toEqual(expect.arrayContaining(['test file top level: <secret:apiToken>', 'test body: <secret:apiToken>']));
-    // The runner prints for it on stderr.
     expect(cli.stdout).not.toContain('test body');
     expect(`${cli.stdout}\n${cli.stderr}`).not.toContain(TOKEN);
   });
@@ -208,17 +191,6 @@ describe('e2e run redacts what user code prints outside a test', () => {
     expect(cli.stderr.split('\n')).toContain('test body: <secret:apiToken>');
     expect(cli.stdout).toBe('');
     expect(`${cli.stdout}\n${cli.stderr}`).not.toContain(TOKEN);
-  });
-
-  it('keeps stdout for the json report and prints user output on stderr', () => {
-    const cli = runCli({ 'e2e.config.ts': CONFIG, 'tests/print.e2e.ts': TEST }, ['--reporter', 'json']);
-    expect(cli.status, cli.stdout + cli.stderr).toBe(0);
-    expect(JSON.parse(cli.stdout)).toMatchObject({ schemaVersion: 'report-1' });
-    const lines = cli.stderr.split('\n');
-    for (const line of ['config console.log: <secret:apiToken>', 'test file top level: <secret:apiToken>', 'test body: <secret:apiToken>']) {
-      expect(lines).toContain(line);
-    }
-    expect(cli.stderr).not.toContain(TOKEN);
   });
 
   it('keeps stdout for the json report beside list, whatever the config, a reporter, or a timer prints', () => {
@@ -245,7 +217,7 @@ describe('e2e run redacts what user code prints outside a test', () => {
     onEvent(event) { if (event.type === 'test-finished') process.stdout.write('VIEW LINE\\n'); },
     onSummary() { console.log('VIEW SUMMARY'); },
   }, { name: 'sum', onSummary() { console.log(\`SUMMARY LINE: \${token}\`); } }`;
-    const config = CONFIG.replace("reporters: ['list', {", `reporters: ['json', ${view}, {`);
+    const config = `import { json } from 'e2e/reporters';\n${CONFIG.replace("reporters: ['list', {", `reporters: ['json', json(), json(), ${view}, {`)}`;
     const cli = runCli({ 'e2e.config.ts': config, 'tests/print.e2e.ts': TEST });
     expect(cli.status, cli.stdout + cli.stderr).toBe(0);
     expect(JSON.parse(cli.stdout)).toMatchObject({ schemaVersion: 'report-1' });
@@ -271,15 +243,7 @@ describe('e2e run redacts what user code prints outside a test', () => {
     expect(Date.now() - printedAt!).toBeGreaterThan(2000);
   }, 30_000);
 
-  it('prints one json report however often the config names the reporter', () => {
-    const config = `import { json } from 'e2e/reporters';\n${CONFIG.replace("reporters: ['list', {", "reporters: ['json', json(), json(), {")}`;
-    const cli = runCli({ 'e2e.config.ts': config, 'tests/print.e2e.ts': TEST });
-    expect(cli.status, cli.stdout + cli.stderr).toBe(0);
-    expect(JSON.parse(cli.stdout)).toMatchObject({ schemaVersion: 'report-1' });
-  });
-
   it('keeps stdout for the json report in an embedded run, and leaves it to user code without one', () => {
-    // Once `run` returns, the embedding program's streams are its own again.
     const config = CONFIG.replace(AFTER_RUN, '');
     expect(config).not.toContain('beforeExit');
     const json = runCli({ 'e2e.config.ts': config.replace("reporters: ['list', {", "reporters: ['json', {"), 'tests/print.e2e.ts': TEST }, [], EMBEDDED);
@@ -301,7 +265,7 @@ describe('e2e run redacts what user code prints outside a test', () => {
 process.stdout.write('${hex('config hex\n')}', 'hex');
 
 export default {
-  targets: [{ name: 'headless', engine: defineEngine({ name: 'noop', version: '1', spiVersion: 1, platform: 'test' }) }],
+  targets: [{ name: 'headless', engine: defineEngine({ name: 'noop', version: '1', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }), platform: 'test' }) }],
   workers: 1,
   secrets: { apiToken: '${TOKEN}' },
 };
@@ -402,9 +366,9 @@ export default {
           hold: {
             steps: false,
             ask: async (step, { attach }) => {
-              const attached = await attach(step.attachId);
+              const attached = await attach(step.attachId, 'mcp');
               const reply = await attached.call('print_line', {});
-              expect(reply).toEqual({ content: [{ type: 'text', text: 'printed' }] });
+              expect(reply).toEqual({ tool: 'print_line', content: [{ type: 'text', text: 'printed' }] });
 
               await vi.waitFor(() => expect(output, worker).toContain(lateLine));
             },

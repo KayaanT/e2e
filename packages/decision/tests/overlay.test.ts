@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { gridFor, pointOf, regionHash, withGrid, zoomAround } from '../src/overlay.ts';
 import { pngOf, rawPng, rgbaOf, whitePng } from './png-helpers.ts';
 
-/** A white PNG of the given size as the executor's screenshot. */
 function white(width: number, height: number, scale = 1) {
   return { mediaType: 'image/png' as const, data: whitePng(width, height), width, height, scale };
 }
@@ -11,7 +10,6 @@ function pixel(data: Uint8Array, x: number, y: number): number[] {
   const offset = (y * png.width + x) * 4;
   return [...png.data.subarray(offset, offset + 3)];
 }
-/** A 4 by 4 screenshot whose every pixel has the same `samples`, written as the color type and bit depth say; an indexed one names its `palette`. */
 function filled(depth: number, colorType: number, samples: readonly number[], palette?: readonly (readonly number[])[]) {
   const row = Array.from({ length: 4 }, () => samples).flat();
   return { mediaType: 'image/png' as const, data: rawPng(4, 4, depth, colorType, Array.from({ length: 4 }, () => row), palette), width: 4, height: 4, scale: 1 };

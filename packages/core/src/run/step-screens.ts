@@ -1,31 +1,17 @@
-/**
- * How the screen changed from one step to the next, for the trace. Each step
- * keeps the last screen it saw (an observation, or a screen the engine
- * handed over), compared with the last screen of the step before that saw
- * one. Lines are compared without their node ids: a device engine mints new
- * ids on every capture, so only the text says whether a node stayed. Where
- * one id names a node on both screens (a browser keeps them), a node whose
- * text moved reads as changed rather than as removed and added.
- */
-
 import { describeNode, redactNode, type RedactedNode } from '../agent/observation.ts';
 import { bound } from '../internal/text.ts';
 import { leftFileApp, type NormalizedBaseUrl } from '../internal/urls.ts';
 import type { Observation } from '../engine/surface.ts';
 import type { SecretLedger } from '../internal/redact.ts';
 
-/** Change lines a step keeps; the rest are counted. */
 const MAX_SCREEN_CHANGES = 12;
-/** Characters of one change line. */
 const MAX_CHANGE_CHARS = 200;
 
-/** One node of a screen as the trace compares it: the engine's id, and the node as a line describes it, without the id or focus. */
 interface ScreenLine {
   readonly id: string;
   readonly text: string;
 }
 
-/** One screen as the trace keeps it: where it was, and its nodes in screen order. */
 export interface ScreenText {
   readonly location?: string | undefined;
   readonly lines: readonly ScreenLine[];
@@ -45,7 +31,6 @@ export interface StepScreen {
   more?: number;
 }
 
-/** The step's screen against the one `since` saw, or as the first screen when there was none. */
 export function compareScreens(previous: { readonly step: number; readonly screen: ScreenText } | undefined, next: ScreenText): StepScreen {
   const after = next.lines;
   const head = { ...(next.location === undefined ? {} : { location: next.location }), nodes: after.length };
@@ -60,11 +45,6 @@ export function compareScreens(previous: { readonly step: number; readonly scree
   };
 }
 
-/**
- * The lines that differ: a node one id names on both screens with other text
- * is changed; past those, text is counted, so a line the new screen lists
- * more often than the old is added, and one it lists less often is removed.
- */
 function diffLines(before: readonly ScreenLine[], after: readonly ScreenLine[]): string[] {
   const beforeById = new Map(before.map((line) => [line.id, line] as const));
   const paired = new Set<ScreenLine>();
@@ -101,24 +81,15 @@ function diffLines(before: readonly ScreenLine[], after: readonly ScreenLine[]):
   return lines;
 }
 
-/** What `traceScreen` redacts with and bounds by. */
 export interface TraceScreenOptions {
   readonly ledger: SecretLedger;
   readonly maxBytes: number;
-  /** The app base URL's origin, whose link targets the screen lists as paths. */
   readonly appOrigin: string | undefined;
-  /** The app's base URL: a file app that left the directory of its file keeps no screen. */
   readonly appBase: NormalizedBaseUrl | undefined;
 }
 
-/** States a reader comparing two screens does not count as a change: focus moves with every action. */
 const UNCOMPARED_STATES: ReadonlySet<string> = new Set(['focused']);
 
-/**
- * One observation as the trace keeps it: every node redacted the way the
- * screen at failure is, then described the way its line reads, in screen
- * order, up to `maxBytes` of text; undefined for a screen with no tree.
- */
 export function traceScreen(observation: Observation, options: TraceScreenOptions): ScreenText | undefined {
   if (observation.kind !== 'semantic') return undefined;
   if (leftFileApp(observation.location, options.appBase) !== undefined) return undefined;

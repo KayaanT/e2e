@@ -1,22 +1,12 @@
-/**
- * `browser.setCookies` against a real browser context: every shape the
- * `Cookie` type allows lands as written, and anything else is
- * `INVALID_ARGUMENT` naming the field, before the browser is asked, so a
- * test's cookie mistake is not reported as an engine failure.
- */
-
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import type { EngineFixtureContext } from '@e2e-dev/core/engine';
-import { PlaywrightSurface } from '../../src/surface.ts';
-import { createBrowserFixture, type Browser, type Cookie } from '../../src/browser.ts';
-import { ignoreTrace, noSecrets } from '../helpers/secrets.ts';
+import type { Cookie } from '../../src/browser.ts';
+import { appAt, driverOf, openHandle, startWorker, testPage, type OpenedHandle, type Driver, type AnyWorker } from '../helpers/harness.ts';
 
-/** Answers every path with an empty page. */
 function startServer(): Promise<{ server: Server; port: number }> {
   const server = createServer((_request, response) => {
     response.writeHead(200, { 'content-type': 'text/html' });
@@ -27,40 +17,34 @@ function startServer(): Promise<{ server: Server; port: number }> {
   });
 }
 
-describe('browser.setCookies', () => {
-  const surface = new PlaywrightSurface({});
+describe('context.setCookies', () => {
   const projectRoot = mkdtempSync(path.join(tmpdir(), 'e2e-set-cookies-'));
-  const signal = new AbortController().signal;
+  let worker: AnyWorker;
+  let opened: OpenedHandle;
   let server: Server;
   let origin: string;
-  let browser: Browser;
+  let browser: Driver;
 
   beforeAll(async () => {
     const started = await startServer();
     server = started.server;
     origin = `http://127.0.0.1:${started.port}`;
-    await surface.init({ runId: 'cookies', targetName: 'web', projectRoot, app: { site: '127.0.0.1' },
-      env: {}, headed: false, workerSlot: 0, signal, log: () => undefined });
+    ({ worker } = await startWorker({}, { projectRoot, app: appAt(`${origin}/`) }));
   });
 
   beforeEach(async () => {
-    await surface.startAttempt({ attemptId: 'cookies', artifactsDir: projectRoot, signal, resolveSecret: noSecrets, ...ignoreTrace });
-    const page = await surface.ensurePage();
+    opened = await openHandle(worker);
+    const page = await testPage(opened.handle);
     await page.goto(`${origin}/`);
-    browser = createBrowserFixture(surface, {
-      app: { site: '127.0.0.1', resolveUrl: (url: string) => new URL(url, `${origin}/`).href },
-      operation: (timeoutMs = 5_000) => ({ signal, timeoutMs, runId: 'cookies', attemptId: 'cookies', origin: 'test' }),
-      expectable: (target: object) => target,
-      fixture: (_name: string, target: object) => target,
-    } as unknown as EngineFixtureContext);
+    browser = driverOf(opened.handle);
   });
 
   afterEach(async () => {
-    await surface.endAttempt({ signal, timeoutMs: 5_000 });
+    await opened.close();
   });
 
   afterAll(async () => {
-    await surface.dispose({ signal, timeoutMs: 5_000 });
+    await worker.dispose({ signal: AbortSignal.timeout(5_000) });
     await new Promise<void>((resolve) => server.close(() => resolve()));
     rmSync(projectRoot, { recursive: true, force: true });
   });
@@ -82,9 +66,33 @@ describe('browser.setCookies', () => {
     ]);
   });
 
+  it('scopes a URL-form cookie to the RFC 6265 default path of its URL', async () => {
+    await browser.setCookies([
+      { name: 'nested', value: '1', url: `${origin}/api/login` },
+      { name: 'trailing', value: '1', url: `${origin}/api/` },
+      { name: 'top', value: '1', url: `${origin}/login` },
+    ]);
+    const paths = Object.fromEntries((await browser.cookies()).map((cookie) => [cookie.name, cookie.path]));
+    expect(paths).toEqual({ nested: '/api', trailing: '/api', top: '/' });
+  });
+
   it('takes a domain with a leading dot', async () => {
     await browser.setCookies([{ name: 'session', value: 'root', domain: '.127.0.0.1' }]);
     expect((await browser.cookies()).map(({ name, domain }) => ({ name, domain }))).toEqual([{ name: 'session', domain: '127.0.0.1' }]);
+  });
+
+  it('preserves an explicit secure flag on URL-form cookies', async () => {
+    await browser.setCookies([
+      { name: 'secure-http', value: '1', url: `${origin}/`, secure: true },
+      { name: 'insecure-https', value: '1', url: 'https://example.test/', secure: false },
+      { name: 'inferred-https', value: '1', url: 'https://example.test/' },
+      { name: 'samesite-none-https', value: '1', url: 'https://example.test/', sameSite: 'None' },
+    ]);
+    const byName = new Map((await browser.cookies()).map((cookie) => [cookie.name, cookie.secure]));
+    expect(byName.get('secure-http')).toBe(true);
+    expect(byName.get('insecure-https')).toBe(false);
+    expect(byName.get('inferred-https')).toBe(true);
+    expect(byName.get('samesite-none-https')).toBe(true);
   });
 
   it.each([
@@ -124,8 +132,8 @@ describe('browser.setCookies', () => {
   const base = { name: 'session', value: 'root', domain: '127.0.0.1' };
 
   it.each<[string, unknown, string]>([
-    ['a single cookie, not an array', base, 'browser.setCookies takes an array of cookies, got an object'],
-    ['a null entry', [null], 'browser.setCookies cookies[0] must be an object, got null'],
+    ['a single cookie, not an array', base, 'context.setCookies takes an array of cookies, got an object'],
+    ['a null entry', [null], 'context.setCookies cookies[0] must be an object, got null'],
     ['an array entry', [['session', 'root']], 'cookies[0] must be an object, got an array'],
     ['no url and no domain', [{ name: 'session', value: 'root' }], 'cookies[0] needs a url, or a domain with an optional path'],
     ['url and domain', [{ ...base, url: '/' }], 'cookies[0] takes url, or domain with an optional path, not both'],
@@ -148,12 +156,15 @@ describe('browser.setCookies', () => {
     ['an expires past the year 9999', [{ ...base, expires: 253_402_300_800 }], 'cookies[0] expires must be a Unix timestamp in seconds (not milliseconds), got 253402300800'],
     ['a string httpOnly', [{ ...base, httpOnly: 'true' }], 'cookies[0] httpOnly must be a boolean, got "true"'],
     ['a lowercase sameSite', [{ ...base, sameSite: 'strict' }], 'cookies[0] sameSite must be "Strict", "Lax", or "None", got "strict"'],
+    ['sameSite None with secure false', [{ name: 'session', value: 'root', url: 'https://example.test/', sameSite: 'None', secure: false }], 'cookies[0] sameSite "None" requires secure: true'],
+    ['sameSite None on http url without secure', [{ name: 'session', value: 'root', url: 'http://example.test/', sameSite: 'None' }], 'cookies[0] sameSite "None" requires secure: true'],
+    ['sameSite None on domain cookie without secure', [{ ...base, sameSite: 'None' }], 'cookies[0] sameSite "None" requires secure: true'],
     ['an unknown key', [{ ...base, maxAge: 60 }], 'cookies[0] has unknown key "maxAge"; expected one of name, value, url, domain, path, expires, httpOnly, secure, sameSite'],
     ['a misspelled key', [{ ...base, samesite: 'Lax' }], 'cookies[0] has unknown key "samesite"; did you mean "sameSite"?'],
-    ['a hole', Object.assign([base], { 2: base }), 'browser.setCookies cookies[1] must be an object, got undefined'],
-    ['a bad second cookie', [base, { ...base, sameSite: 'lax' }], 'browser.setCookies cookies[1] sameSite'],
+    ['a hole', Object.assign([base], { 2: base }), 'context.setCookies cookies[1] must be an object, got undefined'],
+    ['a bad second cookie', [base, { ...base, sameSite: 'lax' }], 'context.setCookies cookies[1] sameSite'],
   ])('refuses %s with INVALID_ARGUMENT, setting nothing', async (_name, cookies, message) => {
-    expect(() => browser.setCookies(cookies as readonly Cookie[])).toThrow(
+    await expect(browser.setCookies(cookies as readonly Cookie[])).rejects.toEqual(
       expect.objectContaining({ code: 'INVALID_ARGUMENT', message: expect.stringContaining(message) }),
     );
     expect(await browser.cookies()).toEqual([]);

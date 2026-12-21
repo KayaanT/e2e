@@ -1,11 +1,3 @@
-/**
- * Compares the paired samples of two builds. Behavior comes first: a test
- * whose status or step sequence differs between base and head, or between
- * two runs of one build, is reported and left out of the timing verdicts,
- * since its time measures different work. Counters are compared exactly.
- * Timings get a paired estimate with an interval (`stats.ts`).
- */
-
 import type { Sample } from './sample.ts';
 import { median, pairedDelta, quantile, type Delta } from './stats.ts';
 
@@ -25,17 +17,14 @@ export interface TimingRow {
   readonly base: Spread;
   readonly head: Spread;
   readonly delta: Delta;
-  /** True when the median paired difference is under the floor, which makes the verdict `same` whatever the ratio says. */
   readonly belowFloor: boolean;
 }
 
-/** What counts as a change: a ratio outside `±threshold`, and a paired difference of at least `floorMs`. */
 export interface Limits {
   readonly threshold: number;
   readonly floorMs: number;
 }
 
-/** Median and interquartile range of one side. */
 export interface Spread {
   readonly median: number;
   readonly q1: number;
@@ -45,16 +34,9 @@ export interface Spread {
 export interface Comparison {
   readonly pairs: number;
   readonly changes: readonly CaseChange[];
-  /** Counters whose range differs between the sides, or varies within one. */
   readonly counters: readonly CounterRow[];
-  /**
-   * The process wall clock, then totals over the tests whose behavior matched:
-   * the suite, the event phases, and each step api.
-   */
   readonly timings: readonly TimingRow[];
-  /** Tests whose own duration resolved outside the threshold. */
   readonly cases: readonly TimingRow[];
-  /** Tests timed per case, for the multiple-comparison note. */
   readonly casesCompared: number;
 }
 
@@ -66,10 +48,6 @@ function range(values: readonly number[]): readonly [number, number] {
   return [Math.min(...values), Math.max(...values)];
 }
 
-/**
- * One timing compared pair by pair. A millisecond step rounds to a large
- * ratio, so a paired difference under the floor reads as `same`.
- */
 function timingRow(name: string, base: readonly number[], head: readonly number[], limits: Limits): TimingRow {
   const delta = pairedDelta(base.map((value, index) => [value, head[index]!] as const), { threshold: limits.threshold });
   const belowFloor = Math.abs(median(head.map((value, index) => value - base[index]!))) < limits.floorMs;
@@ -82,7 +60,6 @@ function timingRow(name: string, base: readonly number[], head: readonly number[
   };
 }
 
-/** The distinct signatures of a case across one side's runs; a run without the case counts as a variant of its own. */
 function signatures(samples: readonly Sample[], key: string): Set<string> {
   return new Set(samples.map((sample) => sample.cases.get(key)?.signature ?? ABSENT));
 }
@@ -111,11 +88,9 @@ function caseChanges(base: readonly Sample[], head: readonly Sample[]): CaseChan
   return changes;
 }
 
-/** The headline row: the attempts of every comparable test, summed. */
 export const SUITE = 'suite (sum of attempts)';
 const PHASES = ['observe (events)', 'action (events)', 'model (events)'];
 
-/** Compares `base[i]` with `head[i]` for every pair. The arrays must be the same length. */
 export function compareSamples(base: readonly Sample[], head: readonly Sample[], limits: Limits): Comparison {
   if (base.length !== head.length) throw new Error(`unpaired samples: ${base.length} base, ${head.length} head`);
   const changes = caseChanges(base, head);
@@ -130,12 +105,9 @@ export function compareSamples(base: readonly Sample[], head: readonly Sample[],
     if (!stable || baseRange[0] !== headRange[0]) counters.push({ name, base: baseRange, head: headRange });
   }
 
-  // Every case left has one signature on both sides, so it is in every run.
   const comparable = [...new Set(base.flatMap((sample) => [...sample.cases.keys()]))]
     .filter((key) => !excluded.has(key))
     .toSorted();
-  // Run totals over the comparable cases only: a test whose behavior changed
-  // did different work, and its time would read as a speedup or a slowdown.
   const total = (sample: Sample, name: string) =>
     comparable.reduce((sum, key) => {
       const entry = sample.cases.get(key)!;

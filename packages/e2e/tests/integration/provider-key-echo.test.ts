@@ -1,13 +1,3 @@
-/**
- * A model provider that writes the caller's key back into its error text
- * (a proxy, a self-hosted gateway, a provider that quotes the bad
- * credential) must not put that key into anything the run writes. Through
- * the built CLI and the built-in agent, with the key only in the runner's
- * environment, the way a user sets `OPENAI_API_KEY`: the terminal, the
- * report, the summary, and each trace page hold the key's marker and no
- * piece of the key.
- */
-
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
@@ -17,16 +7,14 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
+import { attributesOf, spansOf } from '../helpers/otlp.ts';
 import { contentsUnder, createProject, runExisting, type FixtureProject } from '../helpers/run-project.ts';
 
 const execFileAsync = promisify(execFile);
 const CLI = fileURLToPath(new URL('../../dist/cli/bin.js', import.meta.url));
-/** The built `e2e/runner` entry, as a program imports it. */
 const RUNNER = new URL('../../dist/runner.js', import.meta.url).href;
-/** The run of 8 characters the redactor treats as a fragment of a value. */
 const FRAGMENT = 8;
 
-/** A loopback provider answering every model call with `status` and an error message that quotes the bearer token it was sent. */
 async function echoingProvider(status: number): Promise<{ server: Server; url: string; seen: string[] }> {
   const seen: string[] = [];
   const server = createServer((request, response) => {
@@ -52,7 +40,7 @@ import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
 
 export default {
   tests: 'tests/**/*.e2e.ts',
-  targets: [{ name: 'fake', engine: createFakeEngine({ state: true }).engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine: createFakeEngine({ storage: true }).engine, app: FAKE_APP }],
   workers: 1,
   cache: 'off',
   agents: { default: { model: createOpenAI({ baseURL: ${JSON.stringify(providerUrl)} })(${modelId})${judge} } },
@@ -76,7 +64,7 @@ import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
 
 export default {
   tests: 'tests/**/*.e2e.ts',
-  targets: [{ name: 'fake', engine: createFakeEngine({ state: true }).engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine: createFakeEngine({ storage: true }).engine, app: FAKE_APP }],
   workers: 1,
   agents: { default: { executor: {
     name: 'registration-check', version: '1', cache: 'off',
@@ -118,7 +106,6 @@ test('registers the provider key', async ({ agent }) => {
   }
 }, 65_000);
 
-/** Every piece of `key`'s random part at least `FRAGMENT` long that `text` holds, plainly or URL-encoded. */
 function piecesOf(key: string, random: string, text: string): string[] {
   const start = key.length - random.length;
   const found: string[] = [];
@@ -181,7 +168,6 @@ describe.each([400, 401])('a provider that echoes the key in an HTTP %i error', 
   });
 });
 
-/** Configs that load a key from `.env` and then fail in a way that quotes it: a plain error, an e2e error, and a value the config check quotes. */
 const FAILING_CONFIGS = {
   'a plain error': "process.loadEnvFile('.env');\nthrow new Error('config failed with ' + process.env.GROQ_API_KEY);\n",
   'an e2e error': "import { ConfigurationError } from 'e2e/engine';\nprocess.loadEnvFile('.env');\nthrow new ConfigurationError('INVALID_CONFIG', 'config failed with ' + process.env.GROQ_API_KEY);\n",
@@ -201,12 +187,10 @@ describe.each(Object.entries(FAILING_CONFIGS))('a config that loads a key from .
     project?.cleanup();
   });
 
-  /** One command of the built CLI in the project, the key in no variable of its own: its exit code and output. */
   function cli(...command: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
     return node(CLI, ...command);
   }
 
-  /** Node in the project with `args`, the key in no variable of its own: its exit code and output. */
   async function node(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
     const env: NodeJS.ProcessEnv = { ...process.env, CI: '', NO_COLOR: '1', E2E_TELEMETRY_DISABLED: '1' };
     for (const name of ['GROQ_API_KEY', 'NODE_DEBUG']) delete env[name];
@@ -226,7 +210,6 @@ describe.each(Object.entries(FAILING_CONFIGS))('a config that loads a key from .
     expect(piecesOf(key, random, stdout + stderr)).toEqual([]);
   }, 90_000);
 
-  // `e2e report` loads the config only to find the output directory, so it fails on the configs that throw while they load.
   it.runIf(!configSource.includes('targets'))('e2e report names the key by its marker and prints no piece of it', async () => {
     const { code, stdout, stderr } = await cli('report');
     expect(code).toBe(2);
@@ -234,7 +217,6 @@ describe.each(Object.entries(FAILING_CONFIGS))('a config that loads a key from .
     expect(piecesOf(key, random, stdout + stderr)).toEqual([]);
   }, 90_000);
 
-  // A program that does not catch: Node prints the rejection, its cause included, to stderr.
   it.each(['list', 'explore'])('the public %s() rejects with the marker, and printed uncaught shows no piece of the key', async (api) => {
     const options = api === 'explore' ? "{ cwd: process.cwd(), goal: 'look around' }" : '{ cwd: process.cwd() }';
     const { code, stdout, stderr } = await node('--input-type=module', '-e', `import { ${api} } from ${JSON.stringify(RUNNER)};\nawait ${api}(${options});\n`);
@@ -298,7 +280,8 @@ describe('a key given as the model id, through e2e run --ai-trace', () => {
 
   it('writes the marker as the model id in ai-trace.json and the report, and no piece of the key anywhere', () => {
     const trace = files.find(([name]) => name.endsWith('ai-trace.json'))?.[1] ?? '';
-    expect(trace).toContain('"model_id": "<secret:OPENAI_API_KEY>"');
+    const spans = spansOf(JSON.parse(trace));
+    expect(spans.map(span => attributesOf(span)['gen_ai.request.model'])).toContain('<secret:OPENAI_API_KEY>');
     for (const [name, content] of files) expect(piecesOf(key, random, content), name).toEqual([]);
   });
 });
@@ -309,7 +292,6 @@ describe('a key a program hands e2e itself', () => {
     for (const project of projects.splice(0)) project.cleanup();
   });
 
-  /** Node in `project` with `args`, no provider key in its environment: its output. */
   async function node(project: FixtureProject, ...args: string[]): Promise<string> {
     const env: NodeJS.ProcessEnv = { ...process.env, CI: '', NO_COLOR: '1', E2E_TELEMETRY_DISABLED: '1' };
     for (const name of ['OPENAI_API_KEY', 'GROQ_API_KEY', 'NODE_DEBUG']) delete env[name];
@@ -325,7 +307,6 @@ describe('a key a program hands e2e itself', () => {
   it('in list()\'s env, is redacted from the failure of a config that quotes it', async () => {
     const random = randomBytes(16).toString('hex');
     const key = `sk-list-env-${random}`;
-    // The key is a file the program reads: it is no part of the program's text, and so of no argument Node starts with.
     const project = createProject({ 'tests/none.e2e.ts': '', 'list-key.txt': key });
     projects.push(project);
     const script = `import { readFileSync } from 'node:fs';\nimport { list } from ${JSON.stringify(RUNNER)};\nconst key = readFileSync('list-key.txt', 'utf8');\ntry { await list({ cwd: process.cwd(), config: { targets: [key] }, env: { OPENAI_API_KEY: key } }); } catch (error) { console.log(error.code, error.message); }\n`;
@@ -371,30 +352,18 @@ describe('a key only the environment handed to a run or a host holds', () => {
     expect(processSecrets.redact(`quoted ${key}`)).toBe('quoted <secret:OPENAI_API_KEY>');
   });
 
-  it('is redacted by the process that opens a host, before the config loads', async () => {
-    const key = `sk-host-env-${randomBytes(12).toString('hex')}`;
-    const project = createProject({ 'tests/none.e2e.ts': '' });
-    projects.push(project);
-    const built = '../../dist/run/open-session.js';
-    const { openHost } = (await import(built)) as typeof import('../../src/run/open-session.ts');
-    // No config in the directory: the host refuses to open, after it has read the environment.
-    await expect(openHost({ cwd: project.dir, env: { ANTHROPIC_API_KEY: key } })).rejects.toThrow();
-    expect(processSecrets.redact(key)).toBe('<secret:ANTHROPIC_API_KEY>');
-  });
-
-  it('is redacted in the error of a host whose config loads the key itself and then fails', async () => {
-    const key = `sk-host-config-${randomBytes(12).toString('hex')}`;
-    // The key is a file the config reads: it is no part of the config's text.
+  it('is redacted in the error of list() when the config loads the key itself and then fails', async () => {
+    const key = `sk-list-config-${randomBytes(12).toString('hex')}`;
     const project = createProject({
       'host-key.txt': key,
       'e2e.config.ts': "import { readFileSync } from 'node:fs';\nprocess.env.DEEPSEEK_API_KEY = readFileSync(new URL('host-key.txt', import.meta.url), 'utf8');\nthrow new Error('config failed with ' + process.env.DEEPSEEK_API_KEY);\n",
     });
     projects.push(project);
-    const built = '../../dist/run/open-session.js';
-    const { openHost } = (await import(built)) as typeof import('../../src/run/open-session.ts');
+    const built = '../../dist/runner.js';
+    const { list } = (await import(built)) as typeof import('../../src/runner.ts');
     try {
-      const error = await openHost({ cwd: project.dir }).then(() => undefined, (rejection: unknown) => rejection);
-      expect(String((error as Error).message)).toContain('config failed with <secret:DEEPSEEK_API_KEY>');
+      const error = await list({ cwd: project.dir }).then(() => undefined, (rejection: unknown) => rejection);
+      expect((error as Error).message).toContain('config failed with <secret:DEEPSEEK_API_KEY>');
       expect(String((error as Error).stack)).not.toContain(key);
     } finally {
       delete process.env['DEEPSEEK_API_KEY'];
@@ -406,11 +375,15 @@ describe('a key only the environment handed to a run or a host holds', () => {
     const { launch } = await import('@e2e-dev/core');
     const { createFakeEngine, FAKE_APP } = await import('../helpers/fake-engine.ts');
     expect(processSecrets.redact(key)).toBe(key);
-    const host = await launch(createFakeEngine().engine, { app: FAKE_APP, env: { XAI_API_KEY: key }, handleSignals: false });
+    const previous = process.env['XAI_API_KEY'];
+    process.env['XAI_API_KEY'] = key;
     try {
+      // oxlint-disable-next-line eslint/no-unused-vars -- The resource lives until after the process secret ledger is checked.
+      await using launched = await launch(createFakeEngine().engine, { app: FAKE_APP });
       expect(processSecrets.redact(key)).toBe('<secret:XAI_API_KEY>');
     } finally {
-      await host.close();
+      if (previous === undefined) delete process.env['XAI_API_KEY'];
+      else process.env['XAI_API_KEY'] = previous;
     }
   });
 });

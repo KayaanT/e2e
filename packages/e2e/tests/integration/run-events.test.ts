@@ -1,8 +1,3 @@
-/**
- * The `onEvent` host stream end to end: a real run emits an ordered,
- * JSON-serializable event sequence that mirrors what the report persists.
- */
-
 import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -29,7 +24,6 @@ test('increments once', async ({ app, agent, screen }) => {
 });
 `;
 
-/** A test that touches no page beyond opening the app, for the fake engine. */
 const OPENS_THE_APP = `import { test } from 'e2e';
 
 test('opens the app', async ({ app }) => {
@@ -37,7 +31,6 @@ test('opens the app', async ({ app }) => {
 });
 `;
 
-/** Taps Increment once and passes. No AI SDK, no model. */
 const oneTapExecutor: StepExecutor = {
   name: 'one-tap-executor',
   async runStep(context) {
@@ -79,9 +72,6 @@ describe('run events', () => {
     expect(outcome.exitCode).toBe(0);
     const types = events.map((event) => event.type);
     expect(types[0]).toBe('run-started');
-    // Between the header and the collected tests there are only setup steps (collection,
-    // each target's prepare) and the notices they narrate.
-    // The deprecated `plan` still comes, right before `collected`, with its counts.
     const planIndex = types.indexOf('plan');
     expect(planIndex).toBeGreaterThan(0);
     expect(types[planIndex + 1]).toBe('collected');
@@ -115,7 +105,6 @@ describe('run events', () => {
       ],
     });
     expect(collected.seq).toBeLessThan(events.find((event) => event.type === 'test-started')!.seq);
-    // The same call sites the report's step records keep.
     const started = events.flatMap((event) => (event.type === 'step' && event.progress.phase === 'start' ? [event.progress] : []));
     const recorded = outcome.report.run.results[0]!.attempts[0]!.steps;
     expect(started.map((progress) => progress.source)).toEqual(recorded.map((step) => step.source));
@@ -138,8 +127,6 @@ describe('run events', () => {
   }, 120_000);
 
   it('starts the run clock with the collected tests', () => {
-    // Collection and engine provisioning happen between run-started and
-    // collected; the report's span begins there, not at the launch.
     const at = (type: RunEvent['type']) => Date.parse(events.find((event) => event.type === type)!.at);
     const startedAt = Date.parse(outcome.report.run.startedAt);
     expect(startedAt).toBeGreaterThanOrEqual(at('run-started'));
@@ -269,7 +256,6 @@ test.describe('group', { serial: true, retries: 1 }, () => {
         ...group.attempts.flatMap((attempt) => attempt.members.flatMap((member) =>
           member.steps.map((step) => ({ attempt, step, testId: member.testId })))),
       ];
-      // Each ordinary attempt brackets itself before its test finishes; serial members report through serial-group.
       const attemptEvents = events.filter((event) => event.type === 'attempt-started' || event.type === 'attempt-finished');
       expect(attemptEvents.map((event) => [event.type, event.testId, event.type === 'attempt-started' ? event.index : event.attempt.index])).toEqual([
         ['attempt-started', ordinary.testId, 0],
@@ -277,7 +263,6 @@ test.describe('group', { serial: true, retries: 1 }, () => {
         ['attempt-started', ordinary.testId, 1],
         ['attempt-finished', ordinary.testId, 1],
       ]);
-      // Each carries the outcome test-finished later holds for the same attempt.
       const ordinaryFinished = events.findIndex((event) => event.type === 'test-finished' && event.result.test.id === ordinary.testId);
       expect(events.indexOf(attemptEvents.at(-1)!)).toBeLessThan(ordinaryFinished);
       const { result } = events[ordinaryFinished] as RunEventOf<'test-finished'>;
@@ -295,11 +280,12 @@ test.describe('group', { serial: true, retries: 1 }, () => {
         expect(event.progress.identity).toEqual({
           attemptId: attempt.id, attemptIndex: attempt.index, stepId: step.id, stepIndex: step.index,
         });
-        if (event.progress.phase === 'end') {
-          expect(event.progress.status).toBe(step.status);
-          expect(event.progress.error?.message).toBe(step.error?.message);
-          expect(event.progress.explanation).toBe(step.explanation);
-        }
+      }
+      for (const event of stepEvents.map(({ progress }) => progress).filter((progress) => progress.phase === 'end')) {
+        const record = records.find(({ step }) => step.id === event.identity?.stepId)!;
+        expect(event.status).toBe(record.step.status);
+        expect(event.error?.message).toBe(record.step.error?.message);
+        expect(event.explanation).toBe(record.step.explanation);
       }
     } finally {
       project?.cleanup();
@@ -342,9 +328,6 @@ test('talks', async () => {
       const output = events.filter((event) => event.type === 'output');
       const started = events.find((event) => event.type === 'test-started')!;
       const inTest = output.filter((event) => event.pair?.testId === started.testId);
-      // Secret values are redacted before output leaves the worker, across writes: a write that
-      // ends mid-line holds back what a later write could complete into a value, so the pieces of
-      // one line may land as one event or several, never with a piece of a secret in any of them.
       const joined = (stream: string): string =>
         inTest.filter((event) => event.stream === stream).map((event) => event.text).join('');
       expect(inTest[0]).toMatchObject({ stream: 'stdout', text: "hello { from: 'the test' }\n" });
@@ -354,7 +337,6 @@ test('talks', async () => {
       );
       expect(events.some((event) => event.type === 'output' && /sk_live|eric_4242/.test(event.text))).toBe(false);
       expect(inTest.every((event) => event.target === 'fake' && event.pair?.agent === 'default')).toBe(true);
-      // The module's top level runs while the file loads, outside any pair.
       expect(output.some((event) => event.pair === undefined && event.text === 'top level\n')).toBe(true);
       expect(written.join('')).not.toContain('hello');
     } finally {
@@ -377,7 +359,6 @@ test.describe('shared', { serial: true }, () => {
 `,
         },
         {
-          // A registered secret is what makes the worker hold an unfinished line.
           configSource: workerFakeConfigSource(1, `
   secrets: { 'stripe-key': 'sk_live_generic_4242' },`),
           runOptions: { onEvent: (event: RunEvent) => { events.push(event); } },
@@ -402,8 +383,6 @@ test.describe('shared', { serial: true }, () => {
 
   it('a junit-write failure is one stderr line and leaves the outcome, the report, and run-finished alone', async () => {
     const project = createProject({ 'tests/events.e2e.ts': OPENS_THE_APP });
-    // A directory where junit.xml must be written makes its atomic rename fail
-    // while report.json beside it still has a clear path.
     mkdirSync(path.join(project.dir, '.e2e', 'junit.xml'), { recursive: true });
     const events: RunEvent[] = [];
     const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
@@ -417,7 +396,6 @@ test.describe('shared', { serial: true }, () => {
           events.push(event);
         } },
       });
-      // The junit reporter is a reporter: like any other it cannot change the outcome.
       expect(outcome.exitCode).toBe(0);
       expect(outcome.status).toBe('passed');
       expect(outcome.reportPath).toBe(path.join(project.dir, '.e2e', 'report.json'));
@@ -438,7 +416,6 @@ test.describe('shared', { serial: true }, () => {
 
   it('a report-write failure fails the run, withholds reportPath, and precedes run-finished', async () => {
     const project = createProject({ 'tests/events.e2e.ts': OPENS_THE_APP });
-    // A directory where report.json must be written makes the atomic rename fail.
     mkdirSync(path.join(project.dir, '.e2e', 'report.json'), { recursive: true });
     const events: RunEvent[] = [];
     try {
@@ -462,7 +439,6 @@ test.describe('shared', { serial: true }, () => {
       if (finished?.type !== 'run-finished') throw new Error('missing run-finished');
       expect(finished.exitCode).toBe(outcome.exitCode);
       expect(finished.reportPath).toBeUndefined();
-      // The in-memory report is the only complete record and carries the error.
       expect(outcome.report.run.errors.some((entry) => entry.phase === 'report')).toBe(true);
     } finally {
       project.cleanup();
@@ -490,7 +466,6 @@ test.describe('shared', { serial: true }, () => {
       expect(outcome.results).toHaveLength(0);
       const types = events.map((event) => event.type);
       expect(types).toEqual(['run-started', 'run-interrupted', 'run-finished']);
-      // Nothing ran, so nothing is written: the last run's report stays the one --last-failed reads.
       expect(outcome.reportPath).toBeUndefined();
     } finally {
       project.cleanup();

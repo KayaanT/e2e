@@ -1,4 +1,3 @@
-/** A Chromium launch takes the sandbox value it is asked for, and a sandbox that cannot start names the option. */
 import type { Browser } from 'playwright-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BrowserConnection, defaultChromiumSandbox, type BrowserAcquireOptions } from '../../src/browser-connection.ts';
@@ -14,7 +13,6 @@ vi.mock('playwright-core', () => ({
   selectors: { register: vi.fn() },
 }));
 
-/** A browser that reports itself connected, with the `close` its owner is expected to call. */
 function fakeBrowser(connected: () => boolean = () => true) {
   const close = vi.fn(async () => undefined);
   return { browser: { isConnected: connected, close } as unknown as Browser, close };
@@ -24,7 +22,6 @@ function launch(chromiumSandbox: boolean, overrides: Partial<BrowserAcquireOptio
   return { name: 'chromium', headed: false, timeoutMs: 1_000, chromiumSandbox, ...overrides };
 }
 
-/** The single launch options object a mocked browser type was called with. */
 function launchOf(type: ReturnType<typeof vi.fn>): Record<string, unknown> {
   const calls = (type as unknown as { mock: { calls: unknown[][] } }).mock.calls;
   expect(calls).toHaveLength(1);
@@ -78,9 +75,6 @@ describe('BrowserConnection', () => {
     const connection = new BrowserConnection();
     await connection.acquire(launch(true));
     connected = false;
-    // The relaunch is still in flight when the waiter joins it, so the
-    // waiter goes through the re-acquire once: a flip there cannot cancel
-    // out against a second one.
     const relaunch = connection.acquire(launch(true));
     await new Promise((resolve) => setTimeout(resolve, 0));
     const waiter = connection.acquire(launch(true));

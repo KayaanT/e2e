@@ -1,10 +1,7 @@
-/** The fixtures a function names: read from the source of its first parameter, or of the one after a row. */
-
 import { describe, expect, it } from 'vitest';
 import { declarationSite } from '../../src/collect/fixture-errors.ts';
 import { fixtureNames, type FixtureUserFn } from '../../src/collect/fixture-names.ts';
 
-/** A function built from source, so the test controls exactly what `toString()` prints. */
 function written(source: string): FixtureUserFn {
   return new Function(`return (${source});`)() as FixtureUserFn;
 }
@@ -65,7 +62,6 @@ describe('fixtureNames', () => {
   it('says how to wrap a bound function that takes a row first', () => {
     const bound = Function.prototype.bind.call((row: unknown, { app }: { app: unknown }) => [row, app], undefined) as FixtureUserFn;
     expect(() => fixtureNames(bound, 'test "x"', undefined, 1)).toThrow('or wrap it: (row, { app }) => bound(row, { app }). e2e sets up');
-    // A spread row hands over one argument per item, and the wrapper passes each on.
     expect(() => fixtureNames(bound, 'test "x"', undefined, 3)).toThrow(
       'or wrap it: (item1, item2, item3, { app }) => bound(item1, item2, item3, { app }). e2e sets up',
     );
@@ -87,7 +83,7 @@ describe('fixtureNames', () => {
   });
 
   it('reads what this file compiles to, type annotations included', () => {
-    const typed = async ({ app, screen: renamed }: { app: string; screen: string }): Promise<void> => void [app, renamed];
+    const typed = async ({ app: _app, screen: _renamed }: { app: string; screen: string }): Promise<void> => {};
     expect(names(typed as FixtureUserFn)).toEqual(['app', 'screen']);
   });
 
@@ -100,7 +96,6 @@ describe('fixtureNames', () => {
       }),
     );
     expect(() => names(Math.max as FixtureUserFn)).toThrow('is a bound or native function');
-    // The words in a body or a default value are not the marker.
     expect(names(written(`({ app = '{ [native code] }' }) => { return '{ [native code] }'; }`))).toEqual(['app']);
   });
 
@@ -152,7 +147,6 @@ describe('fixtureNames', () => {
       thrown = cause;
     }
     expect(declarationSite(thrown, '/repo', 'tests/a.e2e.ts')).toBe('tests/support.ts:12');
-    // Declared outside the project, or with no line: the collected file stands.
     expect(declarationSite(thrown, '/elsewhere', 'tests/a.e2e.ts')).toBe('tests/a.e2e.ts');
     expect(declarationSite(new Error('other'), '/repo', 'tests/a.e2e.ts')).toBe('tests/a.e2e.ts');
   });

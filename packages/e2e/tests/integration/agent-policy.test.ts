@@ -1,9 +1,3 @@
-/**
- * Agent policy, credential, and error-classification coverage on the judgment
- * tier. Secret-fill authorization for planned flows is covered by
- * agent-act-stress.test.ts.
- */
-
 import { z } from 'zod';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -22,8 +16,8 @@ import { createFakeEngine, FAKE_APP, FAKE_APP_URL } from '../helpers/fake-engine
 
 const SUITE = `import { test, credentials } from 'e2e';
 
-test('fills a secret into a field the page echoes', async ({ app, agent, screen }) => {
-  await app.open('/echo');
+test('fills a secret into a field the page echoes', async ({ agent, screen }) => {
+  await screen.navigate('/echo');
   await screen.getByLabel('Token').fill(credentials.user('member').password);
   await agent.assert('the token echo shows a value');
 });
@@ -92,13 +86,11 @@ test('the agent increments the counter once', async ({ app, agent, screen }) => 
 });
 `;
 
-/** Scripted responder whose behavior is selected by the schema. */
 function respond(call: FakeCall): unknown {
   if (call.schemaName === 'agent-judgment-2') return judgment(true, 'the field has a value');
   if (call.schemaName === 'agent-extract-2') {
     const status = call.lines.find((line) => line.includes('status'));
     const counter = /text="([^"]*)"/.exec(status ?? '')?.[1] ?? '';
-    // The first attempt returns a bare value; the repair round wraps it.
     return extracted(call.prompt.includes('<previous-attempt-rejected>') ? { counter } : counter);
   }
   throw new Error(`unexpected schema ${call.schemaName}`);
@@ -263,20 +255,17 @@ describe('tool calls outside the vocabulary', () => {
       const result = resultByTitle(outcome, 'the agent increments the counter once');
       expect(result.attempts.at(-1)!.error?.message ?? '').toBe('');
       expect(result.status).toBe('passed');
-      // The refusal is the call's result: it names the tool and the keys, and it is not a policy denial.
       const refusal = loopCalls[1]!.lastToolResult;
       expect(refusal).toContain('Invalid input for tool tap');
       expect(refusal).toContain('unrecognized_keys');
       expect(refusal).toContain('"force"');
       expect(refusal).toContain('"selector"');
       expect(refusal).not.toContain('POLICY_DENIED');
-      // Only the repaired call reached the app: one action, and its result shows the change.
       expect(loopCalls).toHaveLength(3);
       expect(loopCalls[2]!.lastToolResult).toMatch(/changed #\S+ status "Counter" text="1"/);
       const step = agentStep(outcome);
       expect(step.metrics!.actionSteps).toBe(1);
       expect(step.metrics!.modelCalls).toBe(3);
-      // The step's turns show the refusal as the model read it.
       expect(step.turns![0]!.outcome).toContain(`[tap] error: ${refusal.split('\n')[0]}`);
     } finally {
       project.cleanup();
@@ -302,7 +291,6 @@ describe('tool calls outside the vocabulary', () => {
       const result = resultByTitle(outcome, 'the agent increments the counter once');
       expect(result.attempts.at(-1)!.error?.message ?? '').toBe('');
       expect(result.status).toBe('passed');
-      // One turn, two results: the plain tap ran and reported the change; the decorated one never did.
       expect(loopCalls).toHaveLength(2);
       const results = loopCalls[1]!.toolResults;
       expect(results).toHaveLength(2);
@@ -335,7 +323,6 @@ describe('tool calls outside the vocabulary', () => {
       const result = resultByTitle(outcome, 'the agent increments the counter once');
       expect(result.attempts.at(-1)!.error?.message ?? '').toBe('');
       expect(result.status).toBe('passed');
-      // One model sends a pass beside ACTION_FAILED about half the time; refusing it produced a 12 to 19 call loop. The code is dropped, never refused.
       expect(loopCalls).toHaveLength(2);
       const step = agentStep(outcome);
       expect(step.status).toBe('passed');
@@ -384,7 +371,6 @@ describe('tool calls outside the vocabulary', () => {
       if (call.toolNames.length === 1 && call.toolNames[0] === 'complete_step') {
         return [{ toolName: 'complete_step', input: { status: 'failed', summary: 'could not get a call past the schema' } }];
       }
-      // A different undeclared value every turn, so only the failure streak can stop this, never the repeat guard.
       return [{ toolName: 'tap', input: { target: nodeIdFor(call.prompt, /button "Increment"/), attempt: call.turn } }];
     });
     const { outcome, project } = await runProject(
@@ -397,7 +383,6 @@ describe('tool calls outside the vocabulary', () => {
       expect(result.attempts.at(-1)!.error?.message).toContain('could not get a call past the schema');
       const step = agentStep(outcome);
       expect(step.metrics!.actionSteps).toBe(0);
-      // Three refusals warn, five force the verdict; a model this stuck never reaches the turn budget.
       expect(step.metrics!.modelCalls).toBeLessThanOrEqual(8);
       expect(loopCalls.some((call) => call.lastPrompt.includes('failed in a row'))).toBe(true);
       expect(loopCalls.at(-1)!.toolNames).toEqual(['complete_step']);
@@ -428,7 +413,7 @@ describe('a secret the observed screen shows', () => {
     const revealed: SemanticNode = { ref: { id: 'out', revision: '' }, role: 'status', name: cutName, text: cutText, testId: probe };
     const fake = createFakeEngine({
       tree: { ref: { id: 'root', revision: '' }, role: 'document', children },
-      onStartAttempt: () => {
+      onOpen: () => {
         children.splice(2);
       },
       perform: (ref) => {
@@ -469,7 +454,6 @@ test('reveals the output', async ({ app, agent, screen }) => {
       const recorded = await runExisting(project, options);
       const replayed = await runExisting(project, options);
       expect(resultByTitle(recorded, 'reveals the output').status).toBe('passed');
-      // The redacted anchors still match the redacted screen, so the replay finalizes on its own.
       const replay = resultByTitle(replayed, 'reveals the output').attempts[0]?.steps.find((step) => step.api === 'agent.act');
       expect(replay?.cache).toMatchObject({ mode: 'self-finalized', replayedActions: 1 });
       const cacheDir = path.join(project.dir, '.e2e', 'cache');

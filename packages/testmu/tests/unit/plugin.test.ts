@@ -1,5 +1,3 @@
-/** Against the installed agent-device and plugin: the plugin home a lease's daemon loads `@agent-device/testmu` from. */
-
 import { execFile } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,7 +11,6 @@ const exec = promisify(execFile);
 const dir = mkdtempSync(path.join(tmpdir(), 'testmu-plugin-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-// The agent-device that runs the daemons is `@e2e-dev/mobile`'s.
 const cli = fileURLToPath(new URL('../../../mobile/node_modules/agent-device/bin/agent-device.mjs', import.meta.url));
 
 it('registers the installed plugin in a home agent-device lists as compatible, without the registry', async () => {

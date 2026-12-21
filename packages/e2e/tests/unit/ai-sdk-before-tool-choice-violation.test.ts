@@ -1,17 +1,8 @@
-/**
- * The `ai` peer range starts at 7.0.0, but the SDK exports
- * `ToolChoiceViolationError` only from 7.0.88. On an earlier release a
- * provider failure still translates to an agent error, and a refusal is
- * still recognized by the error's name.
- */
-
 import { APICallError } from 'ai';
 import { describe, expect, it, vi } from 'vitest';
 import { loadAiSdk } from '@e2e-dev/core/lib/agent/ai-sdk';
 import { createModelAdapter, isModelRefusal } from '@e2e-dev/core/lib/agent/model/sdk';
 
-// An undefined binding, as an ESM namespace reads a missing export; leaving
-// the key out would make Vitest's mock proxy throw on the read instead.
 vi.mock('ai', async (importOriginal) => ({
   ...(await importOriginal<typeof import('ai')>()),
   ToolChoiceViolationError: undefined,

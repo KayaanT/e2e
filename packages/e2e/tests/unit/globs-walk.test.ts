@@ -1,5 +1,3 @@
-/** The discovery walk reads only what a glob can match beneath. Pruning has no visible result of its own, so the directories read are recorded. */
-
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -10,7 +8,6 @@ const { readDirectories } = vi.hoisted(() => ({ readDirectories: [] as string[] 
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
-  // `readdirSync` is overloaded, so the recorder is typed loosely and cast back.
   const readdirSync = (...args: unknown[]): unknown => {
     readDirectories.push(String(args[0]));
     return (actual.readdirSync as (...inner: unknown[]) => unknown)(...args);
@@ -31,7 +28,6 @@ const FILES = [
 ];
 
 let root: string;
-// Creating a symlink needs a privilege on Windows; the symlink case skips where it cannot be set up.
 let symlinks = false;
 
 beforeAll(() => {
@@ -51,7 +47,6 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-/** The files a discovery finds and the root-relative directories it read to find them, `/`-separated on every OS. */
 function discover(patterns: readonly string[]): { files: string[]; dirs: string[] } {
   readDirectories.length = 0;
   const files = discoverFiles(root, patterns);

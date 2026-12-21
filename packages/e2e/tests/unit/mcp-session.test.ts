@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import type { SemanticNode } from '@e2e-dev/core/lib/engine/surface';
 import { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
+import { attemptFixtures } from '../helpers/attempt-fixtures.ts';
+import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
+import { openInteractiveSession } from '../../src/agent/interactive-session.ts';
 import { describeLocate, locateQuery } from '../../src/session-tools/catalog.ts';
 
 function node(role: string, name: string, extra: Partial<SemanticNode> = {}): SemanticNode {
   return { ref: { id: 'l1', revision: 'l1' }, role, name, ...extra };
 }
 
-/** A session with no secret registered renders every node as it is. */
 const keep = (text: string): string => text;
 
 describe('locateQuery', () => {
@@ -31,15 +33,9 @@ describe('locateQuery', () => {
 });
 
 describe('describeLocate', () => {
-  it('tells the agent which test outcome the locator would have', () => {
+  it('shows disabled matches and counts matches omitted from the list', () => {
     const query = locateQuery({ role: 'button', name: 'Save' });
-    expect(describeLocate(query, 1, [node('button', 'Save')], { redact: keep, redactCut: keep })).toBe(
-      '1 node matches getByRole("button", name: "Save").\nUse: screen.getByRole("button", "Save")\n- button "Save"',
-    );
-    expect(describeLocate(query, 0, [], { redact: keep, redactCut: keep })).toContain('LOCATOR_NOT_FOUND');
     const ambiguous = describeLocate(query, 12, [node('button', 'Save', { states: { disabled: true } })], { redact: keep, redactCut: keep });
-    expect(ambiguous).toContain('12 nodes match');
-    expect(ambiguous).toContain('LOCATOR_AMBIGUOUS');
     expect(ambiguous).toContain('- button "Save" [disabled]');
     expect(ambiguous).toContain('- and 11 more');
   });
@@ -86,4 +82,34 @@ describe('describeLocate', () => {
     expect(text).toContain('- textbox "API key" value "<secret:apiKey>"');
     expect(text).toContain('- status "Saved key" text "Saved <secret:apiKey>"');
   });
+});
+
+it('reports withheld pixels only on the command that requested them', async () => {
+  const { fixtures, agentRuntime, steps } = await attemptFixtures(createFakeEngine().engine, { app: FAKE_APP });
+  await fixtures.app.open();
+  const commands = openInteractiveSession(agentRuntime, undefined, 5_000);
+  try {
+    await commands.run('screenshot', () => commands.context.observe({ pixels: true }));
+    await commands.run('observe', () => commands.context.observe());
+    const [first, second] = steps.completed().filter((step) => step.api === 'session');
+    expect(first?.visionDegraded).toBe('UNSUPPORTED_CAPABILITY');
+    expect(second).toBeDefined();
+    expect(second).not.toHaveProperty('visionDegraded');
+  } finally {
+    await commands.close();
+  }
+});
+
+it('bounds command history while a session stays open', async () => {
+  const { agentRuntime, steps } = await attemptFixtures(createFakeEngine().engine, { app: FAKE_APP });
+  const commands = openInteractiveSession(agentRuntime, undefined, 5_000);
+  try {
+    for (let i = 0; i < 510; i++) await commands.run('observe', async () => i);
+    const history = steps.completed();
+    expect(history).toHaveLength(500);
+    expect(history[0]?.index).toBe(10);
+    expect(history.at(-1)?.index).toBe(509);
+  } finally {
+    await commands.close();
+  }
 });

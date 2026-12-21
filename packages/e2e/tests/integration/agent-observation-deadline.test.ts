@@ -1,5 +1,3 @@
-/** The action's change window includes device capture time and delays before observation. */
-
 import { setTimeout } from 'node:timers/promises';
 import { describe, expect, it } from 'vitest';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';

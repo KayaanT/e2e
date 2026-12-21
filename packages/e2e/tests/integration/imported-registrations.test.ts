@@ -4,7 +4,6 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { resultByTitle, runProjectWithConfigFile, workerFakeConfigSource } from '../helpers/run-project.ts';
 
-/** A helper module that registers a hook and a test while it evaluates, and counts its evaluations in `state.ts`. */
 const HELPER = `import { test } from 'e2e';
 import { state } from './state.ts';
 
@@ -13,11 +12,9 @@ test.beforeEach(() => { state.hookRan = true; });
 test('from the helper', async () => {});
 `;
 
-/** A module that registers nothing: one instance for the worker, so it sees every count. */
 const STATE = `export const state = { helperLoads: 0, hookRan: false, libraryLoads: 0 };
 `;
 
-/** A module whose function registers a test when a test file calls it; it registers nothing by itself. */
 const LIBRARY = `import { test } from 'e2e';
 import { state } from './state.ts';
 
@@ -115,11 +112,6 @@ for (const title of ['one', 'two', 'three']) {
     120_000,
   );
 
-  /**
-   * Runs two test files on one worker that take the worker fixture `database`
-   * from a module that also registers a `beforeEach`, and returns what the
-   * fixture, the hook, and the tests (`log(line)` in `tests`) wrote down.
-   */
   async function runWithFixtureModule(tests: (name: string) => string) {
     const dir = mkdtempSync(path.join(tmpdir(), 'e2e-fixture-log-'));
     const logger = `import { appendFileSync } from 'node:fs';
@@ -173,7 +165,6 @@ test.beforeEach(() => { log('hook'); });
 test('${name} fails', async ({ database }) => { throw new Error('expected ' + database); });
 test('${name} after the failure', async ({ database }) => { log('body ${name} again ' + database); });`);
       expect(outcome.report.run.errors).toEqual([]);
-      // A failed test ends its worker once the file is done, so each file has a worker and one setup.
       expect(lines).toEqual(['a', 'b'].flatMap((name) => ['setup fake', 'hook', `body ${name} 1`, 'hook', 'hook', `body ${name} again 1`, 'teardown']));
     },
     120_000,
@@ -220,7 +211,6 @@ export function withAccount(name: string) {
   it(
     'are one instance for a file and for a shared module that imports the module from a test of that file',
     async () => {
-      // Only the second file runs the import, so the shared module is not known to import the helper before then.
       const file = (name: string): string => `import { expect, test } from 'e2e';
 import { marker } from './helper.ts';
 import { loadHelper } from './shared.ts';
@@ -236,7 +226,6 @@ test('${name} gets the instance it imported', async () => {
 export const marker = {};
 test.beforeEach(() => {});
 `,
-          // Registers nothing, so it is one instance for both files.
           'tests/shared.ts': `export function loadHelper(): Promise<typeof import('./helper.ts')> {
   return import('./helper.ts');
 }
@@ -279,7 +268,6 @@ test('${name} runs after the failure', async () => {
         expect(resultByTitle(outcome, `${name} fails`).status).toBe('failed');
         expect(resultByTitle(outcome, `${name} runs after the failure`).status).toBe('passed');
       }
-      // Each file has the helper's test under its own path.
       expect(outcome.results.filter((result) => result.test.title === 'from the helper').map((result) => [result.test.file, result.status])).toEqual([
         ['tests/a.e2e.ts', 'passed'],
         ['tests/b.e2e.ts', 'passed'],
@@ -325,7 +313,6 @@ for (const title of ['one', 'two']) {
   it(
     'keeps every file in order that imports a module with nothing but describe.configure',
     async () => {
-      // A file cut into several units is imported once per unit, and each import starts the count again.
       const file = (name: string): string => `import { expect, test } from 'e2e';
 import './ordered.ts';
 
@@ -342,7 +329,7 @@ test('${name} second', async () => { expect(ran).toBe(1); });`;
       );
       project.cleanup();
       expect(outcome.report.run.errors).toEqual([]);
-      expect(outcome.results.map((result) => [result.test.title, result.status]).toSorted()).toEqual([
+      expect(outcome.results.map((result) => [result.test.title, result.status]).toSorted(([a], [b]) => (a ?? '').localeCompare(b ?? ''))).toEqual([
         ['a first', 'passed'],
         ['a second', 'passed'],
         ['b first', 'passed'],
@@ -408,12 +395,12 @@ for (const title of ['one', 'two']) test(title, async () => { expect(state.hookR
   it(
     'reach every import of a file from a compiled module whose source map names another file',
     async () => {
-      // Every line of the compiled helper maps to the same line of `helper-source.ts`, which is not on disk.
       const map = { version: 3, sources: ['helper-source.ts'], names: [], mappings: 'AAAA;AACA;AACA;AACA' };
+      const directive = 'sourceMappingURL';
       const compiled = `import { test } from 'e2e';
 test('first from the helper', async () => {});
 test('second from the helper', async () => {});
-//# ${'sourceMappingURL'}=data:application/json;base64,${Buffer.from(JSON.stringify(map)).toString('base64')}
+//# ${directive}=data:application/json;base64,${Buffer.from(JSON.stringify(map)).toString('base64')}
 `;
       const { outcome, project } = await runProjectWithConfigFile(
         { 'tests/helper.mjs': compiled, 'tests/file.e2e.ts': `import './helper.mjs';\n` },
@@ -467,7 +454,6 @@ test('${name}', async () => { expect(state.libraryLoads).toBe(1); });`;
       const { outcome, project } = await runProjectWithConfigFile(
         {
           ...SUPPORT,
-          // One instance for the worker: it registers nothing, and no module it imports statically does.
           'tests/support.ts': `export async function loadHelper(): Promise<void> { await import('./helper.ts'); }\n`,
           'tests/a.e2e.ts': `import { test } from 'e2e';\n${importInA}import './support.ts';\n\ntest('a', async () => {});`,
           'tests/b.e2e.ts': `import { test } from 'e2e';\n${importInB}import { loadHelper } from './support.ts';\n\nawait loadHelper();\ntest('b', async () => {});`,

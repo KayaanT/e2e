@@ -101,7 +101,7 @@ teste que roda por mais tempo.
 
 ## Downloads
 
-`browser.waitForDownload` funciona como localmente. O Notte guarda cada
+`context.waitForDownload` funciona como localmente. O Notte guarda cada
 arquivo que o navegador baixa no armazenamento de arquivos da sessão, com o
 nome que o site sugeriu, e o provedor copia o arquivo com esse nome para os
 artefatos da tentativa.
@@ -118,7 +118,7 @@ artefatos da tentativa.
 - O app precisa estar acessível a partir da nuvem do Notte, então endereços
   `localhost` não carregam. Aponte `app.url` para a URL de um deploy ou de
   um túnel.
-- `app.clearState()` e [sessões](/authentication) salvas não estão
+- `context.storage.clear()` e [sessões](/authentication) salvas não estão
   disponíveis, como em qualquer reserva por tentativa. Toda tentativa já
   começa em uma sessão nova.
 

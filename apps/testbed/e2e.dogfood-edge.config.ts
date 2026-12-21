@@ -1,11 +1,3 @@
-/**
- * Dogfood edge cases: steps expected to conclude blocked or failed. Run
- * manually and inspect the verdicts — the interesting output is the report,
- * not the exit code:
- *
- *   AI_GATEWAY_API_KEY=... node node_modules/e2e/dist/cli/bin.js run --config e2e.dogfood-edge.config.ts
- */
-
 import type { E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { gateway } from 'ai';

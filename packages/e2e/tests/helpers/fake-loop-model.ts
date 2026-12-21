@@ -1,60 +1,29 @@
-/**
- * Scripted tool-calling AI SDK model for default-executor tests. Where
- * `fake-model.ts` scripts the single-call adapter path, this fake scripts the
- * ToolLoopAgent path: every `doGenerate` answers with tool calls, so tests
- * exercise the real loop — tool dispatch, updated-screen results, stop
- * conditions, and the `complete_step` verdict — without a provider.
- */
-
 import type { ModelInstance } from '@e2e-dev/core/lib/types';
 import { createScriptedInstance, scriptedResult, type ScriptedWarning } from './scripted-model.ts';
 
 export interface LoopCall {
-  /** One-based generate round within the step. */
   readonly turn: number;
-  /** Tool names offered by the loop, sorted. */
   readonly toolNames: readonly string[];
-  /** Text of the first user message: instruction, params, initial screen. */
   readonly prompt: string;
-  /** Images in user messages and tool results, excluding text captions. */
   readonly imageParts: number;
-  /**
-   * Text of the last user message. Equals `prompt` unless the executor opened
-   * the step with a carried-over history, where it is the current step's request.
-   */
   readonly lastPrompt: string;
-  /** Number of user messages in the request; more than one means carried history or a notice. */
   readonly userMessages: number;
-  /** Text outputs of every executed tool so far, oldest first. */
   readonly toolResults: readonly string[];
-  /** The newest tool result, or '' on the first turn. */
   readonly lastToolResult: string;
-  /** The system prompt of the request. */
   readonly system: string;
-  /** How the loop asked for tools: `required`, `auto`, or `tool:<name>` for a named tool. */
   readonly toolChoice: string;
-  /** Request-level `providerOptions` sent to `doGenerate`, if any. */
   readonly providerOptions?: Record<string, unknown> | undefined;
-  /** The provider options of every tool call in the history, oldest first; `undefined` where a call carries none. */
   readonly toolCallOptions: readonly unknown[];
-  /** Reasoning parts in the assistant messages of the request: what a provider replays as thinking. */
   readonly reasoningParts: number;
-  /** What the assistant messages of the request say, prose and reasoning, oldest first: the model's own words as they are sent back to it. */
   readonly assistantText: readonly string[];
 }
 
 export interface LoopToolCall {
   readonly toolName: string;
   readonly input: Record<string, unknown>;
-  /** Provider metadata on the call, such as a thought signature the provider needs back. */
   readonly providerMetadata?: Record<string, Record<string, unknown>>;
 }
 
-/**
- * A turn's scripted answer: tool calls, or prose without any (`{ text }`).
- * The tool-call form may carry prose beside its calls (`text`). Either object form may carry `reasoning`, and the call `warnings` the
- * provider attached to the response.
- */
 export type LoopResponder = (
   call: LoopCall,
 ) =>
@@ -62,10 +31,8 @@ export type LoopResponder = (
   | { readonly text: string; readonly reasoning?: string; readonly warnings?: readonly ScriptedWarning[] }
   | { readonly toolCalls: readonly LoopToolCall[]; readonly text?: string; readonly reasoning?: string; readonly warnings?: readonly ScriptedWarning[] };
 
-/** Recorded calls, newest last. Cleared by every installFakeLoopModel call. */
 export const loopCalls: LoopCall[] = [];
 
-/** The structural surface the AI SDK hands a V4 model. */
 interface RawPart {
   readonly type: string;
   readonly text?: string;
@@ -85,7 +52,6 @@ interface RawOptions {
   readonly providerOptions?: Record<string, unknown>;
 }
 
-/** Builds the scripted tool-loop model and clears the call log. */
 export function installFakeLoopModel(respond: LoopResponder): ModelInstance {
   loopCalls.length = 0;
   let turn = 0;
@@ -106,12 +72,7 @@ export function installFakeLoopModel(respond: LoopResponder): ModelInstance {
         .filter((message) => message.role === 'system')
         .map(userText)
         .join('\n'),
-      toolChoice:
-        options.toolChoice === undefined
-          ? 'auto'
-          : options.toolChoice.type === 'tool'
-            ? `tool:${options.toolChoice.toolName ?? ''}`
-            : options.toolChoice.type,
+      toolChoice: options.toolChoice?.type === 'tool' ? `tool:${options.toolChoice.toolName ?? ''}` : options.toolChoice?.type ?? 'auto',
       ...(options.providerOptions === undefined ? {} : { providerOptions: options.providerOptions }),
       toolCallOptions: options.prompt.flatMap((message) =>
         message.role === 'assistant' && typeof message.content !== 'string'
@@ -126,13 +87,11 @@ export function installFakeLoopModel(respond: LoopResponder): ModelInstance {
             : 0),
         0,
       ),
-      assistantText: options.prompt.flatMap((message) =>
-        message.role !== 'assistant'
-          ? []
-          : typeof message.content === 'string'
-            ? [message.content]
-            : message.content.flatMap((part) => ((part.type === 'text' || part.type === 'reasoning') && part.text !== undefined ? [part.text] : [])),
-      ),
+      assistantText: options.prompt.flatMap((message) => {
+        if (message.role !== 'assistant') return [];
+        if (typeof message.content === 'string') return [message.content];
+        return message.content.flatMap((part) => ((part.type === 'text' || part.type === 'reasoning') && part.text !== undefined ? [part.text] : []));
+      }),
     };
     loopCalls.push(call);
     const answer = respond(call);
@@ -180,7 +139,6 @@ function userText(message: RawMessage): string {
     .join('\n');
 }
 
-/** Extracts the text value of every tool-result part, oldest first. */
 function collectToolResults(prompt: readonly RawMessage[]): string[] {
   const results: string[] = [];
   for (const message of prompt) {
@@ -199,11 +157,6 @@ function collectToolResults(prompt: readonly RawMessage[]): string[] {
   return results;
 }
 
-/**
- * Finds the observed node id on the first line matching a pattern. A tool
- * result in pixel mode is one JSON-encoded line (text beside an image), so
- * its escaped quotes and newlines are unescaped first.
- */
 export function nodeIdFor(observedText: string, pattern: RegExp): string {
   for (const line of observedText.replaceAll('\\n', '\n').replaceAll('\\"', '"').split('\n')) {
     if (!pattern.test(line)) continue;
@@ -213,17 +166,11 @@ export function nodeIdFor(observedText: string, pattern: RegExp): string {
   throw new Error(`no observed node matching ${String(pattern)} in:\n${observedText}`);
 }
 
-/**
- * A CSS-pixel point as the model would name it in the latest screenshot,
- * read off the `Screenshot attached` note the result carries: `(0.6 per CSS
- * pixel)` when the image is scaled, no note when it is not.
- */
 export function imagePointFor(resultText: string, css: { readonly x: number; readonly y: number }): { x: number; y: number } {
   const scale = Number(/\((\d+(?:\.\d+)?) per CSS pixel\)/.exec(resultText)?.[1] ?? '1');
   return { x: Math.round(css.x * scale), y: Math.round(css.y * scale) };
 }
 
-/** Counts image parts only in SDK evidence containers, never in arbitrary tool JSON. */
 function countImages(messages: readonly RawMessage[]): number {
   let count = 0;
   for (const message of messages) {

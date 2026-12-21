@@ -1,19 +1,3 @@
-/**
- * Keeps the takeover announcement on a community pull request in line with
- * its `maintainer takeover` label (`.github/workflows/pr-policy.yml`, on
- * every event the policy check runs on).
- *
- * Label on: one comment tells the author that the maintainer who added the
- * label finishes the PR, and the PR is assigned to that maintainer. Label
- * off: the comment is removed. Only people with triage access can label, so
- * whoever added it is a maintainer.
- *
- * Finds the PR and its author from the `workflow_run` event
- * (`../workflow-run/pull-request.ts`) and reads the labels, timeline, and
- * comments live.
- * `--dry-run` prints what it would do and changes nothing.
- */
-
 import { triggeringPullRequest } from '../workflow-run/pull-request.ts';
 import { announceTakeover, labeledBy, livePullRequest, takeoverAnnouncement, withdrawTakeover } from './github.ts';
 import { TAKEOVER_LABEL, isCommunity, payloadAuthor, takeoverChange } from './rules.ts';

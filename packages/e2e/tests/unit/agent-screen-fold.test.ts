@@ -166,7 +166,6 @@ describe('ScreenPresenter with fold', () => {
 
   it('never shows a screen over the cap whole, though its folded listing and note are no shorter', () => {
     const short = ['#w1 window', ...Array.from({ length: 259 }, (_, index) => ` #${String(index)} ${index % 2 === 0 ? 'group' : 'region'}`)];
-    // A note as long as the one MCP gives makes the folded text the longer one.
     const text = new ScreenPresenter({ fold: { more: 'n'.repeat(200) } }).initial(screen('b1', short));
     expect(text.length).toBeGreaterThan(`Current screen (revision b1, 260 nodes):\n${short.join('\n')}`.length);
     expect(text.split('\n')[0]).toBe('Current screen (revision b1, 260 nodes, 249 shown):');

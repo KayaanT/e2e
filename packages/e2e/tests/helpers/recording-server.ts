@@ -1,7 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { createServer as createTcpServer, type AddressInfo } from 'node:net';
 
-/** One request a recording server received. */
 export interface Received {
   readonly method: string;
   readonly url: string;
@@ -11,13 +10,6 @@ export interface Received {
 
 export type Handler = (request: Received, response: ServerResponse) => void | Promise<void>;
 
-/**
- * A local HTTP server that records every request sent to its `url` and
- * answers through `handler`. A request that names another host is answered
- * 404 and never recorded: tools that watch for new local servers (T3 Code
- * does) probe each one as `GET /` on `localhost`, which a handler would
- * otherwise take for the next request it expects.
- */
 export async function startServer(handler: Handler): Promise<{ url: string; requests: Received[]; close(): Promise<void> }> {
   const requests: Received[] = [];
   let url = '';
@@ -38,7 +30,6 @@ export async function startServer(handler: Handler): Promise<{ url: string; requ
     try {
       await handler(received, response);
     } catch (error) {
-      // An assertion inside a handler must not hang the client; the rejection still fails the run.
       if (!response.headersSent) response.writeHead(500, { 'content-type': 'application/json' });
       response.end();
       throw error;
@@ -62,7 +53,6 @@ export function json(response: ServerResponse, status: number, body: unknown): v
   response.end(JSON.stringify(body));
 }
 
-/** Closes every server a test started, so a failing assertion never leaks a listener into the next test. */
 export function useServers(afterEach: (fn: () => Promise<void>) => void) {
   const servers: Array<{ close(): Promise<void> }> = [];
   afterEach(async () => {
@@ -72,5 +62,26 @@ export function useServers(afterEach: (fn: () => Promise<void>) => void) {
     const server = await startServer(handler);
     servers.push(server);
     return server;
+  };
+}
+
+export async function startMethodServer() {
+  const methods: string[] = [];
+  const server = createTcpServer((socket) => {
+    let head = '';
+    socket.setEncoding('latin1');
+    socket.on('data', (chunk: string) => {
+      head += chunk;
+      if (!head.includes('\r\n\r\n')) return;
+      const [method, path] = head.split(' ');
+      if (path === '/items') methods.push(method!);
+      socket.end('HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/items`,
+    methods,
+    [Symbol.asyncDispose]: () => server[Symbol.asyncDispose](),
   };
 }

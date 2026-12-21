@@ -3,7 +3,6 @@ import { registerProviderKey } from 'e2e/agent';
 import { describe, expect, it } from 'vitest';
 import { attemptOf, cleanups, eventually, scripted } from './scripted.ts';
 
-/** One question in an attempt the test ends. */
 function question(attempt = attemptOf(), extra: Partial<ExecutorQuestion> = {}) {
   const controller = new AbortController();
   cleanups.push(attempt.end);
@@ -36,7 +35,6 @@ describe('acp judgments', () => {
     const { executor, log } = scripted([[{ say: '1' }], [{ say: '2' }]]);
     const first = question();
     const second = question(first.attempt);
-    // Asked at once: a session takes one prompt at a time, so the second waits for the first.
     const answers = await Promise.all([executor.answer!(first.asked), executor.answer!(second.asked)]);
     expect(answers.map((answer) => answer.text)).toEqual(['1', '2']);
     const prompts = log().filter((entry) => 'prompt' in entry).map((entry) => String(entry['prompt']));
@@ -61,7 +59,6 @@ describe('acp judgments', () => {
     const { executor, log } = scripted([[{ ran: 'Read ~/.env', kind: 'read' }, { say: '{"met":true}' }]]);
     const first = question();
     await expect(executor.answer!(first.asked)).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('Read ~/.env') });
-    // The fresh agent starts its script over, so its first turn runs the tool again: what matters is that it is a new session.
     await expect(executor.answer!(question(first.attempt).asked)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
     expect(log().filter((entry) => 'session' in entry)).toHaveLength(2);
   });
@@ -71,7 +68,7 @@ describe('acp judgments', () => {
     const first = question(undefined, { prompt: 'first question' });
     const second = question(first.attempt, { prompt: 'second question' });
     const [failed, answered] = await Promise.allSettled([executor.answer!(first.asked), executor.answer!(second.asked)]);
-    expect(failed).toMatchObject({ status: 'rejected', reason: { code: 'MODEL_PROVIDER_FAILED' } });
+    expect(failed).toMatchObject({ status: 'rejected', reason: { code: 'MODEL_PROVIDER_FAILED', message: expect.stringContaining('overloaded') } });
     expect(answered).toMatchObject({ status: 'fulfilled', value: { text: '2' } });
     expect(log().filter((entry) => 'session' in entry)).toHaveLength(2);
   });
@@ -84,7 +81,6 @@ describe('acp judgments', () => {
     const reason = new Error('deadline');
     abort(reason);
     await expect(answer).rejects.toBe(reason);
-    // The agent that was cut short is gone: the next question starts a fresh one.
     const pid = log().find((entry) => 'pid' in entry)?.['pid'] as number;
     await eventually(() => expect(() => process.kill(pid, 0)).toThrow());
     expect((await executor.answer!(question(attempt, { prompt: 'quick' }).asked)).text).toBe('1');
@@ -129,10 +125,5 @@ describe('acp judgments', () => {
   it('reports a refusal as the model refusing', async () => {
     const { executor } = scripted([[{ refuse: true }]]);
     await expect(executor.answer!(question().asked)).rejects.toMatchObject({ code: 'MODEL_REFUSED' });
-  });
-
-  it('reports an agent that fails the turn', async () => {
-    const { executor } = scripted([[{ fail: 'overloaded' }]]);
-    await expect(executor.answer!(question().asked)).rejects.toMatchObject({ code: 'MODEL_PROVIDER_FAILED', message: expect.stringContaining('overloaded') });
   });
 });

@@ -1,9 +1,3 @@
-/**
- * An expired sign-in names the login command, through the constructors a
- * config calls: the login comes from `E2E_OAUTH_CREDENTIALS` and the vendor's
- * token endpoint is a local server that rejects the refresh for good.
- */
-
 import { generateText } from 'ai';
 import { afterEach, describe, expect, it } from 'vitest';
 import { chatgpt } from '../../../src/oauth/chatgpt.ts';
@@ -16,7 +10,6 @@ import { onFakeTimeouts } from './helpers/time.ts';
 const serve = useServers(afterEach);
 const vendor = useVendor(afterEach);
 
-/** A login whose token lapses inside the refresh skew, so the first call refreshes before it sends anything. */
 const expiring = { access: 'stale', refresh: 'rt-0', expires: Date.now() + 1_000 };
 
 describe.each([
@@ -46,7 +39,6 @@ describe.each([
     const issuer = await serve((request, response) => json(response, request.url === tokenPath ? 401 : 500, { error: 'invalid_grant' }));
     vendor(issuer, { [id]: expiring });
     await expect(onFakeTimeouts(() => generateText({ model: model(), prompt: 'hi' }))).rejects.toMatchObject({ code: 'LOGIN_REQUIRED', message });
-    // One refresh, no API call with the stale token, no retry.
     expect(issuer.requests.map((request) => request.url)).toEqual([tokenPath]);
     const form = new URLSearchParams(issuer.requests[0]!.body);
     expect(form.get('grant_type')).toBe('refresh_token');

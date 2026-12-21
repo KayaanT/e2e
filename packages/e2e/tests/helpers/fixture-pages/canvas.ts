@@ -1,8 +1,5 @@
-/** Surfaces the semantic tree cannot describe: drawn pixels and pointer geometry. */
-
 import { constant, type PageRenderer } from './page.ts';
 
-/** A drawn map with two pins, and a Reset button under it when the tree should have one listed control. */
 function canvasMap(options: { readonly reset: boolean }): string {
   const button = options.reset
     ? `  <button id="reset" style="position:fixed;left:0;top:260px;width:100px;height:30px">Reset</button>
@@ -119,19 +116,8 @@ ${button}  <script>
 }
 
 export const CANVAS_PAGES: Record<string, PageRenderer> = {
-  // A surface with no accessibility semantics at all: the pins exist only as
-  // pixels, so the semantic tree cannot name either one and pointing is the
-  // only way to reach them.
   '/canvas': constant(canvasMap({ reset: true })),
-  // The same map with nothing the tree can act on: no button, no link. A
-  // screen like this is "thin" to the agent, which then opens with a screenshot.
   '/canvas-bare': constant(canvasMap({ reset: false })),
-  // Two controls the tree cannot tell apart: every query derived from either one
-  // matches both, so a tree-only locate strands on LOCATOR_AMBIGUOUS. Only the
-  // pixels distinguish them.
-  // Two "Pick" buttons stacked at one rect, so no derived query and no index can
-  // separate them: role, name, and geometry are all shared. That is what strands
-  // a tree-only locate for good, rather than merely making it ambiguous.
   '/twins': constant(`<!doctype html>
 <html>
 <head><title>Twins</title></head>
@@ -157,10 +143,6 @@ export const CANVAS_PAGES: Record<string, PageRenderer> = {
   </script>
 </body>
 </html>`),
-  // A popover over a full-screen dismiss control, the way iOS presents one:
-  // every point outside the popover is inside the dismiss control, whose
-  // center, (640, 360) in the runner's 1280x720 viewport, is under the
-  // popover's own button.
   '/popover': constant(`<!doctype html>
 <html>
 <head><title>Popover</title></head>
@@ -180,10 +162,6 @@ export const CANVAS_PAGES: Record<string, PageRenderer> = {
   </script>
 </body>
 </html>`),
-  // Drag geometry. The near zone starts below the fold but can share a viewport
-  // with the source once something scrolls; the far zone never can. A pointer
-  // drag has to scroll for the first and refuse the second, because a pointer can
-  // only be put at a coordinate that is on screen.
   '/drag-scroll': constant(`<!doctype html>
 <html>
 <head><title>Drag scroll</title></head>

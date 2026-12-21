@@ -3,12 +3,8 @@ import { checkStepClock, instrumentPhase, retryingObserve } from '@e2e-dev/core/
 import type { Observation } from '@e2e-dev/core/lib/engine/surface';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
 import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
+import { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
 
-/**
- * An `EngineError` the way an engine loaded from a config file throws it:
- * the right name, code, and retryability, but not an instance of the
- * harness's class, because the config module has its own registry.
- */
 function foreignEngineError(code: string, retryable: boolean): Error {
   const error = new Error(`observe: ${code}`);
   error.name = 'EngineError';
@@ -82,7 +78,7 @@ describe('instrumentPhase', () => {
     await steps
       .run('agent', 'agent.act', 'probe', async () => {
         await instrumentPhase(
-          { steps },
+          { steps, redact: (text) => text },
           { api: 'agent.act', kind: 'engine', phase: 'agent.action', name: 'tap' },
           () => Promise.reject(foreignEngineError('NOT_ACTIONABLE', false)),
         ).catch(() => undefined);
@@ -92,6 +88,26 @@ describe('instrumentPhase', () => {
     const event = steps.all()[0]!.events.find((candidate) => candidate.kind === 'engine');
     expect(event?.status).toBe('failed');
     expect(event?.code).toBe('NOT_ACTIONABLE');
+  });
+});
+
+describe('a step\'s failed tool call', () => {
+  it('shows no line of a secret split over lines in the message the tool failed with', async () => {
+    const ledger = new SecretLedger();
+    ledger.register('tok', 'half-one-77\nhalf-two-77');
+    const steps = new StepRecorder('attempt');
+    await steps
+      .run('agent', 'agent.act', 'probe', async () => {
+        await instrumentPhase(
+          { steps, redact: ledger.redact },
+          { api: 'agent.act', kind: 'engine', phase: 'agent.action', name: 'tool:read' },
+          () => Promise.reject(new Error('read half-one-77\nhalf-two-77 failed')),
+        ).catch(() => undefined);
+        throw new Error('end the step');
+      })
+      .catch(() => undefined);
+    const event = steps.all()[0]!.events.find((candidate) => candidate.kind === 'engine');
+    expect(event?.detail).toBe('tool:read: read <secret:tok> failed');
   });
 });
 

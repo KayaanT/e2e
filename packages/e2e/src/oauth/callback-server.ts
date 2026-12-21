@@ -1,11 +1,3 @@
-/**
- * The one-shot local HTTP server a browser login redirects back to. It
- * accepts exactly one answer for the expected state, a code or the vendor's
- * refusal, replies to the browser with a page, and hands the answer to the
- * flow. When the port is taken the flow falls back to the user pasting the
- * code, so a failure to listen is reported, not thrown.
- */
-
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { OAuthError } from './errors.ts';
@@ -21,7 +13,6 @@ export type CallbackAnswer = { readonly code: string } | { readonly error: strin
 
 export interface CallbackServer {
   readonly redirectUri: string;
-  /** The browser's answer; rejects with CANCELLED on the signal and TIMEOUT after `timeoutMs`. */
   waitForAnswer(signal: AbortSignal | undefined, timeoutMs: number): Promise<CallbackAnswer>;
   close(): void;
 }
@@ -36,17 +27,14 @@ export async function startCallbackServer(options: CallbackServerOptions): Promi
     };
   });
 
-  // Anything on the machine can reach the port, so no request may throw out of the listener: Node would end the login with it.
   const server: Server = createServer((request, response) => {
     const reply = (status: number, heading: string, message: string): void => {
       response.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       response.end(renderPage(options.productName, heading, message));
     };
-    // A target such as `//[` reads as an authority with an invalid host, which the URL parser refuses.
     const url = URL.parse(request.url ?? '/', `http://${host}:${options.port}`);
     if (url === null) return reply(400, 'Bad request', 'This address is not part of the login.');
     if (url.pathname !== options.path) return reply(404, 'Not found', 'This address is not part of the login.');
-    // The state binds the answer to this attempt; anything else on the port is ignored.
     if (url.searchParams.get('state') !== options.state) return reply(400, 'Login failed', 'The state does not match this login attempt.');
     const error = url.searchParams.get('error');
     if (error !== null) {
@@ -71,7 +59,6 @@ export async function startCallbackServer(options: CallbackServerOptions): Promi
   if (!listening) return undefined;
   const port = (server.address() as AddressInfo).port;
   return {
-    // Vendors register `localhost`, not the loopback address, as the redirect host.
     redirectUri: `http://localhost:${port}${options.path}`,
     waitForAnswer: (signal, timeoutMs) =>
       new Promise<CallbackAnswer>((resolve, reject) => {

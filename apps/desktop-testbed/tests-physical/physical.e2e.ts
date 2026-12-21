@@ -1,15 +1,13 @@
 import { test as base } from '@e2e-dev/desktop';
 import { expect, type WindowScreen } from 'e2e';
 
-/** `test` with the Controls window open and active in every test, and `controls`, that window as a screen. */
 const test = base.extend<{ controls: WindowScreen }>({
   controls: [
-    async ({ app, screen, context, desktop }, use) => {
+    async ({ app, context, screen }, use) => {
       await app.open();
-      // Through `desktop`, which makes the window active: the real pointer and keyboard go to the active window.
-      await desktop.waitForWindow(() => screen.getByRole('button', 'Controls…').tap());
-      const [controls] = await context.screens({ title: 'Controls' });
-      await use(controls!);
+      const controls = await context.waitForScreen(() => screen.getByRole('button', 'Controls…').tap());
+      await controls.activate();
+      await use(controls);
     },
     { auto: true },
   ],
@@ -22,7 +20,6 @@ test.describe('physical input', () => {
   });
 
   test('refuses to double-click a disabled control', async ({ controls }) => {
-    // AppKit takes the clicks and ignores them: the gesture waits for the button to be enabled, then fails.
     const refused = await controls
       .getByRole('button', 'Disabled')
       .doubleTap({ timeout: 1_000 })
@@ -38,9 +35,8 @@ test.describe('physical input', () => {
     await expect(controls.getByTestId('hover-status')).toHaveText('Hovered');
   });
 
-  test('presses a key into a field of a window another holds the keyboard from', async ({ screen, desktop }) => {
-    // The Controls window holds the keyboard; the Sign In window is made active, and the press must bring it forward first.
-    const signIn = await desktop.window({ title: 'Sign In' });
+  test('presses a key into a field of a window another holds the keyboard from', async ({ screen, context }) => {
+    const signIn = await context.waitForScreen({ title: 'Sign In' });
     await signIn.activate();
     await screen.getByTestId('username').press('x');
     await expect(screen.getByTestId('username')).toHaveValue('x');
@@ -51,7 +47,6 @@ test.describe('physical input', () => {
     const box = await note.boundingBox();
     expect(box).not.toBeNull();
     await controls.tapAt({ x: box!.x + box!.width / 2, y: box!.y + box!.height / 2 });
-    // The tap put focus in the field: typing below would focus it by itself, and pass whether the tap landed or not.
     await expect(note).toBeFocused();
     await note.pressSequentially('by hand');
     await note.press('Enter');

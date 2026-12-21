@@ -7,7 +7,6 @@ import { describe, expect, it } from 'vitest';
 import { decisionFilter } from '../src/index.ts';
 import { changedRepo, scriptedJudge, type ChangedRepo } from './filter-helpers.ts';
 
-/** The lines between a private key's armor. Each starts with a letter, so git names the one before a hunk in its header. */
 const KEY_BODY = [
   'xKeHYQKKYmUIHQUvbL7GD750SXH0WBXc6bbXLt4bdV+uXZqRUz1eI+aY1ScVJc4y',
   'S6zifhBTNEGyB9oJAIa5tz5ysBf2KeiKJ1IxTX6NM2iy1MHdiiYASaEWsgczEERc',
@@ -22,12 +21,9 @@ const KEY_BODY = [
   'LvkmGVJZiDkdXe13oRS74SiFvpn9XFQw3KVCRYDne548wO+GTggdu1gX9DGbJEIZ',
   'OW8s0NfAcDDnCZAWm4MQhgiEb4wCgxPmKZNepNzsDl8cQYQaaecnLAb9AuFFkuug',
 ];
-/** A 14-line private key, configured as a secret. */
 const PRIVATE_KEY = ['-----BEGIN PRIVATE KEY-----', ...KEY_BODY, '-----END PRIVATE KEY-----'].join('\n');
-/** The line a commit writes in place of the key's seventh body line. It shares no 8 characters with the key, so the model reads it. */
 const ROTATED_LINE = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKQ';
 
-/** Makes `repo`'s test files able to import `e2e`, and keeps that link out of the change. */
 function linkE2E(repo: ChangedRepo): void {
   mkdirSync(path.join(repo.root, 'node_modules'));
   symlinkSync(fileURLToPath(new URL('../node_modules/e2e', import.meta.url)), path.join(repo.root, 'node_modules', 'e2e'));
@@ -52,7 +48,6 @@ describe('decisionFilter through e2e/runner', () => {
       env: { ...process.env, CI: '', GITHUB_ACTIONS: '' },
       config: { targets: [{ engine: web(), app: { url: 'http://127.0.0.1:9' } }], filters: [decisionFilter({ model })] },
     });
-    // A runner that refused the result would leave nothing out.
     expect(pairs.map((pair) => [pair.title, pair.disposition, pair.filter])).toEqual([
       ['adds an item', 'run', undefined],
       ['signs in', 'filtered', 'decision'],

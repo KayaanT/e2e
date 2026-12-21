@@ -1,9 +1,3 @@
-/**
- * The built `e2e-web` command as a user runs it: a real process spawning the
- * pinned Playwright CLI. The download host is a local server that accepts and
- * never answers, so a cancelled install is observable without the network.
- */
-
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
@@ -13,12 +7,10 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 const BIN = path.resolve(import.meta.dirname, '../../dist/bin.js');
 
-/** Spawns the command with `args` and the given extra environment. */
 function runBin(args: readonly string[], env: NodeJS.ProcessEnv = {}): ChildProcess {
   return spawn(process.execPath, [BIN, ...args], { stdio: 'ignore', env: { ...process.env, ...env } });
 }
 
-/** Resolves with the exit code and signal once `child` exits. */
 function exited(child: ChildProcess): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
   return new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
 }

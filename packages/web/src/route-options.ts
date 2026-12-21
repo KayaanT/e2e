@@ -1,34 +1,17 @@
-/**
- * Argument validation for a route handler's decision. Every key is checked
- * before the decision is taken: an option this engine does not implement
- * (Playwright's `abort(errorCode)`, `fulfill({ response })`, a misspelled
- * key) is `INVALID_ARGUMENT` rather than a request answered as if the option
- * were absent. A continue URL goes through the harness's navigation rule,
- * the same `resolveUrl` `goto` uses.
- */
-
 import { types } from 'node:util';
 import { rejectUnknownOptions, TestError, validateJsonValue, type JsonValue } from '@e2e-dev/core/engine';
 import { headerProblem } from './protected-app.ts';
 import { statPath } from './support.ts';
 
-/** What `route.fulfill` hands Playwright once the response is validated. */
 export interface FulfillDecision {
   readonly status: number;
   readonly headers: Record<string, string>;
   readonly contentType?: string;
   readonly json?: JsonValue;
-  /** A `Buffer` for bytes, which Playwright sends unchanged. */
   readonly body?: string | Buffer;
-  /** Absolute; Playwright reads it and derives `Content-Type` from its extension when none is given. */
   readonly path?: string;
 }
 
-/**
- * What `route.continue` hands Playwright once the overrides are validated;
- * `headers` before the configured ones are merged in, a header set to `undefined`
- * left out so the request goes without it.
- */
 export interface ContinueDecision {
   readonly url?: string;
   readonly method?: string;
@@ -39,15 +22,6 @@ export interface ContinueDecision {
 const FULFILL_KEYS = ['status', 'headers', 'contentType', 'json', 'body', 'path'];
 const CONTINUE_KEYS = ['url', 'method', 'headers', 'postData'];
 
-/**
- * Validates `route.fulfill(response)`, synchronously so the decision is
- * taken the moment `fulfill` is called. `path` resolves with `resolvePath`
- * (the project root, never `process.cwd()`) and must name a file now, so a
- * missing fixture fails the step with its own message, and `json` follows
- * the JSON-value rules `evaluate` does. A `content-type` header becomes
- * `contentType` when none is given, since Playwright overwrites the header
- * with the type it derives for `json` and `path`.
- */
 export function parseFulfill(
   response: unknown,
   resolvePath: (file: string) => string,
@@ -78,11 +52,6 @@ export function parseFulfill(
   };
 }
 
-/**
- * Validates `route.continue(overrides)`. A `url` resolves against the base
- * URL through `resolveUrl`, which denies what navigation denies, and keeps
- * the request's scheme, as the browser requires of a rewritten request.
- */
 export function parseContinue(
   overrides: unknown,
   requestUrl: string,
@@ -108,14 +77,12 @@ export function parseContinue(
   };
 }
 
-/** Rejects any argument to a decision that takes none (`abort`, `fallback`). */
 export function requireNoArguments(api: string, args: readonly unknown[]): void {
   if (args.some((arg) => arg !== undefined)) {
     throw new TestError('INVALID_ARGUMENT', `${api}() takes no arguments`);
   }
 }
 
-/** The options object with every key checked against `allowed`; `undefined` is `{}` when `optional`. */
 function requireOptions(
   api: string,
   value: unknown,
@@ -130,7 +97,6 @@ function requireOptions(
   return value as Record<string, unknown>;
 }
 
-/** `value` as a string, else `INVALID_ARGUMENT` naming the option. */
 function requireString(api: string, key: string, value: unknown, nonempty: boolean): string {
   if (typeof value !== 'string' || (nonempty && value.length === 0)) {
     throw new TestError('INVALID_ARGUMENT', `${api} ${key} must be a ${nonempty ? 'nonempty ' : ''}string`);
@@ -138,13 +104,6 @@ function requireString(api: string, key: string, value: unknown, nonempty: boole
   return value;
 }
 
-/**
- * A header map the browser can send, or `undefined` when none was given. A
- * request header set to `undefined` is dropped, so the request goes without
- * it. A response `set-cookie` may join several cookies with `\n`, the way
- * Playwright reports them, and each line is checked as its own value; any
- * other line break is refused as header injection.
- */
 function requireHeaders(api: string, value: unknown, kind: 'request' | 'response'): Record<string, string> | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -164,14 +123,12 @@ function requireHeaders(api: string, value: unknown, kind: 'request' | 'response
   return Object.fromEntries(headers);
 }
 
-/** A fulfill body: a string as is, or bytes as a `Buffer` over the same memory so Playwright sends them unchanged. */
 function requireBody(value: unknown): string | Buffer {
   if (typeof value === 'string') return value;
   if (types.isUint8Array(value)) return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
   throw new TestError('INVALID_ARGUMENT', 'route.fulfill body must be a string, Buffer, or Uint8Array');
 }
 
-/** Rejects a path that does not name a regular file; synchronous so the check lands before the decision. */
 function requireFile(file: string): void {
   const stats = statPath(file);
   if (stats instanceof Error || !stats.isFile()) {

@@ -1,23 +1,13 @@
-/**
- * One `DOMSnapshot.captureSnapshot` document, read for the one question only
- * the DevTools protocol answers: what a closed shadow root holds that a
- * screenshot must paint over. Pure: the capture reads the snapshot, this
- * answers from it.
- */
-
-/** A `DOMSnapshot` rare-string table: `value[i]` is the string index for node `index[i]`. */
 interface RareStrings {
   readonly index: readonly number[];
   readonly value: readonly number[];
 }
 
-/** The fields of one `DOMSnapshot.captureSnapshot` document the engine reads. */
 export interface SnapshotDocument {
   readonly nodes: {
     readonly nodeName?: readonly number[];
     readonly attributes?: readonly (readonly number[])[];
     readonly parentIndex?: readonly number[];
-    /** For every node inside a shadow root, that root's type: `open`, `closed`, or `user-agent`. */
     readonly shadowRootType?: RareStrings;
   };
   readonly layout: {
@@ -25,7 +15,6 @@ export interface SnapshotDocument {
   };
 }
 
-/** Elements a screenshot paints over besides a secure field's value: the nested documents the engine does not read. */
 export const MASKED_TAGS: readonly string[] = ['IFRAME', 'FRAME', 'WEBVIEW', 'EMBED', 'OBJECT'];
 
 export class DomSnapshot {
@@ -47,13 +36,6 @@ export class DomSnapshot {
     this.closedShadow = new Set(types?.index.filter((_, at) => strings[types.value[at]!] === 'closed'));
   }
 
-  /**
-   * How many rendered elements a screenshot must paint over and a selector
-   * cannot reach: password inputs and nested documents inside a closed shadow
-   * root, at any depth. The snapshot enters every shadow root, whoever
-   * attached it and whenever. Every other such element in the document, open
-   * shadow roots included, a selector mask covers.
-   */
   unmaskableCount(): number {
     if (this.closedShadow.size === 0) return 0;
     let count = 0;

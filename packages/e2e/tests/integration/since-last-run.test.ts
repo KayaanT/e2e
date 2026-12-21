@@ -1,13 +1,3 @@
-/**
- * `--since-last-run` (`sinceLastRun`) through the runner, the public
- * `e2e/runner` API, and the built CLI on the fake engine: the first run
- * records the working tree and the tests that passed, a run with nothing
- * changed runs nothing, an uncommitted edit goes to the filters with the
- * tests the record settled, a test that did not pass runs unasked, and a
- * narrowed run keeps the tree the rest is measured from. Each project is its
- * own git repository with one commit; nothing here commits again.
- */
-
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -19,7 +9,7 @@ import type { E2EConfig, TestFilter, TestFilterCandidate } from '../../src/run-t
 import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
 import { commitFiles, initRepo, runGit } from '../helpers/git-repo.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
-import { createProject, listExisting, runExisting, type FixtureProject } from '../helpers/run-project.ts';
+import { createProject, listExisting, runExisting, runExistingWithConfigFile, type FixtureProject } from '../helpers/run-project.ts';
 
 const CLI = fileURLToPath(new URL('../../dist/cli/bin.js', import.meta.url));
 const runnerModule = new URL('../../dist/runner.js', import.meta.url).href;
@@ -30,7 +20,6 @@ afterEach(() => {
   for (const project of projects.splice(0)) project.cleanup();
 });
 
-/** The environment of every run here: outside CI. */
 const LOCAL_ENV: NodeJS.ProcessEnv = { ...process.env, CI: '', GITHUB_ACTIONS: '' };
 
 function testFile(title: string, body = ''): string {
@@ -43,7 +32,6 @@ const THREE_TESTS = {
   'tests/gamma.e2e.ts': testFile('gamma'),
 } as const;
 
-/** A fixture project removed after the test, made a git repository with `files` and `src/app.ts` committed; what a run writes under `.e2e` stays untracked and not ignored. */
 function fixture(files: Readonly<Record<string, string>> = THREE_TESTS): FixtureProject {
   const created = createProject(files);
   projects.push(created);
@@ -56,7 +44,6 @@ function titleOf(test: TestFilterCandidate): string {
   return test.titlePath.at(-1)!;
 }
 
-/** A filter that would leave out every test it is asked about, with `calls` counting how often it is asked. */
 function leaveOutAll(name = 'areas') {
   const calls: string[][] = [];
   const filter: TestFilter = {
@@ -69,7 +56,6 @@ function leaveOutAll(name = 'areas') {
   return { filter, calls };
 }
 
-/** One `--since-last-run` run of `project` outside CI, with the filter notices it wrote. */
 async function run(project: FixtureProject, config: Partial<E2EConfig> = {}, runOptions: Partial<RunOptions> = {}) {
   const notices: string[] = [];
   const outcome = await runExisting(project, {
@@ -86,7 +72,6 @@ async function run(project: FixtureProject, config: Partial<E2EConfig> = {}, run
   return { outcome, notices, report: outcome.report as Report1Document };
 }
 
-/** The titles of the ordinary tests the run executed, sorted. */
 function executed(report: Report1Document): string[] {
   return report.run.results
     .filter((result) => result.kind === 'test' && result.selected)
@@ -103,7 +88,6 @@ function readRecord(project: FixtureProject): RecordDocument {
   return JSON.parse(readFileSync(path.join(project.dir, '.e2e', 'since-last-run.json'), 'utf8')) as RecordDocument;
 }
 
-/** The record the last run left in `project`: the tree each settled test passed against, by the title the test has in one of `reports`, sorted by title. */
 function recordOf(project: FixtureProject, ...reports: readonly Report1Document[]): Record<string, string> {
   const record = readRecord(project);
   expect(record.schemaVersion).toBe('since-last-run-1');
@@ -111,7 +95,6 @@ function recordOf(project: FixtureProject, ...reports: readonly Report1Document[
   return Object.fromEntries(Object.values(record.settled).map(({ testId, tree }) => [titles.get(testId) ?? testId, tree] as const).toSorted(([a], [b]) => a.localeCompare(b)));
 }
 
-/** The one tree every settled test of the record shares. */
 function treeOf(record: Record<string, string>): string {
   const trees = [...new Set(Object.values(record))];
   expect(trees).toHaveLength(1);
@@ -122,19 +105,17 @@ function edit(project: FixtureProject, file: string, content: string): void {
   writeFileSync(path.join(project.dir, file), content);
 }
 
-/** A file-backed config on the fake engine, one worker, for the built CLI. */
 const CLI_CONFIG = `import type { E2EConfig } from 'e2e';
 import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
 
 export default {
   tests: 'tests/**/*.e2e.ts',
-  targets: [{ name: 'fake', engine: createFakeEngine({ state: true }).engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine: createFakeEngine({ storage: true }).engine, app: FAKE_APP }],
   workers: 1,
   cache: 'off',
 } satisfies E2EConfig;
 `;
 
-/** Runs the built CLI in `project`, outside CI and without color, with `env` over the process environment. */
 function cli(project: FixtureProject, args: readonly string[], env: NodeJS.ProcessEnv = {}) {
   const result = spawnSync(process.execPath, [CLI, ...args], { cwd: project.dir, env: { ...LOCAL_ENV, NO_COLOR: '1', ...env }, encoding: 'utf8', timeout: 60_000 });
   expect(result.error).toBeUndefined();
@@ -153,9 +134,7 @@ describe('--since-last-run', () => {
     const recorded = recordOf(project, first.report);
     expect(Object.keys(recorded)).toEqual(['alpha', 'beta', 'gamma']);
     const tree = treeOf(recorded);
-    // The tree holds the checkout as it is, and nothing of what the run wrote under the output.
     expect(runGit(project.dir, 'ls-tree', '-r', '--name-only', tree).split('\n')).toEqual(['file.txt', 'src/app.ts', 'tests/alpha.e2e.ts', 'tests/beta.e2e.ts', 'tests/gamma.e2e.ts']);
-    // The checkout's own index is left as it was: nothing staged.
     expect(runGit(project.dir, 'status', '--porcelain')).toBe('?? .e2e/');
 
     const second = await run(project, { filters: [filter] });
@@ -170,7 +149,6 @@ describe('--since-last-run', () => {
     assertValidReport(second.report);
     expect(recordOf(project, first.report)).toEqual(recorded);
 
-    // Any change, an untracked file too, runs every test: the record does not say which tests a file reaches.
     edit(project, 'src/new.ts', 'export const added = true;\n');
     const third = await run(project, { filters: [filter] });
     expect(executed(third.report)).toEqual(['alpha', 'beta', 'gamma']);
@@ -178,7 +156,6 @@ describe('--since-last-run', () => {
     expect(treeOf(recordOf(project, first.report))).not.toBe(tree);
     expect(executed((await run(project, { filters: [filter] })).report)).toEqual([]);
 
-    // No change is measured, so the report says nothing of one, and no filter was ever asked.
     for (const { report } of [first, second, third]) expect(report.run.changes).toBeUndefined();
     expect(calls).toEqual([]);
   });
@@ -195,6 +172,19 @@ describe('--since-last-run', () => {
     expect(executed((await run(project)).report)).toEqual([]);
   });
 
+  it('runs every test again once failOnAppError turns on for its target, though a run with it off passed them', async () => {
+    const project = fixture();
+    const target = (failOnAppError?: boolean) => ({ targets: [{ name: 'fake', engine: createFakeEngine({ errors: true }).engine, app: FAKE_APP, ...(failOnAppError === undefined ? {} : { failOnAppError }) }] });
+    expect(executed((await run(project, target())).report)).toEqual(['alpha', 'beta', 'gamma']);
+    expect(executed((await run(project, target(false))).report)).toEqual([]);
+
+    const failing = await run(project, target(true));
+    expect(failing.notices).toEqual([expect.stringContaining("the last run's record is of another config")]);
+    expect(executed(failing.report)).toEqual(['alpha', 'beta', 'gamma']);
+    expect(executed((await run(project, target(true))).report)).toEqual([]);
+    expect(executed((await run(project, { ...target(), failOnAppError: true })).report)).toEqual([]);
+  });
+
   it('runs a test that did not pass again, alone while nothing changes, until it passes', async () => {
     const project = fixture({ ...THREE_TESTS, 'tests/gamma.e2e.ts': testFile('gamma', " throw new Error('gamma broke'); ") });
     const first = await run(project);
@@ -208,7 +198,6 @@ describe('--since-last-run', () => {
     expect(second.report.run.filters).toEqual([{ name: 'since-last-run', candidates: 3, excluded: 2 }]);
     assertValidReport(second.report);
 
-    // The fix is a change, so the tests that passed before it run with the one it fixes.
     edit(project, 'tests/gamma.e2e.ts', testFile('gamma'));
     const third = await run(project);
     expect(third.outcome.exitCode).toBe(0);
@@ -228,7 +217,6 @@ describe('--since-last-run', () => {
     const after = recordOf(project, first.report);
     expect(after).toEqual({ alpha: expect.not.stringMatching(before), beta: before, gamma: before });
 
-    // Nothing changed for alpha since; beta and gamma have not passed against the edit.
     const full = await run(project);
     expect(executed(full.report)).toEqual(['beta', 'gamma']);
     expect(full.report.run.filters).toEqual([{ name: 'since-last-run', candidates: 3, excluded: 1 }]);
@@ -271,7 +259,6 @@ describe('--since-last-run', () => {
     expect(first.outcome.exitCode).toBe(1);
     expect(recordOf(project, first.report)).toEqual({ beta: expect.any(String), first: expect.any(String) });
 
-    // Nothing changed: beta is left out, and the serial group runs whole for its failed member.
     const second = await run(project);
     expect(executed(second.report)).toEqual(['alpha', 'first', 'second']);
   });
@@ -288,7 +275,6 @@ describe('--since-last-run', () => {
     expect(after).toEqual({ ...before, gamma: expect.any(String) });
     expect(after['gamma']).not.toBe(before['alpha']);
 
-    // alpha and beta have not passed against the fix.
     expect(executed((await run(project)).report)).toEqual(['alpha', 'beta']);
   });
 
@@ -317,19 +303,16 @@ describe('--since-last-run', () => {
     const first = await run(project);
     expect(first.outcome.exitCode).toBe(1);
     expect(first.report.run.errors.map((error) => error.code)).toEqual(['HOOK_FAILED']);
-    // The consumer passed, yet only a test that needs the session runs the setup again: it is owed a run.
     expect(recordOf(project, first.report)).toEqual({ alpha: expect.any(String) });
 
     for (const again of [await run(project), await run(project)]) {
       expect(again.outcome.exitCode).toBe(1);
       expect(executed(again.report)).toEqual(['consumer']);
     }
-    // A run without the flag takes the consumer out of a record that holds it.
     edit(project, 'tests/auth.setup.e2e.ts', setup(''));
     const clean = await run(project);
     expect(clean.outcome.exitCode).toBe(0);
     expect(Object.keys(recordOf(project, first.report))).toEqual(['alpha', 'consumer']);
-    // The control: a setup that fails nothing is left out with its consumer.
     const control = await run(project);
     expect(executed(control.report)).toEqual([]);
     expect(control.outcome.exitCode).toBe(0);
@@ -340,7 +323,6 @@ describe('--since-last-run', () => {
   });
 
   it('still fails once nothing changed, when the run failed for a retry that skipped after a failure', async () => {
-    // The count outlives the attempt and the run, which each read the file afresh: every odd attempt fails softly, every even one skips.
     const skipping = (fails: boolean) =>
       `import { test, expect } from 'e2e';\nconst seen = globalThis as { gammaAttempts?: number };\ntest('gamma', { retries: 1 }, async () => {\n  seen.gammaAttempts = (seen.gammaAttempts ?? 0) + 1;\n  if (${fails} && seen.gammaAttempts % 2 === 1) expect.soft(1).toBe(2);\n  else test.skip(true, 'gave up');\n});\n`;
     delete (globalThis as { gammaAttempts?: number }).gammaAttempts;
@@ -349,12 +331,10 @@ describe('--since-last-run', () => {
       expect(again.outcome.exitCode).toBe(1);
       expect(again.report.run.results.find((result) => result.titlePath.at(-1) === 'gamma')).toMatchObject({ selected: true, status: 'skipped', skip: { cause: 'explicit' } });
     }
-    // Without failOnSkippedFailure the run passes, so the skip settles the test like any other.
     const lenient = await run(project);
     expect(lenient.outcome.exitCode).toBe(0);
     expect(executed((await run(project)).report)).toEqual([]);
 
-    // The control: a skip no failure came before is left out with the tests that passed.
     edit(project, 'tests/gamma.e2e.ts', skipping(false));
     expect((await run(project, { failOnSkippedFailure: true })).outcome.exitCode).toBe(0);
     const control = await run(project, { failOnSkippedFailure: true });
@@ -362,161 +342,158 @@ describe('--since-last-run', () => {
     expect(control.outcome.exitCode).toBe(0);
   });
 
-  it('still fails once nothing changed, when the run failed for a rejection no test carries', () => {
-    // The leak is switched by the environment, so turning it on and off changes no file.
+  it('still fails once nothing changed, when the run failed for a rejection no test carries', async () => {
     const leaking = "import { test } from 'e2e';\ntest('alpha', async () => {});\ntest.afterAll(() => { if (process.env['SINCE_LAST_RUN_LEAK'] === '1') void Promise.reject(new Error('late')); });\n";
     const project = fixture({ 'tests/a-leaks.e2e.ts': leaking, 'tests/b-next.e2e.ts': testFile('beta'), 'e2e.config.ts': CLI_CONFIG });
-    const flagged = (leak: boolean) => cli(project, ['run', '--since-last-run', '--reporter', 'list'], { SINCE_LAST_RUN_LEAK: leak ? '1' : '0' });
-    for (const again of [flagged(true), flagged(true), flagged(true)]) {
-      expect(again.output).toContain('UNHANDLED_REJECTION');
-      expect(again.exitCode).toBe(1);
-      // Both tests passed, and the error names neither: the run owes both.
-      expect(again.output).toContain('2 passed');
+    const flagged = async (leak: boolean, sinceLastRun = true) => {
+      const notices: string[] = [];
+      const outcome = await runExistingWithConfigFile(project, {
+        runOptions: {
+          env: { ...LOCAL_ENV, SINCE_LAST_RUN_LEAK: leak ? '1' : '0' },
+          sinceLastRun,
+          onEvent: (event) => {
+            if (event.type === 'notice' && event.target === 'filter') notices.push(event.message);
+          },
+        },
+      });
+      return { outcome, notices };
+    };
+    const first = cli(project, ['run', '--since-last-run', '--reporter', 'list'], { SINCE_LAST_RUN_LEAK: '1' });
+    expect(first.output).toContain('UNHANDLED_REJECTION');
+    expect(first.output).toContain('2 passed');
+    expect(first.exitCode).toBe(1);
+    for (const { outcome } of [await flagged(true), await flagged(true)]) {
+      expect(outcome.report.run.errors.map((error) => error.code)).toContain('UNHANDLED_REJECTION');
+      expect(outcome.exitCode).toBe(1);
+      expect(outcome.report.run.summary.passed).toBe(2);
     }
-    // The control: without the leak both tests settle and are left out.
-    expect(flagged(false).exitCode).toBe(0);
-    const control = flagged(false);
-    expect(control.output).toContain('since-last-run left out all 2 tests');
-    expect(control.exitCode).toBe(0);
+    expect((await flagged(false)).outcome.exitCode).toBe(0);
+    const control = await flagged(false);
+    expect(control.notices).toEqual(['since-last-run left out all 2 tests']);
+    expect(control.outcome.exitCode).toBe(0);
 
-    // A run without the flag that fails the same way takes both tests out of the record.
-    expect(cli(project, ['run', '--reporter', 'list'], { SINCE_LAST_RUN_LEAK: '1' }).exitCode).toBe(1);
-    const next = flagged(true);
-    expect(next.output).toContain('2 passed');
-    expect(next.exitCode).toBe(1);
+    expect((await flagged(true, false)).outcome.exitCode).toBe(1);
+    const next = await flagged(true);
+    expect(next.outcome.report.run.summary.passed).toBe(2);
+    expect(next.outcome.exitCode).toBe(1);
   });
 
-  it('records the working tree on every run when git ignores the whole output directory', () => {
-    const project = fixture({ ...THREE_TESTS, 'e2e.config.ts': CLI_CONFIG, '.gitignore': '.e2e/\n' });
-    const flagged = () => cli(project, ['run', '--since-last-run', '--reporter', 'list']);
-    expect(flagged().output).toContain('3 passed');
-    // The output now exists and is ignored: naming it to git, even to leave it out, is refused.
-    const second = flagged();
-    expect(second.output).toContain('since-last-run left out all 3 tests');
-    expect(second.exitCode).toBe(0);
+  it('records the working tree on every run when git ignores the whole output directory', async () => {
+    const project = fixture({ ...THREE_TESTS, '.gitignore': '.e2e/\n' });
+    expect(executed((await run(project)).report)).toEqual(['alpha', 'beta', 'gamma']);
+    const second = await run(project);
+    expect(second.notices).toEqual(['since-last-run left out all 3 tests']);
+    expect(second.outcome.exitCode).toBe(0);
     edit(project, 'src/app.ts', 'export const version = 2;\n');
-    const third = flagged();
-    expect(third.output).toContain('3 passed');
-    expect(third.exitCode).toBe(0);
+    const third = await run(project);
+    expect(executed(third.report)).toEqual(['alpha', 'beta', 'gamma']);
+    expect(third.outcome.exitCode).toBe(0);
   });
 
-  it('records the working tree when the ignored output directory holds a tracked file', () => {
-    const project = fixture({ ...THREE_TESTS, 'e2e.config.ts': CLI_CONFIG, '.gitignore': '.e2e/\n' });
+  it('records the working tree when the ignored output directory holds a tracked file', async () => {
+    const project = fixture({ ...THREE_TESTS, '.gitignore': '.e2e/\n' });
     mkdirSync(path.join(project.dir, '.e2e'), { recursive: true });
     writeFileSync(path.join(project.dir, '.e2e', '.gitkeep'), '');
     runGit(project.dir, 'add', '--force', '.e2e/.gitkeep');
     runGit(project.dir, 'commit', '--quiet', '-m', 'keep the output directory');
-    const flagged = () => cli(project, ['run', '--since-last-run', '--reporter', 'list']);
-    // Git does not call a directory ignored while the index holds a file in it, yet refuses it in a pathspec.
-    expect(flagged().output).toContain('3 passed');
-    const second = flagged();
-    expect(second.output).toContain('since-last-run left out all 3 tests');
-    expect(second.exitCode).toBe(0);
+    expect(executed((await run(project)).report)).toEqual(['alpha', 'beta', 'gamma']);
+    const second = await run(project);
+    expect(second.notices).toEqual(['since-last-run left out all 3 tests']);
+    expect(second.outcome.exitCode).toBe(0);
   });
 
-  it('still fails once nothing changed, when the run failed for the cleanup of a setup that passed', () => {
-    // The setup marks its own attempt, so the engine fails only that attempt's cleanup, while the fault is on.
-    const config = `import type { E2EConfig } from 'e2e';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
-
-const marks = globalThis as { failNextCleanup?: boolean };
-const { engine } = createFakeEngine({
-  state: true,
-  onEndAttempt: () => {
-    if (marks.failNextCleanup !== true) return;
-    marks.failNextCleanup = false;
-    throw new Error('cleanup broke');
-  },
-});
-
-export default {
-  tests: 'tests/**/*.e2e.ts',
-  targets: [{ name: 'fake', engine, app: FAKE_APP }],
-  workers: 1,
-  cache: 'off',
-} satisfies E2EConfig;
-`;
-    const setup = "import { test } from 'e2e';\ntest.setup('seed', { sessions: ['seeded'] }, async ({ session }) => {\n  await session.save('seeded');\n  if (process.env['SINCE_LAST_RUN_CLEANUP'] === '1') (globalThis as { failNextCleanup?: boolean }).failNextCleanup = true;\n});\n";
-    const consumer = "import { test } from 'e2e';\ntest('consumer', { session: 'seeded' }, async () => {});\n";
-    const project = fixture({ 'tests/auth.setup.e2e.ts': setup, 'tests/consumer.e2e.ts': consumer, 'tests/alpha.e2e.ts': testFile('alpha'), 'e2e.config.ts': config });
-    const flagged = (fault: boolean) => cli(project, ['run', '--since-last-run', '--reporter', 'list'], { SINCE_LAST_RUN_CLEANUP: fault ? '1' : '0' });
-    const first = flagged(true);
-    expect(first.output).toContain('cleanup broke');
-    expect(first.exitCode).not.toBe(0);
-    for (const again of [flagged(true), flagged(true)]) {
-      // The consumer runs again with its setup, and the unrelated test stays left out.
-      expect(again.exitCode).not.toBe(0);
-      expect(again.output).toContain('consumer');
-      expect(again.output).toContain('since-last-run kept 1 of 2 tests, left out 1');
+  it('still fails once nothing changed, when the run failed for the cleanup of a setup that passed', async () => {
+    const marks = globalThis as { failNextCleanup?: boolean };
+    try {
+      let fault = true;
+      const { engine } = createFakeEngine({
+        storage: true,
+        onClose: () => {
+          if (marks.failNextCleanup !== true) return;
+          marks.failNextCleanup = false;
+          if (fault) throw new Error('cleanup broke');
+        },
+      });
+      const config = { targets: [{ name: 'fake', engine, app: FAKE_APP }] } satisfies E2EConfig;
+      const setup = "import { test } from 'e2e';\ntest.setup('seed', { sessions: ['seeded'] }, async ({ session }) => {\n  await session.save('seeded');\n  (globalThis as { failNextCleanup?: boolean }).failNextCleanup = true;\n});\n";
+      const consumer = "import { test } from 'e2e';\ntest('consumer', { session: 'seeded' }, async () => {});\n";
+      const project = fixture({ 'tests/auth.setup.e2e.ts': setup, 'tests/consumer.e2e.ts': consumer, 'tests/alpha.e2e.ts': testFile('alpha') });
+      const first = await run(project, config);
+      expect(JSON.stringify(first.report)).toContain('cleanup broke');
+      expect(first.outcome.exitCode).not.toBe(0);
+      for (const again of [await run(project, config), await run(project, config)]) {
+        expect(again.outcome.exitCode).not.toBe(0);
+        expect(executed(again.report)).toEqual(['consumer']);
+        expect(again.notices).toEqual(['since-last-run kept 1 of 2 tests, left out 1']);
+      }
+      fault = false;
+      expect((await run(project, config)).outcome.exitCode).toBe(0);
+      expect((await run(project, config)).notices).toEqual(['since-last-run left out all 2 tests']);
+      fault = true;
+      expect((await run(project, config, { sinceLastRun: false })).outcome.exitCode).not.toBe(0);
+      const next = await run(project, config);
+      expect(next.outcome.exitCode).not.toBe(0);
+      expect(next.notices).toEqual(['since-last-run kept 1 of 2 tests, left out 1']);
+    } finally {
+      delete marks.failNextCleanup;
     }
-    // The control: with the fault off the consumer settles and the next run starts nothing.
-    expect(flagged(false).exitCode).toBe(0);
-    expect(flagged(false).output).toContain('since-last-run left out all 2 tests');
-    // A run without the flag that fails the same way takes the consumer out of the record, and leaves the unrelated test in it.
-    expect(cli(project, ['run', '--reporter', 'list'], { SINCE_LAST_RUN_CLEANUP: '1' }).exitCode).not.toBe(0);
-    const next = flagged(true);
-    expect(next.exitCode).not.toBe(0);
-    expect(next.output).toContain('since-last-run kept 1 of 2 tests, left out 1');
   });
 
-  it('owes a run to the tests a run without the flag selected and never started, since its engine failed to prepare', () => {
-    const config = `import type { E2EConfig } from 'e2e';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
-
-const fake = createFakeEngine({ state: true }).engine;
-const engine = { ...fake, async prepare() { if (process.env['SINCE_LAST_RUN_PREPARE'] === '1') throw new Error('prepare broke'); return {}; } };
-
-export default {
-  tests: 'tests/**/*.e2e.ts',
-  targets: [{ name: 'fake', engine, app: FAKE_APP }],
-  workers: 1,
-  cache: 'off',
-} satisfies E2EConfig;
-`;
-    const project = fixture({ ...THREE_TESTS, 'e2e.config.ts': config });
-    expect(cli(project, ['run', '--since-last-run', '--reporter', 'list']).output).toContain('3 passed');
+  it('owes a run to the tests a run without the flag selected and never started, since its engine failed to prepare', async () => {
+    const fake = createFakeEngine({ storage: true }).engine;
+    let broken = false;
+    const engine = {
+      ...fake,
+      async provision() {
+        if (broken) throw new Error('prepare broke');
+        return {};
+      },
+    };
+    const config = { targets: [{ name: 'fake', engine, app: FAKE_APP }] } satisfies E2EConfig;
+    const project = fixture();
+    expect(executed((await run(project, config)).report)).toEqual(['alpha', 'beta', 'gamma']);
     const report = readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8');
 
-    const broken = cli(project, ['run', '--grep', 'alpha', '--reporter', 'list'], { SINCE_LAST_RUN_PREPARE: '1' });
-    expect(broken.output).toContain('prepare broke');
-    expect(broken.exitCode).not.toBe(0);
-    // A run that stops before its tests leaves the last report as it was, and takes only the test it selected out of the record.
+    broken = true;
+    const plain = await run(project, config, { sinceLastRun: false, grep: [/alpha/] });
+    expect(JSON.stringify(plain.report.run.errors)).toContain('prepare broke');
+    expect(plain.outcome.exitCode).not.toBe(0);
     expect(readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8')).toBe(report);
-    expect(Object.values(readRecord(project).settled).map((entry) => entry.testId.split('::').at(-1)).toSorted()).toEqual(['beta', 'gamma']);
+    expect(Object.values(readRecord(project).settled).map((entry) => entry.testId.split('::').at(-1)).toSorted((a, b) => (a ?? '').localeCompare(b ?? ''))).toEqual(['beta', 'gamma']);
 
-    const next = cli(project, ['run', '--since-last-run', '--reporter', 'list'], { SINCE_LAST_RUN_PREPARE: '1' });
-    expect(next.output).toContain('prepare broke');
-    expect(next.exitCode).not.toBe(0);
-    const healed = cli(project, ['run', '--since-last-run', '--reporter', 'list']);
-    expect(healed.output).toContain('since-last-run kept 1 of 3 tests, left out 2');
-    expect(healed.exitCode).toBe(0);
+    const next = await run(project, config);
+    expect(JSON.stringify(next.report.run.errors)).toContain('prepare broke');
+    expect(next.outcome.exitCode).not.toBe(0);
+    broken = false;
+    const healed = await run(project, config);
+    expect(healed.notices).toEqual(['since-last-run kept 1 of 3 tests, left out 2']);
+    expect(healed.outcome.exitCode).toBe(0);
   });
 
-  it('settles no test of a run whose report could not be written, with the flag or without', () => {
+  it('settles no test of a run whose report could not be written, with the flag or without', async () => {
     const project = fixture({ ...THREE_TESTS, 'e2e.config.ts': CLI_CONFIG });
     const reportPath = path.join(project.dir, '.e2e', 'report.json');
-    const flagged = () => cli(project, ['run', '--since-last-run', '--reporter', 'list']);
-    // A directory where the report goes: its parent stays writable, so the record can still be written.
+    const errorCodes = (outcome: { report: Report1Document }) => outcome.report.run.errors.map((error) => error.code);
     const block = () => {
       rmSync(reportPath, { recursive: true, force: true });
       mkdirSync(path.join(reportPath, 'in-the-way'), { recursive: true });
     };
     mkdirSync(path.dirname(reportPath), { recursive: true });
     block();
-    const first = flagged();
+    const first = cli(project, ['run', '--since-last-run', '--reporter', 'list']);
     expect(first.output).toContain('REPORT_WRITE_FAILED');
     expect(first.exitCode).not.toBe(0);
+    expect(readRecord(project).settled).toEqual({});
     rmSync(reportPath, { recursive: true });
-    const repaired = flagged();
-    expect(repaired.output).toContain('3 passed');
-    expect(repaired.exitCode).toBe(0);
-    expect(flagged().output).toContain('since-last-run left out all 3 tests');
+    const repaired = await run(project);
+    expect(executed(repaired.report)).toEqual(['alpha', 'beta', 'gamma']);
+    expect(repaired.outcome.exitCode).toBe(0);
+    expect((await run(project)).notices).toEqual(['since-last-run left out all 3 tests']);
 
-    // The same failure in a run without the flag takes its tests out of the record.
     block();
-    expect(cli(project, ['run', '--reporter', 'list']).output).toContain('REPORT_WRITE_FAILED');
+    expect(errorCodes(await run(project, {}, { sinceLastRun: false }))).toContain('REPORT_WRITE_FAILED');
     rmSync(reportPath, { recursive: true });
-    expect(flagged().output).toContain('3 passed');
+    expect(executed((await run(project)).report)).toEqual(['alpha', 'beta', 'gamma']);
   });
 
   it('runs a test again that a run without the flag saw fail, though no file changed', async () => {
@@ -535,7 +512,6 @@ export default {
     } finally {
       delete process.env['GAMMA_FAILS'];
     }
-    // A pass without the flag settles nothing: only a recorded tree can.
     await run(project, {}, { sinceLastRun: false });
     expect(executed((await run(project)).report)).toEqual(['gamma']);
     expect(executed((await run(project)).report)).toEqual([]);
@@ -563,7 +539,7 @@ export default {
 
   it('lists what a run would leave out without moving the record, through the public list() and run()', async () => {
     const project = fixture();
-    const config = { targets: [{ name: 'fake', engine: createFakeEngine({ state: true }).engine, app: FAKE_APP }] } satisfies E2EConfig;
+    const config = { targets: [{ name: 'fake', engine: createFakeEngine({ storage: true }).engine, app: FAKE_APP }] } satisfies E2EConfig;
     const ran = await publicRunner.run({ cwd: project.dir, config, sinceLastRun: true });
     expect(ran.exitCode).toBe(0);
     const file = path.join(project.dir, '.e2e', 'since-last-run.json');

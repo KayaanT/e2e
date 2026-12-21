@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
-import { AttemptBudget, AttemptTimeout } from '@e2e-dev/core/lib/run/budget';
+import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
+import { AttemptTimeout } from '../../src/run/attempt-timeout.ts';
 import { AttemptHolds } from '../../src/run/step-hold.ts';
 
 const never = (): Promise<never> => new Promise<never>(() => {});
@@ -17,7 +18,6 @@ describe('AttemptTimeout', () => {
     const set = Date.now();
     timeout.set(10);
     await expect(body).rejects.toThrow('timed out');
-    // Not at the 10 s the race started with.
     expect(Date.now() - set).toBeLessThan(1_000);
     expect(timeout.timeoutMs).toBe(10);
   });
@@ -51,7 +51,6 @@ describe('AttemptHolds', () => {
     const timeout = attemptTimeout(20);
     const holds = new AttemptHolds({ timeout, signal, ask, onResume: () => {} });
     const body = timeout.race(never(), () => new Error('timed out'));
-    // Synchronous work blocks the event loop past the deadline, so its timer never fires.
     const end = Date.now() + 40;
     while (Date.now() < end) {}
     await holds.hold({ kind: 'step', number: 1, api: 'app.open', label: '/' }, signal);
@@ -63,7 +62,6 @@ describe('AttemptHolds', () => {
     const signal = new AbortController().signal;
     const onMoved = vi.fn();
     const timeout = attemptTimeout(10_000, onMoved);
-    // The pause waits twice as long as the lowered timeout.
     const holds = new AttemptHolds({ timeout, signal, ask: () => new Promise<void>((resolve) => setTimeout(resolve, 300)), onResume: () => {} });
     let leftAfterPause = -1;
     const body = timeout.race(
@@ -76,7 +74,6 @@ describe('AttemptHolds', () => {
       () => new Error('timed out'),
     );
     await expect(body).resolves.toBe('resumed');
-    // The clock ran again on what was left of the 150 ms when the pause began, and told the watchdog.
     expect(leftAfterPause).toBeGreaterThan(0);
     expect(leftAfterPause).toBeLessThanOrEqual(150);
     expect(onMoved).toHaveBeenLastCalledWith(expect.any(Number));
@@ -91,7 +88,6 @@ describe('AttemptHolds', () => {
     const timeout = attemptTimeout(10_000, onMoved);
     const holds = new AttemptHolds({ timeout, signal, ask, onResume: () => {} });
     const held = holds.hold({ kind: 'step', number: 1, api: 'app.open', label: '/' }, signal);
-    // Held: the clock is stopped, so the change moves what the release hands back and announces nothing yet.
     timeout.set(60_000);
     expect(onMoved).not.toHaveBeenCalled();
     release();
@@ -99,7 +95,6 @@ describe('AttemptHolds', () => {
     expect(onMoved).toHaveBeenCalledTimes(1);
     expect(onMoved.mock.calls[0]?.[0]).toBeGreaterThan(59_000);
     expect(timeout.budget.deadline.remaining()).toBeGreaterThan(59_000);
-    // Running: the phase's deadline moves at once, and the move is announced.
     timeout.set(30_000);
     expect(onMoved).toHaveBeenCalledTimes(2);
     expect(timeout.budget.deadline.remaining()).toBeLessThan(30_001);

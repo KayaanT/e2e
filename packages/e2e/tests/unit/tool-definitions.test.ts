@@ -1,21 +1,13 @@
-/**
- * Which text of a tool definition is a description: the three describing
- * keywords, wherever JSON Schema puts a schema, and nothing that is data or
- * a key the specification does not define.
- */
-
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { maskSchemaDescriptions, maskToolDescriptions } from '@e2e-dev/core/lib/agent/tool-definitions';
 import { createRedactor } from '@e2e-dev/core/lib/internal/redact';
 
 const VALUE = 'fixture-registered-value-91c4';
-/** `JSON.rawJSON`, which Node has and the TypeScript library types do not yet name. */
 const rawJSON = (text: string): object => (JSON as { rawJSON?: (text: string) => object }).rawJSON!(text);
 const redact = createRedactor([['sample', VALUE]]);
 const text = { type: 'string', description: `Like ${VALUE}` };
 const masked = { type: 'string', description: 'Like <secret:sample>' };
-/** The input schema of one function tool after masking. */
 const schemaAfter = (inputSchema: unknown) => maskToolDescriptions([{ type: 'function', name: 'inspect', inputSchema }], redact)[0]!.inputSchema;
 
 describe('descriptions inside an input schema', () => {
@@ -77,7 +69,6 @@ describe('descriptions inside an input schema', () => {
     expect((sent.properties['namedByHook'] as { properties: unknown }).properties).toBe(nodes.namedByHook.properties);
     expect(sent.additionalProperties).toBe(nodes.raw);
     expect(sent.properties['plain']).toEqual(masked);
-    // What a provider serializes for the untouched parts is what it serialized before.
     expect(JSON.parse(JSON.stringify(sent))).toMatchObject({ properties: { hiddenHook: { type: 'integer', minimum: 17 }, raw: false }, additionalProperties: false });
   });
 
@@ -112,7 +103,6 @@ describe('descriptions inside an input schema', () => {
     const copy = sent.properties.item;
     expect(copy === node).toBe(false);
     expect(JSON.stringify(sent)).toBe('{"properties":{"item":{"type":"integer","description":"Like <secret:sample>"},"bare":{"type":"string","description":"Like <secret:sample>"}}}');
-    // What no serializer writes is not a description the model reads: it is carried over as written.
     expect(Object.getOwnPropertyDescriptor(copy, 'title')).toEqual({ value: VALUE, enumerable: false, writable: false, configurable: false });
     expect(copy[mark]).toBe(VALUE);
     expect(Object.getPrototypeOf(sent.properties.bare)).toBeNull();
@@ -149,7 +139,6 @@ describe('descriptions inside an input schema', () => {
     Object.defineProperty(list, 0, { enumerable: false, writable: true, configurable: true, value: { ...text } });
     list[2] = { ...text };
     list.note = { ...text };
-    // One past the last index a list can have: a property beside the entries, which no serializer writes.
     const beside = { ...text };
     Object.defineProperty(list, '4294967295', { enumerable: true, writable: true, configurable: true, value: beside });
 
@@ -267,7 +256,6 @@ describe('descriptions inside an input schema', () => {
 
     expect(schemaAfter(schema)).toBe(schema);
 
-    // A value that is not equal to itself is still the same value.
     const unequal = { type: 'object', default: Number.NaN, properties: { item: { type: 'number', default: Number.NaN } }, anyOf: [Number.NaN] };
     expect(schemaAfter(unequal) === unequal).toBe(true);
 

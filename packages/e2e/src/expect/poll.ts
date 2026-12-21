@@ -1,14 +1,11 @@
-/** expect.poll: re-reads a value until a synchronous matcher passes. */
-
 import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
 import { errorMessage, isE2EError } from '@e2e-dev/core/lib/internal/errors';
-import { runningSuiteHook } from '@e2e-dev/core/lib/internal/test-timeout';
-import type { PollExpectation, PollOptions, ValueMatcherName } from '@e2e-dev/core/lib/types';
-import { currentAttempt } from '@e2e-dev/core/lib/expect/attempt';
+import { runningSuiteHook } from '../internal/test-timeout.ts';
+import type { PollExpectation, PollOptions, ValueMatcherName } from '../types/expect.ts';
+import { currentAttempt } from './attempt.ts';
 import { checkOptions, retry } from './retry.ts';
 import { createValueExpectation, VALUE_MATCHER_NAMES, type ValueMatcher } from './values.ts';
 
-/** Outside an attempt or hook (a standalone script) there is no config to read `assertionTimeout` from. */
 const DEFAULT_TIMEOUT_MS = 5000;
 const WARNED_INTERVAL = Symbol.for('e2e.expect.poll.interval.warned');
 
@@ -16,7 +13,6 @@ function isNotYet(error: unknown): boolean {
   return isE2EError(error) && error.code === 'ASSERTION_FAILED';
 }
 
-/** Runs the chosen value matcher on each completed read. */
 function pollMatcher(
   read: () => unknown,
   options: PollOptions,
@@ -65,7 +61,6 @@ function build<T>(
   } as PollExpectation<T>;
 }
 
-/** Re-reads `read` until the chosen value matcher holds or `options.timeout` passes. */
 export function createPollExpectation<T>(
   read: () => T | Promise<T>,
   options: PollOptions = {},

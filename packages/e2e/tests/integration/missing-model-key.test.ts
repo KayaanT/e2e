@@ -1,5 +1,3 @@
-/** A run with no model key fails each step that needs a live model call, naming the unset variable, once whatever `retries` says, and goes on: a test with no agent step still passes, and nothing stops the run. */
-
 import { createOpenAI } from '@ai-sdk/openai';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
@@ -19,7 +17,6 @@ const MODEL_FREE = `test('opens the app', async ({ app }) => {
   await app.open();
 });`;
 
-/** One suite file of the given tests. */
 function suite(...tests: readonly string[]): string {
   return `import { test } from '@e2e-dev/web';\n\n${tests.join('\n\n')}\n`;
 }

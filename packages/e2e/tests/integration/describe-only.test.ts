@@ -1,9 +1,3 @@
-/**
- * `describe.only` end to end: a focused group runs its tests, nested groups
- * included, beside a `test.only` elsewhere, and every other test stays out.
- * CI refuses it the way it refuses `test.only`.
- */
-
 import { describe, expect, it } from 'vitest';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { runProject } from '../helpers/run-project.ts';

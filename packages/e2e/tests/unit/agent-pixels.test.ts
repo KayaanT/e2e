@@ -1,12 +1,9 @@
-/** Sizing a screenshot for the model: the cap, the scale arithmetic, and masks that stay black. */
-
 import { decodeSync, encodeSync } from '@swc/anyfiles-image';
 import { describe, expect, it } from 'vitest';
-import type { ObservationPixels } from '@e2e-dev/core/lib/engine/surface';
+import type { ScreenPixels } from '@e2e-dev/core/lib/engine/surface';
 import { downscalePixels } from '@e2e-dev/core/lib/agent/pixels';
 
-/** A width by height PNG: white, with a black box at the given rect. */
-function picture(width: number, height: number, box: { x: number; y: number; w: number; h: number }): ObservationPixels {
+function picture(width: number, height: number, box: { x: number; y: number; w: number; h: number }): ScreenPixels {
   const rgba = new Uint8Array(width * height * 4);
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
@@ -19,8 +16,7 @@ function picture(width: number, height: number, box: { x: number; y: number; w: 
   return { data: new Uint8Array(encodeSync({ width, height, data: rgba }, { format: 'png' })), mediaType: 'image/png', width, height, scale: 1 };
 }
 
-/** The color of one pixel of a downscaled screenshot, which the runner writes as RGBA. */
-function pixelAt(pixels: ObservationPixels, x: number, y: number): number[] {
+function pixelAt(pixels: ScreenPixels, x: number, y: number): number[] {
   const { width, data, info } = decodeSync(pixels.data, { formats: ['png'] });
   if (info.format !== 'png' || info.colorType !== 'rgba' || info.bitDepth !== 8) throw new Error('expected an 8-bit RGBA PNG');
   const at = (y * width + x) * 4;
@@ -40,7 +36,6 @@ describe('downscalePixels', () => {
     expect([small.width, small.height]).toEqual([640, 360]);
     expect(small.scale).toBeCloseTo(0.5);
     expect(small.data.byteLength).toBeLessThan(shot.data.byteLength);
-    // A device capture at 3x keeps its ratio meaning: image pixels per CSS pixel.
     const device = { ...picture(390, 844, { x: 0, y: 0, w: 10, h: 10 }), scale: 3 };
     const capped = await downscalePixels(device, 422);
     expect(capped.height).toBe(422);

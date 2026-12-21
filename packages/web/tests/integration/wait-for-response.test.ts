@@ -1,29 +1,15 @@
-import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Page } from 'playwright-core';
-import { withTimeout, type EngineFixtureContext } from '@e2e-dev/core/engine';
-import { PlaywrightSurface } from '../../src/surface.ts';
-import { createBrowserFixture, type Browser, type PageResponse, type WebRequest } from '../../src/browser.ts';
-import { ignoreTrace, noSecrets } from '../helpers/secrets.ts';
+import { withTimeout, type EngineStepFactory } from '@e2e-dev/core/engine';
+import type { PageResponse, WebRequest } from '../../src/browser.ts';
+import { urlResolver } from '../../src/page-members.ts';
+import { call, testPage, type TestPage, drive, appAt, openHandle, startWorker, type OpenedHandle, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
-/**
- * One origin with a body for every outcome `waitForResponse` reports: a full
- * JSON body, a genuinely empty body under 200 and 204, a redirect whose body
- * the browser drops, and a body cut short by a connection reset before the
- * declared `Content-Length` was sent, one whose body follows its headers
- * 800ms later, and one that never finishes. The fragment is flushed before the
- * reset so the browser has seen the headers and reports the response rather
- * than an empty reply.
- */
 function startBodyServer(): Promise<{ server: Server; url: string }> {
   const server = createServer((request, response) => {
     switch (request.url) {
       case '/api/held':
-        // No headers until the test calls `releaseHeld`.
         held.push(response);
         return;
       case '/':
@@ -86,7 +72,6 @@ function startBodyServer(): Promise<{ server: Server; url: string }> {
   });
 }
 
-/** A page that resolves `controlled` once the passthrough worker controls it. */
 const PWA = `<!doctype html><title>PWA</title><h1>PWA</h1><script>
   window.controlled = navigator.serviceWorker.register('/sw.js')
     .then(() => navigator.serviceWorker.ready)
@@ -96,11 +81,6 @@ const PWA = `<!doctype html><title>PWA</title><h1>PWA</h1><script>
     .then(() => true);
 </script>`;
 
-/**
- * Answers every request of its page with the network's answer, under a
- * header of its own: the response the page gets has `x-via`, and the one the
- * worker fetched for it has not.
- */
 const PASSTHROUGH_WORKER = `
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => { event.waitUntil(self.clients.claim()); });
@@ -113,64 +93,55 @@ self.addEventListener('fetch', (event) => {
 });
 `;
 
-/** Requests to `/api/held`, whose response has not started. */
 const held: ServerResponse[] = [];
 
-/** Answers every held request. */
 function releaseHeld(): void {
   for (const response of held.splice(0)) response.end('released');
 }
 
-describe('browser.waitForResponse and waitForRequest', () => {
-  const surface = new PlaywrightSurface({});
-  const artifactsDir = mkdtempSync(path.join(tmpdir(), 'e2e-wait-for-response-'));
+describe('context.waitForResponse and waitForRequest', () => {
   const signal = new AbortController().signal;
+  let worker: AnyWorker;
+  let opened: OpenedHandle;
+  let surface: AnySurface;
   let server: Server;
   let origin: string;
-  let page: Page;
-  let browser: Browser;
+  let page: TestPage;
+  let browser: Driver;
   let operationBudgetMs: number;
-  /** The signal each `browser` call's operation carries: the step's, which a test can abort. */
   let stepSignal: AbortSignal;
 
   beforeAll(async () => {
     ({ server, url: origin } = await startBodyServer());
-    await surface.init({ runId: 'responses', targetName: 'web', projectRoot: process.cwd(),
-      app: {}, env: {}, headed: false, workerSlot: 0, signal, log: () => undefined });
+    ({ worker } = await startWorker({}, { app: appAt(`${origin}/`) }));
   });
 
   beforeEach(async () => {
-    await surface.startAttempt({ attemptId: 'responses', artifactsDir, signal, resolveSecret: noSecrets, ...ignoreTrace });
+    opened = await openHandle(worker);
+    surface = opened.handle;
     operationBudgetMs = 2_000;
     stepSignal = signal;
-    browser = createBrowserFixture(surface, {
-      app: { resolveUrl: (url: string) => new URL(url, `${origin}/`).href },
-      timeouts: { test: 5_000 },
-      operation: (timeoutMs = operationBudgetMs) => ({ signal: stepSignal, timeoutMs, runId: 'responses', attemptId: 'responses', origin: 'test' }),
-      expectable: (target: object) => target,
-      fixture: (_name: string, target: object) => target,
-    } as unknown as EngineFixtureContext);
+    const step: EngineStepFactory = (options, run) => (...args) => {
+      const declared = typeof options.timeout === 'function' ? options.timeout(...args) : options.timeout;
+      const timeoutMs = typeof declared === 'number' ? declared : operationBudgetMs;
+      return Promise.resolve().then(() => run({ signal: stepSignal, timeoutMs, origin: 'test' }, ...args));
+    };
+    browser = drive(surface, step, urlResolver(surface.worker.app));
   });
 
   afterEach(async () => {
     releaseHeld();
-    await surface.endAttempt({ signal, timeoutMs: 5_000 });
+    await opened.close();
   });
 
   afterAll(async () => {
-    await surface.dispose({ signal, timeoutMs: 5_000 });
+    await worker.dispose({ signal: AbortSignal.timeout(5_000) });
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    rmSync(artifactsDir, { recursive: true, force: true });
   });
 
-  /**
-   * Fires one page-side fetch that reads its body the way an app does and
-   * returns the response `waitForResponse` observed for it.
-   */
   async function observe(pathname: string, options?: { timeout: number }) {
-    page = await surface.ensurePage();
+    page = await testPage(surface);
     await page.goto(`${origin}/`);
-    // The harness's step bound, as the fixture recorder applies it to every `browser` call.
     const bound = options?.timeout ?? 2_000;
     const [response] = await Promise.all([
       withTimeout(browser.waitForResponse(`**${pathname}`, options), bound, () => new Error(`step exceeded ${bound}ms`)),
@@ -185,18 +156,19 @@ describe('browser.waitForResponse and waitForRequest', () => {
   it('observes the first navigation before any page is open', async () => {
     const [response] = await Promise.all([
       browser.waitForResponse(`${origin}/`),
-      browser.goto('/'),
+      browser.shown.navigate('/'),
     ]);
     expect(response.url).toBe(`${origin}/`);
     expect(response.status).toBe(200);
     expect(response.headers['content-type']).toBe('text/html');
     await expect(response.text()).resolves.toContain('<h1>Bodies</h1>');
-    expect(surface.requireContext().pages()).toEqual([surface.requirePage()]);
+    expect((await surface.screens.list(call())).screens).toHaveLength(1);
   });
 
   it('reads a full body as text and JSON', async () => {
     const response = await observe('/api/full');
     expect(response.status).toBe(200);
+    expect([response.ok, response.statusText]).toEqual([true, 'OK']);
     await expect(response.text()).resolves.toBe('{"ok":true}');
     await expect(response.json()).resolves.toEqual({ ok: true });
   });
@@ -222,29 +194,28 @@ describe('browser.waitForResponse and waitForRequest', () => {
     await expect(response.json()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
   });
 
-  it('matches on headers inside its timeout and lets text() wait for a slower body', async () => {
+  it('matches on headers before a slower body arrives and lets text() wait for it', async () => {
     const response = await observe('/api/slow', { timeout: 500 });
     expect(response.status).toBe(200);
     await expect(response.text()).resolves.toBe('slow-body');
   });
 
-  it('rejects reading a body that never finishes once the action budget runs out', async () => {
-    const response = await observe('/api/endless', { timeout: 500 });
+  it('rejects reading a body that never finishes once its own read step\'s budget runs out', async () => {
+    const response = await observe('/api/endless', { timeout: 2_000 });
     expect(response.status).toBe(200);
-    operationBudgetMs = 300;
+    operationBudgetMs = 500;
     await expect(response.text()).rejects.toMatchObject({
       code: 'ACTION_FAILED',
-      message: 'waitForResponse: response body did not finish within 300ms',
+      message: 'waitForResponse: response body did not finish within 450ms',
     });
   });
 
-  /** Opens the page, then runs `requests` in it without waiting on them, as an app's own fetches. */
   async function fire(requests: string): Promise<void> {
     await page.evaluate(`void (async () => { ${requests} })().catch(() => undefined)`);
   }
 
   it('returns the response a predicate accepts, the same object it saw, with its request', async () => {
-    page = await surface.ensurePage();
+    page = await testPage(surface);
     await page.goto(`${origin}/`);
     let seen: PageResponse | undefined;
     const [response] = await Promise.all([
@@ -262,7 +233,7 @@ describe('browser.waitForResponse and waitForRequest', () => {
   });
 
   it('takes an async predicate that reads bodies, bounded by the wait and not the action budget', async () => {
-    page = await surface.ensurePage();
+    page = await testPage(surface);
     await page.goto(`${origin}/`);
     operationBudgetMs = 300;
     const [response] = await Promise.all([
@@ -274,7 +245,7 @@ describe('browser.waitForResponse and waitForRequest', () => {
   });
 
   it('fails the wait with what a predicate throws, untouched', async () => {
-    page = await surface.ensurePage();
+    page = await testPage(surface);
     await page.goto(`${origin}/`);
     const thrown = new Error('not this one');
     const [failure] = await Promise.all([
@@ -284,7 +255,6 @@ describe('browser.waitForResponse and waitForRequest', () => {
     expect(failure).toBe(thrown);
     expect(thrown.message).toBe('not this one');
     const [value] = await Promise.all([
-      // oxlint-disable-next-line no-throw-literal -- a thrown non-Error is what the test checks
       browser.waitForRequest(async () => { throw 'a string'; }).catch((caught: unknown) => caught),
       fire(`await fetch('/api/full');`),
     ]);
@@ -292,7 +262,7 @@ describe('browser.waitForResponse and waitForRequest', () => {
   });
 
   it('cancels the body read of a response the wait passed over once it settles', async () => {
-    page = await surface.ensurePage();
+    page = await testPage(surface);
     await page.goto(`${origin}/`);
     let passedOver: unknown;
     const [response] = await Promise.all([
@@ -314,7 +284,7 @@ describe('browser.waitForResponse and waitForRequest', () => {
   });
 
   it('reads the body of a response the wait passed over after it settles', async () => {
-    page = await surface.ensurePage();
+    page = await testPage(surface);
     await page.goto(`${origin}/`);
     const seen: PageResponse[] = [];
     await Promise.all([
@@ -329,7 +299,7 @@ describe('browser.waitForResponse and waitForRequest', () => {
   });
 
   it('keeps a read the predicate left pending on the response it returns', async () => {
-    page = await surface.ensurePage();
+    page = await testPage(surface);
     await page.goto(`${origin}/`);
     let pending: Promise<string> | undefined;
     const [response] = await Promise.all([
@@ -345,7 +315,7 @@ describe('browser.waitForResponse and waitForRequest', () => {
   });
 
   it('keeps the timeout when a predicate throws after it', async () => {
-    page = await surface.ensurePage();
+    page = await testPage(surface);
     await page.goto(`${origin}/`);
     const [failure] = await Promise.all([
       browser.waitForResponse(async () => {
@@ -355,17 +325,12 @@ describe('browser.waitForResponse and waitForRequest', () => {
       fire(`await fetch('/api/full');`),
     ]);
     expect(failure).toMatchObject({ code: 'OPERATION_TIMEOUT' });
-    // The late throw lands after the wait settled and must not surface anywhere.
     await new Promise((resolve) => setTimeout(resolve, 300));
   });
 
   it('stops listening once the step is aborted', async () => {
-    page = await surface.ensurePage();
+    page = await testPage(surface);
     await page.goto(`${origin}/`);
-    // The waits listen on the context, for every tab. Playwright's client `BrowserContext` is an event emitter at runtime; its types leave `listenerCount` out.
-    const emitter = surface.requireContext() as unknown as { listenerCount(event: string): number };
-    const listening = () => emitter.listenerCount('response') + emitter.listenerCount('request');
-    const before = listening();
     const step = new AbortController();
     stepSignal = step.signal;
     let calls = 0;
@@ -373,10 +338,11 @@ describe('browser.waitForResponse and waitForRequest', () => {
       browser.waitForResponse(() => ++calls < 0).catch((caught: unknown) => caught),
       browser.waitForRequest(() => ++calls < 0).catch((caught: unknown) => caught),
     ];
-    await vi.waitFor(() => expect(listening()).toBe(before + 2));
+    await page.evaluate(() => fetch('/api/full').then((reply) => reply.text()));
+    await vi.waitFor(() => expect(calls).toBeGreaterThanOrEqual(2));
     step.abort();
     for (const failure of await Promise.all(waits)) expect(failure).toMatchObject({ code: 'CANCELLED' });
-    await vi.waitFor(() => expect(listening()).toBe(before));
+    calls = 0;
     await page.evaluate(() => fetch('/api/full').then((reply) => reply.text()));
     expect(calls).toBe(0);
   });
@@ -386,10 +352,9 @@ describe('browser.waitForResponse and waitForRequest', () => {
     const [request] = await Promise.all([
       browser.waitForRequest((candidate) => {
         seen = candidate;
-        // Truthy is enough, as in Playwright.
         return candidate.url as unknown as boolean;
       }),
-      browser.goto('/'),
+      browser.shown.navigate('/'),
     ]);
     expect(request).toBe(seen);
     expect(request).toMatchObject({ url: `${origin}/`, method: 'GET' });
@@ -397,25 +362,24 @@ describe('browser.waitForResponse and waitForRequest', () => {
 
   it('refuses an option it does not take', async () => {
     const options = { signal: new AbortController().signal } as unknown as { timeout: number };
-    expect(() => browser.waitForResponse('**/api/full', options)).toThrow('browser.waitForResponse options has no key "signal"');
-    expect(() => browser.waitForRequest('**/api/full', options)).toThrow('browser.waitForRequest options has no key "signal"');
+    await expect(browser.waitForResponse('**/api/full', options)).rejects.toThrow('context.waitForResponse options has no key "signal"');
+    await expect(browser.waitForRequest('**/api/full', options)).rejects.toThrow('context.waitForRequest options has no key "signal"');
   });
 
   it('resolves a request wait before the response starts', async () => {
-    page = await surface.ensurePage();
+    page = await testPage(surface);
     await page.goto(`${origin}/`);
     const [request] = await Promise.all([
       browser.waitForRequest('**/api/held', { timeout: 2_000 }),
       fire(`void fetch('/api/held');`),
     ]);
     expect(request.url).toBe(`${origin}/api/held`);
-    // The server still holds the response: a wait that needed it could only have timed out.
     await vi.waitFor(() => expect(held).toHaveLength(1));
     expect(held[0]?.headersSent).toBe(false);
   });
 
   it('waits for a request by glob, method, and predicate', async () => {
-    page = await surface.ensurePage();
+    page = await testPage(surface);
     await page.goto(`${origin}/`);
     const [byGlob, byMethod, byPredicate] = await Promise.all([
       browser.waitForRequest('**/api/endless'),
@@ -430,10 +394,15 @@ describe('browser.waitForResponse and waitForRequest', () => {
     expect(byPredicate.headers['content-type']).toBe('text/plain;charset=UTF-8');
   });
 
-  it("sees the requests and responses of a page a service worker controls, and not the worker's own fetches", async () => {
-    page = await surface.ensurePage();
+  it("routes the fetches a service worker forwards, and sees the requests and responses of its page, not the worker's own fetches", async () => {
+    page = await testPage(surface);
     await page.goto(`${origin}/pwa`);
     await page.evaluate('window.controlled');
+    let routed = 0;
+    await browser.route('**/api/full', (route) => {
+      routed += 1;
+      return route.fulfill({ json: { routed: true } });
+    });
     const requests: string[] = [];
     const responses: string[] = [];
     const last = (candidate: { readonly url: string }): boolean => candidate.url === `${origin}/api/empty`;
@@ -443,9 +412,9 @@ describe('browser.waitForResponse and waitForRequest', () => {
       browser.waitForResponse((response) => { responses.push(response.url); return last(response); }),
       fire(`await fetch('/api/full').then((r) => r.text()); await fetch('/api/empty');`),
     ]);
-    // The page's response is the worker's; the one the worker got from the network came first and is not it.
     expect(byGlob.headers['x-via']).toBe('worker');
-    await expect(byGlob.text()).resolves.toBe('{"ok":true}');
+    await expect(byGlob.text()).resolves.toBe('{"routed":true}');
+    expect(routed).toBe(1);
     expect(requests).toEqual([`${origin}/api/full`, `${origin}/api/empty`]);
     expect(responses).toEqual([`${origin}/api/full`, `${origin}/api/empty`]);
   });
@@ -453,6 +422,7 @@ describe('browser.waitForResponse and waitForRequest', () => {
   it('keeps the status of a redirect and rejects reading its body', async () => {
     const response = await observe('/api/redirect');
     expect(response.status).toBe(302);
+    expect([response.ok, response.statusText]).toEqual([false, 'Found']);
     await expect(response.text()).rejects.toMatchObject({
       code: 'ACTION_FAILED',
       message: expect.stringContaining('Response body is unavailable for redirect responses'),

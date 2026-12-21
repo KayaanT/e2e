@@ -1,11 +1,8 @@
-/** Observed nodes share one in-page array: handles are made when an action reaches for one, and all go with the list. */
-
 import type { JSHandle } from 'playwright-core';
 import { describe, expect, it, vi } from 'vitest';
 import { ElementList } from '../../src/element-list.ts';
 import { RefRegistry, type ListedTarget } from '../../src/refs.ts';
 
-/** A scripted array handle whose `evaluateHandle` answers with one element handle per call. */
 function scripted(options: { missing?: boolean; gate?: Promise<void> } = {}) {
   const made: { index: number; dispose: ReturnType<typeof vi.fn> }[] = [];
   const dispose = vi.fn(() => Promise.resolve());

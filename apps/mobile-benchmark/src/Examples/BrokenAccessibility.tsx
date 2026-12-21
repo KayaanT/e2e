@@ -3,14 +3,6 @@ import { StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-nativ
 
 const SECRET_CODE = "7291";
 
-/**
- * Deliberately hostile accessibility: the whole screen is wrapped in a single
- * `accessible={true}` container, which merges every descendant into one
- * accessibility node on both platforms. Nothing inside is individually
- * focusable, there are no testIDs, and the buttons carry no labels — the
- * hierarchy snapshot is useless here and the agent must operate from vision
- * and raw coordinates.
- */
 export default function BrokenAccessibility() {
   const [step, setStep] = useState<"pick" | "code" | "done">("pick");
   const [code, setCode] = useState("");

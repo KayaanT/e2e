@@ -1,10 +1,3 @@
-/**
- * The compiler, judged by what its output does when Node.js runs it: the
- * exports a compiled file produces, the code that ran, and where a stack
- * frame points. Each case compiles a file, writes the output beside it, and
- * runs it in a child Node.js with source maps on, as e2e's loader would.
- */
-
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -22,17 +15,10 @@ const KINDS: Record<string, CompiledExtension> = {
   '.cts': { lang: 'ts', format: 'commonjs' },
 };
 
-/** Node.js options that run compiled output as e2e does: under its loader, which compiled CommonJS calls into, with source maps on. */
 const UNDER_THE_LOADER = ['--enable-source-maps', '--import', new URL('../../src/config/register.ts', import.meta.url).href];
 
 let dir: string;
 
-/**
- * Compiles `source` as `name` with `options`, writes the output as the
- * module Node.js would run, and runs it: an ES module's `result` export, or
- * a CommonJS module's `module.exports`, printed as JSON. A throw prints the
- * error's stack instead.
- */
 function run(name: string, source: string, options: CompilerOptions = {}): unknown {
   const file = path.join(dir, name);
   const extension = path.extname(name);
@@ -102,6 +88,77 @@ describe('compileTypeScript', () => {
     });
   });
 
+  it('emits decorator metadata with tsconfig strictNullChecks semantics', () => {
+    const source = [
+      'const types: unknown[] = [];',
+      'const Meta = (): PropertyDecorator => () => {};',
+      'const ReflectStub = { metadata: (key: string, value: unknown) => () => { if (key === "design:type") types.push(value); } };',
+      '(globalThis as { Reflect?: unknown }).Reflect = ReflectStub;',
+      'class A { @Meta() name!: string | null; }',
+      'export const result = [A.name, types[0] === String, types[0] === Object];',
+    ].join('\n');
+    expect(run('meta-default.ts', source, { experimentalDecorators: true, emitDecoratorMetadata: true })).toEqual({ value: ['A', false, true] });
+    expect(run('meta-loose.ts', source, { experimentalDecorators: true, emitDecoratorMetadata: true, strict: false })).toEqual({ value: ['A', true, false] });
+    expect(run('meta-strict.ts', source, { experimentalDecorators: true, emitDecoratorMetadata: true, strict: true })).toEqual({ value: ['A', false, true] });
+    expect(run('meta-override.ts', source, { experimentalDecorators: true, emitDecoratorMetadata: true, strict: true, strictNullChecks: false })).toEqual({
+      value: ['A', true, false],
+    });
+  });
+
+  it('rewrites only oxc helper imports, leaving string literals and user imports untouched', () => {
+    const esm = [
+      'const track = (target: Function) => target;',
+      '@track class A {}',
+      'export const result = [A.name, `import _decorate from "@oxc-project/runtime/helpers/decorate";`];',
+    ].join('\n');
+    expect(run('helper-string.ts', esm, { experimentalDecorators: true })).toEqual({
+      value: ['A', 'import _decorate from "@oxc-project/runtime/helpers/decorate";'],
+    });
+
+    const cjs = [
+      'const track = (target: Function) => target;',
+      '@track class A {}',
+      'export = [A.name, `var x = require("@oxc-project/runtime/helpers/decorate");`];',
+    ].join('\n');
+    expect(run('helper-string.cts', cjs, { experimentalDecorators: true })).toEqual({
+      value: ['A', 'var x = require("@oxc-project/runtime/helpers/decorate");'],
+    });
+
+    const userImport = [
+      'import myDecorate from "@oxc-project/runtime/helpers/decorate";',
+      'const track = (target: Function) => target;',
+      '@track class A {}',
+      'export const result = [A.name, typeof myDecorate];',
+    ].join('\n');
+    const compiled = compileTypeScript(path.join(dir, 'user-helper.ts'), userImport, KINDS['.ts']!, { experimentalDecorators: true });
+    expect(compiled).toContain('import myDecorate from "@oxc-project/runtime/helpers/decorate";');
+    expect(compiled).toMatch(/import _decorate from "file:\/\/.+decorate\.js";/);
+
+    const jsxDev = [
+      'import myDecorate from "@oxc-project/runtime/helpers/decorate";',
+      'const track = (target: Function) => target;',
+      '@track class A {}',
+      'export const result = [<div />, myDecorate, A];',
+    ].join('\n');
+    const compiledJsxDev = compileTypeScript(path.join(dir, 'jsxdev-helper.tsx'), jsxDev, KINDS['.tsx']!, {
+      jsx: 'react-jsxdev',
+      experimentalDecorators: true,
+    });
+    expect(compiledJsxDev).toContain('import myDecorate from "@oxc-project/runtime/helpers/decorate";');
+    expect(compiledJsxDev).toMatch(/import _decorate from "file:\/\/.+decorate\.js";/);
+
+    const cjsComputedKey = [
+      'const holder = { key() { return "x"; }, make() { return class A { [this.key()]: string; }; } };',
+      'holder.make();',
+      'const track = (target: Function) => target;',
+      '@track class B {}',
+      'export = B.name;',
+    ].join('\n');
+    expect(run('computed-key.cts', cjsComputedKey, { experimentalDecorators: true, useDefineForClassFields: false })).toEqual({
+      value: 'B',
+    });
+  });
+
   it('assigns rather than defines class fields for a target before ES2022', () => {
     const source = 'class A { declared: number; }\nexport const result = Object.hasOwn(new A(), "declared");\n';
     expect(run('es2020.ts', source, { target: 'ES2020' })).toEqual({ value: false });
@@ -146,8 +203,15 @@ describe('compileTypeScript', () => {
   it.each([
     ['an auto-accessor', 'a.ts', {}, 'export class A {\n  accessor w = 5;\n}\n', '2:3: `accessor` class fields (auto-accessors) are not supported'],
     ['a standard decorator', 'b.ts', {}, 'const d = (t: unknown) => t;\n@d export class B {}\n', '2:1: decorators need `"experimentalDecorators": true` in tsconfig.json'],
+    ['a parenthesized standard decorator', 'b2.ts', {}, 'const d = () => (t: unknown) => t;\n@(d()) export class B {}\n', '2:1: decorators need `"experimentalDecorators": true` in tsconfig.json'],
+    ['a spaced standard decorator', 'spaced.ts', {}, 'const d = () => (t: unknown) => t;\n@ (d()) export class B {}\n', '2:1: decorators need `"experimentalDecorators": true` in tsconfig.json'],
+    ['a standard decorator after a comment following @', 'commented.ts', {}, 'const d = () => (t: unknown) => t;\n@ /* note */ d() export class B {}\n', '2:1: decorators need `"experimentalDecorators": true` in tsconfig.json'],
+    ['a standard decorator in an array literal', 'b3.ts', {}, 'const d = (t: unknown) => t;\nexport const classes = [@d class {}];\n', '2:25: decorators need `"experimentalDecorators": true` in tsconfig.json'],
+    ['a standard decorator after spread', 'b4.ts', {}, 'const d = (t: unknown) => t;\nexport const spread = { ...@d class {} };\n', '2:28: decorators need `"experimentalDecorators": true` in tsconfig.json'],
     ['an import declaration in .cts', 'c.cts', {}, "import type { T } from './t';\nimport { u } from './u';\nexport = u;\n", '2:1: a .cts file is CommonJS'],
     ['an export declaration in .cts', 'd.cts', {}, 'export const v = 1;\n', '1:1: a .cts file is CommonJS'],
+    ['an empty re-export declaration in .cts', 'e.cts', {}, "export {} from './u';\n", '1:1: a .cts file is CommonJS'],
+    ['an empty re-export with a comment in .cts', 'comment.cts', {}, "export /* keep */ {} from './u';\n", '1:1: a .cts file is CommonJS'],
   ])('refuses %s with its line and the fix', (_case, name, options, source, message) => {
     const file = path.join(dir, name);
     expect(() => compileTypeScript(file, source, KINDS[path.extname(name)]!, options)).toThrow(`${file}:${message}`);
@@ -177,7 +241,6 @@ describe('compileTypeScript', () => {
   });
 });
 
-/** Compiles a module that an earlier loader left `map` (raw text) inlined on, and returns the source map of the output. */
 function outputMap(file: string, map: string): unknown {
   const source = `export const result: number = 1;\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(map).toString('base64')}\n`;
   const compiled = compileTypeScript(file, source, KINDS['.ts']!, {});

@@ -1,18 +1,17 @@
-/** Target names are artifact path segments: a name that is only dots is refused before anything runs. */
-
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { defineEngine } from '@e2e-dev/core/lib/engine/index';
 import { runProject } from '../helpers/run-project.ts';
 import { snapshot } from '../helpers/snapshot.ts';
+import { startWith } from '../helpers/fake-engine.ts';
 
 const SUITE = { 'tests/noop.e2e.ts': `import { test } from 'e2e';
   test('does nothing', async () => {});` };
 const APP_URL = 'http://127.0.0.1:4599';
 
 function fakeEngine() {
-  return defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom', observe: async () => snapshot([]) });
+  return defineEngine({ name: 'fake', version: '1', start: startWith({ observe: async () => snapshot([]) }), platform: 'custom'});
 }
 
 describe('all-dot names', () => {

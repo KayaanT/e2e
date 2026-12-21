@@ -1,5 +1,3 @@
-/** The release step every provider's `sweep` shares, whatever its service calls a lease. */
-
 /** What `releaseEach` did with the leases a provider's `sweep` found. */
 export interface SweepOutcome {
   /** The leases the service still had open and released, in the order found. */
@@ -17,7 +15,6 @@ export interface SweepOutcome {
  * ends what it could not release.
  */
 export async function releaseEach(ids: readonly string[], release: (id: string) => Promise<boolean>): Promise<SweepOutcome> {
-  // `async` so a release that throws before its first await is a rejection like any other.
   const settled = await Promise.allSettled(ids.map(async (id) => release(id)));
   const released: string[] = [];
   const failed: { id: string; reason: string }[] = [];

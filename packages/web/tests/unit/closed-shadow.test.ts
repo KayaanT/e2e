@@ -1,10 +1,3 @@
-/**
- * The closed-root record and the selector engines built on it, run as page
- * code against a scripted document: the init script counts the closed roots
- * it records, and a document that attached none is never walked, since every
- * locator resolution goes through `e2e-roots=`.
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CLOSED_SHADOW_ROOTS_INIT_SCRIPT,
@@ -18,14 +11,12 @@ const KEY = Symbol.for(CLOSED_SHADOW_ROOTS_KEY);
 
 interface Record extends WeakMap<object, object> { count: number }
 
-/** The engine factory of one registered name, materialized as the browser connection materializes it. */
 function engine(name: string): { queryAll(root: object, selector: string): unknown[] } {
   const source = CLOSED_SHADOW_SELECTOR_ENGINES.find((candidate) => candidate.name === name)?.source;
   if (source === undefined) throw new Error(`no engine named ${name}`);
   return (new Function(`return (${source})();`) as () => { queryAll(root: object, selector: string): unknown[] })();
 }
 
-/** Publishes a record like the init script's, with the count given. */
 function publish(count: number): Record {
   const roots = new WeakMap() as Record;
   Object.defineProperty(roots, 'count', { value: count, writable: true });
@@ -33,13 +24,11 @@ function publish(count: number): Record {
   return roots;
 }
 
-/** A document or element root that reports every `querySelectorAll` call. */
 function root(nodeType: 1 | 9, elements: object[] = []) {
   const querySelectorAll = vi.fn(() => elements);
   return { nodeType, shadowRoot: null, querySelectorAll };
 }
 
-/** Runs the init script against a page global of its own; the record it installs is not configurable. */
 function installInitScript(): { global: object; Element: { prototype: { attachShadow(init: { mode: string }): object } } } {
   const attached: object[] = [];
   const Element = { prototype: { attachShadow(this: object, init: { mode: string }) {
@@ -73,7 +62,6 @@ describe('closed shadow root record', () => {
     const closed = attachShadow.call(closedHost, { mode: 'closed' });
     expect(record.count).toBe(1);
     expect(record.get(closedHost)).toBe(closed);
-    // Installed once per document: a second run leaves the record and the wrapper alone.
     const again = new Function('globalThis', 'Element', CLOSED_SHADOW_ROOTS_INIT_SCRIPT) as (global: object, element: object) => void;
     again(global, Element);
     expect(Reflect.get(global, KEY)).toBe(record);
@@ -86,7 +74,6 @@ describe('closed shadow root record', () => {
     const document = root(9);
     expect(search.queryAll(document, '')).toEqual([document]);
     expect(document.querySelectorAll).not.toHaveBeenCalled();
-    // The count is read at query time, so a root attached later is searched.
     const host = root(1);
     const closed = root(9);
     record.set(host, closed);

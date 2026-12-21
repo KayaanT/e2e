@@ -5,19 +5,10 @@ import { presentPaymentSheet } from "../../modules/apple-pay-lab";
 
 type PaymentState = "idle" | "presenting" | "dismissed" | "authorized" | "error";
 
-/**
- * Apple Pay drill: the agent must start the payment and authorize it inside
- * the PassKit sheet, which renders out-of-process and is invisible to the
- * app's own accessibility tree. Dismissing the sheet without paying surfaces
- * a retryable canceled state.
- */
 export default function ApplePay() {
   const [state, setState] = useState<PaymentState>("idle");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  /**
-   * Presents the PassKit payment sheet and records the outcome.
-   */
   const handlePay = async () => {
     setState("presenting");
     setErrorMessage(null);

@@ -1,5 +1,3 @@
-/** The host event emitter: sink quarantine. */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRunEventEmitter, type RunEvent } from '../../src/run/events.ts';
 
@@ -7,7 +5,6 @@ function fact(total: number): { type: 'collected'; total: number; files: []; rep
   return { type: 'collected', total, files: [], repeatEach: 1, tests: [] };
 }
 
-/** A healthy subscriber that collects what it is handed. */
 function collecting(events: RunEvent[]): { name: string; onEvent: (event: RunEvent) => void } {
   return {
     name: 'collecting',
@@ -17,7 +14,6 @@ function collecting(events: RunEvent[]): { name: string; onEvent: (event: RunEve
   };
 }
 
-/** Prints a quarantine line where the runner's own does. */
 const warn = (line: string): void => void process.stderr.write(line);
 
 describe('createRunEventEmitter', () => {
@@ -80,8 +76,6 @@ describe('createRunEventEmitter', () => {
       collecting(events),
     ], warn);
     emit(fact(1));
-    // The rejection settles on a later tick; quarantine must land before the
-    // next emit that follows it.
     await new Promise((resolve) => setImmediate(resolve));
     emit(fact(2));
     emit(fact(3));
@@ -102,11 +96,8 @@ describe('createRunEventEmitter', () => {
       },
       collecting(events),
     ], warn);
-    // Both promises are pending when the second event is emitted; both reject on the next tick.
     emit(fact(1));
     emit(fact(2));
-    // Queued behind the two rejections in the same check phase, so it runs once they and their
-    // catch handlers have; a zero timer is not ordered against setImmediate and loses under load.
     await new Promise((resolve) => setImmediate(resolve));
     emit(fact(3));
     expect(events).toHaveLength(3);

@@ -1,13 +1,3 @@
-/**
- * Fails when installing a published package would run a dependency's
- * install script (`install-scripts.ts` says why that breaks pnpm 11 and
- * later for every new user).
- *
- * Usage: `node scripts/check-install-scripts.ts` after `pnpm install`, part
- * of `pnpm check`. Exits 1 listing every package that would run one and the
- * dependency chain that brings it in.
- */
-
 import { dirname } from 'node:path';
 import { findInstallScripts } from './install-scripts.ts';
 import { publicPackages } from './public-packages.ts';

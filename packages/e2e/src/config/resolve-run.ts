@@ -1,19 +1,14 @@
-/**
- * The runner's config: the project config `@e2e-dev/core` resolves too
- * (`resolveProjectConfig`), plus the reporters, test filters, services,
- * and telemetry switch only a run reads.
- */
-
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 import { isPlainObject, rejectUnknownKeys } from '@e2e-dev/core/lib/internal/options';
-import { optionalBoolean, timerMs } from '@e2e-dev/core/lib/config/validate';
+import { describeValue, optionalBoolean, timerMs } from '@e2e-dev/core/lib/config/validate';
 import { didYouMean } from '@e2e-dev/core/lib/internal/suggest';
-import type { Service } from '@e2e-dev/core/lib/types';
+import type { ResolvedService } from '../run/services.ts';
+import type { Service } from '../types/services.ts';
 import { BUILTIN_REPORTER_LIST, builtinReporter } from '../report/builtin.ts';
 import { BUILTIN_REPORTERS, builtinMark, isBuiltinReporter } from '../report/builtin-id.ts';
 import { ellipsize } from '../report/format.ts';
 import type { BuiltinReporter, E2EConfig, Reporter, TestFilter } from '../run-types.ts';
-import { resolveProjectConfig, type CliOverrides, type ResolvedConfig } from '@e2e-dev/core/lib/config/resolve';
+import { resolveProjectConfig, type CliOverrides, type ResolvedConfig } from './project.ts';
 import { TARGET_NAME_PATTERN } from '@e2e-dev/core/lib/config/targets';
 
 /** A resolved config with what only a run reads. */
@@ -26,18 +21,16 @@ export interface ResolvedRunConfig extends ResolvedConfig {
   readonly reporters: readonly Reporter[];
   /** The test filters, in order; empty when unset. A run with `--changed-since` applies them. */
   readonly filters: readonly TestFilter[];
-  /** Configured services as name and service pairs in startup order. Empty when unset. */
-  readonly services: readonly (readonly [string, Service])[];
+  /** Configured services in startup order: each after the services it needs, and otherwise in key order. Empty when unset. */
+  readonly services: readonly ResolvedService[];
   /** False when the config turned telemetry off; the CLI then sends nothing for the command. */
   readonly telemetry: boolean;
 }
 
-/** The flags that replace config keys, `--reporter` among them. */
 export interface RunCliOverrides extends CliOverrides {
   reporters?: readonly BuiltinReporter[];
 }
 
-/** Resolves a config file's export for the runner: the project config, then its reporters, filters, services, and telemetry switch. */
 export function resolveConfig(
   raw: E2EConfig,
   options: {
@@ -48,22 +41,40 @@ export function resolveConfig(
   },
 ): ResolvedRunConfig {
   const resolved = resolveProjectConfig(raw, options);
+  const configured = resolveServices(raw.services);
+  const names = new Map<unknown, string>();
+
+  for (const [name, service] of configured) {
+    const other = names.get(service);
+
+    if (other !== undefined) {
+      throw new ConfigurationError(
+        'INVALID_CONFIG',
+        `services.${other} and services.${name} are the same service object. Register it under one name, or call defineService again for a second service`,
+      );
+    }
+
+    names.set(service, name);
+  }
+
+  const services = startupOrder(
+    configured.map(([name, service]) => ({ name, service, needs: neededNames(`service "${name}"`, service.needs, names, raw.services) })),
+  );
+
+  for (const target of resolved.targets) {
+    neededNames(`target "${target.name}"`, raw.targets[target.index]?.needs, names, raw.services);
+  }
 
   return {
     ...resolved,
     reporters: resolveReporters(raw, options.cli ?? {}),
     filters: resolveTestFilters(raw.filters),
-    services: resolveServices(raw.services),
+    services,
     telemetry: optionalBoolean(raw.telemetry, 'telemetry') ?? true,
   };
 }
 
-/**
- * Resolves `services` from a map of names to `defineService` entries.
- * Entries are checked structurally rather than with `instanceof` because
- * the config may import a different copy of `e2e`.
- */
-function resolveServices(raw: E2EConfig['services']): readonly (readonly [string, Service])[] {
+function resolveServices(raw: E2EConfig['services']): readonly (readonly [string, Service<object, boolean>])[] {
   if (raw === undefined) {
     return [];
   }
@@ -72,7 +83,7 @@ function resolveServices(raw: E2EConfig['services']): readonly (readonly [string
     throw new ConfigurationError('INVALID_CONFIG', 'services must be a plain object keyed by name, like services: { email: defineService({ ... }) }');
   }
 
-  return Object.entries(raw).flatMap(([name, service]): (readonly [string, Service])[] => {
+  return Object.entries(raw).flatMap(([name, service]): (readonly [string, Service<object, boolean>])[] => {
     if (service === undefined) {
       return [];
     }
@@ -81,7 +92,13 @@ function resolveServices(raw: E2EConfig['services']): readonly (readonly [string
       throw new ConfigurationError('INVALID_CONFIG', `services.${name} must be a service from defineService({ async *start() { ... } })`);
     }
 
-    rejectUnknownKeys(`services.${name}`, service, ['start', 'startupTimeout', 'shutdownTimeout']);
+    rejectUnknownKeys(`services.${name}`, service, ['start', 'autoStart', 'needs', 'startupTimeout', 'shutdownTimeout']);
+    optionalBoolean(service.autoStart, `services.${name}.autoStart`);
+
+    if (service.needs !== undefined && !isPlainObject(service.needs)) {
+      throw new ConfigurationError('INVALID_CONFIG', `services.${name}.needs must be an object of services, like needs: { backend }, got ${describeValue(service.needs)}`);
+    }
+
     timerMs(service.startupTimeout, `services.${name}.startupTimeout`);
     timerMs(service.shutdownTimeout, `services.${name}.shutdownTimeout`);
 
@@ -89,18 +106,71 @@ function resolveServices(raw: E2EConfig['services']): readonly (readonly [string
   });
 }
 
-/**
- * Resolves `reporters` into reporter objects, an id into its built-in
- * factory's reporter with default options. `--reporter` replaces the
- * built-ins only, keeping the options of one the config configured: a
- * third-party reporter has no id to name on the command line, so a CI flag
- * choosing `list,junit` never drops the upload a config asked for. One
- * interactive reporter at most shows the run. A `list`, `dot`, or `line` id, or
- * its factory called without a `stream`, prints to stderr beside `json`,
- * leaving stdout to the report. An id named twice runs once.
- * Workers resolve this too and never call a reporter, which the factories
- * allow: constructing one has no side effects.
- */
+function neededNames(owner: string, needs: Readonly<Record<string, unknown>> | undefined, names: ReadonlyMap<unknown, string>, raw: E2EConfig['services']): readonly string[] {
+  return Object.entries(needs ?? {}).map(([key, service]) => {
+    const name = names.get(service);
+
+    if (name === key) {
+      return name;
+    }
+
+    if (name !== undefined) {
+      throw new ConfigurationError('INVALID_CONFIG', `${owner} needs services.${name} under the key "${key}". Use the name it has in services: needs: { ${name} }`);
+    }
+
+    const registered = raw !== undefined && Object.hasOwn(raw, key);
+
+    if (registered && raw[key] === undefined) {
+      throw new ConfigurationError('INVALID_CONFIG', `${owner} needs "${key}", but services.${key} is undefined, so it starts nothing`);
+    }
+
+    if (!isPlainObject(service) || typeof service['start'] !== 'function') {
+      throw new ConfigurationError('INVALID_CONFIG', `${owner} needs.${key} must be a service from defineService, got ${describeValue(service)}`);
+    }
+
+    if (registered) {
+      throw new ConfigurationError(
+        'INVALID_CONFIG',
+        `${owner} needs "${key}", which isn't the object services.${key} has. Services are matched by object identity, so a copy like { ...${key} } doesn't match. Pass the object services has`,
+      );
+    }
+
+    throw new ConfigurationError('INVALID_CONFIG', `${owner} needs "${key}", which isn't a service in services. Add it to services, like services: { ${key} }`);
+  });
+}
+
+function startupOrder(services: readonly ResolvedService[]): readonly ResolvedService[] {
+  const ordered: ResolvedService[] = [];
+  const waiting = [...services];
+
+  while (waiting.length > 0) {
+    const index = waiting.findIndex(({ needs }) => needs.every((need) => ordered.some(({ name }) => name === need)));
+
+    if (index === -1) {
+      throw new ConfigurationError('INVALID_CONFIG', `services need each other in a cycle: ${cycleOf(waiting)}. Remove one of these needs`);
+    }
+
+    ordered.push(...waiting.splice(index, 1));
+  }
+
+  return ordered;
+}
+
+function cycleOf(waiting: readonly ResolvedService[]): string {
+  const path: string[] = [];
+  let next = waiting[0]?.name;
+
+  while (next !== undefined && !path.includes(next)) {
+    path.push(next);
+
+    const current = next;
+
+    next = waiting.find(({ name }) => name === current)?.needs.find((need) => waiting.some(({ name }) => name === need));
+  }
+
+  return (next === undefined ? path : [...path.slice(path.indexOf(next)), next]).join(' -> ');
+}
+
 export function resolveReporters(raw: Pick<E2EConfig, 'reporters'>, cli: RunCliOverrides): readonly Reporter[] {
   const configured = raw.reporters ?? ['list'];
   if (!Array.isArray(configured)) {
@@ -109,8 +179,6 @@ export function resolveReporters(raw: Pick<E2EConfig, 'reporters'>, cli: RunCliO
       'reporters must be an array of reporter ids and reporter objects',
     );
   }
-  // A built-in named by id is made once the selection is known, since
-  // `list`, `dot`, and `line` print to stderr beside `json`.
   type Built = { readonly id: BuiltinReporter; readonly reporter: Reporter | undefined };
   const builtins: Built[] = [];
   const others: Reporter[] = [];
@@ -142,7 +210,6 @@ export function resolveReporters(raw: Pick<E2EConfig, 'reporters'>, cli: RunCliO
       `reporters ${names.slice(0, -1).join(', ')} and ${names.at(-1)} are all interactive: each would show the run in the terminal, everything printed twice; run one of them`,
     );
   }
-  // A view by id moved to stderr above; one told to print to stdout would garble the document.
   const onStdout = chosen.find((entry) => entry.reporter !== undefined && builtinMark(entry.reporter)?.stream === 'stdout');
   if (onStdout !== undefined && chosen.some((entry) => entry.id === 'json')) {
     throw new ConfigurationError(
@@ -153,7 +220,6 @@ export function resolveReporters(raw: Pick<E2EConfig, 'reporters'>, cli: RunCliO
   return reporters;
 }
 
-/** One entry of `reporters`: a built-in id, or an object checked structurally, never with `instanceof`. */
 function resolveReporter(entry: unknown, label: string): BuiltinReporter | Reporter {
   if (typeof entry === 'string') {
     if (!isBuiltinReporter(entry)) {
@@ -178,13 +244,6 @@ function resolveReporter(entry: unknown, label: string): BuiltinReporter | Repor
 
 const MAX_FILTER_NAME = 256;
 
-/**
- * Resolves `filters`: a list of test filters, each checked structurally,
- * never with `instanceof`, since the config may import another copy of
- * `e2e`. A filter's name is how the report and errors tell it apart, so
- * names are unique. Workers resolve it too and never call a filter, so the
- * check stays synchronous.
- */
 function resolveTestFilters(raw: E2EConfig['filters']): readonly TestFilter[] {
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) {
@@ -217,14 +276,12 @@ function resolveTestFilters(raw: E2EConfig['filters']): readonly TestFilter[] {
   });
 }
 
-/** Structural test filter check: a string name and a `filter` function. */
 function isTestFilter(value: unknown): value is TestFilter {
   if (typeof value !== 'object' || value === null) return false;
   const { name, filter } = value as { name?: unknown; filter?: unknown };
   return typeof name === 'string' && typeof filter === 'function';
 }
 
-/** Structural reporter check: a non-empty name, `interactive` a boolean when present, and at least one hook, each a function when present. */
 function isReporter(value: unknown): value is Reporter {
   if (typeof value !== 'object' || value === null) return false;
   const { name, interactive, onEvent, reportFiles, onRunFinished, onSummary } = value as Record<keyof Reporter, unknown>;

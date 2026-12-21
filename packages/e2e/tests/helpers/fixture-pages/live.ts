@@ -1,10 +1,6 @@
-/** Screens that keep changing after the page loads or after an action lands. */
-
 import { constant, type PageRenderer } from './page.ts';
 
 export const LIVE_PAGES: Record<string, PageRenderer> = {
-  // Next.js App Router's shadow live region echoes the title on its own
-  // schedule; an app alert with the same text must still gate replay.
   '/route-announcer': (_state, url) => `<!doctype html>
 <title>Acme Notes</title>
 <main><p data-testid="draft">Draft notes</p><a href="/library">Library</a></main>
@@ -21,8 +17,6 @@ export const LIVE_PAGES: Record<string, PageRenderer> = {
     if (variant !== 'silent') announcer.firstElementChild.textContent = document.title;
   });
 </script>`,
-  // Only the address moves: the tree is final at once, and the page redirects
-  // on the client once the test releases its key (`FixtureApp.releaseMove`).
   '/moves': (_state, url) => `<!doctype html>
 <title>Moves</title>
 <h1>Moves</h1>
@@ -34,8 +28,6 @@ export const LIVE_PAGES: Record<string, PageRenderer> = {
     history.replaceState({}, '', '/moved');
   }, 50);
 </script>`,
-  // A clock that never holds still: every observation of it differs from the
-  // one before, the way a progress counter or a live timestamp does.
   '/ticking': constant(`<!doctype html>
 <title>Ticking</title>
 <h1>Ticking</h1>
@@ -47,12 +39,6 @@ export const LIVE_PAGES: Record<string, PageRenderer> = {
     document.querySelector('output').textContent = String(ticks);
   }, 200);
 </script>`),
-  // Two identically named fields on a page whose layout keeps moving, the way a
-  // lazily-loaded banner or an expanding summary shifts a booking form under the
-  // cursor. Every node keeps its identity while its rectangle drifts between the
-  // observation and the sweep that follows it, which is precisely what geometry
-  // cannot survive: the coordinates the model saw name nothing by the time the
-  // queries run.
   '/drift': constant(`<!doctype html>
 <html>
 <head><title>Drift</title></head>
@@ -74,10 +60,6 @@ export const LIVE_PAGES: Record<string, PageRenderer> = {
   </script>
 </body>
 </html>`),
-  // A screen that changes a beat after the click, the way a client-side route
-  // swaps the body once its fetch lands. The result of the tap has to show the
-  // second view, not the first one the click was resolved against. The list
-  // stays put so the change reads as a diff rather than a whole new screen.
   '/delayed': constant(`<!doctype html>
 <html>
 <head><title>Delayed</title></head>
@@ -110,13 +92,6 @@ export const LIVE_PAGES: Record<string, PageRenderer> = {
   </script>
 </body>
 </html>`),
-  // A list that remounts and rotates its rows the first time the pointer enters
-  // them after every render, the way a live-updating list re-renders under
-  // the cursor. Every tap on a handle from the last observation therefore
-  // lands on a detached node once; the control itself, "Tap me", stays on
-  // screen under a new element. Re-armed by each successful tap so all three
-  // taps exercise the relocation. The trigger is the rows, not the document,
-  // so a stray pointer move at the origin cannot disarm it before the tap.
   '/churn': constant(`<!doctype html>
 <html>
 <head><title>Churn</title></head>
@@ -158,12 +133,6 @@ export const LIVE_PAGES: Record<string, PageRenderer> = {
   </script>
 </body>
 </html>`),
-  // A field a framework re-renders on every animation frame: the element is
-  // swapped for an identical clone, so exactly one visible match is in the
-  // document at any moment while every handle taken a frame earlier points at
-  // a detached node. "City" stays put beside it, a candidate of the same label
-  // and display-value queries. "Remove" takes the nickname out for good and
-  // stops the swap.
   '/replaced': constant(`<!doctype html>
 <html>
 <head><title>Replaced</title></head>
@@ -189,9 +158,6 @@ export const LIVE_PAGES: Record<string, PageRenderer> = {
   </script>
 </body>
 </html>`),
-  // A stable "City" field among 250 labelled fields, each swapped for a
-  // clone on every animation frame: candidates of the same exact label and
-  // display-value queries that are never a match for "City".
   '/replaced-crowd': constant(`<!doctype html>
 <html>
 <head><title>Replaced crowd</title></head>

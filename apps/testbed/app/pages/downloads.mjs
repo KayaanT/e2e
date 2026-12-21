@@ -1,5 +1,3 @@
-/** A file download and a page tall enough that its footer needs scrolling to reach. */
-
 const nav = [
   { path: '/downloads', label: 'Downloads' },
   { path: '/release-notes', label: 'Release notes' },
@@ -29,5 +27,4 @@ const pages = {
   }),
 };
 
-/** This group's routes and the nav entries it contributes, in order. */
 export const downloads = { nav, pages };

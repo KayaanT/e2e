@@ -8,7 +8,6 @@ import { findInstallScripts } from './install-scripts.ts';
 const root = mkdtempSync(join(tmpdir(), 'install-scripts-'));
 after(() => rmSync(root, { recursive: true, force: true }));
 
-/** Writes a package at `dir` with `manifest` and any extra files. */
 function pkg(dir: string, manifest: Record<string, unknown>, files: Record<string, string> = {}): string {
   const path = join(root, dir);
   mkdirSync(path, { recursive: true });
@@ -17,8 +16,8 @@ function pkg(dir: string, manifest: Record<string, unknown>, files: Record<strin
   return path;
 }
 
-describe('findInstallScripts', () => {
-  it('finds install scripts and native builds anywhere in the tree, by the chain that brings them in', () => {
+void describe('findInstallScripts', () => {
+  void it('finds install scripts and native builds anywhere in the tree, by the chain that brings them in', () => {
     const app = pkg('app', {
       name: 'app',
       scripts: { build: 'tsc', prepublishOnly: 'check' },
@@ -29,7 +28,6 @@ describe('findInstallScripts', () => {
     });
     pkg('app/node_modules/loader', { name: 'loader', dependencies: { bundler: '1', shared: '1' } });
     pkg('store/bundler', { name: 'bundler', version: '0.28.2', scripts: { postinstall: 'node install.js' }, dependencies: { shared: '1' } });
-    // pnpm's layout: the real directory elsewhere, a link in node_modules.
     mkdirSync(join(root, 'app/node_modules/loader/node_modules'), { recursive: true });
     symlinkSync(join(root, 'store/bundler'), join(root, 'app/node_modules/loader/node_modules/bundler'), 'junction');
     pkg('node_modules/shared', { name: 'shared' });
@@ -41,12 +39,12 @@ describe('findInstallScripts', () => {
     ]);
   });
 
-  it('finds an install script of the package itself', () => {
+  void it('finds an install script of the package itself', () => {
     const own = pkg('own', { name: 'own', scripts: { postinstall: 'node setup.js' } });
     assert.deepEqual(findInstallScripts(own), [{ chain: 'own', runs: 'postinstall: node setup.js' }]);
   });
 
-  it('refuses a tree with a required dependency missing', () => {
+  void it('refuses a tree with a required dependency missing', () => {
     const lonely = pkg('lonely', { name: 'lonely', dependencies: { absent: '1' } });
     assert.throws(() => findInstallScripts(lonely), /lonely > absent is not installed/);
   });

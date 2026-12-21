@@ -1,16 +1,9 @@
-/**
- * Every variable the model provider docs tell a user to put a key in is one
- * the run redacts. The list in core is closed, so a provider added to the
- * docs must be added to it, or named here as holding no key.
- */
-
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { processSecrets, registerProviderKeys } from '../../src/run/secrecy.ts';
 
-/** The docs snippet, found from this file upward: a mutation run copies the package somewhere deeper. */
 function snippet(): string {
   for (let directory = dirname(fileURLToPath(import.meta.url)); ; directory = dirname(directory)) {
     const candidate = join(directory, 'docs', 'snippets', 'model-provider.jsx');
@@ -21,9 +14,7 @@ function snippet(): string {
 
 const SNIPPET = snippet();
 
-/** Documented variables that hold no key the provider is sent: where to call, or which account. */
 const NOT_KEYS = new Set([
-  // A JSON service key and a path to one: neither is sent to the provider as written.
   'AICORE_SERVICE_KEY',
   'GOOGLE_APPLICATION_CREDENTIALS',
   'ANTHROPIC_AWS_WORKSPACE_ID',
@@ -36,7 +27,6 @@ const NOT_KEYS = new Set([
   'NEON_AI_GATEWAY_BASE_URL',
 ]);
 
-/** The variables each provider's docs entry names. */
 function documented(): string[] {
   const source = readFileSync(SNIPPET, 'utf8');
   const names = [...source.matchAll(/env: \[([^\]]*)\]/g)].flatMap((match) => [...(match[1] ?? '').matchAll(/'([A-Z0-9_]+)'/g)].map((name) => name[1] ?? ''));

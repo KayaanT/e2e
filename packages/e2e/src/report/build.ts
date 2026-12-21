@@ -1,10 +1,8 @@
-/** report-1 document construction. */
-
 import path from 'node:path';
 import { isFileApp } from '@e2e-dev/core/lib/config/app';
 import { BLOCKABLE_CODES } from '@e2e-dev/core/lib/agent/executor';
 import { DEFAULT_LIMITS } from '@e2e-dev/core/lib/config/agent';
-import type { ResolvedConfig, ResolvedLimits, ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
+import type { ResolvedConfig, ResolvedLimits, ResolvedTarget } from '../config/project.ts';
 import type { AgentErrorCode } from '@e2e-dev/core/lib/types';
 import type { ErrorCategory, ErrorDetails, ErrorPhase, HookScope, SerializedError } from '@e2e-dev/core/lib/internal/errors';
 import { resultId, timestamp } from '@e2e-dev/core/lib/internal/ids';
@@ -14,10 +12,8 @@ import type { CiInfo } from '../internal/ci.ts';
 import type { GitInfo } from '../internal/git-info.ts';
 import { machineInfo, runnerInfo, type RunnerInfo } from './run-context.ts';
 import { summarizeResults } from './summary.ts';
-import type { SkipInfo } from '@e2e-dev/core/lib/run/records';
-import { expectedFailureOf, someSkippedAfterFailure } from '@e2e-dev/core/lib/run/records';
-import { describeTarget, type TargetProvenance } from '@e2e-dev/core/lib/run/provision';
-import type { EngineSpiVersion } from '@e2e-dev/core/lib/engine/contract';
+import type { SkipInfo } from '../run/records.ts';
+import { expectedFailureOf, someSkippedAfterFailure } from '../run/records.ts';
 import type {
   ArtifactRecord,
   AttemptRecord,
@@ -27,7 +23,7 @@ import type {
   SerialAttemptRecord,
   SerialGroupRecord,
   SerialMemberRecord,
-} from '@e2e-dev/core/lib/run/records';
+} from '../run/records.ts';
 import type {
   AppLogRecord,
   StepCacheRecord,
@@ -56,7 +52,6 @@ export interface BuildReportOptions {
   results: readonly ResultRecord[];
   serialGroups: readonly SerialGroupRecord[];
   runErrors: readonly RunError[];
-  targetProvenance: ReadonlyMap<string, TargetProvenance>;
   /** The exploration record of an `e2e explore` run; absent for a test run. */
   explore?: ReportExplore | undefined;
   /** The commit the code under test came from; absent outside git and CI. */
@@ -69,6 +64,8 @@ export interface BuildReportOptions {
   filters?: readonly ReportFilter[] | undefined;
   /** The one shard of the selection the run ran (`--shard 2/3`); absent when the run was not sharded. */
   shard?: ReportShard | undefined;
+  /** How hard the runner machine worked while tests ran; absent when no sample was taken. */
+  systemLoad?: ReportSystemLoad | undefined;
 }
 
 /** One shard of a run split `total` ways, `index` counted from 1. */
@@ -95,6 +92,30 @@ export interface ReportMergeShard {
   changes?: ReportChanges | undefined;
   /** The source shard's `run.filters`, when present. */
   filters?: readonly ReportFilter[] | undefined;
+  /** The source shard's `run.systemLoad`, when present. */
+  systemLoad?: ReportSystemLoad | undefined;
+}
+
+/** How hard the runner machine worked while tests ran. */
+export interface ReportSystemLoad {
+  /** Peak concurrent workers observed while tests executed. */
+  workers: number;
+  /** Logical CPUs visible to the runner (`os.availableParallelism()`). */
+  cpus: number;
+  /** Samples taken while tests executed. */
+  samples: number;
+  /** Share of samples where at least one resource crossed its saturation threshold (0-100, integer). */
+  saturatedPercent: number;
+  /** Peak CPU utilization observed across samples (0-100, integer). */
+  peakCpuPercent: number;
+  /** Highest per-sample p99 event-loop lag in milliseconds (integer >= 0). */
+  peakEventLoopDelayMs: number;
+  /** Peak memory utilization observed (0-100, integer); present when the OS reports available memory accurately (Linux, Windows). */
+  peakMemoryPercent?: number | undefined;
+  /** Highest share of cgroup CPU quota periods throttled (0-100, integer); present on Linux containers with a CPU quota. */
+  peakCgroupThrottledPercent?: number | undefined;
+  /** Present when the runner judged load high enough to risk flaky tests, explaining what saturated. */
+  warning?: string | undefined;
 }
 
 /** Source-shard provenance on a report produced by `e2e merge-reports`. */
@@ -205,9 +226,6 @@ export interface ReportExploreChange {
   files: number;
 }
 
-// --- report-1 wire shapes (schema/report-v1.schema.json) ---
-// Explicit `| undefined` marks fields JSON serialization drops when absent;
-// Ajv treats undefined-valued keys as missing.
 
 /**
  * SerializedError minus the stack, which never enters the report; in its
@@ -228,15 +246,13 @@ export interface ReportError {
   source?: ReportSource | undefined;
 }
 
-
-
 export interface ReportStep {
   id: string;
   index: number;
   kind: StepRecord['kind'];
   api: string;
   label: string;
-  /** The session the step ran on when it is not the test's own: one the test opened with `launch()`. */
+  /** The context the step ran on when it is not the test's own: one the test made with `launch()`. */
   actor?: string | undefined;
   /** The index of the `test.step` the step ran inside; absent for a step outside one. */
   parent?: number | undefined;
@@ -398,10 +414,7 @@ export interface ReportTarget {
   /** Origin of the target's declared app URL; absent for a surface without one. */
   baseOrigin?: string;
   environment: string;
-  engine: { name: string; version: string; spiVersion: EngineSpiVersion };
-  capabilities: readonly string[];
-  artifactCapabilities: readonly string[];
-  stateCapability: boolean;
+  engine: { name: string; version: string };
 }
 
 /**
@@ -499,6 +512,8 @@ export interface Report1Document {
      * absent on an unmerged run.
      */
     merge?: ReportMerge | undefined;
+    /** How hard the runner machine worked while tests ran; absent when no sample was taken. */
+    systemLoad?: ReportSystemLoad | undefined;
     targets: readonly ReportTarget[];
     serialGroups: readonly ReportSerialGroup[];
     results: readonly ReportResult[];
@@ -528,11 +543,6 @@ function relativeSource(
   return projectSource(config?.projectRoot, source, fallbackFile) ?? { file: fallbackFile, line: 1, column: 1 };
 }
 
-/**
- * A recorded declaration as the report writes it: project-relative, line and
- * column at least 1. A file outside the project becomes `fallbackFile`; no
- * recorded source stays `undefined`.
- */
 export function projectSource(
   projectRoot: string | undefined,
   source: { readonly file: string; readonly line: number; readonly column: number } | undefined,
@@ -549,17 +559,10 @@ export function projectSource(
   return { file, line: Math.max(1, source.line), column: Math.max(1, source.column) };
 }
 
-/** A step that named no line in the project: a fixture's own call, or a step minted outside one. */
 const UNKNOWN_STEP_SOURCE: ReportSource = { file: 'unknown', line: 1, column: 1 };
 
-/** Code points of a step label report-v1 admits (its `maxLength`, which counts code points). */
 const MAX_STEP_LABEL_CODE_POINTS = 8192;
 
-/**
- * A label cut to what report-v1 admits. It is cut here, at the report, after
- * the recorder redacted it whole: a guest session's step reaches its owner
- * uncut, so the owner's ledger can still match a value it alone knows.
- */
 function reportLabel(label: string): string {
   const points = [...label];
   return points.length <= MAX_STEP_LABEL_CODE_POINTS ? label : `${points.slice(0, MAX_STEP_LABEL_CODE_POINTS - 1).join('')}…`;
@@ -575,10 +578,8 @@ function serializeStep(step: StepRecord): ReportStep {
   };
 }
 
-/** SerializedError minus the stack, which never enters the report. */
 function serializeErrorRecord(error: SerializedError): ReportError {
-  const { stack, ...report } = error;
-  void stack;
+  const { stack: _stack, ...report } = error;
   return report;
 }
 
@@ -623,7 +624,6 @@ function serializeSerialMember(member: SerialMemberRecord): ReportSerialMember {
     status: member.status,
     startedAt: member.startedAt,
     durationMs: member.durationMs,
-    // A member skipped at selection has no steps; one that skipped itself keeps the steps that ran.
     steps: member.steps.map(serializeStep),
     ...(member.appLog === undefined ? {} : { appLog: member.appLog }),
     error: member.error === undefined ? undefined : serializeErrorRecord(member.error),
@@ -684,48 +684,31 @@ function serializeResult(config: ResolvedConfig | undefined, result: ResultRecor
   };
 }
 
-/** The result's `expectedFailure` field, from its last attempt's mark. */
 function expectedFailureField(result: ResultRecord): Pick<ReportResult, 'expectedFailure'> {
   const mark = expectedFailureOf(result);
   return mark === undefined ? {} : { expectedFailure: { reason: mark.reason } };
 }
 
-function serializeTarget(
-  config: ResolvedConfig,
-  target: ResolvedTarget,
-  provenance: TargetProvenance | undefined,
-): ReportTarget {
-  // Provenance exists for every selected target; an unselected one is
-  // described from its declaration the same way.
+function serializeTarget(target: ResolvedTarget): ReportTarget {
   return {
     ...obj({
       id: target.name,
       index: target.index,
       platform: target.platform,
-      // A file has no origin: the field is left out, as for a target with no URL.
       baseOrigin: isFileApp(target.app) ? undefined : target.app.base?.origin,
       environment: target.app.environment,
     }),
-    ...(provenance ?? describeTarget(target)),
+    engine: { name: target.engine.name, version: target.engine.version },
   };
 }
 
-/** The exit-code status the report builder starts from; `blocked` is derived from the results there. */
 export function statusOf(exitCode: BuildReportOptions['exitCode']): BuildReportOptions['status'] {
-  return exitCode === 0 ? 'passed' : exitCode === 1 ? 'failed' : exitCode === 130 ? 'interrupted' : 'error';
+  if (exitCode === 0) return 'passed';
+  if (exitCode === 1) return 'failed';
+  if (exitCode === 130) return 'interrupted';
+  return 'error';
 }
 
-/**
- * A run is `blocked` — not failed — when it did not pass and *every*
- * non-passing result carries a blockable error code: credentials, the
- * environment, or the agent's own budget prevented a product verdict, and
- * nothing contradicts that. One genuine failure keeps the run failed, and so
- * does any run-level error (a launch that never came up, a cleanup or report
- * write that failed): it is its own fact about the run, not a blocked step,
- * and it must stay visible to a host reading the status. So does a skip after
- * a failure under `failOnSkippedFailure`. Derivation requires
- * positive evidence, never absence of it.
- */
 function deriveRunStatus(
   status: BuildReportOptions['status'],
   results: readonly ResultRecord[],
@@ -736,8 +719,6 @@ function deriveRunStatus(
   if (status !== 'failed' && status !== 'error') return status;
   if (runErrors.length > 0) return status;
   if (failOnSkippedFailure && someSkippedAfterFailure(results, serialGroups)) return status;
-  // Serial members carry no attempts of their own; their failing error lives
-  // on the group's last attempt (or its failing member).
   const groupCode = new Map<string, string | undefined>();
   for (const group of serialGroups) {
     const attempt = group.attempts.at(-1);
@@ -765,7 +746,6 @@ function deriveRunStatus(
   return sawFailure ? 'blocked' : status;
 }
 
-/** Aggregates observed usage against the resolved limits. */
 function computeUsage(options: {
   results: readonly ResultRecord[];
   serialGroups: readonly SerialGroupRecord[];
@@ -839,15 +819,9 @@ function computeUsage(options: {
   };
 }
 
-/** Builds the complete report-1 document. */
 export function buildReport(options: BuildReportOptions): Report1Document {
   const { config } = options;
-  const targets =
-    config === undefined
-      ? []
-      : config.targets.map((target) =>
-          serializeTarget(config, target, options.targetProvenance.get(target.name)),
-        );
+  const targets = config?.targets.map((target) => serializeTarget(target)) ?? [];
 
   const results = options.results
     .toSorted(compareResults)
@@ -879,13 +853,13 @@ export function buildReport(options: BuildReportOptions): Report1Document {
         configDigest: config?.configDigest ?? '0'.repeat(64),
       },
       environment: {
-        // The trust model is documented and report-recorded, never printed.
         trustNoticeShown: false,
         ...machineInfo(),
       },
       ...(options.git === undefined ? {} : { git: options.git }),
       ...(options.ci === undefined ? {} : { ci: options.ci }),
       ...(options.shard === undefined ? {} : { shard: { index: options.shard.index, total: options.shard.total } }),
+      ...(options.systemLoad === undefined ? {} : { systemLoad: options.systemLoad }),
       targets,
       serialGroups,
       results,
@@ -904,7 +878,6 @@ export function buildReport(options: BuildReportOptions): Report1Document {
   };
 }
 
-/** Report order of two tests: by file, then by declaration within it. */
 export function compareTests(
   a: { readonly file: string; readonly declarationIndex: number },
   b: { readonly file: string; readonly declarationIndex: number },
@@ -917,7 +890,6 @@ function compareResults(a: ResultRecord, b: ResultRecord): number {
   return compareTests(a.test, b.test) || a.target.index - b.target.index;
 }
 
-/** Report order is completion-time independent. */
 function compareSerialGroups(
   a: SerialGroupRecord,
   b: SerialGroupRecord,

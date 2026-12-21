@@ -1,5 +1,3 @@
-/** Kernel's hosted Chromium as a `BrowserProvider` for the web engine. */
-
 import path from 'node:path';
 import type {
   BrowserLease,
@@ -7,18 +5,14 @@ import type {
   BrowserProviderScope,
   BrowserReleaseContext,
   BrowserRequest,
+  ProviderRecordContext,
+  ProviderRecording,
 } from '@e2e-dev/web';
-import type { ProviderRecordContext, ProviderRecording } from 'e2e/engine';
 import { envValue } from './env.ts';
 import { kernelBrowsers, type KernelBrowserParams, type KernelBrowsers, type KernelReplayParams } from './client.ts';
 
 const KERNEL_API_KEY = 'KERNEL_API_KEY';
 
-/**
- * Kernel terminates a browser idle this long: the backstop for a run that
- * died before the engine could release or sweep its leases. Kernel's own
- * default is shorter than a slow suite's gaps between attempts.
- */
 const DEFAULT_TIMEOUT_SECONDS = 600;
 
 /**
@@ -28,8 +22,8 @@ const DEFAULT_TIMEOUT_SECONDS = 600;
  */
 export interface KernelOptions extends KernelBrowserParams {
   /**
-   * `worker` (default): one browser per worker slot, leased in `prepare` and
-   * released in `finish`. `attempt`: a fresh browser per test attempt,
+   * `worker` (default): one browser per worker slot, leased in `provision` and
+   * released in `close`. `attempt`: a fresh browser per test attempt,
    * reattached after a CDP transport drop; rules out `headers`, `basicAuth`,
    * `userAgent`, `locale`, `timezoneId`, and `deviceScaleFactor`.
    */
@@ -47,7 +41,6 @@ export interface KernelOptions extends KernelBrowserParams {
 
 const REPLAY_FILE = 'replay.mp4';
 
-/** Where each Kernel browser saves downloads on its own disk, for the engine to read back through the browser filesystem API. */
 const DOWNLOADS_DIR = '/tmp/e2e-downloads';
 
 /**
@@ -71,14 +64,12 @@ export function kernel(options: KernelOptions = {}): BrowserProvider {
     }
     return client;
   };
-  // Kernel replays headful browsers only; without `record` the engine records the screencast.
-  const replayParams = replay === false || params.headless === true ? undefined : replay === true ? {} : replay;
-  /** Records each attempt as a Kernel replay of the lease's screen, started with `body` and saved as `replay.mp4`. */
+  const requestedReplay = replay === true ? {} : replay;
+  const replayParams = requestedReplay === false || params.headless === true ? undefined : requestedReplay;
   const replays = (body: KernelReplayParams) => async (lease: BrowserLease, context: ProviderRecordContext): Promise<ProviderRecording> => {
     const client = clientFor(context.env);
     const startedAt = new Date().toISOString();
     const replayId = await client.startReplay(lease.id, body, context.signal);
-    // A retried stop (the download failed after the replay stopped) downloads again without stopping twice.
     let stopped = false;
     return {
       startedAt,
@@ -118,7 +109,6 @@ export function kernel(options: KernelOptions = {}): BrowserProvider {
         );
         throw new Error(`browser ${browser.sessionId} arrived after the request was cancelled; ${outcome}`);
       }
-      // Never the live view URL: it carries tokens that act on the browser, and a run's log is often public CI output. The dashboard finds the browser by its run tags.
       request.log(`browser ${browser.sessionId}`);
       return { id: browser.sessionId, cdpEndpoint: browser.cdpWsUrl };
     },

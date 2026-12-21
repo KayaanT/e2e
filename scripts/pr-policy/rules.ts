@@ -1,44 +1,21 @@
-/**
- * The community pull request policy from CONTRIBUTING.md, as pure functions
- * shared by `check.ts` (one PR, on every edit) and `sweep.ts` (daily close).
- */
-
-/** PRs opened before the policy landed are never flagged. */
 export const POLICY_START = Date.parse('2026-10-23T00:00:00Z');
 
-/** Label on a PR the check flagged; the sweep closes it after the grace period. */
 export const COMPLIANCE_LABEL = 'needs:compliance';
 
-/** Label on a PR the stale sweep closed, so a reopened one is not closed again. */
 export const STALE_LABEL = 'stale-cleanup';
 
-/**
- * Label a maintainer puts on a community PR they will finish themselves. The
- * policy leaves such a PR alone: its author has nothing left to fix.
- */
 export const TAKEOVER_LABEL = 'maintainer takeover';
 
-/**
- * Label on a community PR whose issue or direction a maintainer has not
- * decided yet. The stale sweep keeps it open: the wait is on the maintainers,
- * not the author. `scripts/review-label/stale.ts` keeps its own copy.
- */
 export const DECISION_LABEL = 'needs:maintainer-decision';
 
-/** Hidden marker that finds the takeover announcement. */
 export const TAKEOVER_MARKER = '<!-- pr-takeover -->';
 
-/** Hidden marker that finds the check's own comment. */
 export const COMPLIANCE_MARKER = '<!-- pr-policy -->';
-
-/** The account `GITHUB_TOKEN` comments as; only its marker comments count. */
-export const BOT_LOGIN = 'github-actions[bot]';
 
 const GUIDELINES = 'https://github.com/e2e-inc/e2e/blob/main/CONTRIBUTING.md#pull-requests';
 
 export const GRACE_MS = 72 * 60 * 60 * 1000;
 
-/** Stale sweep: open longer than a month with fewer than this many positive reactions. */
 const STALE_REACTIONS = 2;
 
 const POSITIVE_REACTIONS = new Set(['THUMBS_UP', 'HEART', 'HOORAY', 'ROCKET']);
@@ -47,31 +24,25 @@ const MAINTAINER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 
 const TITLE = /^(feat|fix|docs|chore|refactor|test|perf|ci|build|revert)(\([^)]+\))?!?: \S/;
 
-/** Types that need a linked issue; the rest are exempt. */
 const ISSUE_EXEMPT = new Set(['feat', 'docs', 'refactor']);
 
 const TEMPLATE_PLACEHOLDERS = new Set(['-', '1.', 'Ran it locally: yes | no - <why>']);
 
 export interface Author {
   login: string;
-  /** `author_association` from the REST payload, `authorAssociation` in GraphQL. */
   association: string;
   bot: boolean;
-  /** The head branch lives in a fork. Only people with write access push branches here. */
   fromFork: boolean;
 }
 
-/** An owner, org member, or collaborator, from an `author_association`. */
 export function isMaintainer(association: string): boolean {
   return MAINTAINER_ASSOCIATIONS.has(association);
 }
 
-/** Maintainers and bots are outside the policy. */
 export function isCommunity(author: Author): boolean {
   return author.fromFork && !author.bot && !isMaintainer(author.association);
 }
 
-/** The body without HTML comments; an unclosed one hides the rest, as GitHub renders it. */
 function withoutComments(body: string): string {
   let result = '';
   let from = 0;
@@ -84,7 +55,6 @@ function withoutComments(body: string): string {
   return result + body.slice(from);
 }
 
-/** The text under a `## heading` of the PR body, HTML comments stripped. */
 export function section(body: string, heading: string): string | undefined {
   const lines = withoutComments(body).split(/\r?\n/);
   const start = lines.findIndex((line) => line.trim().toLowerCase() === `## ${heading}`.toLowerCase());
@@ -96,13 +66,11 @@ export function section(body: string, heading: string): string | undefined {
     .trim();
 }
 
-/** A section with something beyond the template's placeholders. */
 function filled(text: string | undefined): boolean {
   if (text === undefined) return false;
   return text.split('\n').some((line) => line.trim() !== '' && !TEMPLATE_PLACEHOLDERS.has(line.trim()));
 }
 
-/** Text outside the template's `## Issue`, `## Verified`, and `## Checklist`, under any heading or none. */
 function described(body: string): boolean {
   const outside = withoutComments(body)
     .split(/^(?=##\s)/m)
@@ -112,7 +80,6 @@ function described(body: string): boolean {
   return filled(outside);
 }
 
-/** An issue reference (`#123` or an issue URL) under `## Issue`. */
 function referencesIssue(body: string): boolean {
   const text = section(body, 'Issue') ?? '';
   return /(^|[\s(])#\d+\b/.test(text) || /github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+/.test(text);
@@ -121,11 +88,9 @@ function referencesIssue(body: string): boolean {
 export interface PullRequest {
   title: string;
   body: string;
-  /** Issues GitHub will close on merge (`Fixes #123`), from `closingIssuesReferences`. */
   closingIssues: number;
 }
 
-/** What the PR must fix to meet the policy; empty when it does. */
 export function problems(pr: PullRequest): string[] {
   const type = TITLE.exec(pr.title)?.[1];
   if (type === undefined) {
@@ -146,7 +111,6 @@ export function problems(pr: PullRequest): string[] {
   return found;
 }
 
-/** The check's comment on a flagged PR. */
 export function complianceComment(found: readonly string[]): string {
   return [
     COMPLIANCE_MARKER,
@@ -167,17 +131,14 @@ export const STALE_CLOSE_MESSAGE = [
   'If you are still working on it or think it should stay open, say so here and a maintainer can reopen it.',
 ].join('\n');
 
-/** A maintainer is finishing the PR, so neither the check nor the sweep touches it. */
 function isTakenOver(labels: readonly string[]): boolean {
   return labels.includes(TAKEOVER_LABEL);
 }
 
-/** What the author still has to fix: `problems`, or nothing once a maintainer took the PR over. */
 export function outstanding(pr: PullRequest & { labels: readonly string[] }): string[] {
   return isTakenOver(pr.labels) ? [] : problems(pr);
 }
 
-/** The announcement on a PR a maintainer took over, addressed to its author. */
 export function takeoverComment(author: string, maintainer: string): string {
   return [
     TAKEOVER_MARKER,
@@ -195,18 +156,10 @@ export function takeoverComment(author: string, maintainer: string): string {
 export interface Takeover {
   labels: readonly string[];
   author: string;
-  /** Who last added the takeover label, when the timeline still says. */
   maintainer: string | undefined;
-  /** The body of the announcement already on the PR. */
   announced: string | undefined;
 }
 
-/**
- * What brings the announcement in line with the label: the body to post or
- * edit in, a withdrawal, or nothing. Decided from the PR as it is rather than
- * from the event, so a label change whose run never happened is caught by the
- * next one.
- */
 export function takeoverChange(pr: Takeover): { announce: string; maintainer: string } | 'withdraw' | undefined {
   if (!isTakenOver(pr.labels)) return pr.announced === undefined ? undefined : 'withdraw';
   if (pr.maintainer === undefined) return undefined;
@@ -214,7 +167,6 @@ export function takeoverChange(pr: Takeover): { announce: string; maintainer: st
   return announce === pr.announced ? undefined : { announce, maintainer: pr.maintainer };
 }
 
-/** The author of a `pull_request_target` payload's PR, shaped for `isCommunity`. */
 export function payloadAuthor(pr: {
   author_association: string;
   user: { login: string; type: string };
@@ -229,12 +181,10 @@ export function payloadAuthor(pr: {
   };
 }
 
-/** A flagged PR whose grace period, counted from the check's first comment, is over. */
 export function graceExpired(flaggedAt: string, now: number): boolean {
   return now - Date.parse(flaggedAt) >= GRACE_MS;
 }
 
-/** The date one calendar month before `now`, clamped to the shorter month's last day. */
 export function monthBefore(now: Date): Date {
   const result = new Date(now);
   const day = result.getUTCDate();
@@ -249,21 +199,14 @@ export interface OpenPullRequest {
   createdAt: string;
   author: Author;
   labels: readonly string[];
-  /** GraphQL `reactionGroups`: content and how many users reacted with it. */
   reactions: readonly { content: string; count: number }[];
-  /** A maintainer approved it. */
   approved: boolean;
 }
 
-/** Positive reactions on the PR itself. */
 export function positiveReactions(pr: Pick<OpenPullRequest, 'reactions'>): number {
   return pr.reactions.filter(({ content }) => POSITIVE_REACTIONS.has(content)).reduce((total, { count }) => total + count, 0);
 }
 
-/**
- * A community PR the stale sweep closes. Approved PRs, taken over PRs, PRs
- * waiting on a maintainer decision, and ones it closed before are kept.
- */
 export function isStale(pr: OpenPullRequest, now: Date): boolean {
   return (
     isCommunity(pr.author) &&

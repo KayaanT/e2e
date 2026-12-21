@@ -1,5 +1,3 @@
-/** `agents` by name: `--agent` runs the suite with another configured brain, and the run says so. */
-
 import { stripVTControlCharacters } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
@@ -85,12 +83,10 @@ test.describe('as the buyer', { agent: 'buyer' }, () => {
 });
 `;
 
-/** An executor that signs its verdict, so the report shows which one ran. */
 function signing(name: string): StepExecutor {
   return { name, async runStep() { return { status: 'passed', summary: `done by ${name}` }; } };
 }
 
-/** A scripted model that holds every judgment, named so the AI row can tell it from another. */
 function judging(provider: string, modelId: string) {
   return createScriptedInstance(provider, modelId, async () =>
     scriptedResult([{ type: 'text', text: JSON.stringify(judgment(true, 'ready')) }], 'stop'));
@@ -135,13 +131,11 @@ describe('named agents', () => {
       const outcome = await runExisting(pinned, { appUrl: app.url, config, runOptions: { agent: 'thorough' } });
       const byTitle = Object.fromEntries(outcome.report.run.results.map((result) => [result.titlePath.at(-1), result]));
 
-      // Pins hold under --agent; the unpinned test follows the run's agent.
       expect(byTitle['buyer browses']!.status).toBe('passed');
       expect(byTitle['admin refunds, buyer confirms']!.status).toBe('passed');
       expect(byTitle['unpinned follows the run']!.status).toBe('passed');
       expect(agentSteps(byTitle['unpinned follows the run']!)[0]?.explanation).toBe('done by thorough-brain');
 
-      // Every agent step names the agent it ran with, per call.
       expect(agentSteps(byTitle['buyer browses']!).map((step) => step.agent)).toEqual(['buyer']);
       expect(agentSteps(byTitle['admin refunds, buyer confirms']!).map((step) => [step.api, step.agent])).toEqual([
         ['agent.act', 'admin'],
@@ -150,7 +144,6 @@ describe('named agents', () => {
       ]);
       expect(agentSteps(byTitle['unpinned follows the run']!).map((step) => step.agent)).toEqual(['thorough']);
 
-      // A call naming nothing configured fails that call before its step opens.
       const unknown = byTitle['an unknown agent on a call fails that call']!;
       expect(unknown.status).toBe('failed');
       expect(unknown.attempts[0]!.error).toMatchObject({ code: 'INVALID_ARGUMENT' });
@@ -173,7 +166,6 @@ describe('named agents', () => {
       const summarize = (outcome: Awaited<ReturnType<typeof runExisting>>) =>
         outcome.report.run.results.map((result) => [result.titlePath.at(-1), result.agent, result.status, agentSteps(result)[0]?.explanation]);
 
-      // No flag: the pinned test runs as each persona, the unpinned one as default.
       const started: RunEvent[] = [];
       const sweep = await runExisting(personas, { appUrl: app.url, config, runOptions: { onEvent: (event) => { if (event.type === 'run-started') started.push(event); } } });
       expect(sweep.status).toBe('passed');
@@ -185,7 +177,6 @@ describe('named agents', () => {
       expect(new Set(sweep.report.run.results.map((result) => result.id)).size).toBe(3);
       expect(started[0]).not.toHaveProperty('agents');
 
-      // --agent admin,thorough: the pin narrows to admin; the unpinned test runs once per flag name.
       const narrowed = await runExisting(personas, { appUrl: app.url, config, runOptions: { agent: ['admin', 'thorough'], onEvent: (event) => { if (event.type === 'run-started') started.push(event); } } });
       expect(narrowed.status).toBe('passed');
       expect(summarize(narrowed)).toEqual([
@@ -220,7 +211,6 @@ describe('named agents', () => {
       stdoutWrite.mockRestore();
       expect(outcome.status).toBe('passed');
       const printed = stripVTControlCharacters(written.join(''));
-      // The header names the configuration; the AI row names what answered.
       expect(printed).toContain('model fake-loop/scripted-loop\n');
       expect(printed).toContain('3 model calls · fake-loop/scripted-loop (2 calls) · typesafe-ai/jev (1 call)\n');
     } finally {

@@ -1,15 +1,6 @@
-/** Controls the tree cannot name or tell apart: unnamed fields, repeated buttons, moving twins. */
-
 import { randomInt } from 'node:crypto';
 import { constant, type PageRenderer } from './page.ts';
 
-/**
- * Three identical controls with nothing that names them or any ancestor: no test
- * id, no form `name`, plain divs all the way to `body`. The sweep can still pin
- * one by index, but there is no selector worth storing for it. A path counted
- * from `body` is shifted by the widget this page appends, exactly as a chat
- * bubble does on a production page.
- */
 const UNANCHORED_PAGE = `<!doctype html>
 <html>
 <head><title>Unanchored</title></head>
@@ -33,21 +24,6 @@ const UNANCHORED_PAGE = `<!doctype html>
 </body>
 </html>`;
 
-/**
- * A control repeated per row, as a listing repeats one reservation button. Every
- * query derived from any row matches all of them, so the sweep can only resolve
- * one by pinning an index.
- *
- * `?reverse=1`, or the `b` variant (`FixtureApp.setVariant`) under the plain
- * URL, serves the same three offers in the opposite order: a warm run replays
- * an entry recorded against a page whose rows have since reordered. An index
- * would land on the wrong offer; a selector anchored on the button's own name
- * does not.
- *
- * The widget appended at body level is what a chat bubble, a consent frame, or a
- * React portal does, and it shifts every nth-child index under body. `?still=1`
- * leaves it out, for a bare point that would miss a row the widget moved.
- */
 function renderRepeats(reverse: boolean, widget: boolean): string {
   const offers = reverse ? ['C', 'B', 'A'] : ['A', 'B', 'C'];
   const rows = offers
@@ -79,14 +55,6 @@ ${widget ? `    setTimeout(() => {
 </html>`;
 }
 
-/**
- * Six one-digit boxes (or `parts` boxes that split the code evenly, named
- * "Part n"), marked as a one-time code unless `marked` is false, and the
- * code the app issued for this load, under an "Enter the 6-digit code" line
- * when `lengthHint` is set. The status reads the verdict
- * once every box holds a digit, so a replay that typed another load's code
- * shows as it would to a user.
- */
 function renderOneTimeCode(code: string, marked = true, parts = 6, lengthHint = false): string {
   const purpose = marked ? ' autocomplete="one-time-code"' : '';
   const label = parts === 6 ? 'Digit' : 'Part';
@@ -113,14 +81,6 @@ ${lengthHint ? '  <p>Enter the 6-digit code</p>\n' : ''}  <div role="group" aria
 </html>`;
 }
 
-/**
- * Controls a recording can only re-find by their place: two fields named by
- * placeholder alone, two textboxes with no name at all in one named group,
- * and three buttons sharing one label outside any row or list item. The
- * `b` variant (`?variant=b`, or `FixtureApp.setVariant`) prepends a
- * banner and swaps the two placeholder fields, so every node's id and
- * rectangle move while the counts and the unnamed order stay.
- */
 function renderTwinsForm(variant: string | null): string {
   const moved = variant === 'b';
   const nickname = '    <input placeholder="Nickname" />';
@@ -162,11 +122,6 @@ ${rows}
 }
 
 export const FORM_PAGES: Record<string, PageRenderer> = {
-  // A session's test lines: a sign-in form a role and name reaches, a button
-  // repeated per row that only its row tells apart, twins in plain divs only
-  // their order tells apart, a shadow root's twin that observe lists before a
-  // light one the locator engine lists first, and an icon button only its
-  // test id names. The summary says what a replay of the lines did.
   '/test-lines': constant(`<!doctype html>
 <html>
 <head><title>Test lines</title></head>
@@ -217,8 +172,6 @@ export const FORM_PAGES: Record<string, PageRenderer> = {
   </script>
 </body>
 </html>`),
-  // Clearing a field is a typed value too: the status reads `cleared` only
-  // once the input emptied after holding text.
   '/clear-field': constant(`<!doctype html>
 <html>
 <head><title>Clear field</title></head>
@@ -228,9 +181,6 @@ export const FORM_PAGES: Record<string, PageRenderer> = {
   <output id="state" role="status" aria-label="Draft state">untouched</output>
 </body>
 </html>`),
-  // Repeated cross-sell rows: several buttons share role, name, and test id, so
-  // every derived query is ambiguous and nothing in the query vocabulary can
-  // separate them. Only the reference the model selected can.
   '/rows': constant(`<!doctype html>
 <html>
 <head><title>Rows</title></head>
@@ -255,21 +205,6 @@ export const FORM_PAGES: Record<string, PageRenderer> = {
   </script>
 </body>
 </html>`),
-  // Controls a real page routinely ships and no query vocabulary can name: the
-  // label is a sibling table cell rather than a `<label for>`, so every control
-  // here has a role but no accessible name, no test id, no placeholder, and no
-  // text. Derived queries come back empty, which used to fail the locate before
-  // the reference or the platform selector ever got a turn.
-  //
-  // The three form controls carry a `name`, as a real form does, so the driver
-  // derives an anchored selector for them and they resolve to locators. The
-  // badge image carries nothing anchorable, so it can only be reached through
-  // the observation's reference: the two rungs of the fallback, on one page.
-  //
-  // `#zone` is the other case: an empty painted rectangle, which no role, name,
-  // or text can describe. `#spacer` is the same size with nothing painted, and
-  // must stay out of the tree, otherwise the rule that admits drop zones admits
-  // every layout div.
   '/unnamed': constant(`<!doctype html>
 <html>
 <head><title>Unnamed</title></head>
@@ -309,10 +244,6 @@ export const FORM_PAGES: Record<string, PageRenderer> = {
   </script>
 </body>
 </html>`),
-  // Two fields named by nothing: the label sits in a sibling cell, so each is
-  // an unnamed textbox told from the other only by its position. The row text
-  // beside them is a plain word that a model may well type into them, and
-  // the status echoes what was typed so a deterministic check can follow.
   '/row-fields': constant(`<!doctype html>
 <html>
 <head><title>Row fields</title></head>
@@ -330,10 +261,6 @@ export const FORM_PAGES: Record<string, PageRenderer> = {
   </script>
 </body>
 </html>`),
-  // A page that echoes what was typed, as a profile page shows a saved token:
-  // as typed, under CSS case transforms, and in a <pre> that keeps line
-  // breaks, so a reader's transformed or collapsed text holds the value in a
-  // form other than the one filled.
   '/echo': constant(`<!doctype html>
 <html>
 <head><title>Echo</title></head>
@@ -355,14 +282,7 @@ export const FORM_PAGES: Record<string, PageRenderer> = {
   </script>
 </body>
 </html>`),
-  // A one-time code split over one box per digit, as sign-in and checkout
-  // pages ask for it: the page issues a new code on every load, so a run
-  // that typed the last load's code reads "Incorrect code".
   '/one-time-code': () => renderOneTimeCode(String(randomInt(1_000_000)).padStart(6, '0')),
-  // The same boxes with no declared purpose: nothing marks the code they take.
-  // `?parts=2` splits the code three and three; `?code=` fixes it, as a test
-  // environment that issues a known code does; `?label=1` adds a "6-digit"
-  // label, a digit of its own that a code may share.
   '/one-time-code-plain': (_state, url) => {
     const fixed = url.searchParams.get('code');
     const code = fixed !== null && /^\d{6}$/.test(fixed) ? fixed : String(randomInt(1_000_000)).padStart(6, '0');

@@ -1,22 +1,6 @@
-/**
- * Posts the `microbench` workflow's results to its pull request as one
- * comment, and edits that comment on every later run
- * (`.github/workflows/microbench.yml`, job `comment`).
- *
- *   node scripts/microbench/post-comment.ts <dir> [--dry-run]
- *
- * `<dir>` holds the downloaded artifacts, `microbench-compare/result.json`
- * and `microbench-repeatability/result.json`; a job that did not finish, or
- * whose download failed, leaves its file out, and the comment says so. Reads the pull request number
- * and head from the event at `GITHUB_EVENT_PATH` and posts with
- * `GITHUB_TOKEN` against `GITHUB_REPOSITORY`. A rerun of a run whose head the
- * pull request has moved past posts nothing, so it cannot replace the current
- * head's results. `--dry-run` prints the comment and posts nothing.
- */
-
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { graphql, setMarkerComment } from '../review-label/github.ts';
+import { graphql, setMarkerComment } from '../github/client.ts';
 import { COMMENT_MARKER, renderComment } from './comment.ts';
 import type { Result } from './markdown.ts';
 
@@ -31,7 +15,6 @@ if (dir === undefined || !server || !repo || !runId || (!dryRun && !eventPath)) 
   process.exit(2);
 }
 
-/** A job's `result.json` under `root`, or undefined when the job wrote none. */
 function read(root: string, artifact: string): Result | undefined {
   const file = path.join(root, artifact, 'result.json');
   return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as Result) : undefined;

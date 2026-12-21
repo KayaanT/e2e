@@ -1,19 +1,8 @@
-/**
- * A filled secret never leaves the runner in text: a download, the cache,
- * or a trace page. Screenshots are the project's own artifacts and stay on
- * after a fill. Through the real web engine: a text download is rewritten,
- * labelled `complete`, and handed to the store already clean whenever the
- * session knows the secret, filled or not. The executor's fill is recorded
- * in the trace cache by the secret's name alone. Nothing under the
- * project's `.e2e` directory holds the plaintext afterwards, a trace page
- * for every test included.
- */
-
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ExecutorNode } from '@e2e-dev/core/lib/agent/executor';
-import type { ArtifactStore, StoredArtifact } from '@e2e-dev/core/lib/types';
+import type { ArtifactStore, StoredArtifact } from '../../src/types/artifacts.ts';
 import type { RunOutcome } from '../../src/run/runner.ts';
 import { findNode } from '../helpers/executor-tree.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
@@ -41,21 +30,21 @@ test('fills nothing', async ({ app, screen }) => {
   await screen.getByLabel('Focus target').fill('plain text');
 });
 
-test('downloads after a fill', async ({ app, screen, browser }) => {
-  await app.open('/exports');
+test('downloads after a fill', async ({ screen, context }) => {
+  await screen.navigate('/exports');
   await screen.getByLabel('Export key').fill(credentials.user('member').password);
-  await browser.waitForDownload(() => screen.getByRole('link', { name: 'Download export' }).tap());
+  await context.waitForDownload(() => screen.getByRole('link', { name: 'Download export' }).tap());
 });
 
-test('downloads without a fill', async ({ app, screen, browser }) => {
-  await app.open('/downloads');
-  await browser.waitForDownload(() => screen.getByRole('link', { name: 'Download report' }).tap());
+test('downloads without a fill', async ({ screen, context }) => {
+  await screen.navigate('/downloads');
+  await context.waitForDownload(() => screen.getByRole('link', { name: 'Download report' }).tap());
 });
 
 test('fills a visible field', async ({ app, screen }) => {
   await app.open();
   await screen.getByLabel('Focus target').fill(credentials.user('member').password);
-  await app.screenshot('after-fill');
+  await screen.screenshot('after-fill');
 });
 `;
 
@@ -84,7 +73,6 @@ describe('filled secrets', () => {
       config: {
         tests: 'tests/**/*.e2e.ts',
         reporters: ['json'] as const,
-        // A page for every test, passing ones too, so the scan below reads each step's screen and log.
         trace: 'on' as const,
         cache: 'read-write' as const,
         artifacts: { store },
@@ -96,10 +84,7 @@ describe('filled secrets', () => {
               async runStep(context) {
                 const observation = await context.observe({ tree: true });
                 const find = (match: (node: ExecutorNode) => boolean) => findNode(observation.tree, match);
-                // Declared secrets are keyed by the credential's name, not the param's.
                 await context.actions.typeSecret({ id: find((node) => node.states?.secure === true)!.id }, 'member.password');
-                // A secure field never shows its value, so the fill alone leaves nothing a replay
-                // could check; the counter is the step's visible effect, which makes it recordable.
                 await context.actions.tap({ id: find((node) => node.role === 'button' && node.name === 'Increment')!.id });
                 return { status: 'passed', summary: 'filled' };
               },

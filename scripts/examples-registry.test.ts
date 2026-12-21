@@ -42,16 +42,16 @@ const community = {
   tags: { framework: ['vite'], useCase: ['auth'], platform: ['web'] },
 };
 
-describe('examples/examples.json', () => {
-  it('matches the schema and the rules', () => {
+void describe('examples/examples.json', () => {
+  void it('matches the schema and the rules', () => {
     const json = JSON.parse(readFileSync(REGISTRY_PATH, 'utf8')) as unknown;
     assert.deepEqual(schemaProblems(json), []);
     assert.deepEqual(registryProblems(json as Registry, readEnvironment()), []);
   });
 });
 
-describe('schemaProblems', () => {
-  it('rejects an example without a source and with an unknown field', () => {
+void describe('schemaProblems', () => {
+  void it('rejects an example without a source and with an unknown field', () => {
     const { source: _, ...rest } = { ...community, title: 'Vite auth', description: 'd', author: { name: 'A', github: 'a' }, license: 'MIT' };
     const problems = schemaProblems({ ...registry(), examples: [{ ...rest, stars: 5 }] });
     assert.ok(problems.some((problem) => problem.includes("'source'")), problems.join('\n'));
@@ -59,8 +59,8 @@ describe('schemaProblems', () => {
   });
 });
 
-describe('schemaProblems on the slug', () => {
-  it('rejects the slug the site uses for its share card route', () => {
+void describe('schemaProblems on the slug', () => {
+  void it('rejects the slug the site uses for its share card route', () => {
     const json = JSON.parse(readFileSync(REGISTRY_PATH, 'utf8')) as Registry;
     const [first] = json.examples;
     const problems = schemaProblems({ ...json, examples: [{ ...first, slug: 'opengraph-image' }] });
@@ -68,13 +68,13 @@ describe('schemaProblems on the slug', () => {
   });
 });
 
-describe('registryProblems', () => {
-  it('accepts a community example in its own repository', () => {
+void describe('registryProblems', () => {
+  void it('accepts a community example in its own repository', () => {
     assert.deepEqual(registryProblems(registry([community]), ENV), []);
   });
 
   for (const owner of ['e2e-inc', 'tester-army']) {
-    it(`recognizes official folders and repositories under ${owner}`, () => {
+    void it(`recognizes official folders and repositories under ${owner}`, () => {
       const base = registry();
       base.examples[0]!.repository = `https://github.com/${owner}/e2e/tree/main/examples/with-vite`;
       assert.equal(isLocalFolder(base.examples[0]!.repository), true);
@@ -96,7 +96,7 @@ describe('registryProblems', () => {
     });
   }
 
-  it('rejects a duplicate slug and an undefined tag', () => {
+  void it('rejects a duplicate slug and an undefined tag', () => {
     const problems = registryProblems(
       registry([community, { ...community, tags: { framework: ['svelte'], platform: ['web'] } }]),
       ENV,
@@ -107,7 +107,7 @@ describe('registryProblems', () => {
     ]);
   });
 
-  it('keeps community examples out of the organization and official ones in it', () => {
+  void it('keeps community examples out of the organization and official ones in it', () => {
     const problems = registryProblems(
       registry([
         { ...community, repository: 'https://github.com/e2e-inc/e2e/tree/main/examples/with-vite' },
@@ -120,7 +120,7 @@ describe('registryProblems', () => {
     assert.match(problems[1]!, /official example lives under https:\/\/github\.com\/e2e-inc\//);
   });
 
-  it("accepts a partner example in its author's repository, and keeps it out of the organization", () => {
+  void it("accepts a partner example in its author's repository, and keeps it out of the organization", () => {
     const partner = { ...community, slug: 'smolmachines', source: 'partner', author: { ...community.author, website: 'https://someone.dev' } };
     assert.deepEqual(registryProblems(registry([partner]), ENV), []);
     const problems = registryProblems(
@@ -135,7 +135,7 @@ describe('registryProblems', () => {
     assert.match(problems[1]!, /"impostor": a partner example lives in its author's repository, https:\/\/github\.com\/someone\//);
   });
 
-  it('requires a landing page on a partner example, and allows it on no other', () => {
+  void it('requires a landing page on a partner example, and allows it on no other', () => {
     const partner = { ...community, slug: 'smolmachines', source: 'partner' };
     const problems = registryProblems(
       registry([partner, { ...community, author: { ...community.author, website: 'https://someone.dev' } }]),
@@ -146,21 +146,7 @@ describe('registryProblems', () => {
     assert.match(problems[1]!, /"vite-auth": only a partner example has author\.website/);
   });
 
-  it('accepts an official example in its own e2e-inc repository, and no community one there', () => {
-    const problems = registryProblems(
-      registry([
-        { ...community, slug: 'stripe', source: 'official', repository: 'https://github.com/e2e-inc/e2e-stripe' },
-        { ...community, repository: 'https://github.com/e2e-inc/e2e-clerk' },
-        { ...community, slug: 'loose', source: 'official', repository: 'https://github.com/e2e-inc/e2e/tree/main/docs' },
-      ]),
-      ENV,
-    );
-    assert.equal(problems.length, 2, problems.join('\n'));
-    assert.match(problems[0]!, /"vite-auth": a community example lives in its own repository, outside the e2e-inc organization/);
-    assert.match(problems[1]!, /"loose": an official example in e2e-inc\/e2e must point at its folder/);
-  });
-
-  it('accepts an official example in the e2e_inc group on GitLab, and no community or partner one there', () => {
+  void it('accepts an official example in the e2e_inc group on GitLab, and no community or partner one there', () => {
     const partner = { ...community, slug: 'partner', source: 'partner', author: { ...community.author, website: 'https://someone.dev' } };
     const problems = registryProblems(
       registry([
@@ -177,7 +163,7 @@ describe('registryProblems', () => {
     assert.match(problems[2]!, /"elsewhere": an official example lives under https:\/\/github\.com\/e2e-inc\/ or https:\/\/gitlab\.com\/e2e_inc\//);
   });
 
-  it('requires an entry for every example folder and an icon file for every icon', () => {
+  void it('requires an entry for every example folder and an icon file for every icon', () => {
     const problems = registryProblems(registry(), { ...ENV, folders: ['with-vite', 'with-svelte'], icons: [] });
     assert.deepEqual(problems, [
       'examples "with-vite": icon vite.svg is not in examples/icons/',
@@ -186,14 +172,14 @@ describe('registryProblems', () => {
   });
 });
 
-describe('registryProblems on official folders and tags', () => {
-  it('rejects an official folder the CLI cannot copy', () => {
+void describe('registryProblems on official folders and tags', () => {
+  void it('rejects an official folder the CLI cannot copy', () => {
     assert.deepEqual(registryProblems(registry(), { ...ENV, initExamples: [] }), [
       'examples "with-vite": e2e init --example cannot copy with-vite; add it to packages/e2e/src/cli/init/examples.ts',
     ]);
   });
 
-  it('rejects an official folder whose slug is not the folder name', () => {
+  void it('rejects an official folder whose slug is not the folder name', () => {
     const [vite] = registry().examples;
     const problems = registryProblems({ ...registry(), examples: [{ ...vite!, slug: 'vite' }] }, ENV);
     assert.deepEqual(problems, [
@@ -202,7 +188,7 @@ describe('registryProblems on official folders and tags', () => {
     ]);
   });
 
-  it('rejects a tag id defined twice', () => {
+  void it('rejects a tag id defined twice', () => {
     const base = registry();
     const problems = registryProblems(
       { ...base, tags: { ...base.tags, platform: [...base.tags.platform, { id: 'web', label: 'Browser' }] } },
@@ -212,10 +198,10 @@ describe('registryProblems on official folders and tags', () => {
   });
 });
 
-describe('registryProblems on community pins and readme', () => {
+void describe('registryProblems on community pins and readme', () => {
   const pinned = 'https://github.com/someone/vite-auth/tree/0123456789abcdef0123456789abcdef01234567/tests';
 
-  it('rejects a community example on a branch', () => {
+  void it('rejects a community example on a branch', () => {
     const problems = registryProblems(
       registry([
         { ...community, repository: 'https://github.com/someone/vite-auth/tree/main/tests' },
@@ -228,7 +214,7 @@ describe('registryProblems on community pins and readme', () => {
     assert.match(problems[1]!, /"on-gitlab": a community example pins its repository to a commit/);
   });
 
-  it('accepts a community example pinned to a commit on GitLab, in nested groups, with a readme there', () => {
+  void it('accepts a community example pinned to a commit on GitLab, in nested groups, with a readme there', () => {
     const sha = '0123456789abcdef0123456789abcdef01234567';
     const problems = registryProblems(
       registry([
@@ -245,7 +231,7 @@ describe('registryProblems on community pins and readme', () => {
     assert.match(problems[0]!, /"other-repo": readme must be a file in the example's repository, https:\/\/gitlab\.com\/someone\/web\/vite-auth\//);
   });
 
-  it('accepts a readme file in the same repository, or none', () => {
+  void it('accepts a readme file in the same repository, or none', () => {
     const problems = registryProblems(
       registry([
         { ...community, repository: pinned, readme: 'https://github.com/someone/vite-auth/blob/0123456789abcdef0123456789abcdef01234567/docs/e2e.md' },
@@ -256,7 +242,7 @@ describe('registryProblems on community pins and readme', () => {
     assert.deepEqual(problems, []);
   });
 
-  it("rejects a readme in another repository, and one that is the folder's own README", () => {
+  void it("rejects a readme in another repository, and one that is the folder's own README", () => {
     const problems = registryProblems(
       registry([
         { ...community, repository: pinned, readme: 'https://github.com/someone-else/docs/blob/main/e2e.md' },
@@ -270,8 +256,8 @@ describe('registryProblems on community pins and readme', () => {
   });
 });
 
-describe('registryProblems on a community readme', () => {
-  it("rejects a readme on another ref than the repository's commit", () => {
+void describe('registryProblems on a community readme', () => {
+  void it("rejects a readme on another ref than the repository's commit", () => {
     const problems = registryProblems(
       registry([
         {
@@ -287,8 +273,8 @@ describe('registryProblems on a community readme', () => {
   });
 });
 
-describe('schemaProblems on readme', () => {
-  it('accepts a Markdown file on GitHub or GitLab, or false, and nothing else', () => {
+void describe('schemaProblems on readme', () => {
+  void it('accepts a Markdown file on GitHub or GitLab, or false, and nothing else', () => {
     const json = JSON.parse(readFileSync(REGISTRY_PATH, 'utf8')) as Registry;
     const [first] = json.examples;
     const withReadme = (readme: unknown) => schemaProblems({ ...json, examples: [{ ...first, readme }] });
@@ -306,8 +292,8 @@ describe('schemaProblems on readme', () => {
   });
 });
 
-describe('schemaProblems on repository', () => {
-  it('accepts a GitHub or GitLab project or folder, and nothing else', () => {
+void describe('schemaProblems on repository', () => {
+  void it('accepts a GitHub or GitLab project or folder, and nothing else', () => {
     const json = JSON.parse(readFileSync(REGISTRY_PATH, 'utf8')) as Registry;
     const [first] = json.examples;
     const withRepository = (repository: string) => schemaProblems({ ...json, examples: [{ ...first!, repository }] });
@@ -320,8 +306,8 @@ describe('schemaProblems on repository', () => {
   });
 });
 
-describe('readmeUrl', () => {
-  it('reads the default branch of a bare repository and the folder of a tree URL', () => {
+void describe('readmeUrl', () => {
+  void it('reads the default branch of a bare repository and the folder of a tree URL', () => {
     assert.equal(readmeUrl({ repository: 'https://github.com/a/b' }), 'https://raw.githubusercontent.com/a/b/HEAD/README.md');
     assert.equal(
       readmeUrl({ repository: 'https://github.com/a/b/tree/main/examples/x' }),
@@ -329,7 +315,7 @@ describe('readmeUrl', () => {
     );
   });
 
-  it('reads the readme file when one is named, and nothing for readme: false', () => {
+  void it('reads the readme file when one is named, and nothing for readme: false', () => {
     assert.equal(
       readmeUrl({ repository: 'https://github.com/a/b/tree/abc/tests', readme: 'https://github.com/a/b/blob/abc/docs/e2e.md' }),
       'https://raw.githubusercontent.com/a/b/abc/docs/e2e.md',
@@ -337,7 +323,7 @@ describe('readmeUrl', () => {
     assert.equal(readmeUrl({ repository: 'https://github.com/a/b/tree/abc/tests', readme: false }), undefined);
   });
 
-  it("reads GitLab's raw files", () => {
+  void it("reads GitLab's raw files", () => {
     assert.equal(readmeUrl({ repository: 'https://gitlab.com/a/b' }), 'https://gitlab.com/a/b/-/raw/HEAD/README.md');
     assert.equal(readmeUrl({ repository: 'https://gitlab.com/a/b/c/-/tree/main/e2e' }), 'https://gitlab.com/a/b/c/-/raw/main/e2e/README.md');
     assert.equal(

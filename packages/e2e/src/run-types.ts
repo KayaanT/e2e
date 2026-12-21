@@ -1,11 +1,7 @@
-/**
- * The test runner's own public types: the config file's shape, reporters,
- * and test filters. Everything else a config names is in `types.ts`.
- */
-
 import type { RunEvent, RunExitCode, RunStatus } from './run/events.ts';
 import type { Report1Document } from './report/build.ts';
-import type { ProjectConfig, ServiceMap } from '@e2e-dev/core/lib/types';
+import type { ProjectConfig } from './types/project.ts';
+import type { ServiceMap } from './types/services.ts';
 
 /** The reporters the runner ships, named by id; each is a `Reporter` on the same contract. */
 export type BuiltinReporter = 'list' | 'dot' | 'line' | 'json' | 'junit' | 'markdown' | 'ctrf';
@@ -256,12 +252,12 @@ export interface E2EConfig<Services = Readonly<Record<string, unknown>>> extends
   filters?: readonly TestFilter[];
   /**
    * Dependencies of the app under test, keyed by name and defined with
-   * `defineService`. Services start in key order before the app commands and
-   * stop in reverse order after the app commands. `e2e run` and `e2e explore`
-   * share one instance of each across all workers, `e2e mcp` shares one
-   * across sessions open on one config file, and each `openHost` host starts
-   * its own. Tests read their values through the `services` fixture, and an
-   * `app.command.env` function receives them through its argument.
+   * `defineService`. Services start in key order before the app commands,
+   * each after the services in its `needs`, and stop in reverse order after
+   * the app commands. `e2e run` and `e2e explore` share one instance of each
+   * across all workers, and `e2e mcp` shares one across sessions open on one
+   * config file. Tests read their values through the `services` fixture, and
+   * an `app.command.env` function receives them through its argument.
    */
   services?: ServiceMap;
   /**

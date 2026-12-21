@@ -1,15 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { detectFramework, productionScripts, type FrameworkManifest } from '../../src/cli/init/frameworks.ts';
 
-/** Detects the framework of a project with this package.json and, by default, no other files. */
 function detectIn(manifest: FrameworkManifest, readFile: (name: string) => string | undefined = () => undefined) {
   return detectFramework({ manifest, readFile });
 }
 
-/** The scripts `create-next-app` writes. */
 const NEXT_SCRIPTS = { dev: 'next dev', build: 'next build', start: 'next start' };
 
-/** The scripts `create vite` writes for its React, Vue, Svelte, Solid, Preact, and Lit templates. */
 const VITE_SCRIPTS = { dev: 'vite', build: 'tsc -b && vite build', preview: 'vite preview' };
 
 describe('detectFramework', () => {
@@ -112,11 +109,9 @@ describe('detectFramework on a Vite app', () => {
     ['vite dev --port 4200', 4200],
     ['vite serve --host', 5173],
     ['npx vite --strictPort', 5173],
-    // Vite reads no PORT variable.
     ['PORT=4300 vite', 5173],
     ['vite --port "4300"', 4300],
     ['concurrently "vite --port 4400" "tsc -b --watch"', 4400],
-    // Vite reads only its own --port: another command's port never reaches it.
     ['node scripts/env.js --port 4000 && vite', 5173],
     ['concurrently "vite" "json-server --port 3001 db.json"', 5173],
     ['concurrently -n web,api "vite --port 4500" "json-server -p 3001"', 4500],
@@ -127,9 +122,7 @@ describe('detectFramework on a Vite app', () => {
     ['concurrently --kill-others "vite" "tsc -w"', 5173],
     ['concurrently -r "vite --port 4100" "tsc -w"', 4100],
     ['vite --mode "development" --port 4200', 4200],
-    // Vite's CLI ignores what follows `--`.
     ['vite -- --port 4100', 5173],
-    // A boolean option takes `true` or `false` as its value, which is not a root.
     ['vite --clearScreen false', 5173],
     ['vite --strictPort true --port 4100', 4100],
     ['vite dev --force false --cors true', 5173],
@@ -139,7 +132,6 @@ describe('detectFramework on a Vite app', () => {
 
   it.each([
     ['tsc -b --watch', 'the dev script does not start the Vite dev server'],
-    // Only a launcher's quoted arguments are commands.
     ['echo "vite"', 'the dev script does not start the Vite dev server'],
     ['vite build --watch', 'the dev script does not start the Vite dev server'],
     ['react-router dev', 'the dev script does not start the Vite dev server'],
@@ -154,7 +146,6 @@ describe('detectFramework on a Vite app', () => {
     'const port = 3000;\nexport default defineConfig({ server: { port } });',
     'export default defineConfig({ server: { port: Number(process.env.APP_PORT) } });',
     'export default defineConfig({ server: { port: 5173 }, preview: { port: 4173 } });',
-    // A `//` in a string is not a comment that hides the port after it.
     "export default defineConfig({ base: '//cdn.example.com/', server: { port: 3000 } });",
   ])('cannot start an app whose Vite config names a port other than the dev port, or one init cannot read: %j', (text) => {
     expect(vite(VITE_SCRIPTS, (name) => (name === 'vite.config.ts' ? text : undefined))).toMatchObject({
@@ -167,9 +158,7 @@ describe('detectFramework on a Vite app', () => {
     ['export default defineConfig({ plugins: [react()] });', 'vite', 5173],
     ['export default defineConfig({ server: { port: 5173, strictPort: true } });', 'vite', 5173],
     ['export default defineConfig({ server: { port: 4100 } });', 'vite --port 4100', 4100],
-    // `--port` wins over the config's port.
     ['export default defineConfig({ server: { port: 3000 } });', 'vite --port 4100', 4100],
-    // Based on examples/with-vite/vite.config.ts: a comment that says "port" is not a port.
     ["export default defineConfig({\n  plugins: [react()],\n  // A fixed port, so e2e.config.ts knows where the app is.\n  server: { port: 5173, strictPort: true }, /* not the preview port */\n  base: 'http://cdn.example.com//assets',\n});", 'vite', 5173],
   ])('starts an app whose Vite config %j keeps the port of %j on %d', (text, dev, port) => {
     expect(vite({ dev }, (name) => (name === 'vite.config.mjs' ? text : undefined))).toMatchObject({ kind: 'app', url: `http://localhost:${port}` });

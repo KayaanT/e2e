@@ -1,10 +1,3 @@
-/**
- * The `e2e init --example` step: copies one of the repository's `examples/`
- * apps into the project directory. The examples are not in the npm package;
- * they come from the GitHub tarball of the tag this CLI was released under,
- * or from `main` when that tag does not exist (a canary or a source build).
- */
-
 import { Readable } from 'node:stream';
 import { createGunzip } from 'node:zlib';
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -14,27 +7,19 @@ import { packageVersion } from '@e2e-dev/core/lib/internal/package-version';
 import { dependencyRange, recordedSiblingRange } from './versions.ts';
 
 export interface ExamplePreset {
-  /** The folder name under `examples/`, which is also the flag value. */
   readonly id: string;
-  /** The technology the app is built with, as the `--example` picker names it. */
   readonly label: string;
-  /** Where its tests run, shown beside the label in the picker. */
   readonly runsOn: string;
-  /** Where the e2e project sits inside the example: the root for JS apps, `e2e` beside a native project. */
   readonly project: '.' | 'e2e';
-  /** The package script that runs the tests, named in the closing `Next:` line. */
   readonly script: string;
-  /** Whether the app has to be built and installed on a device before the tests run. */
   readonly build: boolean;
 }
 
-/** Every standalone app under `examples/`. */
 export const EXAMPLES: readonly ExamplePreset[] = [
   { id: 'with-vite', label: 'Vite + React', runsOn: 'Chromium', project: '.', script: 'test:e2e', build: false },
   { id: 'with-next', label: 'Next.js', runsOn: 'Chromium', project: '.', script: 'test:e2e', build: false },
   { id: 'with-astro', label: 'Astro', runsOn: 'Chromium', project: '.', script: 'test:e2e', build: false },
   { id: 'with-angular', label: 'Angular', runsOn: 'Chromium', project: '.', script: 'test:e2e', build: false },
-  // The web target starts the dev server itself; the device targets need a build first.
   { id: 'with-expo', label: 'Expo + React Native', runsOn: 'Chromium, iOS simulator, Android emulator', project: '.', script: 'test:e2e:web', build: false },
   { id: 'with-swiftui', label: 'SwiftUI', runsOn: 'iOS simulator, macOS', project: 'e2e', script: 'test:e2e:ios', build: true },
   { id: 'with-compose', label: 'Jetpack Compose', runsOn: 'Android emulator', project: 'e2e', script: 'test:e2e', build: true },
@@ -44,54 +29,33 @@ export const EXAMPLES: readonly ExamplePreset[] = [
   { id: 'with-electron', label: 'Electron', runsOn: 'macOS, Windows, Linux', project: '.', script: 'test:e2e', build: false },
 ];
 
-/** The preset a flag value names: the folder name, or the same without `with-`. */
 export function findExample(name: string): ExamplePreset | undefined {
   const id = name.startsWith('with-') ? name : `with-${name}`;
   return EXAMPLES.find((example) => example.id === id);
 }
 
 const REPOSITORY = 'e2e-inc/e2e';
-/** Entries a directory may hold and still count as empty for an example. */
 const IGNORED_ENTRIES = new Set(['.git', '.DS_Store', 'Thumbs.db']);
-/**
- * How long the download may go without a byte before it fails. An idle limit,
- * not a total one: the tarball is the whole repository, tens of megabytes, and
- * a slow but moving connection must still finish.
- */
 const IDLE_TIMEOUT_MS = 30_000;
 
-/** Whether `dir` is missing or holds nothing an example could collide with. */
 export function isEmptyDirectory(dir: string): boolean {
   return !existsSync(dir) || readdirSync(dir).every((entry) => IGNORED_ENTRIES.has(entry));
 }
 
 export class ExampleDownloadError extends Error {}
 
-/** Thrown when the caller's signal stopped the copy, such as Ctrl-C; the partial copy is already removed. */
 export class ExampleCopyCancelled extends Error {}
 
 interface CopyOptions {
-  /** Called when the CLI's release tag is missing and the copy falls back to `main`. */
   readonly onFallback: (tag: string) => void;
-  /** Stops the download and removes the partial copy. */
   readonly signal?: AbortSignal;
 }
 
-/** What a copy wrote, so a cancelled or failed init can take it back. */
 export interface ExampleCopy {
-  /** The git ref the files came from: `e2e@<version>` or `main`. */
   readonly ref: string;
-  /** Removes everything the copy wrote, and the directory when the copy created it. */
   readonly remove: () => void;
 }
 
-/**
- * Downloads the tarball and writes `examples/<id>/` into `destination`, which
- * must be empty or missing. The e2e project's `package.json` takes the
- * directory's name and this CLI's ranges for e2e and its sibling packages
- * (see {@link adaptManifest}). On failure or cancellation the partial copy is
- * removed before the error is thrown.
- */
 export async function copyExample(example: ExamplePreset, destination: string, { onFallback, signal }: CopyOptions): Promise<ExampleCopy> {
   const created = !existsSync(destination);
   const written = new Set<string>();
@@ -117,7 +81,6 @@ export async function copyExample(example: ExamplePreset, destination: string, {
       IDLE_TIMEOUT_MS,
     );
   };
-  /** The chunks as they arrive, each one restarting the idle limit. */
   async function* watched(source: AsyncIterable<Buffer>): AsyncGenerator<Buffer> {
     for await (const chunk of source) {
       stillMoving();
@@ -144,7 +107,6 @@ export async function copyExample(example: ExamplePreset, destination: string, {
     try {
       files = await extractFolder(watched(body.pipe(gunzip)), `examples/${example.id}/`, destination, (top) => written.add(top));
     } finally {
-      // Extraction stops reading once it passed the folder; the rest of the download is dropped.
       gunzip.destroy();
       body.destroy();
     }
@@ -164,35 +126,27 @@ export async function copyExample(example: ExamplePreset, destination: string, {
   }
 }
 
-/** Requests the repository tarball for one ref. */
 function download(ref: string, signal: AbortSignal): Promise<Response> {
   const encoded = ref.split('/').map(encodeURIComponent).join('/');
   return fetch(`https://codeload.github.com/${REPOSITORY}/tar.gz/${encoded}`, { headers: { 'user-agent': USER_AGENT }, signal });
 }
 
-/** The project's npm name from the directory it was copied into; the e2e project beside a native app gets `-e2e`. */
 function packageName(destination: string, example: ExamplePreset): string | undefined {
   const base = path.basename(path.resolve(destination)).toLowerCase().replace(/[^a-z0-9._-]+/gu, '-').replace(/^[._-]+/u, '');
   if (base === '') return undefined;
   return example.project === '.' ? base : `${base}-e2e`;
 }
 
-/**
- * Names the copied project after its directory and points `e2e` and the
- * `@e2e-dev/*` packages at the ranges this CLI writes. An example's pins are
- * bumped by hand and can trail the release its tag marks by several minors.
- * The manifest module, and the schema library it brings, loads here: the CLI
- * reads this file to define `--example` before any copy.
- */
 async function adaptManifest(projectDir: string, name: string | undefined): Promise<void> {
   if (!existsSync(path.join(projectDir, 'package.json'))) return;
   const { readPackage, serializePackage } = await import('./package.ts');
   const { manifest, original } = readPackage(projectDir);
   const runner = packageVersion(import.meta.url, '../../../package.json', '0.0.0');
+  const runnerRange = runner === '0.0.0' ? undefined : dependencyRange(runner);
   const pin = (section: Readonly<Record<string, string>> | undefined) => section === undefined ? undefined : Object.fromEntries(
     Object.entries(section).map(([dependency, range]) => [
       dependency,
-      (dependency === 'e2e' ? runner === '0.0.0' ? undefined : dependencyRange(runner) : recordedSiblingRange(dependency)) ?? range,
+      (dependency === 'e2e' ? runnerRange : recordedSiblingRange(dependency)) ?? range,
     ]),
   );
   const dependencies = pin(manifest.dependencies);
@@ -206,12 +160,6 @@ async function adaptManifest(projectDir: string, name: string | undefined): Prom
   writeFileSync(path.join(projectDir, 'package.json'), serializePackage(adapted, original), 'utf8');
 }
 
-/**
- * Writes the regular files of a tar stream that sit under `<root>/<folder>`
- * into `destination`, without the leading part, and stops reading once the
- * stream has moved past the folder (git archives list paths in order). Paths
- * that would leave `destination` are refused. Returns how many files were written.
- */
 export async function extractFolder(
   source: AsyncIterable<Buffer>,
   folder: string,
@@ -221,7 +169,6 @@ export async function extractFolder(
   let files = 0;
   let inside = false;
   for await (const entry of readTar(source)) {
-    // Every entry of a git archive sits under one `<repo>-<ref>/` directory.
     const relative = entry.path.slice(entry.path.indexOf('/') + 1);
     if (!relative.startsWith(folder)) {
       if (inside) break;
@@ -251,17 +198,16 @@ interface TarEntry {
   readonly path: string;
   readonly type: 'file' | 'directory' | 'other';
   readonly mode: number;
-  /** The file's bytes; empty for anything but a file. */
   readonly data: Buffer;
+}
+
+function tarEntryType(flag: string): TarEntry['type'] {
+  if (flag === '0' || flag === '\0' || flag === '7') return 'file';
+  return flag === '5' ? 'directory' : 'other';
 }
 
 const BLOCK = 512;
 
-/**
- * Parses a POSIX tar stream: ustar names with their prefix, pax `path`
- * records, and GNU long names. Links and other special entries come back as
- * `other` and are never written.
- */
 async function* readTar(source: AsyncIterable<Buffer>): AsyncGenerator<TarEntry> {
   const reader = new ByteReader(source[Symbol.asyncIterator]());
   let longName: string | undefined;
@@ -281,7 +227,7 @@ async function* readTar(source: AsyncIterable<Buffer>): AsyncGenerator<TarEntry>
     }
     const name = longName ?? joinUstarName(text(header.subarray(345, 500)), text(header.subarray(0, 100)));
     longName = undefined;
-    const type = flag === '0' || flag === '\0' || flag === '7' ? 'file' : flag === '5' ? 'directory' : 'other';
+    const type = tarEntryType(flag);
     let data = Buffer.alloc(0);
     if (type === 'file') {
       const body = await reader.read(padded);
@@ -294,12 +240,10 @@ async function* readTar(source: AsyncIterable<Buffer>): AsyncGenerator<TarEntry>
   }
 }
 
-/** A ustar name with its prefix field, when there is one. */
 function joinUstarName(prefix: string, name: string): string {
   return prefix === '' ? name : `${prefix}/${name}`;
 }
 
-/** The `path` record of a pax extended header: `<length> path=<value>\n` lines. */
 function paxPath(content: Buffer): string | undefined {
   let offset = 0;
   while (offset < content.length) {
@@ -314,26 +258,22 @@ function paxPath(content: Buffer): string | undefined {
   return undefined;
 }
 
-/** A NUL-terminated header field as text. */
 function text(field: Buffer): string {
   const end = field.indexOf(0);
   return field.subarray(0, end === -1 ? field.length : end).toString('utf8');
 }
 
-/** A NUL- or space-terminated octal header field. */
 function octal(field: Buffer): number {
   const value = Number.parseInt(text(field).trim() || '0', 8);
   return Number.isFinite(value) ? value : 0;
 }
 
-/** Reads exact byte counts from a stream of chunks. */
 class ByteReader {
   private chunks: Buffer[] = [];
   private length = 0;
 
   constructor(private readonly source: AsyncIterator<Buffer>) {}
 
-  /** The next `size` bytes, or undefined when the stream ends first. */
   async read(size: number): Promise<Buffer | undefined> {
     if (!(await this.fill(size))) return undefined;
     const all = this.chunks.length === 1 ? this.chunks[0]! : Buffer.concat(this.chunks);
@@ -343,7 +283,6 @@ class ByteReader {
     return all.subarray(0, size);
   }
 
-  /** Discards the next `size` bytes without joining them; false when the stream ends first. */
   async skip(size: number): Promise<boolean> {
     let remaining = size;
     while (remaining > 0) {

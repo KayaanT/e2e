@@ -1,31 +1,13 @@
-/**
- * A string placeholder query compares after whitespace normalization, as core
- * resolves it for every other engine: runs of whitespace are one space and the
- * ends are trimmed, on the attribute and on the query. Exact stays whole and
- * case-sensitive, substring stays case-insensitive, and a RegExp is passed
- * through as before. The fixture is `/placeholders`.
- */
-
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { EngineCleanupContext, EngineHandle, LocatorExpression, OperationContext, TextPattern } from '@e2e-dev/core/engine';
-import { web } from '../../src/index.ts';
+import type { EngineCall, LocatorExpression, TextPattern } from '@e2e-dev/core/engine';
+import type { WebEngine } from '../../src/index.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { ignoreTrace, noSecrets } from '../helpers/secrets.ts';
+import { appAt, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
-/** A cleanup budget long enough for the browser to close. */
-function cleanup(): EngineCleanupContext {
-  return { signal: new AbortController().signal, timeoutMs: 30_000 };
+function operation(): EngineCall {
+  return call({ timeoutMs: 30_000 });
 }
 
-/** An operation of the one attempt this file runs. */
-function operation(attemptId: string): OperationContext {
-  return { signal: new AbortController().signal, timeoutMs: 30_000, runId: 'run-placeholders', attemptId, origin: 'test' };
-}
-
-/** A placeholder query for `value`. */
 function byPlaceholder(value: TextPattern): LocatorExpression {
   return { kind: 'query', query: { kind: 'placeholder', value } };
 }
@@ -33,41 +15,39 @@ function byPlaceholder(value: TextPattern): LocatorExpression {
 const exact = (value: string): TextPattern => ({ kind: 'string', value, exact: true });
 const substring = (value: string): TextPattern => ({ kind: 'string', value, exact: false });
 
-/** Initializes the engine for the fixture app. */
-async function boot(engine: EngineHandle, app: FixtureApp): Promise<void> {
-  await engine.init!({
-    runId: 'run-placeholders',
-    targetName: 'web',
-    projectRoot: process.cwd(),
-    app: { site: new URL(app.url).hostname },
-    env: {},
-    headed: false,
-    workerSlot: 0,
-    log: () => undefined,
-    signal: new AbortController().signal,
-  });
+interface Booted {
+  readonly engine: WebEngine;
+  readonly worker: AnyWorker;
+  readonly opened: OpenedHandle;
+}
+
+async function boot(app: FixtureApp): Promise<Booted> {
+  const { engine, worker } = await startWorker({}, { app: appAt(undefined, { site: new URL(app.url).hostname }) });
+  return { engine, worker, opened: await openHandle(worker) };
+}
+
+async function shutdown(booted: Booted | undefined): Promise<void> {
+  await booted?.opened.close();
+  await booted?.worker.dispose({ signal: AbortSignal.timeout(30_000) });
 }
 
 describe('a string placeholder query', () => {
   let app: FixtureApp;
-  let artifactsDir: string;
-  const engine = web();
-  const op = operation('placeholders-1');
-  const testIds = (value: TextPattern) => engine.locate!(byPlaceholder(value), op).then((nodes) => nodes.map((node) => node.testId));
+  let booted: Booted | undefined;
+  let handle: AnySurface;
+  const op = operation();
+  const testIds = (value: TextPattern) => handle.locate(byPlaceholder(value), op).then((nodes) => nodes.map((node) => node.testId));
 
   beforeAll(async () => {
     app = await startFixtureApp();
-    artifactsDir = mkdtempSync(path.join(tmpdir(), 'e2e-placeholders-'));
-    await boot(engine, app);
-    await engine.startAttempt!({ attemptId: 'placeholders-1', artifactsDir, signal: new AbortController().signal, resolveSecret: noSecrets, ...ignoreTrace });
-    await engine.session!.open!(`${app.url}/placeholders`, op);
+    booted = await boot(app);
+    ({ opened: { handle } } = booted);
+    await handle.navigate({ url: `${app.url}/placeholders` }, op);
   });
 
   afterAll(async () => {
-    await engine.endAttempt!(cleanup());
-    await engine.dispose!(cleanup());
+    await shutdown(booted);
     await app.close();
-    rmSync(artifactsDir, { recursive: true, force: true });
   });
 
   it('matches exactly after normalizing whitespace on both sides', async () => {

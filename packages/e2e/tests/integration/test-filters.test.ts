@@ -1,15 +1,3 @@
-/**
- * Test filters (`filters` in the config, run with `--changed-since` /
- * `changedSince`) through the runner, the public `e2e/runner` API, and the
- * built CLI on the fake engine: what a filter is given, what it leaves out
- * and why, a run it leaves empty booting nothing, a filter that fails or
- * outruns the deadline leaving nothing out, the tests a filter scores
- * starting first, interrupts, `e2e list` as the dry run, and each shard
- * judging only its own slice. Each project here is
- * a git repository whose `feature` branch changes `src/app.ts`, judged with
- * `changedSince: 'main'`, outside CI.
- */
-
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -39,15 +27,8 @@ afterEach(() => {
 
 type Target = NonNullable<E2EConfig['targets']>[number];
 
-/** The environment of every run here: outside CI. */
 const LOCAL_ENV: NodeJS.ProcessEnv = { ...process.env, CI: '', GITHUB_ACTIONS: '' };
 
-/**
- * A fixture project removed after the test, made a git repository: `files`
- * and `src/app.ts` are the base commit on `main`, and the `feature` branch,
- * checked out, commits `change` (`src/app.ts` edited unless given). Files
- * the runs write later are ignored, so the change stays what was committed.
- */
 function fixture(files: Readonly<Record<string, string>>, change: Readonly<Record<string, string>> = { 'src/app.ts': 'export const version = 2;\n' }): FixtureProject {
   const created = createProject(files);
   projects.push(created);
@@ -59,12 +40,10 @@ function fixture(files: Readonly<Record<string, string>>, change: Readonly<Recor
   return created;
 }
 
-/** The merge base the filters judge the fixture's change from: the tip of `main`. */
 function baseOf(project: FixtureProject): string {
   return runGit(project.dir, 'rev-parse', 'main');
 }
 
-/** `listExisting` outside CI on one fake target, judging the change since `main` unless `options` says otherwise. */
 function listExisting(project: FixtureProject, options: Omit<Partial<ListOptions>, 'config'> & { config?: Partial<E2EConfig> } = {}) {
   return listProjectAs(project, {
     env: LOCAL_ENV,
@@ -74,32 +53,26 @@ function listExisting(project: FixtureProject, options: Omit<Partial<ListOptions
   });
 }
 
-/** `runExisting` outside CI, judging the change since `main` unless `runOptions` says otherwise. */
 function runExisting(project: FixtureProject, options: RunProjectOptions) {
   return runProjectAs(project, { ...options, runOptions: { env: LOCAL_ENV, changedSince: 'main', ...options.runOptions } });
 }
 
-/** A test file declaring one empty test, with `options` (such as `{ tags: ['smoke'] }`) when given. */
 function testFile(title: string, options?: string): string {
   return `import { test } from 'e2e';\ntest(${JSON.stringify(title)}, ${options === undefined ? '' : `${options}, `}async () => {});\n`;
 }
 
-/** Three one-test files, `alpha`, `beta`, and `gamma`, in that order. */
 const THREE_TESTS = {
   'tests/alpha.e2e.ts': testFile('alpha'),
   'tests/beta.e2e.ts': testFile('beta'),
   'tests/gamma.e2e.ts': testFile('gamma'),
 } as const;
 
-/** A test file declaring one test, `gamma`, that throws. */
 const FAILING_GAMMA = "import { test } from 'e2e';\ntest('gamma', async () => { throw new Error('gamma broke'); });\n";
 
-/** A candidate's own title: the last of its title path. */
 function titleOf(test: TestFilterCandidate): string {
   return test.titlePath.at(-1)!;
 }
 
-/** A filter that leaves nothing out and scores the tests titled by the keys of `scores`. */
 function scoring(name: string, scores: Readonly<Record<string, number>>): TestFilter {
   return {
     name,
@@ -110,7 +83,6 @@ function scoring(name: string, scores: Readonly<Record<string, number>>): TestFi
   };
 }
 
-/** A filter that leaves out every test but those titled `keep`, each with a reason naming it. */
 function keepOnly(name: string, keep: readonly string[]): TestFilter {
   return {
     name,
@@ -120,7 +92,6 @@ function keepOnly(name: string, keep: readonly string[]): TestFilter {
   };
 }
 
-/** `filter` deciding as before, with `calls` recording what each call was handed: the candidates and the context. */
 function recording(filter: TestFilter) {
   const calls: { readonly tests: readonly TestFilterCandidate[]; readonly context: TestFilterContext }[] = [];
   const recorded: TestFilter = {
@@ -133,41 +104,34 @@ function recording(filter: TestFilter) {
   return { filter: recorded, calls };
 }
 
-/**
- * A fake target whose engine `prepare` writes `prepared` into `dir` and whose
- * app command logs `app` to `startup.log` there, so a run that boots either
- * leaves a file behind.
- */
 async function markedTarget(dir: string): Promise<Target> {
-  const fake = createFakeEngine({ state: true }).engine;
+  const fake = createFakeEngine({ storage: true }).engine;
   const port = await freePort();
   return {
     name: 'fake',
     engine: {
       ...fake,
-      async prepare() {
+      async provision() {
         writeFileSync(path.join(dir, 'prepared'), '');
+        return {};
       },
     },
     app: { url: `http://127.0.0.1:${port}`, command: { executable: process.execPath, args: ['server.cjs', String(port)] } },
   };
 }
 
-/** The report the last run wrote to disk, schema-checked. */
 function reportOf(project: FixtureProject): Report1Document {
   const report = JSON.parse(readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8')) as Report1Document;
   assertValidReport(report);
   return report;
 }
 
-/** One report row by its test title. */
 function row(report: Report1Document, title: string) {
   const found = report.run.results.find((result) => result.titlePath.at(-1) === title);
   if (found === undefined) throw new Error(`no row titled "${title}"; got ${report.run.results.map((result) => result.titlePath.join(' > ')).join(', ')}`);
   return found;
 }
 
-/** The titles of the ordinary tests the run executed, sorted. */
 function executedTests(report: Report1Document): string[] {
   return report.run.results
     .filter((result) => result.kind === 'test' && result.selected)
@@ -175,14 +139,12 @@ function executedTests(report: Report1Document): string[] {
     .toSorted();
 }
 
-/** Run events as short strings: setup steps with their state, notices with target and message, else the type. */
 function describeEvent(event: RunEvent): string {
   if (event.type === 'setup') return `setup:${event.step.kind}${event.step.kind === 'filter' ? `(${event.step.name})` : ''}:${event.state}`;
   if (event.type === 'notice') return `notice:${event.target}:${event.message}`;
   return event.type;
 }
 
-/** A file-backed config on the fake engine for the CLI, `filters` the source of its `filters` list. */
 function cliConfig(filters: string): string {
   return `import { appendFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -191,7 +153,7 @@ import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
 
 export default {
   tests: 'tests/**/*.e2e.ts',
-  targets: [{ name: 'fake', engine: createFakeEngine({ state: true }).engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine: createFakeEngine({ storage: true }).engine, app: FAKE_APP }],
   workers: 1,
   cache: 'off',
   filters: ${filters},
@@ -199,7 +161,6 @@ export default {
 `;
 }
 
-/** Runs one CLI command in `project`, outside CI and without color, with `env` over the process environment; filters need `--changed-since main` to run. */
 function cli(project: FixtureProject, args: readonly string[], env: NodeJS.ProcessEnv = {}) {
   const result = spawnSync(process.execPath, [CLI, ...args], {
     cwd: project.dir,
@@ -230,8 +191,6 @@ describe('test filters on a run', () => {
     expect(outcome.exitCode).toBe(0);
     expect(outcome.status).toBe('passed');
 
-    // The filter got the collected tests by id, file, title path, and tags,
-    // never their bodies, plus the run's context.
     expect(calls).toHaveLength(1);
     const [{ tests, context }] = calls as [(typeof calls)[number]];
     expect(tests.map((test) => ({ ...test }))).toEqual(
@@ -252,8 +211,6 @@ describe('test filters on a run', () => {
     expect(report.run.filters).toEqual([{ name: 'areas', candidates: 3, excluded: 2 }]);
     expect(report.run.changes).toEqual({ base, files: 1 });
 
-    // Collection, then the change, then the filter as its own setup step
-    // narrating through notices, then its summary, and only then the plan.
     const plan = events.indexOf('collected');
     expect(plan).toBeGreaterThan(0);
     expect(events.slice(0, plan + 1)).toEqual([
@@ -273,7 +230,7 @@ describe('test filters on a run', () => {
   it('calls no filter without changedSince through the public e2e/runner run(), and applies them with it', async () => {
     const project = fixture(THREE_TESTS);
     const { filter, calls } = recording(keepOnly('areas', ['alpha']));
-    const config = { targets: [{ name: 'fake', engine: createFakeEngine({ state: true }).engine, app: FAKE_APP }], filters: [filter] } satisfies E2EConfig;
+    const config = { targets: [{ name: 'fake', engine: createFakeEngine({ storage: true }).engine, app: FAKE_APP }], filters: [filter] } satisfies E2EConfig;
 
     const unfiltered = await publicRunner.run({ cwd: project.dir, config });
     expect(unfiltered.exitCode).toBe(0);
@@ -296,7 +253,6 @@ describe('test filters on a run', () => {
     expect(outcome.report.run.errors).toEqual([]);
     expect(outcome.exitCode).toBe(0);
     const report = reportOf(project);
-    /** Each row of the test titled `title`: its repeat, whether it ran, and the filter that left it out. */
     const rows = (title: string) =>
       report.run.results.filter((result) => result.titlePath.at(-1) === title).map((result) => [result.repeat, result.selected, result.skip?.filter]);
     expect(rows('alpha')).toEqual([[0, true, undefined], [1, true, undefined], [2, true, undefined]]);
@@ -322,7 +278,6 @@ describe('test filters on a run', () => {
     expect(events).toContain('notice:filter:areas left out all 3 tests');
     expect(events).toContain('collected');
     expect(events.filter((event) => event.startsWith('setup:') && !/^setup:(collect|filter)/.test(event))).toEqual([]);
-    // The run still began: the earlier evidence is gone and this report replaced it.
     expect(existsSync(stale)).toBe(false);
     const report = reportOf(project);
     expect(report.run.results.map((result) => result.selected)).toEqual([false, false, false]);
@@ -336,7 +291,7 @@ describe('test filters on a run', () => {
       name: 'fake',
       engine: {
         ...fake,
-        prepare() {
+        provision() {
           throw new Error('no simulator');
         },
       },
@@ -389,7 +344,6 @@ describe('test filters on a run', () => {
     expect(existsSync(prepared)).toBe(false);
     expect(existsSync(startupLog)).toBe(false);
 
-    // The markers are real: the same target with work to do prepares its engine and starts its app.
     const ran = await runExisting(project, { config: { targets: [await markedTarget(project.dir)] } });
     expect(ran.report.run.errors).toEqual([]);
     expect(ran.exitCode).toBe(0);
@@ -414,7 +368,6 @@ describe('when the filters run', () => {
   it('calls no filter, asks no git, and says nothing without changedSince, on run and list, recording no change and no filter', async () => {
     const project = createProject(THREE_TESTS);
     projects.push(project);
-    // A .git file naming no repository fails every git call here, where git would otherwise find the package's own checkout.
     writeFileSync(path.join(project.dir, '.git'), 'gitdir: nowhere\n');
     const { filter, calls } = recording(keepOnly('areas', []));
     const notices: string[] = [];
@@ -432,12 +385,10 @@ describe('when the filters run', () => {
     expect(listed.pairs.map((pair) => pair.disposition)).toEqual(['run', 'run', 'run']);
     expect(calls).toEqual([]);
     expect(notices).toEqual([]);
-    // With changedSince, git is asked, and fails.
     await expect(listExisting(project, { config: { filters: [filter] } })).rejects.toMatchObject({ code: 'INVALID_CHANGED_SINCE' });
   });
 
   it('hands the filters every test, even one whose setup file changed, and their answer stands', async () => {
-    /** The setup file, with `edit` as its last line. */
     const setupFile = (edit: string) => `import { test } from 'e2e';
 test.setup('sign in', { sessions: ['member'] }, async ({ app, session }) => {
   await app.open();
@@ -467,7 +418,6 @@ ${edit}
       name: 'jev',
       filter: (tests) => {
         call += 1;
-        // The first call keeps beta; asked again about beta alone, it would leave it out.
         const leave = call === 1 ? tests.filter((test) => titleOf(test) === 'gamma') : tests;
         return { exclude: Object.fromEntries(leave.map((test) => [test.id, 'Jev: 5% likely affected'])) };
       },
@@ -517,14 +467,12 @@ ${edit}
       { name: 'areas', candidates: 3, excluded: 1 },
     ]);
     expect(notices).toContain('warning: boom failed, so it leaves nothing out: kaboom');
-    // A step that left nothing out never reads as done.
     expect(finished).toEqual([{ name: 'slow', outcome: 'timed-out' }, { name: 'boom', outcome: 'failed' }, { name: 'areas', outcome: undefined }]);
   });
 
   it('fails an empty selection with NO_TESTS before asking git or calling a filter, on run and list', async () => {
     const project = fixture(THREE_TESTS);
     const { filter, calls } = recording(keepOnly('areas', []));
-    // A ref git cannot measure from proves git was never asked.
     const outcome = await runExisting(project, { config: { filters: [filter] }, runOptions: { grep: [/nothing/], changedSince: 'nope' } });
     expect(outcome.exitCode).toBe(2);
     expect(outcome.report.run.errors).toEqual([expect.objectContaining({ code: 'NO_TESTS', phase: 'collection' })]);
@@ -537,7 +485,6 @@ ${edit}
     const project = fixture({ ...THREE_TESTS, 'e2e.config.ts': cliConfig('[]') });
     const warning = 'warning: --changed-since: the config has no filters, so every test runs';
     const notices: string[] = [];
-    // A ref git cannot measure from proves git was never asked.
     const outcome = await runExisting(project, {
       config: { filters: [] },
       runOptions: { changedSince: 'nope', onEvent: (event) => { if (event.type === 'notice' && event.target === 'filter') notices.push(event.message); } },
@@ -557,7 +504,6 @@ ${edit}
   });
 
   it('ignores a collected test a filter names but was not given, such as one outside the shard, whose fate stands', async () => {
-    /** A filter that leaves out the test titled `title`, found by renaming the first test it is given. */
     const naming = (name: string, from: string, title: string): TestFilter => ({
       name,
       filter: (tests) => ({ exclude: { [tests[0]!.id.replaceAll(from, title)]: 'unaffected' } }),
@@ -612,7 +558,6 @@ ${edit}
 describe('starting the likeliest tests first', () => {
   const RANKED = 'ranked 2 of 3 tests by relevance, likeliest first';
 
-  /** Runs `files` with `filters` and `runOptions`, returning the titles of the tests in the order they started, and what the run left. */
   async function started(files: Readonly<Record<string, string>>, filters: readonly TestFilter[], runOptions: Partial<RunProjectOptions['runOptions']> = {}) {
     const project = fixture(files);
     const titles: string[] = [];
@@ -634,14 +579,11 @@ describe('starting the likeliest tests first', () => {
   it('starts the tests a filter scored highest first, whatever their file order, says so once before the plan, and leaves the report in test order', async () => {
     const { titles, events, outcome, report } = await started(THREE_TESTS, [scoring('areas', { gamma: 1, alpha: 0.3 })]);
     expect(outcome.exitCode).toBe(0);
-    // gamma is in the top band, alpha in a band below it, and no filter scored beta.
     expect(titles).toEqual(['gamma', 'alpha', 'beta']);
     expect(events.filter((event) => event.includes('ranked'))).toEqual([`notice:filter:${RANKED}`]);
     expect(events.indexOf(`notice:filter:${RANKED}`)).toBeLessThan(events.indexOf('collected'));
-    // The line follows the filter's own summary.
     expect(events).toContain('notice:filter:areas kept all 3 tests');
     expect(events.indexOf('notice:filter:areas kept all 3 tests')).toBeLessThan(events.indexOf(`notice:filter:${RANKED}`));
-    // Dispatch order is not report order, and the report says nothing of the scores.
     expect(report.run.results.map((result) => result.titlePath.at(-1))).toEqual(['alpha', 'beta', 'gamma']);
     expect(report.run.filters).toEqual([{ name: 'areas', candidates: 3, excluded: 0 }]);
   });
@@ -750,7 +692,6 @@ describe('what a filter is told', () => {
     expect(told(project.dir, [])).toEqual(['areas: config e2e.config.ts']);
     expect(told(project.dir, ['--config', 'e2e.ci.config.ts'])).toEqual(['areas: config e2e.ci.config.ts']);
     expect(told(path.join(project.dir, 'apps', 'web'), ['--config', 'e2e.ci.config.ts'])).toEqual(['areas: config apps/web/e2e.ci.config.ts']);
-    // Git lists a symlinked config under the link's own path.
     symlinkSync('e2e.ci.config.ts', path.join(project.dir, 'e2e.link.config.ts'));
     expect(told(project.dir, ['--config', 'e2e.link.config.ts'])).toEqual(['areas: config e2e.link.config.ts']);
 
@@ -778,12 +719,8 @@ describe('interrupting a filter that ignores its signal', () => {
       env: { ...LOCAL_ENV, NO_COLOR: '1' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    // Nothing reads stdout until the CLI was told to stop, so its pipe backs up
-    // meanwhile. A `readable` listener, not a pause, holds it: Node resumes a
-    // paused child stream, dropping what it holds, once the child exits.
     const chunks: Buffer[] = [];
     let reading = false;
-    /** Takes what stdout holds, once the test reads it. */
     const take = (): void => {
       if (!reading) return;
       for (let chunk = child.stdout.read() as Buffer | null; chunk !== null; chunk = child.stdout.read() as Buffer | null) chunks.push(chunk);
@@ -892,7 +829,6 @@ describe('e2e list with filters', () => {
     } },
   ]`),
     });
-    // Without --changed-since no filter runs, and nothing is said.
     const unfiltered = cli(project, ['list', '--reporter', 'json']);
     expect(unfiltered.exitCode, unfiltered.output).toBe(0);
     expect((JSON.parse(unfiltered.stdout) as { pairs: ListedPair[] }).pairs.map((pair) => pair.disposition)).toEqual(['run', 'run', 'run']);

@@ -1,14 +1,6 @@
-/** Runner-owned agent error classification. */
-
 import { classifyError, E2EError, isE2EError, type ErrorCategory } from '../internal/errors.ts';
 import type { AgentErrorCode } from '../types.ts';
 
-/**
- * What a `blocked` verdict names as the obstacle. Mirrors the platform's
- * categories exactly: the first four have external owners (fix the
- * credential, the environment, the seed data, the setup); `automation` means
- * the agent itself ran out of room and says nothing about the product.
- */
 export type BlockedCategory =
   | 'credentials'
   | 'environment'
@@ -16,13 +8,6 @@ export type BlockedCategory =
   | 'test_setup'
   | 'automation';
 
-/**
- * The single source of truth for the closed agent code set: exit/result class
- * for every code, the blocked category for codes a `blocked` verdict may
- * carry, and whether the code means no model answered at all. The model never
- * selects a code, a category, or a blocked category — everything derives from
- * this table.
- */
 export const AGENT_CODE_TABLE: Readonly<
   Record<AgentErrorCode, { category: ErrorCategory; blockedCategory?: BlockedCategory; modelUnreachable?: true }>
 > = {
@@ -52,43 +37,26 @@ export const AGENT_CODE_TABLE: Readonly<
   STEP_NO_CONCLUSION: { category: 'test' },
   ASSERTION_FAILED: { category: 'test' },
   ASSERTION_INCONCLUSIVE: { category: 'test' },
-  // A stale recording is committed test data to re-record, not a product
-  // failure: every attempt replays the same entry, so a retry cannot help.
   REPLAY_STALE: { category: 'configuration' },
-  // A step the committed cache does not cover: recorded or rewritten, never retried into passing.
   REPLAY_MISSING: { category: 'configuration' },
 };
 
-/** Exit/result class per code; derived from the one table. */
 export const CATEGORY_BY_CODE: Readonly<Record<AgentErrorCode, ErrorCategory>> =
   Object.fromEntries(
     Object.entries(AGENT_CODE_TABLE).map(([code, entry]) => [code, entry.category]),
   ) as Record<AgentErrorCode, ErrorCategory>;
 
-/** The codes that mean no model answered; derived from the one table. */
 export const MODEL_UNREACHABLE_CODES: ReadonlySet<string> = new Set(
   Object.entries(AGENT_CODE_TABLE)
     .filter(([, entry]) => entry.modelUnreachable === true)
     .map(([code]) => code),
 );
 
-/**
- * True when a failure means no model answered: none was configured, the
- * provider returned an error (a rejected or missing key, a rate limit, a
- * 5xx), or the stall guard cut off a request that got no response. Such a
- * failure is a verdict on the model's reachability, never on the app, so it
- * implicates no recorded flow. A model that answered with something unusable
- * (`MODEL_OUTPUT_INVALID`, `CONTEXT_OVERFLOW`), refused the request
- * (`MODEL_REFUSED`), or a step that ran out of time
- * (`STEP_TIMEOUT`, even while a request was open) is not this: the screen the
- * model was shown may be what went wrong.
- */
 export function isModelUnreachable(error: unknown): boolean {
   if (!isE2EError(error)) return false;
   return MODEL_UNREACHABLE_CODES.has(error.code);
 }
 
-/** Cross-realm identity marker, mirroring `internal/errors.ts`. */
 const AGENT_ERROR_MARKER = Symbol.for('e2e.agent-error.v1');
 
 /**
@@ -98,7 +66,7 @@ const AGENT_ERROR_MARKER = Symbol.for('e2e.agent-error.v1');
  */
 export class AgentError extends E2EError {
   /** Closed union, assigned by the runner, never taken from model text. */
-  readonly code: AgentErrorCode;
+  override readonly code: AgentErrorCode;
   /** Sanitized, bounded prose; the same value as `message`. */
   readonly explanation: string;
   /** Artifact path, present only when evidence was captured and permitted. */
@@ -121,28 +89,14 @@ export class AgentError extends E2EError {
   }
 }
 
-/**
- * A throw from a test's action observer hook. It fails the step, but it is the
- * test's own failure: it says nothing about the actions, so the step's
- * recording is neither kept nor evicted for it.
- */
 export class ActionHookError extends AgentError {}
 
-/** The closed agent code set, derived from the one classification table. */
 const AGENT_CODES: ReadonlySet<string> = new Set(Object.keys(CATEGORY_BY_CODE));
 
-/**
- * True for a code in the closed agent code set. A set lookup, never `in` on
- * the table, so a name the table inherits (`constructor`, `toString`) is not a code.
- */
 export function isAgentErrorCode(value: unknown): value is AgentErrorCode {
   return typeof value === 'string' && AGENT_CODES.has(value);
 }
 
-/**
- * Maps any runner error raised inside an invocation onto the closed agent code
- * set. Model prose can never select a code.
- */
 export function toAgentError(cause: unknown): AgentError {
   if (isAgentError(cause)) return cause;
   const classified = classifyError(cause);

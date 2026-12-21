@@ -71,7 +71,6 @@ function checkCoverage(inputs: readonly ShardInput[]): void {
     if (runIds.has(input.document.run.id)) throw new Error(`shard ${input.shard.index} repeats another shard's run id`);
     runIds.add(input.document.run.id);
   }
-  // Report the first gap without walking a potentially large declared total.
   const gap = inputs.findIndex((input, index) => input.shard.index !== index + 1);
   if (gap !== -1 || inputs.length !== first.shard.total) {
     const missing = gap === -1 ? inputs.length + 1 : gap + 1;
@@ -82,8 +81,6 @@ function checkCoverage(inputs: readonly ShardInput[]): void {
 function sameOrigin(first: string | undefined, other: string | undefined, sameConfig: boolean): boolean {
   if (first === other) return true;
   if (!sameConfig || first === undefined || other === undefined) return false;
-  // The digest includes the declared app URL. Only the assigned port can
-  // differ between shards with matching declarations on a literal loopback.
   const a = URL.parse(first);
   const b = URL.parse(other);
   return a !== null && b !== null && a.origin === first && b.origin === other &&
@@ -91,8 +88,8 @@ function sameOrigin(first: string | undefined, other: string | undefined, sameCo
 }
 
 function engineIdentity(target: Target): string {
-  const { name, version, spiVersion } = target.engine;
-  return JSON.stringify([name, version, spiVersion, target.capabilities.toSorted(), target.artifactCapabilities.toSorted(), target.stateCapability]);
+  const { name, version } = target.engine;
+  return JSON.stringify([name, version]);
 }
 
 function checkRun(first: Run, other: Run, index: number, warnings: string[]): void {
@@ -184,8 +181,6 @@ function mergeResults(inputs: readonly ShardInput[]) {
 }
 
 function mergedStatus(exitCode: Run['exitCode'], runs: readonly Run[], hasRunErrors: boolean): Run['status'] {
-  // The shard builders already examined their setup and test failures. A merge
-  // remains blocked only when every non-passing shard was itself blocked.
   const nonPassing = runs.filter((run) => run.exitCode !== 0);
   if (exitCode === 1 && !hasRunErrors && nonPassing.length > 0 && nonPassing.every((run) => run.status === 'blocked')) {
     return 'blocked';
@@ -220,15 +215,14 @@ export function mergeShardReports(shards: readonly ShardInput[], ci?: CiInfo): M
   const runs = inputs.map((input) => input.document.run);
   const summary = summarizeResults(results, serialGroups);
   const errors = runs.flatMap((run) => run.errors);
-  // Fresh shards already report why they stopped. Only a folded shard
-  // can bring back an interrupted verdict from an earlier invocation.
   const interruptions = new Map(inputs.map((input) => [input.shard.index, input.carriedInterruptions]));
   const interruptedHistory = results.some((row) => {
     if (!row.selected || row.status !== 'interrupted') return false;
     if (row.shard !== undefined) return interruptions.get(row.shard)?.has(row.id) === true;
     return inputs.some((input) => input.carriedInterruptions.has(row.id));
   });
-  const resultExitCode = interruptedHistory ? 130 : summary.failed > 0 ? 1 : 0;
+  const testExitCode = summary.failed > 0 ? 1 : 0;
+  const resultExitCode = interruptedHistory ? 130 : testExitCode;
   const exitCode = combineExitCodes([...runs.map((run) => run.exitCode), resultExitCode]);
   const status = mergedStatus(exitCode, runs, errors.length > 0);
   const usage = runs.slice(1).reduce((total, run) => combineReportUsage(total, run.usage, results.length), { ...first.usage, discoveredResults: results.length });
@@ -246,6 +240,7 @@ export function mergeShardReports(shards: readonly ShardInput[], ci?: CiInfo): M
       ...(run.ci === undefined ? {} : { ci: run.ci }),
       ...(run.changes === undefined ? {} : { changes: run.changes }),
       ...(run.filters === undefined ? {} : { filters: run.filters }),
+      ...(run.systemLoad === undefined ? {} : { systemLoad: run.systemLoad }),
     })),
   };
   return {

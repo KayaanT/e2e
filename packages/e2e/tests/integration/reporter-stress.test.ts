@@ -1,9 +1,3 @@
-/**
- * Reporters written every way a project might write one, good and bad, run
- * through the built CLI together: none can change the run's outcome, break
- * another reporter, feed itself, or put anything on stdout but a document.
- */
-
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -29,7 +23,6 @@ test('prints nothing', () => {});
 test.skip('is skipped', () => {});
 `;
 
-/** A config whose reporters are `reporters`, source text evaluated in the config module. */
 const config = (reporters: string): string => `import { appendFileSync, writeFileSync } from 'node:fs';
 import { defineEngine } from 'e2e/engine';
 
@@ -48,14 +41,13 @@ class Counting {
 }
 
 export default {
-  targets: [{ name: 'headless', engine: defineEngine({ name: 'noop', version: '1', spiVersion: 1, platform: 'test' }) }],
+  targets: [{ name: 'headless', engine: defineEngine({ name: 'noop', version: '1', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }), platform: 'test' }) }],
   workers: 1,
   secrets: { apiToken: 'stress-token-1234' },
   reporters: [${reporters}],
 };
 `;
 
-/** Reporters that misbehave in each hook, each in its own way. */
 const HOSTILE = `
     { name: 'throws-first', onEvent() { throw new Error('first event'); } },
     { name: 'throws-on-output', onEvent(event) { if (event.type === 'output') throw new Error('no output please'); } },
@@ -68,6 +60,7 @@ const HOSTILE = `
     { name: 'not-rows', async onRunFinished() { return 'done'; } },
     { name: 'rejects-finish', async onRunFinished() { throw new Error('upload failed'); } },
     { name: 'throws-summary', onSummary() { throw new Error('summary broke'); } },
+    { name: 'rejects-summary', async onSummary() { await null; throw new Error('summary rejected'); } },
     {
       name: 'rewrites',
       onEvent(event) {
@@ -82,7 +75,6 @@ const HOSTILE = `
     },
 `;
 
-/** Reporters that print wherever they can, with the secret: none may loop, and none may leak it. */
 const CHATTY = `
     { name: 'echo', onEvent(event) { console.log('echo ' + event.type + ' stress-token-1234'); } },
     { name: 'echo-output', onEvent(event) { if (event.type === 'output') process.stderr.write('saw: ' + event.text); } },
@@ -114,13 +106,11 @@ function runCli(reporters: string, args: readonly string[] = []) {
 
 describe('reporters of every kind in one run', () => {
   it('runs hostile reporters beside list without changing the outcome, the report, or what a healthy reporter sees', () => {
-    // The witness comes last: it sees what every reporter before it left of each event.
     const { cli, project, events } = runCli(`'list', new Counting(),${HOSTILE} { name: 'witness', onEvent: seen('witness') }`);
     expect(cli.status, cli.stdout + cli.stderr).toBe(0);
     const report = JSON.parse(readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8')) as { run: { status: string; summary: { passed: number; skipped: number } } };
     expect(report.run).toMatchObject({ status: 'passed', summary: { passed: 2, skipped: 1 } });
 
-    // Each broken hook is one line, naming the reporter and the hook: list shows the live ones, stderr the rest.
     const warnings = `${cli.stdout}\n${cli.stderr}`.split('\n').filter((line) => line.startsWith('e2e: reporter '));
     for (const expected of [
       'e2e: reporter "throws-first" threw on run-started: first event; ignoring it for the rest of the run',
@@ -133,25 +123,22 @@ describe('reporters of every kind in one run', () => {
       'e2e: reporter "not-rows" returned something other than summary rows; dropped',
       'e2e: reporter "rejects-finish" failed: upload failed',
       'e2e: reporter "throws-summary" threw in onSummary: summary broke',
+      'e2e: reporter "rejects-summary" threw in onSummary: summary rejected',
     ]) {
       expect(warnings.filter((line) => line === expected), expected).toHaveLength(1);
     }
     expect(warnings.some((line) => line.startsWith('e2e: reporter "clobbers-report" cannot write'))).toBe(true);
-    // An event is every reporter's: one that assigns to it is stopped there.
     expect(warnings.some((line) => line.startsWith('e2e: reporter "rewrites" threw on output: '))).toBe(true);
     expect(warnings.some((line) => line.startsWith('e2e: reporter "retotals" threw on collected: '))).toBe(true);
     expect(events('witness').find((event) => event.type === 'collected')).toMatchObject({ total: 3 });
 
-    // The class-based reporter kept its state on `this`, and saw every event.
     const counts = JSON.parse(readFileSync(path.join(project.dir, 'counts.json'), 'utf8')) as Record<string, unknown>;
     expect(counts).toMatchObject({ 'run-started': 1, collected: 1, 'test-started': 2, 'test-finished': 3, 'run-finished': 1, status: 'passed' });
 
-    // list still shows the run and every reporter's rows.
     expect(cli.stdout).toContain('Tests  2 passed | 1 skipped (3)');
     expect(cli.stdout).toMatch(/Counts\s+counts\.json/);
     expect(cli.stdout).toMatch(/Kept\s+yes/);
 
-    // The healthy reporter saw the whole stream in order, every line once, whatever the others did.
     const witnessed = events('witness');
     const seqs = witnessed.map((event) => event.seq as number);
     expect(seqs).toEqual(seqs.toSorted((a, b) => a - b));
@@ -164,21 +151,17 @@ describe('reporters of every kind in one run', () => {
   it('lets reporters print from onEvent, timers, onRunFinished, and onSummary without feeding themselves, leaking a secret, or touching stdout but for a document', () => {
     const { cli, events } = runCli(`'junit', { name: 'witness', onEvent: seen('witness') },${CHATTY}`);
     expect(cli.status, cli.stdout + cli.stderr).toBe(0);
-    // Stdout holds the one document a reporter printed from onSummary.
     expect(cli.stdout).toMatch(/^DOCUMENT passed \d+\n$/);
     const output = `${cli.stdout}\n${cli.stderr}`;
     expect(output).not.toContain('stress-token-1234');
     expect(cli.stderr).toContain('finishing <secret:apiToken>');
     expect(cli.stderr).toContain('later <secret:apiToken>');
 
-    // What a reporter printed about an event is output too, but what it printed
-    // while handed output never came back: the stream is finite and small.
     const witnessed = events('witness');
     const outputs = witnessed.filter((event) => event.type === 'output').map((event) => event.text as string);
     expect(outputs.some((text) => text.startsWith('saw: '))).toBe(false);
     expect(outputs.some((text) => text.includes('echo output'))).toBe(false);
     expect(outputs.some((text) => text.includes('echo collected <secret:apiToken>'))).toBe(true);
-    // Each test line reached the terminal once from the runner and once from the echo.
     const lines = cli.stderr.split('\n');
     expect(lines.filter((line) => line === 'line 7')).toHaveLength(1);
     expect(lines.filter((line) => line === 'saw: line 7')).toHaveLength(1);
@@ -198,11 +181,9 @@ describe('reporters of every kind in one run', () => {
     expect(cli.status, cli.stdout + cli.stderr).toBe(0);
     const shown = cli.stdout.split('\n').filter((line) => line.startsWith('VIEW line ')).map((line) => line.slice('VIEW '.length));
     const taken = cli.stderr.split('\n').filter((line) => line.startsWith('line '));
-    // The view showed the first hundred, the runner the rest: every line once, in order.
     expect([...shown, ...taken]).toEqual(Array.from({ length: LINES }, (_, line) => `line ${line}`));
     expect(shown).toHaveLength(100);
     expect(cli.stderr.split('\n').filter((line) => line.includes('"view" threw on output: view broke'))).toHaveLength(1);
-    // What another reporter printed after the view broke reaches the terminal too.
     expect(cli.stderr).toContain('echo finished');
   }, 120_000);
 
@@ -211,7 +192,6 @@ describe('reporters of every kind in one run', () => {
     const two = runCli(`${view('one')}, ${view('two')}`);
     expect(two.cli.status).toBe(2);
     expect(two.cli.stdout + two.cli.stderr).toContain('reporters "one" and "two" are all interactive');
-    // A hook the contract dropped is no hook: the object is not a reporter.
     const dropped = runCli(`{ name: 'hooks', onOutput() {} }`);
     expect(dropped.cli.status).toBe(2);
     expect(dropped.cli.stdout + dropped.cli.stderr).toContain('at least one of onEvent, reportFiles, onRunFinished, and onSummary');

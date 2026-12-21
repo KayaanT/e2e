@@ -1,9 +1,3 @@
-/**
- * `e2e telemetry` through the built CLI: the status loads the project config
- * under the same output hold as `e2e run`, so what the config prints while
- * it loads reaches the terminal with its secrets redacted.
- */
-
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';

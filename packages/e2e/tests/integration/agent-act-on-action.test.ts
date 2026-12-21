@@ -1,16 +1,10 @@
-/**
- * `agent.act({ onAction })` end to end: the hook runs after each action on
- * the settled screen, for model-chosen and replayed actions alike; a throw
- * from it fails the step without touching the step's recording; and a
- * verification inside it never confirms the step it runs in.
- */
-
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { createProject, resultByTitle, runExisting, runProject, type FixtureProject, type RunOutcome } from '../helpers/run-project.ts';
 import { writeFileSync } from 'node:fs';
 import { readEntries } from '../helpers/trace-cache.ts';
+import { withAcceleratedClock } from '../helpers/accelerated-clock.ts';
 import type { StepExecutor, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 
 const TITLE = 'screenshots every action';
@@ -23,7 +17,7 @@ test(${JSON.stringify(TITLE)}, async ({ app, agent, screen }) => {
     onAction: async (event) => {
       const { index, action, source, summary } = event;
       for (const field of ['point', 'from', 'to']) expect(event).not.toHaveProperty(field);
-      await app.screenshot(\`\${index} \${source} \${action}: \${summary}\`);
+      await screen.screenshot(\`\${index} \${source} \${action}: \${summary}\`);
     },
   });
   await expect(screen.getByRole('status')).toHaveText('2');
@@ -59,12 +53,12 @@ test('throws after a hand-off', async ({ app, agent, screen }) => {
 
 const DELAYED_SUITE = `import { test } from 'e2e';
 
-test('the hook sees a change that lands after the tap', async ({ app, agent, screen }) => {
-  await app.open('/delayed');
+test('the hook sees a change that lands after the tap', async ({ agent, screen }) => {
+  await screen.navigate('/delayed');
   await agent.act('continue to the second view', {
     onAction: async () => {
       const arrived = await screen.getByRole('heading', { name: 'Second view' }).isVisible();
-      await app.screenshot(arrived ? 'arrived' : 'not yet');
+      await screen.screenshot(arrived ? 'arrived' : 'not yet');
     },
   });
 });
@@ -72,10 +66,10 @@ test('the hook sees a change that lands after the tap', async ({ app, agent, scr
 
 const TOOL_SUITE = `import { test } from 'e2e';
 
-test('a mutating tool reaches the hook', async ({ app, agent }) => {
+test('a mutating tool reaches the hook', async ({ app, screen, agent }) => {
   await app.open();
   await agent.act('seed the data', {
-    onAction: ({ index, action, summary }) => app.screenshot(\`\${index} \${action}: \${summary}\`),
+    onAction: ({ index, action, summary }) => screen.screenshot(\`\${index} \${action}: \${summary}\`),
   });
 });
 `;
@@ -96,7 +90,6 @@ interface ExecutorRecord {
   calls: number;
 }
 
-/** Taps Increment until it has tapped twice, resuming after any replayed prefix. No AI SDK. */
 function twoTapExecutor(record: ExecutorRecord = { calls: 0 }): StepExecutor {
   return {
     name: 'two-tap-executor',
@@ -112,7 +105,6 @@ function twoTapExecutor(record: ExecutorRecord = { calls: 0 }): StepExecutor {
   };
 }
 
-/** Taps Continue once and passes. */
 const continueExecutor: StepExecutor = {
   name: 'continue-executor',
   async runStep(context: StepExecutorContext) {
@@ -122,7 +114,6 @@ const continueExecutor: StepExecutor = {
   },
 };
 
-/** Runs one mutating project tool and passes. */
 const toolExecutor: StepExecutor = {
   name: 'tool-executor',
   async runStep(context: StepExecutorContext) {
@@ -131,17 +122,11 @@ const toolExecutor: StepExecutor = {
   },
 };
 
-/** The labels of the `app.screenshot` steps the hook took, in order. */
 function screenshotLabels(outcome: RunOutcome, title: string): string[] {
   const attempt = resultByTitle(outcome, title).attempts.at(-1)!;
-  return attempt.steps.filter((step) => step.api === 'app.screenshot').map((step) => step.label);
+  return attempt.steps.filter((step) => step.api === 'screen.screenshot').map((step) => step.label);
 }
 
-/**
- * Runs one suite twice against the read-write cache with the two-tap
- * executor, recording and then replaying; `between` edits the recording
- * before the replay.
- */
 async function recordThenReplay(app: FixtureApp, suite: string, between?: (project: FixtureProject) => void): Promise<{
   project: FixtureProject;
   recorded: RunOutcome;
@@ -184,7 +169,7 @@ describe('agent.act onAction', () => {
         expect.stringMatching(/^2 model tap: /),
       ]);
       const attempt = resultByTitle(recorded, TITLE).attempts.at(-1)!;
-      for (const step of attempt.steps.filter((candidate) => candidate.api === 'app.screenshot')) {
+      for (const step of attempt.steps.filter((candidate) => candidate.api === 'screen.screenshot')) {
         expect(step.artifacts).toHaveLength(1);
       }
       expect(resultByTitle(replayed, TITLE).status).toBe('passed');
@@ -208,15 +193,14 @@ describe('agent.act onAction', () => {
         await context.actions.hoverAt({ x: -10, y: -20 });
         await context.actions.tapAt({ x: 300.4, y: 60.4 });
         await context.actions.dragAt({ x: 300.4, y: 60.4 }, { x: 200.4, y: 100.4 });
-        // On a document platform a swipe along a path is a pointer drag, so it moves the pin again.
         await context.actions.swipeAt({ x: 200.4, y: 100.4 }, { x: 120.4, y: 140.4 });
         return { status: 'passed', summary: 'hovered, tapped, dragged, and swiped the pin' };
       },
     };
     const project = createProject({ 'tests/points.e2e.ts': `import { test, expect } from 'e2e';
 
-test('captures point geometry', async ({ app, agent, screen }) => {
-  await app.open('/canvas');
+test('captures point geometry', async ({ agent, screen }) => {
+  await screen.navigate('/canvas');
   const events = [];
   await agent.act('hover, tap the red pin, and drag it to the middle', {
     onAction: (event) => {
@@ -244,7 +228,7 @@ test('captures point geometry', async ({ app, agent, screen }) => {
       },
     };
     try {
-      const recorded = await runExisting(project, options);
+      const recorded = await withAcceleratedClock(() => runExisting(project, options));
       expect(resultByTitle(recorded, 'captures point geometry').attempts.at(-1)?.error).toBeUndefined();
       expect(resultByTitle(recorded, 'captures point geometry').status).toBe('passed');
       expect(readEntries(project)[0]?.entry.payload.actions).toMatchObject([
@@ -253,7 +237,7 @@ test('captures point geometry', async ({ app, agent, screen }) => {
         { name: 'dragAt', from: { point: { x: 300, y: 60 } }, to: { point: { x: 200, y: 100 } } },
         { name: 'swipeAt', from: { point: { x: 200, y: 100 } }, to: { point: { x: 120, y: 140 } } },
       ]);
-      const replayed = await runExisting(project, options);
+      const replayed = await withAcceleratedClock(() => runExisting(project, options));
       expect(resultByTitle(replayed, 'captures point geometry').attempts.at(-1)?.error).toBeUndefined();
       expect(resultByTitle(replayed, 'captures point geometry').status).toBe('passed');
       expect(calls).toBe(1);
@@ -276,9 +260,7 @@ test('captures point geometry', async ({ app, agent, screen }) => {
 
   it('keeps the recording when it throws after a replay handed the step over', async () => {
     let recording = '';
-    // The second recorded tap no longer finds its button: the replay taps
-    // once and hands the step to the executor, whose tap the hook rejects.
-    const { project, replayed } = await recordThenReplay(app, THROW_AFTER_HAND_OFF_SUITE, (recorded) => {
+    const { project, replayed } = await withAcceleratedClock(() => recordThenReplay(app, THROW_AFTER_HAND_OFF_SUITE, (recorded) => {
       const entries = readEntries(recorded);
       expect(entries).toHaveLength(1);
       const { file, entry } = entries[0]!;
@@ -287,7 +269,7 @@ test('captures point geometry', async ({ app, agent, screen }) => {
       const payload = { ...entry.payload, actions: [first, { ...second, target: { ...second.target, name: 'No Such Button' } }] };
       recording = JSON.stringify({ ...entry, payload }, null, 2);
       writeFileSync(file, recording, 'utf8');
-    });
+    }));
     try {
       const attempt = resultByTitle(replayed, 'throws after a hand-off').attempts.at(-1)!;
       expect(attempt.error?.message).toContain('agent.act onAction failed: hook broke after the hand-off');

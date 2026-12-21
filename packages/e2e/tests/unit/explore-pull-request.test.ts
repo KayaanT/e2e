@@ -1,9 +1,3 @@
-/**
- * The pull request `e2e explore --changed-since` adds to its brief, read from
- * the CI job's environment: a GitHub Actions pull request event's payload or
- * a GitLab merge request pipeline's variables, and nothing anywhere else.
- */
-
 import { writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,7 +7,6 @@ import { useTempDirs } from '../helpers/git-repo.ts';
 
 const tempDir = useTempDirs();
 
-/** A GitHub Actions environment for `eventName` whose payload is `payload`, written as JSON unless it is a string. */
 function actions(eventName: string, payload: unknown): NodeJS.ProcessEnv {
   const file = path.join(tempDir(), 'event.json');
   writeFileSync(file, typeof payload === 'string' ? payload : JSON.stringify(payload));

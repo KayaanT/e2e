@@ -1,14 +1,11 @@
-/** Text normalization and matching rules. */
-
 import { types } from 'node:util';
 import type { TextPattern } from '../engine/contract.ts';
 import type { TextMatch } from '../types.ts';
 import { sanitizeText, TestError } from './errors.ts';
-import { testPattern } from './regexp.ts';
+import { compilePattern } from './regexp.ts';
 
 export type { TextPattern };
 
-/** Caps prose at `maxChars`, marking the cut with an ellipsis; a cut never splits a character in two (a surrogate pair). */
 export function bound(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
   let end = maxChars - 1;
@@ -17,32 +14,19 @@ export function bound(text: string, maxChars: number): string {
   return `${text.slice(0, end)}…`;
 }
 
-/**
- * Whether `bound(text, maxChars)` could equal what `bound` makes of a
- * different text: it cuts `text`, or `text` already ends like a cut.
- */
 export function boundIsAmbiguous(text: string, maxChars: number): boolean {
   return text.length > maxChars || (text.length >= maxChars - 1 && text.endsWith('…'));
 }
 
-/**
- * Normalizes text by trimming leading/trailing whitespace and replacing every
- * nonempty run of Unicode whitespace with one ASCII space.
- */
 export function normalizeText(text: string): string {
+  if (!/\s\s|[^\S ]/u.test(text)) return text.trim();
   return text.replace(/\s+/gu, ' ').trim();
 }
 
-/**
- * Normalizes text that may carry control characters: sanitized first, then
- * whitespace-collapsed. The one-line form of screen text that reaches models,
- * trace descriptors, and terminals.
- */
 export function collapseText(text: string): string {
   return normalizeText(sanitizeText(text));
 }
 
-/** Whether `value` is a `TextMatch`: a string, or a RegExp from any realm. */
 export function isTextMatch(value: unknown): value is TextMatch {
   return typeof value === 'string' || types.isRegExp(value);
 }
@@ -63,24 +47,18 @@ export function toTextPattern(match: TextMatch, options?: { exact?: boolean }): 
   return { kind: 'regexp', source: match.source, flags: normalizeRegexpFlags(match.flags) };
 }
 
-/** Sorts and de-duplicates regexp flags into canonical d,g,i,m,s,u,v,y order. */
 export function normalizeRegexpFlags(flags: string): string {
   const order = ['d', 'g', 'i', 'm', 's', 'u', 'v', 'y'];
   const present = new Set(flags.split(''));
   return order.filter((flag) => present.has(flag)).join('');
 }
 
-/** How a text matcher reads the two strings it compares. */
 export interface TextComparison {
-  /** `contains` accepts the expected string anywhere in the actual one; a regexp is tested the same way in both modes. */
   readonly mode: 'equals' | 'contains';
-  /** Whether both sides are whitespace-normalized first. `false` compares the raw strings, as a form control's value is. */
   readonly normalize: boolean;
-  /** Compares a string pattern case-insensitively. A RegExp reads case from its flags; `withIgnoreCase` sets them. */
   readonly ignoreCase?: boolean | undefined;
 }
 
-/** How `matchesText` reads both sides: whitespace-normalized, a string pattern compared whole. */
 const DEFAULT_MATCH_COMPARISON: TextComparison = { mode: 'equals', normalize: true };
 
 /**
@@ -92,15 +70,6 @@ export function matchesText(actual: string, pattern: TextPattern): boolean {
   return compareText(actual, pattern, DEFAULT_MATCH_COMPARISON);
 }
 
-/**
- * The one text-matching rule, compiled once for a pattern that is tested
- * against many strings (every node of a tree): the pattern side is
- * normalized and case-folded here, not on every call. `mode` applies only to
- * exact string patterns: regexps and case-insensitive substrings read the
- * same way in both. `normalize: false` leaves whitespace alone on both
- * sides, for a field the platform reports verbatim. The default reads as
- * `matchesText` does.
- */
 export function compileTextMatcher(
   pattern: TextPattern,
   comparison: TextComparison = DEFAULT_MATCH_COMPARISON,
@@ -108,7 +77,11 @@ export function compileTextMatcher(
   const read = comparison.normalize ? normalizeText : (text: string): string => text;
   if (pattern.kind === 'regexp') {
     const { source, flags } = pattern;
-    return (actual) => testPattern(source, flags, read(actual));
+    let test: ((input: string) => boolean) | undefined;
+    return (actual) => {
+      test ??= compilePattern(source, flags);
+      return test(read(actual));
+    };
   }
   if (!pattern.exact) {
     const needle = read(pattern.value).toLowerCase();
@@ -121,16 +94,10 @@ export function compileTextMatcher(
     : (actual) => fold(read(actual)).includes(expected);
 }
 
-/** `compileTextMatcher` for one comparison. */
 export function compareText(actual: string, pattern: TextPattern, comparison: TextComparison): boolean {
   return compileTextMatcher(pattern, comparison)(actual);
 }
 
-/**
- * The pattern under Playwright's `ignoreCase`: `true` adds a RegExp's `i`
- * flag, `false` removes it, `undefined` keeps the flags it came with. A string
- * pattern is returned as it is; `compareText` folds its case.
- */
 export function withIgnoreCase(pattern: TextPattern, ignoreCase: boolean | undefined): TextPattern {
   if (pattern.kind !== 'regexp' || ignoreCase === undefined) return pattern;
   const flags = pattern.flags.replace('i', '');

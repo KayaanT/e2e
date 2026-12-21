@@ -1,9 +1,3 @@
-/**
- * A sign-up page that sends a welcome email through the real Resend API, for
- * the hand-run `e2e.resend.config.ts` check. It reads `RESEND_API_KEY`,
- * `EMAIL_FROM`, and `PORT`.
- */
-
 import { createServer } from 'node:http';
 import { text } from 'node:stream/consumers';
 

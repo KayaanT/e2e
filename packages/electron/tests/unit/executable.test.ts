@@ -7,13 +7,11 @@ import { appPathProblem, describeExecutable, ensureElectronBinary, resolveExecut
 const root = mkdtempSync(path.join(tmpdir(), 'e2e-electron-executable-'));
 mkdirSync(path.join(root, 'MyApp.app'));
 writeFileSync(path.join(root, 'package.json'), '{}');
-// What each platform starts: a script with the execute bit, or on Windows a program image.
 writeFileSync(path.join(root, 'run.sh'), process.platform === 'win32' ? 'MZ' : '#!/bin/sh\n');
 chmodSync(path.join(root, 'run.sh'), 0o755);
 
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-// What the developer running the tests has set, which no test may change.
 const ambientOverride = process.env['ELECTRON_OVERRIDE_DIST_PATH'];
 
 describe('the project\'s electron package', () => {
@@ -28,15 +26,12 @@ describe('the project\'s electron package', () => {
     writeFileSync(path.join(electron, 'index.js'), '');
     writeFileSync(path.join(override, 'electron'), '');
     expect(describeExecutable(project, undefined, {}).status).toBe('warn');
-    // The run's environment, which a host may hand a worker other than this process's own.
     const env = { ELECTRON_OVERRIDE_DIST_PATH: override };
     expect(resolveExecutable(project, undefined, env)).toBe(path.join(override, 'electron'));
     expect(describeExecutable(project, undefined, env).status).toBe('pass');
-    // Read from the environment it is given, never this process's, whatever this process has.
     expect(process.env['ELECTRON_OVERRIDE_DIST_PATH']).toBe(ambientOverride);
   });
 
-  /** A project whose `electron` package has no `path.txt`, and an override directory that holds `files`. */
   function overriddenProject(name: string, files: readonly string[]): { project: string; override: string } {
     const project = path.join(root, name, 'project');
     const electron = path.join(project, 'node_modules', 'electron');
@@ -86,7 +81,6 @@ describe('app.appPath', () => {
     expect(appPathProblem(root, 'app/main.cjs')).toBeUndefined();
     expect(appPathProblem(root, 'missing')).toMatch(/does not exist/);
     expect(appPathProblem(root, 'app/no-main')).toMatch(/index\.js does not exist/);
-    // A package.json that starts with a byte order mark, which Electron reads past.
     mkdirSync(path.join(root, 'bom'), { recursive: true });
     writeFileSync(path.join(root, 'bom', 'package.json'), `\uFEFF${JSON.stringify({ name: 'bom', main: 'main.js' })}`);
     writeFileSync(path.join(root, 'bom', 'main.js'), '');
@@ -101,13 +95,11 @@ describe('executablePath', () => {
   });
 
   it('refuses a directory, such as an .app bundle, and a file it may not execute, in doctor as at launch', async () => {
-    // Windows starts only a program image, which package.json is not, so it is refused on every platform.
     for (const name of ['MyApp.app', 'package.json', 'missing']) {
       expect(() => resolveExecutable(root, name, {})).toThrow(/not an executable file/);
       expect(describeExecutable(root, name, {})).toMatchObject({ status: 'fail', message: expect.stringContaining('not an executable file') });
     }
     expect(() => resolveExecutable(root, 'MyApp.app', {})).toThrow(path.join(root, 'MyApp.app', 'Contents', 'MacOS', 'MyApp'));
-    // Checked once in prepare, so a wrong path is one error for the run.
     await expect(ensureElectronBinary(root, 'missing', {}, () => undefined, new AbortController().signal)).rejects.toThrow(/not an executable file/);
   });
 
@@ -135,12 +127,9 @@ describe('executablePath', () => {
     const problem = (name: string): string => describeExecutable(install, name, {}, 'win32').message;
     expect(describeExecutable(install, 'MyApp.exe', {}, 'win32')).toEqual({ status: 'fail', message: expect.stringContaining(`name the app itself, ${app}`) });
     expect(resolveExecutable(install, path.join('app-3.7.1', 'MyApp.exe'), {}, 'win32')).toBe(app);
-    // The hints for a folder and a missing extension skip the launcher too.
     expect(problem('.')).toContain(`name the app's .exe, ${app}`);
     expect(problem('MyApp')).toContain(`name the file with its extension, ${app}`);
-    // The updater is a program of its own, with no app of its name in the version folders.
     expect(resolveExecutable(install, 'Update.exe', {}, 'win32')).toBe(path.join(install, 'Update.exe'));
-    // With an update staged beside the running version, which one the launcher starts is its own rule: both are named.
     mkdirSync(path.join(install, 'app-3.10.0-beta'));
     writeFileSync(path.join(install, 'app-3.10.0-beta', 'MyApp.exe'), 'MZ\u0090');
     expect(problem('MyApp.exe')).toContain('name the app itself, MyApp.exe in one of the version folders beside it (app-3.10.0-beta, app-3.7.1)');

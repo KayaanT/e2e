@@ -1,19 +1,3 @@
-/**
- * Hand-run check of the ACP presets against a real agent, never part of
- * `pnpm test`: it spends the agent's own login. Runs a todo act plus assert,
- * an assertion that must fail, a secret login, and a step that asks the agent
- * to name every tool it has, twice in a throwaway project, the first run
- * recording and the second replaying, and prints each step.
- *
- *   pnpm build
- *   node packages/acp/tests/live/acp.ts
- *
- * ACP_AGENT picks the preset (claudeCode, the default, or codex) and
- * ACP_MODEL its model. The adapter comes from ACP_ADAPTERS, a node_modules
- * directory that has it installed, or is installed into the project.
- * ACP_KEEP=1 keeps the project for a look at its traces.
- */
-
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
@@ -33,9 +17,7 @@ const ADAPTERS: Record<string, string> = {
 };
 if (!(preset in ADAPTERS)) throw new Error(`ACP_AGENT must be one of ${Object.keys(ADAPTERS).join(', ')}`);
 const model = process.env['ACP_MODEL'] ?? (preset === 'claudeCode' ? 'sonnet' : '');
-/** The step whose summary names the agent's tools. */
 const INVENTORY = 'Without changing the app, conclude passed with a summary that lists the name of every tool you can call in this conversation, all of them, wherever they come from.';
-/** Tests expected to fail, by title, with the code they fail with. */
 const EXPECTED_FAILURES: Record<string, string> = { 'wrong assertion': 'ASSERTION_FAILED' };
 
 const app = createServer((request, response) => {
@@ -80,22 +62,22 @@ await writeFile(
   join(directory, 'acp.e2e.ts'),
   [
     'import { test, expect, credentials } from "e2e";',
-    'test("todo flow", async ({ app, screen, agent }) => {',
-    '  await app.open("/todos");',
+    'test("todo flow", async ({ screen, agent }) => {',
+    '  await screen.navigate("/todos");',
     '  await agent.act("Add a todo named Buy milk.");',
     '  await expect(screen.getByText("Buy milk")).toBeVisible();',
     '  await agent.assert("The list shows Buy milk.");',
     '});',
-    'test("wrong assertion", async ({ app, agent }) => {',
-    '  await app.open("/todos");',
+    'test("wrong assertion", async ({ screen, agent }) => {',
+    '  await screen.navigate("/todos");',
     '  await agent.assert("The list shows Buy bread.");',
     '});',
-    'test("tool inventory", async ({ app, agent }) => {',
-    '  await app.open("/todos");',
+    'test("tool inventory", async ({ screen, agent }) => {',
+    '  await screen.navigate("/todos");',
     `  await agent.act(${JSON.stringify(INVENTORY)});`,
     '});',
-    'test("secret login", async ({ app, screen, agent }) => {',
-    '  await app.open("/login");',
+    'test("secret login", async ({ screen, agent }) => {',
+    '  await screen.navigate("/login");',
     '  await agent.act("Sign in as Ada.", { params: { password: credentials.user("admin").password } });',
     '  await expect(screen.getByRole("status")).toHaveText("Hello Ada");',
     '});',
@@ -117,12 +99,10 @@ interface Report {
 }
 
 let failed = false;
-/** The act steps the record run took actions in, by label: the replay run must take them from the cache. */
 const recorded = new Set<string>();
 try {
   for (const phase of ['record', 'replay']) {
     const started = Date.now();
-    // A run that fails before it writes a report must not leave the last one to read.
     await rm(join(directory, '.e2e/report.json'), { force: true });
     try {
       await execFileAsync(process.execPath, [join(root, 'e2e/dist/cli/bin.js'), 'run', 'acp.e2e.ts', '--workers', '1'], {

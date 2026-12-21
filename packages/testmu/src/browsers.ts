@@ -1,7 +1,5 @@
-/** TestMu AI's hosted Chrome and Edge as a `BrowserProvider` for the web engine. */
-
 import type { BrowserLease, BrowserProvider, BrowserRequest } from '@e2e-dev/web';
-import { ConfigurationError, obj, rejectUnknownKeys, validateJsonValue } from 'e2e/engine';
+import { ConfigurationError, rejectUnknownKeys, validateJsonValue } from 'e2e/engine';
 import { testmuCredentials } from './credentials.ts';
 import { DEFAULT_PROJECT, defaultSessionName } from './dashboard.ts';
 
@@ -32,11 +30,8 @@ const RESERVED_CAPABILITIES = ['user', 'accessKey', 'name'];
 
 const CDP_ENDPOINT = 'wss://cdp.lambdatest.com/puppeteer';
 
-// The hub refuses a session without a platform.
 const DEFAULT_PLATFORM = 'Windows 11';
-// The hub's Edge CDP connect never completes without a user data directory.
 const EDGE_USER_DATA_DIR = '--user-data-dir=remote-debug-profile-edge';
-// The hub ends a CDP session after 300 s without client traffic, shorter than a slow test's gaps.
 const DEFAULT_IDLE_TIMEOUT_SECONDS = 600;
 
 /**
@@ -49,7 +44,6 @@ const DEFAULT_IDLE_TIMEOUT_SECONDS = 600;
  */
 export function testmuBrowsers(options: TestmuBrowsersOptions = {}): BrowserProvider {
   rejectUnknownKeys('testmuBrowsers()', options, OPTION_KEYS);
-  // Only an absent value takes the default: `null` from a JavaScript config is refused like any other.
   const browserName = options.browserName === undefined ? 'Chrome' : options.browserName;
   if (!BROWSERS.includes(browserName)) {
     throw new ConfigurationError('INVALID_CONFIG', `testmuBrowsers: \`browserName\` must be one of ${BROWSERS.join(', ')}, got ${JSON.stringify(browserName)}`);
@@ -58,13 +52,11 @@ export function testmuBrowsers(options: TestmuBrowsersOptions = {}): BrowserProv
   if (!isPlainObject(capabilities)) {
     throw new ConfigurationError('INVALID_CONFIG', 'testmuBrowsers: `capabilities` must be an object of `LT:Options` fields');
   }
-  // An undefined value would replace a default and then vanish from the JSON.
-  const defined = obj(capabilities);
+  const defined = Object.fromEntries(Object.entries(capabilities).filter(([, value]) => value !== undefined));
   for (const [key, value] of Object.entries(defined)) {
     try {
       validateJsonValue(value, `testmuBrowsers: \`capabilities.${key}\``);
     } catch (error) {
-      // JSON.stringify turns a Map or a class instance into `{}`, a Date into a string, and NaN into null, so TestMu AI would get something else.
       if (error instanceof ConfigurationError) throw error;
       throw new ConfigurationError('INVALID_CONFIG', error instanceof Error ? error.message : String(error));
     }
@@ -113,12 +105,10 @@ export function testmuBrowsers(options: TestmuBrowsersOptions = {}): BrowserProv
       };
     },
     async release(): Promise<void> {
-      // Closing the CDP connection, which the engine does, ends the TestMu AI session.
     },
   };
 }
 
-/** A plain object: not null, an array, a Map, a Date, or another class instance. */
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null) return false;
   const prototype: unknown = Object.getPrototypeOf(value);

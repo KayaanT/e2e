@@ -1,5 +1,3 @@
-/** The attempt secret ledger: live registration and rotation-safe redaction. */
-
 import { inspect } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { SecretLedger, StreamRedactor } from '@e2e-dev/core/lib/internal/redact';
@@ -29,6 +27,24 @@ describe('SecretLedger', () => {
       ['long', 'abcdef'],
     ]);
     expect(ledger.redact('abcdef abc')).toBe('<secret:long> <secret:short>');
+  });
+});
+
+describe('SecretLedger.reachFrom', () => {
+  const key = ['-----BEGIN KEY-----', 'MIIBOgIBAAJBAKj34GkxFhD9', '-----END KEY-----'].join('\n');
+
+  it('counts a continued string\'s indentation past what maxFormLength holds for it, and spaces the text opens with not at all', () => {
+    const ledger = new SecretLedger([['deployKey', key]]);
+    const indent = ' '.repeat(1000);
+    const text = `${indent}'MIIBOgIBAAJBAKj34GkxFhD9\\n' +\n${indent}'-----END KEY-----'\nafter`;
+    const budget = ledger.maxFormLength;
+    expect(ledger.reachFrom(text, budget)).toBeGreaterThan(budget + 1000);
+    expect(ledger.reachFrom('plain text with no indentation', 10)).toBe(10);
+  });
+
+  it('counts plainly for a ledger with no value a continued string could hold', () => {
+    const ledger = new SecretLedger([['token', 'hunter2-hunter2']]);
+    expect(ledger.reachFrom(`${' '.repeat(500)}text`, 20)).toBe(20);
   });
 });
 
@@ -95,13 +111,11 @@ describe('encoded forms', () => {
         expect(redacted).not.toMatch(/BEGIN|MIIE|xxxx|END/);
       }
     }
-    // 70 levels of nesting indent the continued lines by more than any fixed width would allow for.
     let nested: unknown = { pem };
     for (let level = 0; level < 70; level += 1) nested = { nested };
     const deep = inspect(nested, { depth: Infinity });
     expect(deep).toMatch(/ \+\n {140,}'/);
     expect(key.redact(deep)).not.toMatch(/BEGIN|MIIE|xxxx|END/);
-    // Written a few characters at a time, a stream releases nothing of it either.
     let wide: unknown = { pem };
     for (let level = 0; level < 400; level += 1) wide = { wide };
     const written = `before ${inspect(wide, { depth: Infinity })} after`;
@@ -111,12 +125,10 @@ describe('encoded forms', () => {
       for (let at = 0; at < written.length; at += size) out += stream.push(written.slice(at, at + size));
       expect(out + stream.flush()).toBe(key.redact(written));
     }
-    // Spaces that continue no string are passed on, not kept until the end.
     const spaces = new StreamRedactor(key);
     let passed = 0;
     for (let piece = 0; piece < 50; piece += 1) passed += spaces.push(' '.repeat(4096)).length;
     expect(50 * 4096 - passed).toBeLessThan(key.maxFormLength);
-    // Nor are the spaces after a ` +` and a line break that end no string.
     const sum = new StreamRedactor(key);
     passed = sum.push('total = a +\n').length;
     for (let piece = 0; piece < 50; piece += 1) passed += sum.push(' '.repeat(4096)).length;
@@ -462,6 +474,15 @@ describe('redactFragments', () => {
     for (const prefix of ['', 'a', 'ab']) {
       expect(ledger.redactFragments(`t=${Buffer.from(`${prefix}u:pw1234`).toString('base64')}`)).toBe('t=<secret:pin>');
     }
+    expect(ledger.redactFragments(`t=${Buffer.from('pw1234').toString('base64')}`)).toBe('t=<secret:pin>');
+    expect(ledger.redactFragments(`t=x${Buffer.from('pw1234').toString('base64')}`)).toBe('t=<secret:pin>');
+  });
+
+  it('rewrites every repeat of a base64 run, and leaves every repeat of a clean one', () => {
+    const ledger = new SecretLedger([['basic', 'S3cretPassw0rd']]);
+    const encoded = Buffer.from('ada:S3cretPassw0rd').toString('base64');
+    const clean = Buffer.from('ada:other-password').toString('base64');
+    expect(ledger.redactFragments(`${encoded} ${clean} ${encoded}\n${clean}`)).toBe(`<secret:basic> ${clean} <secret:basic>\n${clean}`);
   });
 
   it('rewrites a fragment in another case, and leaves a shorter one', () => {
@@ -496,10 +517,8 @@ describe('redactFragments', () => {
   ])('reads a large text with %s in about its own size, and still finds a fragment at its end', (_kind, line) => {
     const ledger = new SecretLedger([['apiKey', SECRET]]);
     const text = `${line.repeat(Math.ceil(8_000_000 / line.length))}${SECRET.slice(10, 30)}`;
-    // Typed arrays live outside the heap, so both count; a collection mid-scan only lowers the figure.
     const used = (): number => process.memoryUsage().heapUsed + process.memoryUsage().arrayBuffers;
     const before = used();
-    // CPU time, not wall time: time other processes hold this CPU does not count.
     const cpu = process.cpuUsage();
     const redacted = ledger.redactFragments(text);
     const { user, system } = process.cpuUsage(cpu);
@@ -525,8 +544,6 @@ describe('redactFragments', () => {
       return fastest;
     };
     const once = scan(10_000);
-    // A ratio holds on fast and slow machines: 32 times the text costs about 32 times the time.
-    // A break table grown 64 entries at a time reads about twice the bound or more.
     expect(scan(320_000) / Math.max(once, 1)).toBeLessThan(96);
   });
 
@@ -660,13 +677,11 @@ describe('StreamRedactor', () => {
   });
 
   describe('a known marker already in the stream', () => {
-    /** What `text` streams to when it arrives in two writes, cut after `split` characters. */
     const streamed = (registered: SecretLedger, text: string, split: number): string => {
       const stream = new StreamRedactor(registered);
       return stream.push(text.slice(0, split)) + stream.push(text.slice(split)) + stream.flush();
     };
 
-    // `>Zabcd` matches `>zabcd` across the end of `<secret:a>` and the start of `b`, which `redact` never reads.
     it('keeps the cut out of a marker a value starting with > runs into', () => {
       const registered = new SecretLedger([['a', '>Zabcd'], ['b', 'zabcdefgh1']]);
       const text = '<secret:a>zabcdefgh1 (end)';
@@ -680,7 +695,6 @@ describe('StreamRedactor', () => {
       expect(stream.push('READY\n')).toBe('READY\n');
     });
 
-    // Each shape streams wrong on main at some split; every split must redact to what the whole text does.
     it.each([
       {
         shape: 'a name with spaces, longer than the held tail, before a value starting with >',
@@ -738,7 +752,6 @@ describe('StreamRedactor', () => {
   });
 });
 
-/** A small seeded PRNG (mulberry32), so a failing chunking reproduces. */
 function seeded(seed: number): () => number {
   let state = seed;
   return () => {

@@ -1,23 +1,3 @@
-/**
- * The bug garden: a small bookshop with planted defects of different kinds, so
- * `e2e explore` runs can be scored against known ground truth. No
- * dependencies; state lives in memory and resets when the process starts.
- *
- * Planted defects (`scripts/explore-bench.mjs` keys on these ids):
- *
- *   B1  navigation      the "Help" link in the header goes to /hlep, a 404
- *   B2  dead control    "Add to cart" on Dune does nothing
- *   B3  calculation     the cart total ignores quantities (sums unit prices)
- *   B4  wrong target    "Remove" always removes the first cart row
- *   B5  persistence     saving the account profile reports success but keeps the old name
- *   B6  dates           the order confirmation is dated 1970 and delivers before it was placed
- *   B7  security        the password field is a plain text input (the shop's one account is ada@example.test / bookworm)
- *   B8  copy            the home greeting leaks the template token {{userName}}
- *   B9  data            Neuromancer shows a negative stock count
- *   B10 inconsistency   the orders page says "2 orders" above a list of one
- *   W1  copy (minor)    "Recieve" is misspelled on the checkout form
- */
-
 import { createServer } from 'node:http';
 
 const PORT = Number(process.env.PORT ?? 4275);
@@ -29,14 +9,11 @@ const BOOKS = [
   { id: 'solaris', title: 'Solaris', author: 'Stanisław Lem', price: 11.25, stock: 2 },
 ];
 
-/** The shop's one account; the testbed config hands it to the explorer as a credential. */
 const ACCOUNT = { email: 'ada@example.test', password: 'bookworm' };
 
 const state = {
-  /** Cart rows in insertion order: { id, qty }. */
   cart: [],
   profile: { name: 'Ada Lovelace', email: 'ada@example.test' },
-  /** B5: the name a save stores, shown only after the next save. */
   pendingName: undefined,
   orders: [{ id: 1041, total: 23.99, placed: '2026-08-30' }],
   signedIn: false,
@@ -106,7 +83,6 @@ const pages = {
 
   '/cart': (request) => {
     const rows = state.cart.map((row) => ({ ...row, book: BOOKS.find((book) => book.id === row.id) }));
-    // B3: the total ignores quantities.
     const total = rows.reduce((sum, row) => sum + row.book.price, 0);
     return layout(
       'Cart',
@@ -255,23 +231,19 @@ const server = createServer(async (request, response) => {
       return redirect('/cart');
     }
     if (url.pathname === '/cart/remove') {
-      // B4: the first row goes, whichever button was pressed.
       state.cart.shift();
       return redirect('/cart');
     }
     if (url.pathname === '/checkout') {
-      // Nothing to order: back to the cart, which says so.
       if (state.cart.length === 0) return redirect('/cart');
       const total = state.cart.reduce((sum, row) => sum + BOOKS.find((book) => book.id === row.id).price * row.qty, 0);
       const order = { id: 1041 + state.orders.length, total, placed: new Date().toISOString().slice(0, 10) };
       state.orders.push(order);
       state.cart = [];
-      // B6: the confirmation formats the epoch instead of the order date.
       const shown = { ...order, placedShown: new Date(0).toISOString().slice(0, 10), delivery: new Date(-3 * 86_400_000).toISOString().slice(0, 10) };
       return html(pages['/order-confirmation']({ order: shown }));
     }
     if (url.pathname === '/account') {
-      // B5: the new name is stored as pending and shown only after the next save.
       if (state.pendingName !== undefined) state.profile.name = state.pendingName;
       state.pendingName = form.get('name') ?? state.profile.name;
       state.profile.email = form.get('email') ?? state.profile.email;
@@ -294,7 +266,6 @@ const server = createServer(async (request, response) => {
     state.signedIn = false;
     return redirect('/');
   }
-  // The confirmation is rendered by the checkout POST only; the route has no page of its own.
   const page = url.pathname === '/order-confirmation' ? undefined : pages[url.pathname];
   if (page === undefined) return html(layout('Not found', `<h1>Page not found</h1><p>There is nothing at ${escapeHtml(url.pathname)}.</p>`), 404);
   return html(page({ added: url.searchParams.get('added'), saved: url.searchParams.get('saved') === '1' }));

@@ -6,12 +6,13 @@
 //! (`failure::Delivery`).
 
 use super::hang;
-use super::input::{self, Combo, Pointer, Route};
+use super::input::{self, Combo, FocusKey, Pointer, Route};
 use super::uia::{self, Element, UIA_E_TIMEOUT};
 use super::window_list::{self, Rect};
 use crate::failure::{Failure, Outcome, codes};
 use crate::refs::{self, Entry};
 use crate::runs::{self, TypingRun};
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::sleep;
@@ -84,19 +85,47 @@ const POLL: Duration = Duration::from_millis(30);
 /// How long an app is given to answer a message sent to it.
 const IDLE_WAIT_MS: u32 = 1_000;
 
-/// One action's run: its cancel mark and deadline, which every input it sends checks first.
+/// One action's run: its cancel mark and deadline, which every input it sends checks first, and the window that must take
+/// input before the first one goes.
 struct Guard {
     run: TypingRun,
     deadline: Instant,
+    input: Cell<Option<(HWND, &'static str)>>,
 }
 
 impl Guard {
     fn new(input_id: Option<u32>, deadline: Instant) -> Self {
-        Guard { run: TypingRun::start(input_id), deadline }
+        Guard { run: TypingRun::start(input_id), deadline, input: Cell::new(None) }
+    }
+
+    /// Makes the first input of the run wait for `window` to take it (`window_list::takes_input`); `gone` is the code
+    /// for a window that closes while it waits.
+    fn needs_input(&self, window: HWND, gone: &'static str) {
+        self.input.set(Some((window, gone)));
+    }
+
+    /// Fails, sending nothing, as `live` does. Before the run's first input, it waits within the run's budget for the
+    /// window to take input, as an actionability wait does, and refuses the action if it never does: input posted to a
+    /// control in a window a dialog has disabled would still reach the app.
+    fn go(&self, what: &str) -> Outcome<()> {
+        if let Some((window, gone)) = self.input.take() {
+            let refuse_at = self.deadline.checked_sub(ANSWER_MARGIN).unwrap_or(self.deadline);
+            while !window_list::takes_input(window) {
+                if !unsafe { IsWindow(Some(window)) }.as_bool() {
+                    return Err(Failure::refused(gone, format!("{what}: the window closed")));
+                }
+                if Instant::now() + POLL >= refuse_at {
+                    return Err(Failure::refused(codes::ACTION_FAILED, format!("{what}: the window is disabled, as it is while a dialog is open over it")));
+                }
+                self.live(what)?;
+                sleep(POLL);
+            }
+        }
+        self.live(what)
     }
 
     /// Fails, sending nothing, once the caller cancelled or the deadline passed.
-    fn go(&self, what: &str) -> Outcome<()> {
+    fn live(&self, what: &str) -> Outcome<()> {
         if self.run.cancelled() {
             return Err(Failure::refused(codes::TIMEOUT, format!("{what}: the action was cancelled before its input was sent")));
         }
@@ -159,6 +188,10 @@ fn require_enabled(element: &Element, what: &str) -> Outcome<()> {
 pub fn act(reference: &str, action: Action, input_id: Option<u32>, deadline: Instant) -> Outcome<()> {
     let guard = Guard::new(input_id, deadline);
     let entry = resolve(reference)?;
+    // A hover or a scroll presses nothing, so it goes to a window that takes no input too, as on macOS.
+    if !matches!(action, Action::Hover | Action::ScrollTo | Action::Scroll { .. }) {
+        guard.needs_input(HWND(entry.host as _), codes::STALE_REF);
+    }
     let element = &entry.element;
     match action {
         Action::Click => click(&entry, &guard),
@@ -408,6 +441,10 @@ fn settled(window: HWND, deadline: Instant, what: &str, taken: &str) -> Outcome<
     }
 }
 
+/// How long before the deadline a wait that ends in a refusal gives up: the engine cuts the call off at that same
+/// deadline, and a refusal that came after it would read as input that may have reached the app.
+const ANSWER_MARGIN: Duration = Duration::from_millis(200);
+
 /// How long an app that took input is given to answer a message, to tell a modal dialog from a stuck handler.
 const ANSWER_WAIT_MS: u32 = 300;
 
@@ -444,7 +481,7 @@ fn click(entry: &Entry, guard: &Guard) -> Outcome<()> {
         guard.go("click")?;
         return pressed(
             element,
-            window_list::handle(entry.window),
+            window_list::handle(entry.home.window()),
             guard,
             |element| unsafe { element.raw().GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId) },
             |legacy| unsafe { legacy.DoDefaultAction() },
@@ -454,7 +491,7 @@ fn click(entry: &Entry, guard: &Guard) -> Outcome<()> {
         guard.go("click")?;
         return pressed(
             element,
-            window_list::handle(entry.window),
+            window_list::handle(entry.home.window()),
             guard,
             |element| unsafe { element.raw().GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) },
             |invoke| unsafe { invoke.Invoke() },
@@ -590,6 +627,12 @@ fn check(element: &Element, on: bool, guard: &Guard) -> Outcome<()> {
             }
             if attempt == 0 {
                 guard.go("check")?;
+                // A dialog may have set the box while this waited, and pressing it then would undo that.
+                state = read().unwrap_or(state);
+                if state == wanted {
+                    return Ok(());
+                }
+                guard.live("check")?;
             } else if guard.run.cancelled() || Instant::now() >= guard.deadline {
                 return Err(Failure::unconfirmed(codes::TIMEOUT, "check: the action was cancelled or ran out of time before the box showed its state"));
             }
@@ -744,50 +787,347 @@ fn scroll_in_place(hwnd: HWND, vertical: bool, percent: f64) -> Option<Outcome<(
     read().is_some_and(|after| after.nPos != info.nPos).then_some(Ok(()))
 }
 
+/// Whether the thread focus `focus` still belongs to the native control `expected` (`expected` itself or a child window
+/// inside it, such as an editable combo box's text field).
+fn matches_native_focus(expected: HWND, focus: Option<HWND>, is_child: impl FnOnce(HWND, HWND) -> bool) -> bool {
+    focus.is_some_and(|focus| focus == expected || is_child(expected, focus))
+}
+
 /// Whether a control holds its app's keyboard focus. A control that is a window of its own holds it when its thread's
 /// focus is that window or one inside it (an editable combo box's field), which Windows keeps while the app is in the
 /// background; UI Automation's flag lags a focus change, so the control that just lost the focus still reads as
 /// holding it. Any other control holds it by UI Automation's flag.
 fn holds_focus(element: &Element) -> bool {
     if let Some(hwnd) = element.native_window() {
-        return window_list::focus_window(window_list::owner_thread(hwnd)).is_some_and(|focus| focus == hwnd || unsafe { IsChild(hwnd, focus) }.as_bool());
+        return matches_native_focus(hwnd, window_list::focus_window(window_list::owner_thread(hwnd)), |parent, child| {
+            unsafe { IsChild(parent, child) }.as_bool()
+        });
     }
     unsafe { element.raw().CurrentHasKeyboardFocus() }.is_ok_and(|focused| focused.as_bool())
 }
 
-/// Types text into a control: it is focused first, then each key goes to the control's window (or the window that
-/// holds its thread's focus), or with physical input through the real keyboard into the window brought forward. Either
-/// way the keys are queued for the app when this returns, not yet handled; the engine's reads poll for the text.
+/// Types text into a focused control without moving focus back to it: if focus moved since the snapshot (for example
+/// in a window activation or delete handler), typing is refused instead of calling `SetFocus`.
 fn type_into(entry: &Entry, text: &str, physical: bool, guard: &Guard) -> Outcome<()> {
-    let element = &entry.element;
-    require_enabled(element, "type")?;
-    let window = window_list::find(entry.pid, entry.window)?;
-    if physical {
-        guard.go("type")?;
-        bring_forward(window, guard)?;
+    let hwnd = window_list::find(entry.pid, entry.home.window())?;
+    type_in_window(entry.pid, entry.home.window(), hwnd, Some(&entry.element), text, physical, guard)
+}
+
+/// Outcome of checking whether `hwnd` still owns keyboard input for background window-level typing, and which HWND
+/// should receive the next posted key.
+#[derive(Debug, PartialEq, Eq)]
+enum WindowKeyTarget {
+    /// Post to this HWND (`hwnd` itself or a focused child inside it).
+    Post(HWND),
+    /// Another window on the thread or in the same process holds the keyboard.
+    NotKeyWindow,
+}
+
+/// Resolves the posted-key target for `hwnd` given the thread's active and focused windows and the current foreground
+/// window's owning process and top-level root.
+fn background_key_target(
+    hwnd: HWND,
+    pid: i32,
+    active: Option<HWND>,
+    focus: Option<HWND>,
+    focus_root: Option<HWND>,
+    foreground_pid: Option<i32>,
+    foreground_root: Option<HWND>,
+) -> WindowKeyTarget {
+    if active.is_some_and(|active| active != hwnd) {
+        return WindowKeyTarget::NotKeyWindow;
     }
-    let focused_now = !holds_focus(element);
-    if focused_now {
-        focus(element, guard, "type")?;
+    if focus.is_some() && focus_root != Some(hwnd) {
+        return WindowKeyTarget::NotKeyWindow;
     }
-    let route = if physical {
-        Route::Physical
-    } else {
-        let target = element.native_window().or_else(|| window_list::focus_window(window_list::owner_thread(window))).unwrap_or(window);
-        Route::Window(target)
+    if foreground_pid == Some(pid) && foreground_root != Some(hwnd) {
+        return WindowKeyTarget::NotKeyWindow;
+    }
+    WindowKeyTarget::Post(focus.unwrap_or(hwnd))
+}
+
+/// Whether `hwnd` itself (or a child control inside it, never an owned dialog or other top-level window) holds the
+/// foreground for physical window-level typing.
+fn exact_foreground(hwnd: HWND, foreground_root: Option<HWND>) -> bool {
+    foreground_root == Some(hwnd)
+}
+
+/// Validates physical typing for `hwnd`: checks exact foreground ownership, runs `validate` (which may wait on UI
+/// Automation and observe thread state), and rechecks exact foreground ownership immediately after so a foreground
+/// switch during UIA never sends physical keys to another app or an owned dialog. Returns the validated route, the
+/// thread state from `validate`, and the exact foreground HWND confirmed by that final check.
+fn resolve_physical_route<S>(
+    hwnd: HWND,
+    validate: impl FnOnce() -> Outcome<S>,
+    read_foreground: impl Fn() -> Option<(HWND, HWND)>,
+) -> Outcome<(Route, S, HWND)> {
+    if !exact_foreground(hwnd, read_foreground().map(|(_, root)| root)) {
+        return Err(Failure::refused(codes::ACTION_FAILED, "type: another window came to the front"));
+    }
+    let state = validate()?;
+    let Some((foreground, root)) = read_foreground() else {
+        return Err(Failure::refused(codes::ACTION_FAILED, "type: another window came to the front"));
     };
-    // Physical keys go to whatever app is in front, so each key goes only while the window is still in front. The focus
-    // read can wait on UI Automation, so the front window is read after it.
-    let still = || -> Outcome<()> {
-        if !holds_focus(element) {
-            Err(Failure::refused(codes::ACTION_FAILED, "type: the control lost the keyboard focus"))
-        } else if physical && !in_front(window) {
-            Err(Failure::refused(codes::ACTION_FAILED, "type: another window came to the front"))
+    if !exact_foreground(hwnd, Some(root)) {
+        return Err(Failure::refused(codes::ACTION_FAILED, "type: another window came to the front"));
+    }
+    Ok((Route::Physical, state, foreground))
+}
+
+/// Resolves the posted-key target for background typing from a single observation of thread/foreground state,
+/// rejecting focus shifts away from `require_initial_native` before key 1 while preserving per-key retargeting after
+/// key 1 (for example after `Tab`).
+#[allow(clippy::too_many_arguments)]
+fn resolve_background_route(
+    hwnd: HWND,
+    pid: i32,
+    active: Option<HWND>,
+    focus: Option<HWND>,
+    focus_root: Option<HWND>,
+    foreground_pid: Option<i32>,
+    foreground_root: Option<HWND>,
+    require_initial_native: Option<HWND>,
+    is_child: impl FnOnce(HWND, HWND) -> bool,
+    takes_input: impl FnOnce(HWND) -> bool,
+) -> Outcome<Route> {
+    match background_key_target(hwnd, pid, active, focus, focus_root, foreground_pid, foreground_root) {
+        WindowKeyTarget::NotKeyWindow => Err(not_key_window()),
+        WindowKeyTarget::Post(target) => {
+            if let Some(expected) = require_initial_native
+                && !matches_native_focus(expected, focus, is_child)
+            {
+                return Err(Failure::refused(codes::ACTION_FAILED, "type: the control lost the keyboard focus"));
+            }
+            if !takes_input(target) {
+                return Err(Failure::refused(codes::ACTION_FAILED, "type: the control that has keyboard focus is disabled"));
+            }
+            Ok(Route::Window(target))
+        }
+    }
+}
+
+fn not_key_window() -> Failure {
+    Failure::refused(codes::ACTION_FAILED, "the window is not the app's key window, so keys sent to the app would land elsewhere")
+        .with_details(serde_json::json!({ "cause": "exact_window_focus_unconfirmed" }))
+}
+
+/// Types text into a window of `pid` without naming a focused control: posted to the control that holds its thread's
+/// focus (or the window itself) only while `hwnd` is the app's key window, or with physical input through the real
+/// keyboard into `hwnd` itself brought forward.
+pub fn type_window(pid: i32, window: u32, text: &str, physical: bool, input_id: Option<u32>, deadline: Instant) -> Outcome<()> {
+    let guard = Guard::new(input_id, deadline);
+    // A call given up on before it began reads nothing either.
+    guard.live("type")?;
+    let hwnd = window_list::find(pid, window)?;
+    guard.needs_input(hwnd, codes::WINDOW_NOT_FOUND);
+    type_in_window(pid, window, hwnd, None, text, physical, &guard)
+}
+
+/// How long Windows typing waits after a posted `Tab` or `Return` for the app to process a focus or window change
+/// before resolving the next key's target.
+const FOCUS_KEY_SETTLE: Duration = Duration::from_millis(100);
+
+/// How often `FOCUS_KEY_SETTLE` polls the app's thread focus and foreground window.
+const FOCUS_KEY_POLL: Duration = Duration::from_millis(2);
+
+/// Tracks whether `Tab` or `Return` previously left focus unchanged on the current target so repeated newlines in a
+/// multiline edit box (or tabs in an editor) drop from `FOCUS_KEY_SETTLE` to `FOCUS_KEY_POLL`, resetting whenever
+/// focus or active window changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct FocusKeySettle {
+    quiet_tab: bool,
+    quiet_return: bool,
+}
+
+impl FocusKeySettle {
+    fn wait_for(self, key: FocusKey) -> Duration {
+        let quiet = match key {
+            FocusKey::Tab => self.quiet_tab,
+            FocusKey::Return => self.quiet_return,
+        };
+        if quiet { FOCUS_KEY_POLL } else { FOCUS_KEY_SETTLE }
+    }
+
+    fn record(&mut self, key: FocusKey, changed: bool) {
+        if changed {
+            self.quiet_tab = false;
+            self.quiet_return = false;
         } else {
+            match key {
+                FocusKey::Tab => self.quiet_tab = true,
+                FocusKey::Return => self.quiet_return = true,
+            }
+        }
+    }
+}
+
+/// Validates a UIA focused element belonging to the target process: refuses when its native window belongs to another
+/// window of the app, and refuses when a focused element inside `hwnd` is disabled.
+fn check_uia_focused_element(hwnd: HWND, focused_root: Option<HWND>, in_target_foreground: bool, is_enabled: impl FnOnce() -> bool) -> Outcome<()> {
+    let same_window = match focused_root {
+        Some(root) if root == hwnd => true,
+        Some(_) => {
+            return Err(Failure::refused(codes::ACTION_FAILED, "type: the control that has keyboard focus belongs to another window"));
+        }
+        None => in_target_foreground,
+    };
+    if same_window && !is_enabled() {
+        return Err(Failure::refused(codes::ACTION_FAILED, "type: the control that has keyboard focus is disabled"));
+    }
+    Ok(())
+}
+
+/// Shared implementation for control-targeted (`element = Some`) and window-level (`element = None`) typing.
+/// Never steals or restores focus with `SetFocus`: when `element` is given, it must still hold keyboard focus before
+/// the first key, and each subsequent key checks key-window/foreground ownership and disabled state.
+fn type_in_window(pid: i32, window: u32, hwnd: HWND, element: Option<&Element>, text: &str, physical: bool, guard: &Guard) -> Outcome<()> {
+    if let Some(el) = element {
+        require_enabled(el, "type")?;
+    }
+    guard.go("type")?;
+    let moved = if physical {
+        let moved = !exact_foreground(hwnd, window_list::foreground().map(window_list::root));
+        bring_forward(hwnd, guard)?;
+        moved
+    } else {
+        false
+    };
+    let after = |failure: Failure| if moved { failure.delivered() } else { failure };
+    // When this thread reports no active window of its own, check whether another window of the same process (for
+    // example on another UI thread) is focused.
+    if !physical {
+        let thread = window_list::owner_thread(hwnd);
+        if window_list::active_window(thread).is_none() && window_list::list(pid)?.iter().any(|other| other.is_focused && other.id != window.to_string()) {
+            return Err(not_key_window());
+        }
+    }
+    let check_uia_disabled = || -> Outcome<()> {
+        if let Ok(automation) = uia::automation()
+            && let Ok(focused) = unsafe { automation.GetFocusedElement() }
+            && unsafe { focused.CurrentProcessId() }.ok() == Some(pid)
+        {
+            let focused = Element::new(focused);
+            let focused_root = focused.native_window().map(window_list::root);
+            let in_target_foreground = physical || exact_foreground(hwnd, window_list::foreground().map(window_list::root));
+            check_uia_focused_element(hwnd, focused_root, in_target_foreground, || enabled(&focused))?;
+        }
+        Ok(())
+    };
+    // Tracks whether the first key has already passed its initial validation, the active/focus/foreground snapshot
+    // before each key, and whether an earlier Tab/Return left focus unchanged on the current target.
+    let sent_any = Cell::new(false);
+    let last_state: Cell<(Option<HWND>, Option<HWND>, Option<HWND>)> = Cell::new((None, None, None));
+    let focus_settle = Cell::new(FocusKeySettle::default());
+    let record_state = |next: (Option<HWND>, Option<HWND>, Option<HWND>)| {
+        if sent_any.get() && last_state.get() != next {
+            focus_settle.set(FocusKeySettle::default());
+        }
+        last_state.set(next);
+    };
+    let resolve_route = |require_initial_focus: bool| -> Outcome<Route> {
+        if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+            return Err(Failure::refused(codes::WINDOW_NOT_FOUND, "type: the window closed"));
+        }
+        if !window_list::takes_input(hwnd) {
+            return Err(Failure::refused(codes::ACTION_FAILED, "type: the window is disabled, as it is while a dialog is open over it"));
+        }
+        let expected_native = if require_initial_focus { element.and_then(Element::native_window) } else { None };
+        let check_element = || -> Outcome<()> {
+            if let Some(el) = element {
+                let focused = holds_focus(el);
+                if require_initial_focus && !focused {
+                    return Err(Failure::refused(codes::ACTION_FAILED, "type: the control lost the keyboard focus"));
+                }
+                if focused && !enabled(el) {
+                    return Err(Failure::refused(codes::ACTION_FAILED, "type: the control that has keyboard focus is disabled"));
+                }
+            }
             Ok(())
+        };
+        let thread = window_list::owner_thread(hwnd);
+        if physical {
+            let (route, (active, focus), foreground) = resolve_physical_route(
+                hwnd,
+                || {
+                    // Revalidate UIA enabled state first, then verify the requested control and final thread focus
+                    // before the final foreground check so focus shifts during UIA cannot redirect key 1.
+                    check_uia_disabled()?;
+                    check_element()?;
+                    let active = window_list::active_window(thread);
+                    let focus = window_list::focus_window(thread);
+                    if let Some(expected) = expected_native
+                        && !matches_native_focus(expected, focus, |parent, child| unsafe { IsChild(parent, child) }.as_bool())
+                    {
+                        return Err(Failure::refused(codes::ACTION_FAILED, "type: the control lost the keyboard focus"));
+                    }
+                    if let Some(target) = focus.filter(|focus| window_list::root(*focus) == hwnd)
+                        && !window_list::takes_input(target)
+                    {
+                        return Err(Failure::refused(codes::ACTION_FAILED, "type: the control that has keyboard focus is disabled"));
+                    }
+                    Ok((active, focus))
+                },
+                || window_list::foreground().map(|fg| (fg, window_list::root(fg))),
+            )?;
+            record_state((active, focus, Some(foreground)));
+            Ok(route)
+        } else {
+            // Always revalidate UIA enabled state before checking the requested control and reading the final HWND
+            // route, so logical UIA controls sharing one host HWND are checked on every key and focus shifts during
+            // UIA cannot redirect key 1 to another child.
+            check_uia_disabled()?;
+            check_element()?;
+            let active = window_list::active_window(thread);
+            let focus = window_list::focus_window(thread);
+            let focus_root = focus.map(window_list::root);
+            let foreground = window_list::foreground();
+            let foreground_root = foreground.map(window_list::root);
+            let foreground_pid = foreground.map(window_list::owner_pid);
+            record_state((active, focus, foreground));
+            resolve_background_route(
+                hwnd,
+                pid,
+                active,
+                focus,
+                focus_root,
+                foreground_pid,
+                foreground_root,
+                expected_native,
+                |parent, child| unsafe { IsChild(parent, child) }.as_bool(),
+                window_list::takes_input,
+            )
         }
     };
-    input::type_text(text, route, &guard.run, guard.deadline, &still).map_err(|failure| if focused_now { failure.delivered() } else { failure })
+    let after_focus_key = |key: FocusKey| {
+        let (before_active, before_focus, before_foreground) = last_state.get();
+        let mut state = focus_settle.get();
+        let settle = guard.deadline.min(Instant::now() + state.wait_for(key));
+        let thread = window_list::owner_thread(hwnd);
+        let mut changed = false;
+        while Instant::now() < settle && !guard.run.cancelled() {
+            sleep(FOCUS_KEY_POLL);
+            changed = !unsafe { IsWindow(Some(hwnd)) }.as_bool()
+                || !window_list::takes_input(hwnd)
+                || window_list::focus_window(thread) != before_focus
+                || window_list::active_window(thread) != before_active
+                || window_list::foreground() != before_foreground;
+            if changed {
+                break;
+            }
+        }
+        if !guard.run.cancelled() {
+            state.record(key, changed);
+            focus_settle.set(state);
+        }
+    };
+    // Validate once before the loop so an empty text still refuses stale focus, an inactive window, or a disabled control.
+    resolve_route(true).map_err(after)?;
+    let still = || -> Outcome<Route> {
+        let route = resolve_route(!sent_any.get())?;
+        sent_any.set(true);
+        Ok(route)
+    };
+    input::type_text(text, &guard.run, guard.deadline, &still, &after_focus_key).map_err(after)
 }
 
 /// Presses a key combo into a window. A key alone is posted to the control that holds the window's focus, which the
@@ -796,10 +1136,23 @@ fn type_into(entry: &Entry, text: &str, physical: bool, guard: &Guard) -> Outcom
 /// such a combo is refused even when the window happens to be in front, so a test does the same wherever it runs. `focused_ref` names a control that must still hold the focus when the key goes.
 /// The key is queued for the app when this returns, not yet handled; the engine's reads poll for its effect, as they
 /// do on macOS, where events posted to an app are handled later too.
-pub fn press(pid: i32, window: u32, combo: &str, physical: bool, focused_ref: Option<&str>, input_id: Option<u32>, deadline: Instant) -> Outcome<()> {
+/// `_paste` is for macOS, where a Paste into an app in the background is done through accessibility; this answers no
+/// copied text, since a Copy here goes through the keyboard.
+#[allow(clippy::too_many_arguments)]
+pub fn press(
+    pid: i32,
+    window: u32,
+    combo: &str,
+    physical: bool,
+    focused_ref: Option<&str>,
+    _paste: Option<&str>,
+    input_id: Option<u32>,
+    deadline: Instant,
+) -> Outcome<Option<String>> {
     let guard = Guard::new(input_id, deadline);
     let combo: Combo = input::parse_combo(combo)?;
     let hwnd = window_list::find(pid, window)?;
+    guard.needs_input(hwnd, codes::WINDOW_NOT_FOUND);
     let focused = focused_ref.map(resolve).transpose()?;
     let lost_focus = || Failure::refused(codes::ACTION_FAILED, "press: the control no longer holds the keyboard focus");
     if focused.as_ref().is_some_and(|entry| !holds_focus(&entry.element)) {
@@ -828,10 +1181,14 @@ pub fn press(pid: i32, window: u32, combo: &str, physical: bool, focused_ref: Op
         ));
     } else {
         guard.go("press")?;
+        if focused.as_ref().is_some_and(|entry| !holds_focus(&entry.element)) {
+            return Err(lost_focus());
+        }
+        guard.live("press")?;
         let target = window_list::focus_window(window_list::owner_thread(hwnd)).filter(|focus| window_list::root(*focus) == hwnd).unwrap_or(hwnd);
         input::post_key(target, &combo)?;
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Whether the window, or a window of its app it owns or is owned by, is the one in front, the one physical keys go to.
@@ -940,7 +1297,173 @@ pub fn close_window(pid: i32, window: u32, input_id: Option<u32>, deadline: Inst
 
 #[cfg(test)]
 mod tests {
-    use super::{main_provider_is_proxy, scroll_target, win32_button};
+    use super::{
+        FOCUS_KEY_POLL, FOCUS_KEY_SETTLE, FocusKey, FocusKeySettle, Route, WindowKeyTarget, background_key_target, check_uia_focused_element, exact_foreground,
+        main_provider_is_proxy, matches_native_focus, resolve_background_route, resolve_physical_route, scroll_target, type_window, win32_button,
+    };
+    use crate::failure::{Delivery, Failure, codes};
+    use crate::runs::cancel_input;
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+    use windows::Win32::Foundation::HWND;
+
+    fn hwnd(id: usize) -> HWND {
+        HWND(id as *mut _)
+    }
+
+    #[test]
+    fn resolves_background_key_target_and_refuses_inactive_windows() {
+        let a = hwnd(0x100);
+        let b = hwnd(0x200);
+        let child_a = hwnd(0x101);
+        let child_b = hwnd(0x201);
+        // Active window A with no focused child posts to A itself.
+        assert_eq!(background_key_target(a, 42, Some(a), None, None, Some(99), Some(hwnd(0x900))), WindowKeyTarget::Post(a));
+        // Active window A with focused child inside A posts to the child.
+        assert_eq!(background_key_target(a, 42, Some(a), Some(child_a), Some(a), Some(99), Some(hwnd(0x900))), WindowKeyTarget::Post(child_a));
+        // Background single-window app with no active/focus yet posts to A.
+        assert_eq!(background_key_target(a, 42, None, None, None, Some(99), Some(hwnd(0x900))), WindowKeyTarget::Post(a));
+        // Another window B is active on the same thread -> refused.
+        assert_eq!(background_key_target(a, 42, Some(b), None, None, Some(99), Some(hwnd(0x900))), WindowKeyTarget::NotKeyWindow);
+        // Focused child belongs to B -> refused.
+        assert_eq!(background_key_target(a, 42, None, Some(child_b), Some(b), Some(99), Some(hwnd(0x900))), WindowKeyTarget::NotKeyWindow);
+        // Another window of the same process is foreground -> refused.
+        assert_eq!(background_key_target(a, 42, None, None, None, Some(42), Some(b)), WindowKeyTarget::NotKeyWindow);
+    }
+
+    #[test]
+    fn background_route_validates_initial_named_control_and_preserves_tab_retargeting() {
+        let a = hwnd(0x100);
+        let child_a = hwnd(0x101);
+        let child_a_edit = hwnd(0x102);
+        let child_b = hwnd(0x103);
+        let other = hwnd(0x900);
+
+        assert!(matches_native_focus(child_a, Some(child_a), |_, _| false));
+        assert!(matches_native_focus(child_a, Some(child_a_edit), |parent, child| parent == child_a && child == child_a_edit));
+        assert!(!matches_native_focus(child_a, Some(child_b), |_, _| false));
+        assert!(!matches_native_focus(child_a, None, |_, _| false));
+
+        // Key 1: focus redirected to another child during UIA must be refused instead of posting to child_b.
+        let redirected = resolve_background_route(a, 42, Some(a), Some(child_b), Some(a), Some(99), Some(other), Some(child_a), |_, _| false, |_| true)
+            .expect_err("key 1 must refuse focus shift to another child");
+        assert_eq!(redirected.code, codes::ACTION_FAILED);
+
+        // Key 1: exact match or child inside the requested control (e.g. combo box edit) succeeds.
+        let exact = resolve_background_route(a, 42, Some(a), Some(child_a), Some(a), Some(99), Some(other), Some(child_a), |_, _| false, |_| true)
+            .expect("key 1 exact control");
+        assert!(matches!(exact, Route::Window(target) if target == child_a));
+        let nested = resolve_background_route(
+            a,
+            42,
+            Some(a),
+            Some(child_a_edit),
+            Some(a),
+            Some(99),
+            Some(other),
+            Some(child_a),
+            |parent, child| parent == child_a && child == child_a_edit,
+            |_| true,
+        )
+        .expect("key 1 nested child control");
+        assert!(matches!(nested, Route::Window(target) if target == child_a_edit));
+
+        // Subsequent keys (require_initial_native = None): per-key retargeting (e.g. after Tab) routes to child_b.
+        let tabbed = resolve_background_route(a, 42, Some(a), Some(child_b), Some(a), Some(99), Some(other), None, |_, _| false, |_| true)
+            .expect("key 2+ retargets after Tab");
+        assert!(matches!(tabbed, Route::Window(target) if target == child_b));
+    }
+
+    #[test]
+    fn exact_foreground_accepts_only_target_window_and_rejects_owned_dialogs() {
+        let a = hwnd(0x100);
+        let dialog = hwnd(0x200);
+        assert!(exact_foreground(a, Some(a)));
+        assert!(!exact_foreground(a, Some(dialog)));
+        assert!(!exact_foreground(a, None));
+    }
+
+    #[test]
+    fn physical_route_rechecks_foreground_after_uia_and_stops_on_disabled_control() {
+        let a = hwnd(0x100);
+        let child_a = hwnd(0x101);
+        let other = hwnd(0x900);
+        let current_fg = Cell::new(Some((a, a)));
+        // Another app comes forward while UIA is reading: physical route must refuse.
+        let switched = resolve_physical_route(
+            a,
+            || {
+                current_fg.set(Some((other, other)));
+                Ok((Some(a), Some(child_a)))
+            },
+            || current_fg.get(),
+        )
+        .expect_err("foreground switched during UIA");
+        assert_eq!(switched.code, codes::ACTION_FAILED);
+
+        // Foreground stays on `a`, but logical UIA control reports disabled.
+        let disabled =
+            resolve_physical_route::<()>(a, || Err(Failure::refused(codes::ACTION_FAILED, "disabled")), || Some((a, a))).expect_err("disabled control");
+        assert_eq!(disabled.code, codes::ACTION_FAILED);
+
+        // Foreground stays on `a` (child HWND rooted at `a`) and returns that exact validated foreground observation.
+        let (route, state, fg) = resolve_physical_route(a, || Ok((Some(a), Some(child_a))), || Some((child_a, a))).expect("valid physical route");
+        assert!(matches!(route, Route::Physical));
+        assert_eq!(state, (Some(a), Some(child_a)));
+        assert_eq!(fg, child_a);
+    }
+
+    #[test]
+    fn focus_key_settle_drops_to_poll_after_unchanged_key_and_resets_on_change() {
+        let mut settle = FocusKeySettle::default();
+        assert_eq!(settle.wait_for(FocusKey::Return), FOCUS_KEY_SETTLE);
+        assert_eq!(settle.wait_for(FocusKey::Tab), FOCUS_KEY_SETTLE);
+
+        // Return inside a multiline edit box leaves focus unchanged: subsequent Returns use the short poll, while Tab
+        // still gets the full settle window.
+        settle.record(FocusKey::Return, false);
+        assert_eq!(settle.wait_for(FocusKey::Return), FOCUS_KEY_POLL);
+        assert_eq!(settle.wait_for(FocusKey::Tab), FOCUS_KEY_SETTLE);
+
+        // Once Tab moves focus to another control, both Return and Tab reset to the full settle window.
+        settle.record(FocusKey::Tab, true);
+        assert_eq!(settle.wait_for(FocusKey::Return), FOCUS_KEY_SETTLE);
+        assert_eq!(settle.wait_for(FocusKey::Tab), FOCUS_KEY_SETTLE);
+
+        // Tab leaving focus unchanged drops Tab to the short poll.
+        settle.record(FocusKey::Tab, false);
+        assert_eq!(settle.wait_for(FocusKey::Tab), FOCUS_KEY_POLL);
+        assert_eq!(settle.wait_for(FocusKey::Return), FOCUS_KEY_SETTLE);
+    }
+
+    #[test]
+    fn uia_focus_check_refuses_other_window_and_disabled_controls() {
+        let a = hwnd(0x100);
+        let b = hwnd(0x200);
+        // Native focused element owned by another window of the same app is refused even if enabled.
+        let other = check_uia_focused_element(a, Some(b), false, || panic!("other window must fail before enabled check")).expect_err("other window");
+        assert_eq!(other.code, codes::ACTION_FAILED);
+        // Same window enabled succeeds; disabled refuses.
+        assert!(check_uia_focused_element(a, Some(a), false, || true).is_ok());
+        assert_eq!(check_uia_focused_element(a, Some(a), false, || false).expect_err("disabled").code, codes::ACTION_FAILED);
+        // Windowless UIA focus checks enabled only when target window is in foreground / physical.
+        assert!(check_uia_focused_element(a, None, false, || panic!("background unrelated")).is_ok());
+        assert_eq!(check_uia_focused_element(a, None, true, || false).expect_err("disabled logical").code, codes::ACTION_FAILED);
+        assert!(check_uia_focused_element(a, None, true, || true).is_ok());
+    }
+
+    #[test]
+    fn refuses_window_typing_cancelled_or_expired_before_reading_the_app() {
+        let later = Instant::now() + Duration::from_secs(60);
+        cancel_input(1_000_089);
+        let cancelled = type_window(-1, 1, "12+34", false, Some(1_000_089), later).expect_err("cancelled");
+        assert_eq!(cancelled.code, codes::TIMEOUT);
+        assert_eq!(cancelled.delivery, Delivery::NotDelivered);
+
+        let expired = type_window(-1, 1, "12+34", false, None, Instant::now()).expect_err("expired");
+        assert_eq!(expired.code, codes::TIMEOUT);
+        assert_eq!(expired.delivery, Delivery::NotDelivered);
+    }
 
     #[test]
     fn posts_a_click_to_windows_own_button_classes_only() {

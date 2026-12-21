@@ -1,5 +1,3 @@
-/** A rerun folded into the run before it: what the page shows for each kind of test. */
-
 import { foldLastRun, renderMarkdownReport, type Report } from 'e2e';
 import { describe, expect, it } from 'vitest';
 import { attempt, report, result } from './fixtures.ts';
@@ -36,7 +34,6 @@ const rerun = report({
 
 const byTitle = (document: Report) => new Map(document.run.results.map((entry) => [`${entry.titlePath[0]}#${entry.repeat}`, entry]));
 
-/** A serial group of one member, with one attempt in the given state. */
 function serialGroup(id: string, memberTestId: string, status: 'passed' | 'failed'): ReportSerialGroup {
   const serialAttempt: ReportSerialAttempt = {
     id: `${id}:attempt`,
@@ -80,10 +77,12 @@ function serialGroup(id: string, memberTestId: string, status: 'passed' | 'faile
 }
 
 describe('foldLastRun', () => {
-  it('leaves the rerun as it is when the run before was an exploration', () => {
+  it("leaves the rerun as it is when the run before was an exploration or another project's", () => {
     const explored = report({ status: 'failed', results: [result({ title: 'Explore checkout', status: 'failed', attempts: [failedAttempt] })] });
     explored.run.explore = { goal: 'Explore checkout', budgets: { maxSteps: 8, timeoutMs: 600_000 }, ended: 'finished', steps: [], findings: [] };
     expect(foldLastRun(rerun, explored)).toBe(rerun);
+    const other = report({ projectId: 'dev.example.other', status: 'failed', results: firstPass.run.results });
+    expect(foldLastRun(rerun, other)).toBe(rerun);
   });
 
   it('carries the tests the rerun left out, marks a recovered test flaky with both runs\' attempts, and keeps a still-failing one failed', () => {
@@ -95,7 +94,6 @@ describe('foldLastRun', () => {
     expect(entries.get('recovers#0')?.attempts.map((entry) => entry.status)).toEqual(['failed', 'failed', 'passed']);
     expect(entries.get('still broken#0')).toMatchObject({ status: 'failed' });
     expect(entries.get('still broken#0')?.attempts).toHaveLength(2);
-    // An explicit skip stays what the run before said it was; a test the run before never had is the rerun's.
     expect(entries.get('never wanted#0')).toMatchObject({ status: 'skipped', skip: { cause: 'explicit' } });
     expect(entries.get('new since#0')).toMatchObject({ status: 'passed', selected: true });
     expect(folded.run.summary).toMatchObject({ discovered: 5, selected: 5, executed: 4, passed: 2, flaky: 1, failed: 1, interrupted: 0, skipped: 1 });
@@ -156,7 +154,6 @@ describe('foldLastRun', () => {
     const page = renderMarkdownReport(folded);
     expect(page).toContain('1 flaky test passed on a retry');
     expect(page).toContain('step one broke');
-    // A group of a repeat the rerun never had stays beside the rerun's.
     const twoGroups = foldLastRun(after, { ...before, run: { ...before.run, serialGroups: [...before.run.serialGroups, serialGroup('g2', memberTestId, 'passed')] } });
     expect(twoGroups.run.serialGroups.map((group) => group.id)).toEqual(['g2', 'g1']);
   });
@@ -205,7 +202,6 @@ describe('foldLastRun', () => {
     expect(folded.run.status).toBe('passed');
     expect(renderMarkdownReport(folded)).toContain('### ⏹️ e2e: 1 interrupted, 1 passed');
 
-    // The runner carries B, still owed; a carried interrupted test reached no verdict, so it does not red the page.
     const carryingB = report({ results: onlyA.run.results, carried: { results: [before.run.results[1]!], serialGroups: [], errors: [] } });
     const foldedCarried = foldLastRun(carryingB, before);
     expect(byTitle(foldedCarried).get('B#0')).toMatchObject({ status: 'interrupted', selected: true });
@@ -246,7 +242,6 @@ describe('foldLastRun', () => {
     expect(page).toContain('### 🔴 e2e: 1 flaky, 1 passed');
     expect(page).toContain('HOOK_FAILED');
 
-    // A carried test that failed reds the page on its own.
     const carriedFailure = result({ title: 'C', status: 'failed', attempts: [failedAttempt] });
     const withFailure = report({
       results: [result({ title: 'C', status: 'skipped', selected: false, skip: leftOut }), result({ title: 'B', status: 'passed', attempts: [attempt()] })],
@@ -254,7 +249,6 @@ describe('foldLastRun', () => {
     });
     expect(foldLastRun(withFailure, report({ results: [result({ title: 'B', status: 'skipped', selected: false, skip: leftOut })] })).run.status).toBe('failed');
 
-    // So does one the failure limit stopped before it ever ran.
     const neverRan = result({ title: 'D', status: 'skipped', skip: { cause: 'failure-limit', reason: 'run stopped after 1 failure (--max-failures 1)' } });
     const withLimit = report({
       results: [result({ title: 'D', status: 'skipped', selected: false, skip: leftOut }), result({ title: 'B', status: 'passed', attempts: [attempt()] })],
@@ -324,7 +318,6 @@ describe('foldLastRun', () => {
     expect(page).toContain(', 1 left out by filters\n');
     expect(page).toContain('**Filter** `jev` kept 2 of 3 tests, left out 1\n');
 
-    // A first pass that ran no filter folds to no run.filters and no run.changes, not even the rerun's `--last-failed` record.
     const unfiltered = foldLastRun(lastFailed, report({ status: 'failed', results: before.run.results.slice(0, 2) }));
     expect(unfiltered.run.filters).toBeUndefined();
     expect(unfiltered.run.changes).toBeUndefined();
@@ -356,7 +349,7 @@ describe('foldLastRun', () => {
     expect(page).not.toContain('left out by filters');
   });
 
-  it.each(['explicit', 'fixme'] as const)('counts a serial member executed when its body ran in any group attempt, one that skipped itself (cause %s) included', (cause) => {
+  it('counts a serial member executed when its body ran in any group attempt, one that skipped itself included', () => {
     const titles = ['one', 'two', 'three'];
     const memberIds = titles.map((title) => `tests/example.e2e.ts::wizard::${title}`);
     const blocked = { cause: 'serial-predecessor-failed' as const, reason: 'member 0 failed in this group attempt' };
@@ -368,7 +361,7 @@ describe('foldLastRun', () => {
         index,
         testId: memberIds[index]!,
         status: status === 'failed' ? ('failed' as const) : ('skipped' as const),
-        ...(status === 'failed' ? {} : { error: undefined, skip: status === 'self-skipped' ? { cause, reason: 'not here' } : blocked }),
+        ...(status === 'failed' ? {} : { error: undefined, skip: status === 'self-skipped' ? { cause: 'explicit' as const, reason: 'not here' } : blocked }),
       }));
       return report({
         status: 'failed',
@@ -379,16 +372,9 @@ describe('foldLastRun', () => {
       });
     };
     const folded = foldLastRun(run(['self-skipped', 'failed', 'skipped']), run(['failed', 'skipped', 'skipped']));
-    // One ran in both runs and skipped itself in the rerun, two ran in the rerun, three never started.
     expect(folded.run.summary).toMatchObject({ selected: 3, executed: 2, failed: 1, skipped: 2 });
-    // Two ran only in the rerun, where it skipped itself.
     const selfSkippedOnly = foldLastRun(run(['failed', 'self-skipped', 'skipped']), run(['failed', 'skipped', 'skipped']));
     expect(selfSkippedOnly.run.summary).toMatchObject({ selected: 3, executed: 2, failed: 1, skipped: 2 });
-  });
-
-  it('leaves the rerun alone when the run before is another project\'s', () => {
-    const other = report({ projectId: 'dev.example.other', status: 'failed', results: firstPass.run.results });
-    expect(foldLastRun(rerun, other)).toBe(rerun);
   });
 
   it('keeps a test flaky when it passes again after a run that was already flaky', () => {
@@ -407,7 +393,6 @@ describe('foldLastRun', () => {
   });
 
   it('keeps every attempt of a test the run before holds a result for, over the last result the rerun carries for it', () => {
-    // A fold of two runs that both failed `owed`, then a rerun another filter kept it out of.
     const history = report({ status: 'failed', results: [result({ title: 'owed', status: 'failed', attempts: [failedAttempt, failedAttempt] })] });
     const carriedRow = result({ title: 'owed', status: 'failed', attempts: [failedAttempt] });
     const leftOutRerun = report({
@@ -417,7 +402,6 @@ describe('foldLastRun', () => {
     });
     const folded = foldLastRun(leftOutRerun, history);
     expect(byTitle(folded).get('owed#0')!.attempts).toHaveLength(2);
-    // And the next fold reads that row over the carried one too.
     const passes = report({ results: [result({ title: 'owed', status: 'passed', attempts: [attempt()] })] });
     expect(byTitle(foldLastRun(passes, folded)).get('owed#0')).toMatchObject({ status: 'flaky', attempts: [{}, {}, {}] });
   });
@@ -438,7 +422,6 @@ describe('foldLastRun', () => {
   });
 
   it('takes the shard from the run that chose the tests, and none when it was not sharded', () => {
-    // The fixture report is a shard; these runs say for themselves whether they were.
     const unsharded = (document: Report): Report => {
       const { shard: _shard, ...run } = document.run;
       return { ...document, run };
@@ -456,7 +439,6 @@ describe('foldLastRun', () => {
       result({ title: ['wizard', 'step two'], status, ...(group === undefined ? {} : { serialGroupId: group }), ...(skip === undefined ? {} : { skip }) });
     const first = member('failed', 'g1');
     const failedRun = report({ status: 'failed', results: [first], serialGroups: [serialGroup('g1', first.testId, 'failed')] });
-    // A failure limit stopped the rerun before the group started: the member was never reached and names no group.
     const stopped = report({ status: 'failed', results: [member('skipped', undefined, { cause: 'failure-limit', reason: 'the run stopped at --max-failures 1' })] });
     const unreached = foldLastRun(stopped, failedRun);
     expect(unreached.run.results.map((entry) => [entry.status, entry.serialGroupId])).toEqual([['failed', 'g1']]);
@@ -513,7 +495,6 @@ describe('foldLastRun', () => {
       ['broken', 'failed', undefined],
       ['steady', 'passed', undefined],
     ]);
-    // A row the rerun did reach and skip keeps its skip.
     const parked = report({ results: [result({ title: 'steady', status: 'skipped', skip: { cause: 'explicit', reason: 'later' } })] });
     expect(foldLastRun(parked, before).run.results.find((entry) => entry.titlePath[0] === 'steady')?.skip).toEqual({ cause: 'explicit', reason: 'later' });
   });
@@ -525,7 +506,6 @@ describe('foldLastRun', () => {
       results: [result({ title: 'theirs', status: 'skipped', selected: false, skip: otherShards }), result({ title: 'ours', status: 'failed', attempts: [failedAttempt] })],
     });
     const sharded = { ...shard, run: { ...shard.run, shard: { index: 2, total: 2 } } };
-    // A failed setup widened the rerun to every consumer, the other shard's too.
     const widened = report({ results: [result({ title: 'theirs', status: 'passed', attempts: [attempt()] }), result({ title: 'ours', status: 'passed', attempts: [attempt()] })] });
     const folded = foldLastRun(widened, sharded);
     expect(folded.run.results.map((entry) => [entry.titlePath[0], entry.selected, entry.status, entry.skip?.otherShard])).toEqual([

@@ -1,12 +1,3 @@
-/**
- * The explorer: the project's agent with exploration guidance appended to
- * its own and one tool added to its vocabulary, `report_finding`. That is
- * the built-in agent, or a custom executor that takes an extension. Nothing
- * else changes: budgets, loop guards, wind-down,
- * secrets, origin policy, and the transcript are the harness's, and each
- * exploration step runs as one ordinary `agent.act` step.
- */
-
 import type { ToolExecutionOptions } from 'ai';
 import { z } from 'zod';
 import { answeringExecutor } from '@e2e-dev/core/lib/agent/model/executor-judge';
@@ -17,10 +8,8 @@ import type { AgentConfig } from '@e2e-dev/core/lib/types';
 import type { ExploreState } from './state.ts';
 
 export const FINDING_TOOL_NAME = 'report_finding';
-/** Each step's action and model-call budget when the config sets none: a charter is longer than a scripted step. */
 const DEFAULT_STEP_BUDGET = 40;
 
-/** Appended to the project's own guidance; the goal itself travels as the test's title. */
 const EXPLORE_RULES = `Exploration mode: this run has no scripted test. Each step is an exploration charter the planner wrote toward the goal on the Test: line.
 - These rules take precedence over the built-in rules above where they differ: here, submitting twice on purpose and leaving a screen to reload or revisit it after a save are part of the charter, not mistakes.
 - Think like a curious first-time user hunting for bugs: exercise the flow the charter names end to end, with realistic inputs and edge cases. Interact, do not just look: fill forms with obviously made-up test data and submit them, save and come back to check what was kept, sign in with made-up credentials when none are configured, and when a list has several items act on one that is not the first and check that the right one changed.
@@ -34,24 +23,12 @@ const EXPLORE_RULES = `Exploration mode: this run has no scripted test. Each ste
 
 export interface ExplorerOptions {
   readonly state: ExploreState;
-  /** The key of the agents entry the exploration runs as, which a notice names. */
   readonly agentName: string;
-  /** The agents entry the exploration runs as, as configured; undefined is the built-in agent with no options. */
   readonly entry: AgentConfig | undefined;
-  /** The same entry resolved, whose models a replaced custom executor's own ones are read from. */
   readonly resolved: ResolvedAgentConfig;
-  /** Told when a custom executor is replaced. */
   readonly notice: (message: string) => void;
 }
 
-/**
- * The agent the exploration runs as, resolved: the project's own entry with
- * the exploration rules and the finding tool added. A custom executor that
- * takes an extension (`extend`) keeps running; one that takes none has no
- * readable vocabulary and is replaced by the built-in agent, with a notice.
- * Either way a missing model fails here, before anything starts, not as a
- * run-level failure once the first step asks.
- */
 export function resolveExplorer(options: ExplorerOptions): ResolvedAgentConfig {
   const entry: AgentConfig = options.entry ?? {};
   const { executor } = entry;
@@ -60,9 +37,7 @@ export function resolveExplorer(options: ExplorerOptions): ResolvedAgentConfig {
   return extendedExecutor(options, entry, executor.extend(extension));
 }
 
-/** The project's executor, extended, for the steps; the planner between them asks the judge, or the executor when it answers. */
 function extendedExecutor(options: ExplorerOptions, entry: AgentConfig, executor: StepExecutor): ResolvedAgentConfig {
-  // `system` and `tools` are the built-in agent's options, which an entry with an executor never holds: named so the rest is the executor's side of the union.
   const { executor: _own, system: _system, tools: _tools, ...shared } = entry;
   const explorer = resolve(options, { ...shared, executor });
   if (explorer.judge === undefined && answeringExecutor(explorer) === undefined) {
@@ -71,12 +46,6 @@ function extendedExecutor(options: ExplorerOptions, entry: AgentConfig, executor
   return explorer;
 }
 
-/**
- * The built-in agent with the project's guidance and tools, in place of an
- * executor that takes no extension, keeping the models that one brought. The
- * finding tool joins once the entry is resolved: its name is reserved, so a
- * project tool can never take it.
- */
 function builtInExplorer(options: ExplorerOptions, entry: AgentConfig): ResolvedAgentConfig {
   const { executor, system, ...shared } = entry;
   let models: Pick<AgentConfig, 'model' | 'judge'> = {};
@@ -100,7 +69,6 @@ function builtInExplorer(options: ExplorerOptions, entry: AgentConfig): Resolved
   return { ...explorer, tools: { ...explorer.tools, [FINDING_TOOL_NAME]: createFindingTool(options.state) } };
 }
 
-/** Resolves the explorer's entry with per-step budgets that default higher than a scripted step's. */
 function resolve(options: ExplorerOptions, explorer: AgentConfig): ResolvedAgentConfig {
   return resolveAgentConfig(
     { ...explorer, maxSteps: explorer.maxSteps ?? DEFAULT_STEP_BUDGET, maxModelCalls: explorer.maxModelCalls ?? DEFAULT_STEP_BUDGET },
@@ -135,16 +103,7 @@ const FINDING_SCHEMA = z.object({
 
 type FindingReport = z.output<typeof FINDING_SCHEMA>;
 
-/**
- * The finding tool. Read-only: it observes the screen for the location and
- * the evidence pixels, records the finding against the step in progress,
- * keeps the pixels as a screenshot artifact of the step, and answers the
- * model with the finding's number so it is not reported twice.
- */
 export function createFindingTool(state: ExploreState): DefinedTool {
-  // Numbered as the calls arrive, before any await: a model may report two
-  // findings in one turn, and read-only tools run in parallel, so the
-  // finding's own index is not known until its screenshot is saved.
   let reported = 0;
   return defineTool(
     {
@@ -153,14 +112,10 @@ export function createFindingTool(state: ExploreState): DefinedTool {
       inputSchema: FINDING_SCHEMA,
       execute: async (input: FindingReport, executionOptions: ToolExecutionOptions<unknown>) => {
         const { observe, attachScreenshot } = getToolContext(executionOptions);
-        // Read before the awaits: the step can end at its deadline while the evidence is saved.
         const reportedIn = { step: state.openStep };
         reported += 1;
         const label = `finding-${reported}`;
         const observation = await observe({ pixels: true }).catch(() => undefined);
-        // Evidence is worth keeping, never worth failing the finding for. It
-        // is saved first, so the finding is announced complete, evidence included.
-        // Not once the record is closed: the finding is refused, and the file would belong to none.
         const artifactId =
           observation?.pixels === undefined || state.closed
             ? undefined

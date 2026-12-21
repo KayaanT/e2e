@@ -1,22 +1,3 @@
-/**
- * The `e2e` and `e2e/engine` types compile without the optional `ai` peer.
- * `cli-boot.test.ts` is the runtime side of that promise; this is the type
- * side. A project on the AI-SDK-free path (a hand-rolled `StepExecutor`, a
- * deterministic suite) has no `ai` in its node_modules, and `e2e init` writes
- * no tsconfig, so one `.d.ts` under `dist/` that imports from `ai` is a
- * TS2307 in the project's build unless `skipLibCheck` hides it. `e2e/agent`
- * is the AI SDK executor builder and, like each `e2e/oauth/*` constructor,
- * may name the peer's types; `@ai-sdk/provider` is a dependency, but only
- * those constructors use it.
- *
- * The check is the compiler's own file list, not a grep: a consumer-shaped
- * probe (`node_modules/e2e` linked to this package, the entry points resolved
- * through its `exports`) is compiled with `--explainFiles`, and any file of
- * the closure under `node_modules/ai` or `node_modules/@ai-sdk` fails the
- * test with the imports that reached it. `skipLibCheck` skips checking a
- * declaration file, never loading it, so the list is the same either way.
- */
-
 import { execFile } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -28,14 +9,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 const execFileAsync = promisify(execFile);
 const PACKAGE_ROOT = realpathSync(fileURLToPath(new URL('../../', import.meta.url)));
 const TSC = path.join(PACKAGE_ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
-/** Where the optional AI SDK peers live under any node_modules, pnpm's `.pnpm` store included. */
 const PEER_SEGMENTS = ['/node_modules/ai/', '/node_modules/@ai-sdk/'];
 
-/** The documented AI-SDK-free project: a hand-rolled executor and the engine contract, nothing from `e2e/agent`. */
 const PROBE = `import { credentials, expect, secrets, test, type E2EConfig, type RunEvent, type StepExecutor } from 'e2e';
-import { defineEngine, type EngineHandle } from 'e2e/engine';
+import { defineEngine, type Engine } from 'e2e/engine';
 
-declare const engine: EngineHandle;
+declare const engine: Engine;
 declare const event: RunEvent;
 const own: StepExecutor = {
   name: 'own',
@@ -47,7 +26,6 @@ export default { targets: [{ engine }], agents: { default: { executor: own } } }
 export { credentials, defineEngine, event, expect, secrets, test };
 `;
 
-/** A strict NodeNext project, `skipLibCheck` on as in this repo: the probe is checked, the closure is only listed. */
 const TSCONFIG = {
   compilerOptions: {
     target: 'ES2023',
@@ -63,16 +41,11 @@ const TSCONFIG = {
   files: ['probe.ts'],
 };
 
-/** One file of the program and the `--explainFiles` reasons it was included. */
 interface ClosureEntry {
   readonly file: string;
   readonly reasons: readonly string[];
 }
 
-/**
- * Splits `--explainFiles` output into the files of the program, each with its
- * indented reason lines, and the diagnostics printed among them.
- */
 function parseExplainFiles(output: string, cwd: string): { closure: ClosureEntry[]; diagnostics: string[] } {
   const closure: ClosureEntry[] = [];
   const diagnostics: string[] = [];
@@ -92,13 +65,11 @@ function parseExplainFiles(output: string, cwd: string): { closure: ClosureEntry
   return { closure, diagnostics };
 }
 
-/** A path as the failure message shows it: relative to this package when inside it. */
 function describePath(file: string): string {
   const relative = path.relative(PACKAGE_ROOT, file);
   return relative.startsWith('..') ? file : relative;
 }
 
-/** One `Imported via` reason with its importer made readable and the package id dropped. */
 function describeReason(reason: string, cwd: string): string {
   return reason
     .replace(/ from file '([^']+)'/, (_match, importer: string) => ` from file '${describePath(path.resolve(cwd, importer))}'`)

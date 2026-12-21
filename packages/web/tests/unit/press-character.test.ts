@@ -1,5 +1,3 @@
-/** Which `press` keys the engine sends itself, on which browser, and the order of its input around the checkpoint. */
-
 import type { Locator as PwLocator, Page } from 'playwright-core';
 import { describe, expect, it } from 'vitest';
 import { pressCharacter, pressCharacterOn, requireCharacterPress } from '../../src/press-character.ts';

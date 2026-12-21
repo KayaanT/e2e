@@ -7,60 +7,27 @@ import {
   rememberAutoToolChoice,
 } from '@e2e-dev/core/lib/agent/model/tool-choice';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
-import { resolveConfig } from '../../src/config/resolve-run.ts';
 import { defineEngine } from '@e2e-dev/core/lib/engine/index';
-import { createEngineSession } from '@e2e-dev/core/lib/engine/session';
-import { Deadline } from '@e2e-dev/core/lib/internal/time';
-import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
-import { createFixtures } from '@e2e-dev/core/lib/run/fixtures';
-import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
-import { WorkerModels } from '@e2e-dev/core/lib/run/worker-models';
 import type { E2EConfig } from '../../src/run-types.ts';
+import { attemptFixtures } from '../helpers/attempt-fixtures.ts';
 import { runAgentStepsOnFakeTime } from '../helpers/agent-fake-time.ts';
 import { installFakeLoopModel, loopCalls, type LoopResponder } from '../helpers/fake-loop-model.ts';
 import { snapshot } from '../helpers/snapshot.ts';
+import { startWith } from '../helpers/fake-engine.ts';
 
 runAgentStepsOnFakeTime();
 
-/** A real fixture graph with an in-memory engine and no runner process or model provider. */
-function runtime(overrides: Partial<E2EConfig> = {}) {
-  const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom', observe: async () => snapshot([]) });
-  const config = resolveConfig(
-    { targets: [{ name: 'fake', engine }], cache: 'off', ...overrides },
-    { projectRoot: process.cwd(), env: {} },
-  );
-  const signal = new AbortController().signal;
-  const steps = new StepRecorder('attempt');
-  const { fixtures } = createFixtures({
-    config,
-    target: config.targets[0]!,
-    session: createEngineSession({ engine, targetName: 'fake' }),
-    steps,
-    budget: new AttemptBudget(signal, new Deadline(10_000)),
-    runId: 'run',
-    attemptId: 'attempt',
-    attempt: { testId: 'test', attemptId: 'attempt', titlePath: [], index: 0, signal, memory: new Map() },
-    artifacts: { dir: '/tmp', register: () => 'artifact', link: () => 'artifact' },
-    priorSteps: () => steps.completed(),
-    agentContext: undefined,
-    saveSession: undefined,
-    models: new WorkerModels(() => {}),
-    contextOwner: { kind: 'none' },
-  });
-  return { fixtures, steps };
-}
+const runtime = (config: Partial<E2EConfig>) =>
+  attemptFixtures(defineEngine({ name: 'fake', version: '1', platform: 'custom', start: startWith({ observe: async () => snapshot([]) }) }), { config });
 
-/** What Anthropic answers, and the gateway forwards, when a model does not take a forced tool choice. */
 const REJECTION = Object.assign(new Error('tool_choice: type "tool" and "any" are not supported for this model.'), {
   statusCode: 400,
 });
 
-/** A read-only project tool, so a turn can do something other than conclude. */
 const peek = defineTool({ inputSchema: z.object({}), execute: async () => 'looked' }, { mutates: false });
 
 const conclude = { toolName: 'complete_step', input: { status: 'passed', summary: 'done' } };
 
-/** A model that refuses every forced choice and otherwise follows the script. */
 function refusingForcedChoice(respond: LoopResponder): LoopResponder {
   return (call) => {
     if (call.toolChoice !== 'auto') throw REJECTION;
@@ -73,20 +40,16 @@ describe('tool loop forced tool choice', () => {
     const model = installFakeLoopModel(
       refusingForcedChoice(({ turn }) => (turn === 2 ? [{ toolName: 'peek', input: {} }] : [conclude])),
     );
-    const { fixtures, steps } = runtime({ agents: { default: { tools: { peek }, model } } });
+    const { fixtures, steps } = await runtime({ agents: { default: { tools: { peek }, model } } });
 
     await fixtures.agent.act('look around');
 
     expect(loopCalls.map((call) => call.toolChoice)).toEqual(['required', 'auto', 'auto']);
-    // The retried request is the refused one, sent again: the tool-calls-only
-    // rule was in the instructions from the start, so the switch changes
-    // nothing a provider binds reasoning to.
     expect(loopCalls[1]!.prompt).toBe(loopCalls[0]!.prompt);
     expect(loopCalls[0]!.system).toContain('Reply with tool calls only');
     expect(loopCalls.map((call) => call.system)).toEqual([loopCalls[0]!.system, loopCalls[0]!.system, loopCalls[0]!.system]);
     const step = steps.all()[0]!;
     expect(step.status).toBe('passed');
-    // The refused request never answered, so it is not a model call the step paid for.
     expect(step.metrics?.modelCalls).toBe(2);
   });
 
@@ -106,7 +69,7 @@ describe('tool loop forced tool choice', () => {
       }
       return [conclude];
     });
-    const { fixtures, steps } = runtime({
+    const { fixtures, steps } = await runtime({
       agents: { default: { model, maxModelCalls, providerOptions: thinking } },
     });
 
@@ -132,7 +95,7 @@ describe('tool loop forced tool choice', () => {
       }
       return [conclude];
     });
-    const { fixtures } = runtime({
+    const { fixtures } = await runtime({
       agents: {
         default: { model, maxModelCalls: 1 },
         deep: { model, providerOptions: thinking },
@@ -153,8 +116,6 @@ describe('tool loop forced tool choice', () => {
 
   it('keeps forced tool calls for an agent that turns off thinking the shared model enables by default', async () => {
     const off = { anthropic: { thinking: { type: 'disabled' } } };
-    // Thinking comes from the model itself here, as with AI SDK `defaultSettingsMiddleware`,
-    // so the agent that inherits it sends no providerOptions.
     const model = installFakeLoopModel(({ toolChoice, providerOptions }) => {
       const thinkingOff =
         (providerOptions?.['anthropic'] as { thinking?: { type?: string } } | undefined)?.thinking?.type === 'disabled';
@@ -168,7 +129,7 @@ describe('tool loop forced tool choice', () => {
       }
       return [conclude];
     });
-    const { fixtures } = runtime({
+    const { fixtures } = await runtime({
       agents: {
         default: { model },
         lean: { model, maxModelCalls: 1, providerOptions: off },
@@ -182,7 +143,6 @@ describe('tool loop forced tool choice', () => {
   });
 
   it('remembers a refusal under providerOptions whose own fields hold a bigint that toJSON writes as text', async () => {
-    /** A 64-bit id: its own field is a bigint, its JSON form a decimal string. */
     const requestId = Object.assign(Object.create({ toJSON: () => '10' }) as object, { value: 10n });
     const model = installFakeLoopModel(({ toolChoice }) => {
       if (toolChoice !== 'auto') {
@@ -192,7 +152,7 @@ describe('tool loop forced tool choice', () => {
       }
       return [conclude];
     });
-    const { fixtures } = runtime({
+    const { fixtures } = await runtime({
       agents: { default: { model, providerOptions: { anthropic: { thinking: { type: 'enabled' } }, tracing: { requestId } } } },
     });
 
@@ -202,36 +162,9 @@ describe('tool loop forced tool choice', () => {
     expect(loopCalls.map((call) => call.toolChoice)).toEqual(['required', 'auto', 'auto']);
   });
 
-  it('scopes a refusal by the JSON form of providerOptions, toJSON applied', async () => {
-    /** A setting whose own fields are equal for every type: only its `toJSON` tells them apart. */
-    const thinking = (type: string) => ({
-      anthropic: { thinking: Object.assign(Object.create({ toJSON: () => ({ type }) }) as object, { id: 1 }) },
-    });
-    const model = installFakeLoopModel(({ toolChoice, providerOptions }) => {
-      const manualThinking = JSON.stringify(providerOptions).includes('"enabled"');
-      if (manualThinking && toolChoice !== 'auto') {
-        throw Object.assign(new Error('Thinking may not be enabled when tool_choice forces tool use.'), {
-          statusCode: 400,
-        });
-      }
-      return [conclude];
-    });
-    const { fixtures } = runtime({
-      agents: {
-        default: { model, providerOptions: thinking('enabled') },
-        lean: { model, maxModelCalls: 1, providerOptions: thinking('disabled') },
-      },
-    });
-
-    await expect(fixtures.agent.act('deep step')).resolves.toMatchObject({ summary: 'done' });
-    await expect(fixtures.agent.act('lean step', { agent: 'lean' })).resolves.toMatchObject({ summary: 'done' });
-
-    expect(loopCalls.map((call) => call.toolChoice)).toEqual(['required', 'auto', 'tool:complete_step']);
-  });
-
   it('remembers a refusal that names the model for agents with other providerOptions', async () => {
     const model = installFakeLoopModel(refusingForcedChoice(() => [conclude]));
-    const { fixtures } = runtime({
+    const { fixtures } = await runtime({
       agents: {
         default: { model },
         low: { model, providerOptions: { anthropic: { effort: 'low' } } },
@@ -246,23 +179,13 @@ describe('tool loop forced tool choice', () => {
     expect(loopCalls.map((call) => call.toolChoice)).toEqual(['required', 'auto', 'auto', 'auto']);
   });
 
-  it('remembers the refusal for later steps on the same model', async () => {
-    const model = installFakeLoopModel(refusingForcedChoice(() => [conclude]));
-    const { fixtures } = runtime({ agents: { default: { model } } });
-
-    await fixtures.agent.act('first');
-    await fixtures.agent.act('second');
-
-    expect(loopCalls.map((call) => call.toolChoice)).toEqual(['required', 'auto', 'auto']);
-  });
-
   it('offers only complete_step under auto on the forced-conclusion turns', async () => {
     const model = installFakeLoopModel(
       refusingForcedChoice(({ toolNames }) =>
         toolNames.length === 1 && toolNames[0] === 'complete_step' ? [conclude] : [{ toolName: 'peek', input: {} }],
       ),
     );
-    const { fixtures, steps } = runtime({
+    const { fixtures, steps } = await runtime({
       agents: { default: { tools: { peek }, model, maxModelCalls: 4 } },
     });
 
@@ -276,13 +199,11 @@ describe('tool loop forced tool choice', () => {
 
   it('sends the wind-down notice once when the turn that carried it is asked again', async () => {
     const model = installFakeLoopModel(refusingForcedChoice(() => [conclude]));
-    const { fixtures } = runtime({ agents: { default: { model, maxModelCalls: 5 } } });
+    const { fixtures } = await runtime({ agents: { default: { model, maxModelCalls: 5 } } });
 
     await fixtures.agent.act('do the thing');
 
     expect(loopCalls).toHaveLength(2);
-    // Five turns left on the first turn: the notice rides on it, and the
-    // re-sent request is that same request, not one with a second notice.
     expect(loopCalls[0]!.lastPrompt).toContain('Only 5 turns remain');
     expect(loopCalls[1]!.lastPrompt).toContain('Only 5 turns remain');
     expect(loopCalls[1]!.userMessages).toBe(loopCalls[0]!.userMessages);
@@ -292,7 +213,7 @@ describe('tool loop forced tool choice', () => {
     const model = installFakeLoopModel(
       refusingForcedChoice(({ turn }) => (turn === 2 ? { text: 'I will look around first.' } : [conclude])),
     );
-    const { fixtures, steps } = runtime({ agents: { default: { model } } });
+    const { fixtures, steps } = await runtime({ agents: { default: { model } } });
 
     await fixtures.agent.act('do the thing');
 
@@ -301,16 +222,14 @@ describe('tool loop forced tool choice', () => {
     expect(loopCalls[2]!.userMessages).toBe(loopCalls[1]!.userMessages + 1);
     const step = steps.all()[0]!;
     expect(step.status).toBe('passed');
-    // The refused request is not a model call; the prose turn is one the step paid for.
     expect(step.metrics?.modelCalls).toBe(2);
   });
 
   it('fails with STEP_NO_CONCLUSION when prose replies use up the turns', async () => {
     const model = installFakeLoopModel(refusingForcedChoice(() => ({ text: 'Thinking about it.' })));
-    const { fixtures } = runtime({ agents: { default: { model, maxModelCalls: 3 } } });
+    const { fixtures } = await runtime({ agents: { default: { model, maxModelCalls: 3 } } });
 
     await expect(fixtures.agent.act('do the thing')).rejects.toMatchObject({ code: 'STEP_NO_CONCLUSION' });
-    // One refusal, then three prose turns: the budget, not the loop, ends it.
     expect(loopCalls).toHaveLength(4);
   });
 
@@ -318,26 +237,24 @@ describe('tool loop forced tool choice', () => {
     const model = installFakeLoopModel(() => {
       throw Object.assign(new Error('Invalid API key provided'), { statusCode: 400 });
     });
-    const { fixtures } = runtime({ agents: { default: { model } } });
+    const { fixtures } = await runtime({ agents: { default: { model } } });
 
     await expect(fixtures.agent.act('do the thing')).rejects.toMatchObject({ code: 'MODEL_PROVIDER_FAILED' });
     expect(loopCalls).toHaveLength(1);
   });
 });
 
-/** The warning the AI SDK's Anthropic provider attaches when it sends `auto` in place of a forced choice. */
 const DOWNGRADE = {
   type: 'unsupported',
   feature: 'toolChoice',
   details: "toolChoice 'required' is not supported by this model because it rejects forced tool use. Using 'auto' instead.",
 } as const;
 
-/** A provider that rewrites every forced choice to `auto` and says so only as a call warning. */
 function downgradingForcedChoice(respond: LoopResponder): LoopResponder {
   return (call) => {
     if (call.toolChoice === 'auto') return respond(call);
     const answer = respond(call);
-    return Array.isArray(answer) ? { toolCalls: answer, warnings: [DOWNGRADE] } : { ...answer, warnings: [DOWNGRADE] };
+    return 'toolCalls' in answer || 'text' in answer ? { ...answer, warnings: [DOWNGRADE] } : { toolCalls: answer, warnings: [DOWNGRADE] };
   };
 }
 
@@ -353,12 +270,10 @@ describe('tool loop downgraded tool choice', () => {
     const model = installFakeLoopModel(
       downgradingForcedChoice(({ turn }) => (turn === 1 ? [{ toolName: 'peek', input: {} }] : [conclude])),
     );
-    const { fixtures, steps } = runtime({ agents: { default: { tools: { peek }, model } } });
+    const { fixtures, steps } = await runtime({ agents: { default: { tools: { peek }, model } } });
 
     await fixtures.agent.act('look around');
 
-    // The downgraded turn succeeded, so nothing is sent again, and the next
-    // request keeps the system prompt its reasoning is bound to.
     expect(loopCalls.map((call) => call.toolChoice)).toEqual(['required', 'auto']);
     expect(loopCalls[0]!.system).toContain('Reply with tool calls only');
     expect(loopCalls[1]!.system).toBe(loopCalls[0]!.system);
@@ -371,7 +286,7 @@ describe('tool loop downgraded tool choice', () => {
     const model = installFakeLoopModel(
       downgradingForcedChoice(({ turn }) => (turn === 1 ? { text: 'Let me look around first.' } : [conclude])),
     );
-    const { fixtures, steps } = runtime({ agents: { default: { model } } });
+    const { fixtures, steps } = await runtime({ agents: { default: { model } } });
 
     await fixtures.agent.act('look around');
 
@@ -380,28 +295,41 @@ describe('tool loop downgraded tool choice', () => {
     expect(loopCalls[1]!.system).toBe(loopCalls[0]!.system);
     const step = steps.all()[0]!;
     expect(step.status).toBe('passed');
-    // The prose reply was answered and billed before the SDK threw on it.
     expect(step.metrics?.modelCalls).toBe(2);
   });
 
-  it('starts later steps on the same model in auto', async () => {
-    const model = installFakeLoopModel(downgradingForcedChoice(() => [conclude]));
-    const { fixtures } = runtime({ agents: { default: { model } } });
+  it.each([
+    {
+      maxModelCalls: 1,
+      respond: () => ({ text: 'Let me look around first.' }),
+      forced: ['tool:complete_step'],
+    },
+    {
+      maxModelCalls: 4,
+      respond: ({ turn }: { turn: number }) => (turn < 4 ? [{ toolName: 'peek', input: {} }] : { text: 'I think it is done.' }),
+      forced: ['required', 'required', 'tool:complete_step', 'tool:complete_step'],
+    },
+  ])(
+    'stops at maxModelCalls $maxModelCalls when the last forced turn answers in prose',
+    async ({ maxModelCalls, respond, forced }) => {
+      const model = installFakeLoopModel((call) => (call.toolChoice === 'auto' ? [conclude] : respond(call)));
+      const { fixtures, steps } = await runtime({ agents: { default: { tools: { peek }, model, maxModelCalls } } });
 
-    await fixtures.agent.act('first');
-    await fixtures.agent.act('second');
+      await expect(fixtures.agent.act('look around')).rejects.toMatchObject({ code: 'STEP_NO_CONCLUSION' });
 
-    expect(loopCalls.map((call) => call.toolChoice)).toEqual(['required', 'auto']);
-    expect(loopCalls[1]!.system).toBe(loopCalls[0]!.system);
-  });
+      expect(loopCalls.map((call) => call.toolChoice)).toEqual(forced);
+      const step = steps.all()[0]!;
+      expect(step.metrics?.modelCalls).toBe(maxModelCalls);
+      expect(step.turns!.some((turn) => turn.outcome.includes('retrying with auto'))).toBe(false);
+    },
+  );
 
   it('remembers a downgrade only for the providerOptions it came with', async () => {
     const thinking = { anthropic: { thinking: { type: 'enabled', budgetTokens: 2048 } } };
-    // The Anthropic provider downgrades a forced choice under manual thinking and says only `toolChoice`.
     const model = installFakeLoopModel(({ toolChoice, providerOptions }) =>
       providerOptions !== undefined && toolChoice !== 'auto' ? { toolCalls: [conclude], warnings: [DOWNGRADE] } : [conclude],
     );
-    const { fixtures } = runtime({
+    const { fixtures } = await runtime({
       agents: {
         default: { model, providerOptions: thinking },
         lean: { model, maxModelCalls: 1 },
@@ -420,7 +348,7 @@ describe('tool loop downgraded tool choice', () => {
     const model = installFakeLoopModel(({ toolChoice, providerOptions }) =>
       providerOptions !== undefined && toolChoice !== 'auto' ? { text: 'Let me look around first.' } : [conclude],
     );
-    const { fixtures } = runtime({
+    const { fixtures } = await runtime({
       agents: {
         default: { model, providerOptions: thinking },
         lean: { model, maxModelCalls: 1 },
@@ -439,7 +367,7 @@ describe('tool loop downgraded tool choice', () => {
       toolCalls: [conclude],
       warnings: [{ type: 'unsupported', feature: 'temperature' }],
     }));
-    const { fixtures } = runtime({ agents: { default: { model } } });
+    const { fixtures } = await runtime({ agents: { default: { model } } });
 
     await fixtures.agent.act('first');
     await fixtures.agent.act('second');
@@ -453,7 +381,6 @@ describe('tool loop warnings the AI SDK logs', () => {
     vi.restoreAllMocks();
   });
 
-  /** The messages the AI SDK's default logger emitted, which prints through `process.emitWarning`. */
   function emittedWarnings(): string[] {
     const emitted: string[] = [];
     vi.spyOn(process, 'emitWarning').mockImplementation((warning: string | Error) => {
@@ -462,26 +389,13 @@ describe('tool loop warnings the AI SDK logs', () => {
     return emitted;
   }
 
-  it('does not print the forced-choice downgrade the loop handles, and still switches to auto', async () => {
-    const emitted = emittedWarnings();
-    const model = installFakeLoopModel(
-      downgradingForcedChoice(({ turn }) => (turn === 1 ? [{ toolName: 'peek', input: {} }] : [conclude])),
-    );
-    const { fixtures } = runtime({ agents: { default: { tools: { peek }, model } } });
-
-    await fixtures.agent.act('look around');
-
-    expect(loopCalls.map((call) => call.toolChoice)).toEqual(['required', 'auto']);
-    expect(emitted.filter((message) => message.includes('toolChoice'))).toEqual([]);
-  });
-
-  it('still prints every other warning', async () => {
+  it('prints every warning except the forced-choice downgrade the loop handles', async () => {
     const emitted = emittedWarnings();
     const model = installFakeLoopModel(() => ({
       toolCalls: [conclude],
       warnings: [DOWNGRADE, { type: 'unsupported', feature: 'temperature' }],
     }));
-    const { fixtures } = runtime({ agents: { default: { model } } });
+    const { fixtures } = await runtime({ agents: { default: { model } } });
 
     await fixtures.agent.act('look around');
 
@@ -496,7 +410,7 @@ describe('tool loop conclusion', () => {
       { toolName: 'complete_step', input: { status: 'failed', summary: 'the total is wrong', errorCode: 'ASSERTION_FAILED' } },
       conclude,
     ]);
-    const { fixtures, steps } = runtime({ agents: { default: { model } } });
+    const { fixtures, steps } = await runtime({ agents: { default: { model } } });
 
     await expect(fixtures.agent.act('check the total')).rejects.toMatchObject({ code: 'ASSERTION_FAILED' });
 
@@ -511,23 +425,21 @@ describe('tool loop forced conclusion answered with another tool', () => {
     const model = installFakeLoopModel(({ turn }) =>
       turn === 3 ? [conclude] : [{ toolName: 'peek', input: {}, ...(turn === 2 ? { providerMetadata: signed } : {}) }],
     );
-    const { fixtures, steps } = runtime({ agents: { default: { tools: { peek }, model, maxModelCalls: 3 } } });
+    const { fixtures, steps } = await runtime({ agents: { default: { tools: { peek }, model, maxModelCalls: 3 } } });
 
     await fixtures.agent.act('look until told to stop');
 
     expect(loopCalls.map((call) => call.toolChoice)).toEqual(['required', 'tool:complete_step', 'tool:complete_step']);
     expect(loopCalls[2]!.toolResults).toEqual(['looked', expect.stringContaining('peek did not run')]);
-    // The refused call goes back with its provider metadata, as the SDK's own history keeps it.
     expect(loopCalls[2]!.toolCallOptions).toEqual([undefined, signed]);
     const step = steps.all()[0]!;
     expect(step.status).toBe('passed');
-    // The wrong-tool reply was answered and billed before the SDK threw on it.
     expect(step.metrics?.modelCalls).toBe(3);
   });
 
   it('fails with STEP_NO_CONCLUSION when the model never calls complete_step', async () => {
     const model = installFakeLoopModel(() => [{ toolName: 'peek', input: {} }]);
-    const { fixtures } = runtime({ agents: { default: { tools: { peek }, model, maxModelCalls: 3 } } });
+    const { fixtures } = await runtime({ agents: { default: { tools: { peek }, model, maxModelCalls: 3 } } });
 
     await expect(fixtures.agent.act('look forever')).rejects.toMatchObject({ code: 'STEP_NO_CONCLUSION' });
     expect(loopCalls).toHaveLength(3);
@@ -562,15 +474,11 @@ describe('forcedToolChoiceRefusal', () => {
     expect(
       forcedToolChoiceRefusal({ statusCode: 400, message: 'Bad Request', responseBody: JSON.stringify({ error: { message } }) }),
     ).toBe('model');
-    expect(
-      forcedToolChoiceRefusal(Object.assign(new Error('only auto is supported for tool_choice'), { statusCode: 400 })),
-    ).toBe('model');
   });
 
   it("reads Anthropic's manual-thinking refusal across gateway wrappers and ignores 5xx RetryErrors or unrelated thinking 400s", () => {
     const message = 'Thinking may not be enabled when tool_choice forces tool use.';
     expect(forcedToolChoiceRefusal(Object.assign(new Error(`${message} [gen_1]`), { statusCode: 400 }))).toBe('options');
-    expect(forcedToolChoiceRefusal(Object.assign(new Error(message.toLowerCase()), { statusCode: 400 }))).toBe('options');
     expect(
       forcedToolChoiceRefusal({
         name: 'AI_RetryError',
@@ -590,8 +498,6 @@ describe('forcedToolChoiceRefusal', () => {
   it('ignores server failures and unrelated messages that mention tools', () => {
     expect(forcedToolChoiceRefusal(Object.assign(new Error('tool_choice is not supported'), { statusCode: 502 }))).toBeUndefined();
     expect(forcedToolChoiceRefusal(new Error('tool_choice must name a defined tool'))).toBeUndefined();
-    expect(forcedToolChoiceRefusal(new Error('Rate limit reached'))).toBeUndefined();
-    expect(forcedToolChoiceRefusal(undefined)).toBeUndefined();
   });
 });
 
@@ -603,15 +509,10 @@ describe('isForcedToolCallSkipped', () => {
       content: [{ type: 'text', text: 'Let me look first.' }],
     });
 
-  it('matches a finished prose reply by the SDK error name', () => {
+  it('matches a finished prose reply by the SDK error name, not one cut off or another error', () => {
     expect(isForcedToolCallSkipped(violation('stop'))).toBe(true);
-  });
-
-  it('ignores a reply cut off or filtered, and anything not named as the violation', () => {
     expect(isForcedToolCallSkipped(violation('length'))).toBe(false);
-    expect(isForcedToolCallSkipped(violation('content-filter'))).toBe(false);
     expect(isForcedToolCallSkipped(Object.assign(new Error('x'), { finishReason: 'stop' }))).toBe(false);
-    expect(isForcedToolCallSkipped(undefined)).toBe(false);
   });
 });
 

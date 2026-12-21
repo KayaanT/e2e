@@ -8,18 +8,14 @@ afterEach(() => {
   for (const project of projects.splice(0)) project.cleanup();
 });
 
-/**
- * A host process of its own: vitest's handlers would see the stray errors
- * first, and the point is what an in-process run does to a host that has
- * none. It runs the fixture through a `rawConfig` on a noop engine with
- * `engineMembers`, prints what came back and which process listeners it left
- * behind.
- */
-const hostScript = (engineMembers: string) => `import { defineEngine } from 'e2e/engine';
+const hostScript = (workerDispose: string) => `import { defineEngine } from 'e2e/engine';
 const { run } = await import(new URL('../../../dist/run/runner.js', import.meta.url).href);
 const listeners = () => [process.listenerCount('unhandledRejection'), process.listenerCount('uncaughtException')];
 const before = listeners();
-const engine = defineEngine({ name: 'noop', version: '1', spiVersion: 1, platform: 'test', ${engineMembers} });
+const engine = defineEngine({
+  name: 'noop', version: '1', platform: 'test',
+  start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: ${workerDispose} }),
+});
 const outcome = await run({
   cwd: process.cwd(),
   rawConfig: { targets: [{ name: 'headless', engine }] },
@@ -34,9 +30,8 @@ console.log(JSON.stringify({
 }));
 `;
 
-/** Runs `tests` in-process inside a fresh host process. */
-function runInHost(tests: Readonly<Record<string, string>>, engineMembers = '') {
-  const project = createProject({ ...tests, 'host.mjs': hostScript(engineMembers) });
+function runInHost(tests: Readonly<Record<string, string>>, workerDispose = 'async () => undefined') {
+  const project = createProject({ ...tests, 'host.mjs': hostScript(workerDispose) });
   projects.push(project);
   const host = spawnSync(process.execPath, ['host.mjs'], {
     cwd: project.dir,
@@ -121,6 +116,29 @@ test('never starts', async () => {});
     expect(outcome.listeners).toEqual({ before: [0, 0], after: [0, 0] });
   });
 
+  it('reports a failed worker fixture teardown after a fatal error', () => {
+    const outcome = runInHost({
+      'tests/throws.e2e.ts': `import { test as base } from 'e2e';
+
+const test = base.extend({
+  connection: [async ({}, use) => {
+    await use('connected');
+    throw new Error('disconnect failed');
+  }, { scope: 'worker' }],
+});
+
+test('throws off the stack', async ({ connection }) => {
+  setTimeout(() => { throw new Error(connection); });
+  await new Promise((resolve) => setTimeout(resolve, 2_000));
+});
+`,
+    });
+    expect(outcome.runErrors).toEqual([
+      ['ERROR', 'connected'],
+      ['ERROR', 'disconnect failed'],
+    ]);
+  });
+
   it('still reports what disposing the engine failed with after a fatal', () => {
     const outcome = runInHost(
       {
@@ -134,7 +152,7 @@ test('throws off the stack', async () => {
 });
 `,
       },
-      `dispose: () => { throw new Error('dispose-failed'); },`,
+      `() => { throw new Error('dispose-failed'); }`,
     );
     expect(outcome.runErrors).toEqual([
       ['ERROR', 'boom-uncaught'],

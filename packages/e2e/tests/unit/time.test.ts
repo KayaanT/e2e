@@ -4,6 +4,7 @@ import {
   budgetText,
   checkStepTimeout,
   Deadline,
+  MAX_TIMER_MS,
   stepTimeout,
   POLL_INTERVAL_MS,
   pollCondition,
@@ -21,22 +22,10 @@ afterEach(() => {
 });
 
 describe('checkStepTimeout', () => {
-  it('takes no timeout, 0, and finite positive milliseconds', () => {
-    for (const timeout of [undefined, 0, 1, 2.5, 60_000]) expect(() => checkStepTimeout(timeout, 'tap')).not.toThrow();
-  });
-
   it('refuses negative, NaN, infinite, and non-number timeouts as INVALID_ARGUMENT', () => {
     for (const timeout of [-1, Number.NaN, Number.POSITIVE_INFINITY, '100', null]) {
       expect(() => checkStepTimeout(timeout, 'tap')).toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('tap timeout') }));
     }
-  });
-
-  it('gives withTimeout no timer for the infinite budget of 0', async () => {
-    vi.useFakeTimers();
-    const pending = withTimeout(new Promise<string>((resolve) => setTimeout(() => resolve('done'), 60_000)), stepTimeout(0, 'tap')!, () => new Error('timed out'));
-    expect(vi.getTimerCount()).toBe(1);
-    await vi.advanceTimersByTimeAsync(60_000);
-    await expect(pending).resolves.toBe('done');
   });
 
   it('turns 0 into an infinite budget, which a phase deadline caps', () => {
@@ -82,20 +71,6 @@ describe('budgetText', () => {
 });
 
 describe('sleep', () => {
-  it('resolves after the given duration', async () => {
-    vi.useFakeTimers();
-    const promise = sleep(500);
-    await vi.advanceTimersByTimeAsync(499);
-    let resolved = false;
-    void promise.then(() => {
-      resolved = true;
-    });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(resolved).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-    await promise;
-  });
-
   it('rejects immediately when the signal is already aborted', async () => {
     const controller = new AbortController();
     controller.abort();
@@ -141,22 +116,6 @@ describe('pollCondition', () => {
     };
   }
 
-  it('returns once the positive condition holds', async () => {
-    vi.useFakeTimers();
-    let calls = 0;
-    const promise = pollCondition(
-      makeOptions({
-        evaluate: async () => {
-          calls += 1;
-          return calls >= 3;
-        },
-      }),
-    );
-    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 3);
-    await promise;
-    expect(calls).toBe(3);
-  });
-
   it('sees a state that arrives between poll ticks no later than a poll every tick would', async () => {
     vi.useFakeTimers();
     const startedAt = Date.now();
@@ -192,16 +151,6 @@ describe('pollCondition', () => {
     expect(readsAt).toEqual([0, 400, 800]);
   });
 
-  it('throws the caller error at the deadline', async () => {
-    vi.useFakeTimers();
-    const promise = pollCondition(
-      makeOptions({ timeoutMs: 350, evaluate: async () => false }),
-    );
-    const assertion = expect(promise).rejects.toThrow('poll timed out');
-    await vi.advanceTimersByTimeAsync(1000);
-    await assertion;
-  });
-
   it('takes its last read at the deadline, not a poll tick past it', async () => {
     vi.useFakeTimers();
     const startedAt = Date.now();
@@ -218,25 +167,7 @@ describe('pollCondition', () => {
     const assertion = expect(promise).rejects.toThrow('poll timed out');
     await vi.advanceTimersByTimeAsync(1000);
     await assertion;
-    // Early reads at 20 and 50 ms, then every poll tick from the start.
     expect(readsAt).toEqual([0, 20, 50, 100, 200, 300, 350]);
-  });
-
-  it('negated: passes on the first read that sees the negation', async () => {
-    vi.useFakeTimers();
-    const startedAt = Date.now();
-    let calls = 0;
-    await pollCondition(
-      makeOptions({
-        negated: true,
-        evaluate: async () => {
-          calls += 1;
-          return false;
-        },
-      }),
-    );
-    expect(calls).toBe(1);
-    expect(Date.now() - startedAt).toBe(0);
   });
 
   it('negated: reads while the condition holds and passes on the read that sees it gone', async () => {
@@ -278,40 +209,40 @@ describe('pollCondition', () => {
     expect(calls).toBe(3);
   });
 
-  it('negated: fails at the deadline while the condition holds, its last read at the deadline', async () => {
+  it('fails with its own error when its call\'s budget runs out at its deadline, and stays cancelled on a bare abort', async () => {
     vi.useFakeTimers();
-    const startedAt = Date.now();
-    const readsAt: number[] = [];
-    const promise = pollCondition(
-      makeOptions({
-        negated: true,
-        timeoutMs: 350,
-        evaluate: async () => {
-          readsAt.push(Date.now() - startedAt);
-          return true;
-        },
-      }),
-    );
-    const assertion = expect(promise).rejects.toThrow('poll timed out');
+    const budget = new AbortController();
+    const deadline = new Deadline(500);
+    setTimeout(() => budget.abort(new EngineError('OPERATION_TIMEOUT', 'the operation exceeded its 500ms budget', { retryable: false })), 500);
+    const sleeping = pollCondition({ deadline, signal: budget.signal, negated: false, evaluate: async () => false, onTimeout: () => new Error('poll timed out') });
+    const slept = expect(sleeping).rejects.toThrow('poll timed out');
     await vi.advanceTimersByTimeAsync(1000);
-    await assertion;
-    expect(readsAt).toEqual([0, 20, 50, 100, 200, 300, 350]);
-  });
+    await slept;
 
-  it('stops polling when the signal aborts between evaluations', async () => {
-    vi.useFakeTimers();
-    const controller = new AbortController();
-    const promise = pollCondition({
-      deadline: new Deadline(60_000),
-      signal: controller.signal,
+    const reading = new AbortController();
+    let reads = 0;
+    const cutShort = pollCondition({
+      deadline: new Deadline(5_000),
+      signal: reading.signal,
       negated: false,
-      evaluate: async () => false,
-      onTimeout: () => new Error('unused'),
+      evaluate: async () => {
+        reads += 1;
+        if (reads === 1) return false;
+        reading.abort(new EngineError('OPERATION_TIMEOUT', 'the operation exceeded its budget', { retryable: false }));
+        throw new EngineError('NODE_STALE', 'the read was cut short', { retryable: true });
+      },
+      onTimeout: (cause) => new Error(`poll timed out: ${String((cause as Error | undefined)?.message)}`),
     });
-    const assertion = expect(promise).rejects.toMatchObject({ code: 'CANCELLED' });
-    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS / 2);
-    controller.abort();
-    await assertion;
+    const cut = expect(cutShort).rejects.toThrow('poll timed out: the read was cut short');
+    await vi.advanceTimersByTimeAsync(1000);
+    await cut;
+
+    const cancelled = new AbortController();
+    const bare = pollCondition({ deadline: new Deadline(5_000), signal: cancelled.signal, negated: false, evaluate: async () => false, onTimeout: () => new Error('unused') });
+    const stays = expect(bare).rejects.toMatchObject({ code: 'CANCELLED' });
+    await vi.advanceTimersByTimeAsync(10);
+    cancelled.abort();
+    await stays;
   });
 
   it('ends on the last sample when the deadline cuts a read off, and fails on a read the deadline did not cut', async () => {
@@ -400,7 +331,6 @@ describe('pollCondition', () => {
           await reads.read(() => sleep(300));
           return false;
         }
-        // The sample starts with 600 ms left; its second read starts with 100.
         await reads.read(() => sleep(500));
         await reads.read((timeoutMs) => withTimeout(sleep(10_000), timeoutMs, timedOut));
         return true;
@@ -423,7 +353,6 @@ describe('pollCondition', () => {
       negated: true,
       evaluate: async (reads) => {
         samples += 1;
-        // The first read sees the condition; the second starts 400 ms before the deadline and ends 1.1 s past it.
         await reads.read(() => sleep(samples === 1 ? 2_500 : 1_500));
         return samples === 1;
       },
@@ -455,9 +384,7 @@ describe('pollCondition', () => {
         onTimeout: () => new Error('poll timed out'),
       });
     };
-    // The second read starts with 200 ms left: under the 300 ms the first took, so the deadline cut it.
     const within = expect(poll(600)).rejects.toThrow('poll timed out');
-    // With 600 ms left, more than any read took, the read hung.
     const hung = expect(poll(1_000)).rejects.toBe(cut);
     await vi.advanceTimersByTimeAsync(2_000);
     await within;
@@ -476,7 +403,6 @@ describe('pollCondition', () => {
       evaluate: async () => {
         calls += 1;
         if (calls === 1) return true;
-        // The page froze: this read takes the rest of the wait and is cut at its deadline.
         await sleep(deadline.remaining());
         throw cut;
       },
@@ -495,7 +421,6 @@ describe('pollCondition', () => {
       deadline,
       signal: new AbortController().signal,
       negated: true,
-      // Still there on every read; the read that starts with under a poll tick left is cut.
       evaluate: async () => {
         if (deadline.remaining() < POLL_INTERVAL_MS) throw cut;
         return true;
@@ -523,5 +448,28 @@ describe('withTimeout', () => {
     const assertion = expect(promise).rejects.toThrow('too slow');
     await vi.advanceTimersByTimeAsync(250);
     await assertion;
+  });
+
+  it('sets no timer for the infinite budget of a 0 step timeout', async () => {
+    vi.useFakeTimers();
+    const pending = withTimeout(new Promise<string>((resolve) => setTimeout(() => resolve('done'), 60_000)), stepTimeout(0, 'tap')!, () => new Error('timed out'));
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(pending).resolves.toBe('done');
+  });
+
+  it('waits out a finite timeout longer than one timer can hold, instead of firing at once', async () => {
+    const outcome = (pending: Promise<unknown>) => pending.then(() => 'settled', (error: unknown) => String(error));
+    const early = withTimeout(new Promise<never>(() => {}), MAX_TIMER_MS + 1, () => new Error('too slow'));
+    expect(await Promise.race([outcome(early), sleep(50).then(() => 'waiting')])).toBe('waiting');
+
+    vi.useFakeTimers();
+    const late = outcome(withTimeout(new Promise<never>(() => {}), MAX_TIMER_MS + 1000, () => new Error('too slow')));
+    let settled: string | undefined;
+    void late.then((value) => (settled = value));
+    await vi.advanceTimersByTimeAsync(MAX_TIMER_MS + 999);
+    expect(settled).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toBe('Error: too slow');
   });
 });

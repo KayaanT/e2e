@@ -1,11 +1,5 @@
-/**
- * The name a result goes by on disk, its trace page's and its artifact
- * directory's: the test file's name, the title's first words, and the head of
- * the result id, always one safe path segment.
- */
-
 import { describe, expect, it } from 'vitest';
-import { resultSegment } from '@e2e-dev/core/lib/run/artifacts';
+import { resultSegment } from '../../src/run/result-paths.ts';
 
 const SAFE_SEGMENT = /^[a-z0-9-]+$/;
 const ID = '1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d';

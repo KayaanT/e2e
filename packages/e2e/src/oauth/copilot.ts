@@ -1,12 +1,3 @@
-/**
- * `copilot('claude-sonnet-5')`: a GitHub Copilot subscription as an AI SDK
- * model. Copilot serves most of its models over the OpenAI chat protocol and
- * some only over its Responses API; the instance asks the plan's model
- * listing which on the first call and delegates to the matching model, so
- * construction stays synchronous and touches the network only when a call
- * does. An enterprise login stored by `e2e login` routes to its own host.
- */
-
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import type { LanguageModelV4 } from '@ai-sdk/provider';
 import { OAuthError } from './errors.ts';
@@ -20,7 +11,6 @@ import { withoutServerStorage } from './responses.ts';
 import { defaultCredentialStore } from './store.ts';
 import type { FetchFunction } from './types.ts';
 
-/** How long the first call waits on the model listing before it calls over chat and asks again next time. */
 const LISTING_TIMEOUT_MS = 10_000;
 
 export function copilot(modelId: string): LanguageModelV4 {
@@ -29,7 +19,6 @@ export function copilot(modelId: string): LanguageModelV4 {
     userAgent: USER_AGENT,
     loginHint: loginHint('github-copilot'),
   });
-  // The key header is removed per request; the value only satisfies the constructor.
   const chat = createOpenAICompatible({
     name: 'github-copilot',
     baseURL: COPILOT_API_URL,
@@ -48,10 +37,6 @@ export function copilot(modelId: string): LanguageModelV4 {
   );
 }
 
-/**
- * The Responses model for `modelId`. `@ai-sdk/openai` is imported only here,
- * so a project that calls only chat models needs no install of it.
- */
 async function responsesModel(modelId: string, fetch: FetchFunction): Promise<LanguageModelV4> {
   let createOpenAI: typeof import('@ai-sdk/openai').createOpenAI;
   try {
@@ -66,14 +51,6 @@ async function responsesModel(modelId: string, fetch: FetchFunction): Promise<La
   return withoutServerStorage(createOpenAI({ apiKey: 'oauth', baseURL: COPILOT_API_URL, fetch, name: 'github-copilot' }).responses(modelId));
 }
 
-/**
- * A model that settles its Copilot protocol on the first call and delegates
- * to the model for it. One lookup serves every concurrent call, under its
- * own timeout, so a caller that gives up never fails the others. Only a
- * listing that was read is remembered: when it could not be read, that call
- * goes over chat, the endpoint most models use, and the next call asks again.
- * A call Copilot refuses with `model_not_supported` is marked for the runner.
- */
 function protocolDelegate(
   chat: LanguageModelV4,
   responses: () => Promise<LanguageModelV4>,
@@ -94,7 +71,6 @@ function protocolDelegate(
     });
     return pending;
   };
-  /** The failure as the runner reads it: a refusal of the model to this account carries the explanation. */
   const refused = (cause: unknown): unknown => (isCopilotRefusal(cause) ? markUnservedModel(cause, copilotRefusal(modelId)) : cause);
   return {
     specificationVersion: chat.specificationVersion,
@@ -109,7 +85,6 @@ function protocolDelegate(
     },
     doGenerate: async (options) => {
       try {
-        // A call aborted before it starts starts no lookup.
         options.abortSignal?.throwIfAborted();
         return await (await untilAborted(settle(), options.abortSignal)).doGenerate(options);
       } catch (cause) {
@@ -127,7 +102,6 @@ function protocolDelegate(
   };
 }
 
-/** Waits for `promise` unless `signal` aborts first, leaving the shared promise running for other callers. */
 function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (signal === undefined) return promise;
   if (signal.aborted) return Promise.reject(signal.reason as Error);

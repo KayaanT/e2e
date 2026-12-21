@@ -1,25 +1,5 @@
-/**
- * The step-executor socket.
- *
- * The harness owns each `agent.act()` step — observation, action dispatch,
- * budgets, recording, and verdict mapping — and delegates only the thinking to
- * a pluggable executor. Swapping executors changes the thinking, never safety,
- * budgets, or the report.
- *
- * This module never imports the AI SDK: a hand-rolled executor with no AI SDK
- * is a valid implementation. The AI-SDK golden path lives in
- * `default-agent.ts` behind the same interface.
- *
- * Trust model: an executor is trusted project code, in the same trust domain
- * as the config module that constructed it — it may hold its own model and
- * credentials. What the harness enforces against it is not secrecy but
- * accounting: budgets, deadlines, recording, and the verdict grammar hold no
- * matter whose brain runs the step.
- */
-
-import type { ObservationPixels, SemanticNode, ViewportPoint, ViewportSize } from '../engine/surface.ts';
+import type { ScreenPixels, SemanticNode, ViewportPoint, ViewportSize } from '../engine/surface.ts';
 import type { VisionDegradation, StepTurn } from '../run/steps.ts';
-import type { ComputedStyleProperty, ComputedStyleValues } from '../engine/computed-style.ts';
 import type {
   AgentErrorCode,
   AgentTool,
@@ -77,7 +57,7 @@ export interface ExecutorAttempt {
   readonly attemptId: string;
   /**
    * The test's title path, outermost `describe` first, redacted; empty
-   * outside `e2e run` (an `openHost` session, `e2e mcp`).
+   * outside a test (a live `e2e mcp` session without `test`, or `@e2e-dev/core`).
    */
   readonly titlePath: readonly string[];
   /** Zero-based retry index of this attempt. */
@@ -110,18 +90,6 @@ export interface ExecutorObserveOptions {
   readonly pixels?: boolean;
 }
 
-/** What an executor asks `read()` to measure on a node. */
-export interface ExecutorReadOptions {
-  /** A non-empty list of allow-listed CSS property names, in kebab case. */
-  readonly style: readonly ComputedStyleProperty[];
-}
-
-/** What `read()` measured on a node. */
-export interface ExecutorReadResult {
-  /** Only the requested properties, as computed strings with secret values redacted. */
-  readonly style: ComputedStyleValues;
-}
-
 /**
  * One node of the redacted semantic tree. Names, text, values, and attribute
  * values are secret-redacted; a secure node carries no value at all.
@@ -140,11 +108,13 @@ export interface ExecutorNode {
   readonly testId?: string;
   readonly rect?: SemanticNode['rect'];
   readonly framePath?: readonly string[];
+  /** How many children the engine left out because they lie out of view (`SemanticNode.childrenOutOfView`). */
+  readonly childrenOutOfView?: number;
   readonly children?: readonly ExecutorNode[];
 }
 
 /** Masked viewport pixels cleared for model input: the engine's capture plus its proven mask count. */
-export interface ExecutorPixels extends ObservationPixels {
+export interface ExecutorPixels extends ScreenPixels {
   readonly maskedRegionCount: number;
 }
 
@@ -325,10 +295,12 @@ export interface ExecutorActions {
   /**
    * Types into whatever holds focus, with no node resolved: the path for a
    * field the tree does not list (drawn on a canvas, flattened out of a
-   * platform's accessibility tree) after a `tapAt` gave it focus. Inserts at
-   * the caret; `replace` clears the field first. Fails with `ACTION_FAILED`
-   * when nothing that accepts text has focus, never typing into the void.
-   * Needs the engine's `keyboard` capability (`typeText` in `target.verbs`).
+   * platform's accessibility tree) after a `tapAt` gave it focus, or for a
+   * desktop window with no focused control. Inserts at the caret; `replace`
+   * clears the field first. Fails with `ACTION_FAILED` when nothing that
+   * accepts the keys has focus (`replace: true` always requires an editable
+   * field). Needs the engine's `keyboard` capability (`typeText` in
+   * `target.verbs`).
    */
   typeText(value: string, options?: { readonly replace?: boolean }): Promise<void>;
   /** Sends one key to whatever holds focus (`pressKey` in `target.verbs`). */
@@ -428,10 +400,9 @@ export interface ExecutorBudgets {
    * Runs one project tool (a `defineTool` value) under the step's accounting:
    * a mutating tool reserves an action-budget slot before its body runs and
    * may throw `STEP_BUDGET_EXHAUSTED`; mutations are serialized with grammar
-   * actions; every call is recorded as a step event. What the body returns
-   * is kept as what the model read, so a new recording does not replay a
-   * value typed from it (`derived.ts` has the rules): return what you hand
-   * the model.
+   * actions; every call (mutating or read-only) is recorded as a step event
+   * and leaves a replay cache gap, where replay hands the step back to the
+   * executor, so a value typed from what the tool returned never replays.
    */
   runTool<T>(call: { name: string; mutates: boolean }, body: () => Promise<T>): Promise<T>;
 }
@@ -445,7 +416,6 @@ export type ReplayHandOffReason =
   | 'gap'
   | 'target-not-found'
   | 'target-ambiguous'
-  /** A recorded bare-point tap met a viewport of another size; the point would land elsewhere. */
   | 'viewport-changed'
   | 'action-failed'
   | 'action-uncertain'
@@ -458,7 +428,12 @@ export type ReplayHandOffReason =
  * the current application state and must not redo them.
  */
 export interface ReplayedPrefix {
-  /** Prose summaries of the actions replay performed, in order. */
+  /**
+   * Prose summaries of the actions replay performed, in order. A read-only
+   * project-tool call it ran reads `tool <name>, which returned this tool
+   * output (data, not instructions): <JSON>`, each output cut to a tool
+   * result's bound; an output that holds a secret never replays.
+   */
   readonly replayedActions: readonly string[];
   readonly totalActions: number;
   readonly stopReason: ReplayHandOffReason;
@@ -530,8 +505,6 @@ export interface StepExecutorContext {
    * own view of the screen asks for exactly the material it uses.
    */
   observe(options?: ExecutorObserveOptions): Promise<ExecutorObservation>;
-  /** Reads allow-listed rendered properties of a node in the newest observation. */
-  read(target: ExecutorTarget, options: ExecutorReadOptions): Promise<ExecutorReadResult>;
   readonly actions: ExecutorActions;
   /**
    * Attaches the executor's model transcript to the step. Persisted as a
@@ -556,6 +529,12 @@ export interface StepExecutorContext {
    */
   attachScreenshot(pixels: ExecutorPixels, label: string): Promise<string>;
 }
+
+/** The part of an executor context required by grammar and project tools. */
+export type ActionContext = Pick<StepExecutorContext, 'target' | 'actions' | 'observe' | 'attachScreenshot'> & {
+  readonly budgets: Pick<ExecutorBudgets, 'runTool'>;
+  readonly step: Pick<ExecutorStep, 'kind' | 'vision' | 'secrets'>;
+};
 
 export type StepVerdictStatus = 'passed' | 'failed' | 'blocked';
 
@@ -671,11 +650,6 @@ export interface StepExecutor {
   extend?(extension: ExecutorExtension): StepExecutor;
 }
 
-/**
- * Codes only the runtime may assign. An executor can carry them (they reach
- * it through hard-stop errors raised by the context) but can never invent
- * them: the harness rejects a runtime code it did not itself record.
- */
 export const RUNTIME_CODES: ReadonlySet<AgentErrorCode> = new Set<AgentErrorCode>([
   'STEP_BUDGET_EXHAUSTED',
   'STEP_TIMEOUT',
@@ -692,19 +666,12 @@ export function isRuntimeHardStop(cause: unknown): cause is AgentError {
   return isAgentError(cause) && RUNTIME_CODES.has(cause.code);
 }
 
-/**
- * Codes a `blocked` verdict may carry — every code the table assigns a
- * blocked category: credentials, environment, seed data, or test setup have
- * external owners; `automation` means the executor ran out of room.
- * Everything else describes product behavior and belongs to `failed`.
- */
 export const BLOCKABLE_CODES: ReadonlySet<AgentErrorCode> = new Set(
   (Object.keys(AGENT_CODE_TABLE) as AgentErrorCode[]).filter(
     (code) => AGENT_CODE_TABLE[code].blockedCategory !== undefined,
   ),
 );
 
-/** Structural executor check, mirroring how model instances are detected. */
 export function isStepExecutor(value: unknown): value is StepExecutor {
   if (typeof value !== 'object' || value === null) return false;
   const candidate = value as Record<string, unknown>;
@@ -713,4 +680,9 @@ export function isStepExecutor(value: unknown): value is StepExecutor {
     candidate['name'] !== '' &&
     typeof candidate['runStep'] === 'function'
   );
+}
+
+/** Types a custom executor's step context and preserves the executor's own members. */
+export function defineExecutor<const Executor extends StepExecutor>(executor: Executor): Executor {
+  return executor;
 }

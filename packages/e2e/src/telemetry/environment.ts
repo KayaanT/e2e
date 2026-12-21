@@ -1,15 +1,6 @@
-/**
- * The anonymous machine facts every event carries: platform, architecture,
- * resource class, container, sandbox, CI vendor, the fleet running e2e on
- * someone's behalf, the coding agent driving the shell, and the runtime
- * versions. Each field is a closed enumeration, a number, a version string,
- * or a plain token; none is a path, a hostname, a username, or a value read
- * from the project.
- */
-
 import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
-import { isCiMode } from '@e2e-dev/core/lib/config/resolve';
+import { isCiMode } from '@e2e-dev/core/lib/config/ci';
 import { envValue } from '@e2e-dev/core/lib/internal/env';
 import { detectPackageManager } from '../internal/package-manager.ts';
 import { plainToken } from './token.ts';
@@ -22,17 +13,12 @@ export interface TelemetryEnvironment {
   readonly memory_gb: number;
   readonly docker: boolean;
   readonly wsl: boolean;
-  /** The microVM or sandbox the kernel announces itself as, when one does. */
   readonly sandbox: string | null;
   readonly tty: boolean;
   readonly ci: boolean;
-  /** The CI vendor, `unknown` for a `CI` variable nobody claims, null outside CI. */
   readonly ci_name: string | null;
-  /** The platform running e2e on a user's behalf, from `E2E_TELEMETRY_FLEET`; null on a person's machine. */
   readonly fleet: string | null;
-  /** The coding agent whose shell ran the command, when one announces itself. */
   readonly coding_agent: string | null;
-  /** The JavaScript runtime the CLI runs under; `node_version` is its Node compatibility version elsewhere. */
   readonly runtime: JsRuntime;
   readonly runtime_version: string;
   readonly node_version: string;
@@ -40,7 +26,6 @@ export interface TelemetryEnvironment {
   readonly e2e_version: string;
 }
 
-/** Environment variables a CI vendor sets, and the name we report for it. */
 const CI_VENDORS: readonly (readonly [variable: string, name: string])[] = [
   ['GITHUB_ACTIONS', 'github-actions'],
   ['GITLAB_CI', 'gitlab'],
@@ -64,11 +49,6 @@ const CI_VENDORS: readonly (readonly [variable: string, name: string])[] = [
   ['CI_XCODE_CLOUD', 'xcode-cloud'],
 ];
 
-/**
- * Environment variables coding agents set in the shells they spawn. The
- * markers are the ones `@vercel/detect-agent` checks; the value never matters,
- * only that the variable is set.
- */
 const CODING_AGENTS: readonly (readonly [variable: string, name: string])[] = [
   ['CLAUDECODE', 'claude-code'],
   ['CLAUDE_CODE', 'claude-code'],
@@ -90,19 +70,12 @@ const CODING_AGENTS: readonly (readonly [variable: string, name: string])[] = [
 
 export type JsRuntime = 'node' | 'bun' | 'deno';
 
-/**
- * Kernel release fragments that name the sandbox a machine is: a Firecracker
- * microVM (Cloudflare Sandboxes, Fly Machines, Lambda) builds its own kernel
- * and says so. WSL is read separately; Docker by its files.
- */
 const SANDBOXES: readonly (readonly [fragment: string, name: string])[] = [['firecracker', 'firecracker']];
 
-/** The name paired with the first marker variable that is set. */
 function firstMarker(env: NodeJS.ProcessEnv, markers: readonly (readonly [string, string])[]): string | undefined {
   return markers.find(([variable]) => envValue(env, variable) !== undefined)?.[1];
 }
 
-/** The first vendor whose marker is set; `unknown` when only `CI` is. */
 function ciName(env: NodeJS.ProcessEnv): string | null {
   return firstMarker(env, CI_VENDORS) ?? (isCiMode(env) ? 'unknown' : null);
 }
@@ -120,29 +93,16 @@ function inWsl(env: NodeJS.ProcessEnv, release: string): boolean {
   return envValue(env, 'WSL_DISTRO_NAME') !== undefined || release.toLowerCase().includes('microsoft');
 }
 
-/** The sandbox named in the kernel release, when one is. */
 function sandboxName(release: string): string | null {
   const lower = release.toLowerCase();
   return SANDBOXES.find(([fragment]) => lower.includes(fragment))?.[1] ?? null;
 }
 
-/**
- * The platform that runs e2e for its users, when it says so. Every machine
- * of such a fleet is new and runs once, so left to itself it would count as
- * a new user; named, the fleet counts as one.
- */
 export function fleetName(env: NodeJS.ProcessEnv): string | null {
   const value = envValue(env, 'E2E_TELEMETRY_FLEET')?.trim();
   return value === undefined ? null : plainToken(value);
 }
 
-/**
- * The id the environment states for itself, standing in for a machine that
- * has no preferences file: a fleet by its name, else the CI vendor when `CI`
- * is set. Undefined on a person's machine, where the random per-machine id
- * is the unit: a vendor marker without `CI` is a shell on a runner, and `CI`
- * with a coding agent but no vendor is the agent's shell on a laptop.
- */
 export function statedIdentity(env: NodeJS.ProcessEnv): string | undefined {
   const fleet = fleetName(env);
   if (fleet !== null) return `fleet:${fleet}`;
@@ -152,7 +112,6 @@ export function statedIdentity(env: NodeJS.ProcessEnv): string | undefined {
   return `ci:${vendor ?? 'unknown'}`;
 }
 
-/** The runtime executing this process: Bun and Deno each announce themselves in `process.versions`. */
 function runtime(versions: NodeJS.ProcessVersions): { readonly runtime: JsRuntime; readonly runtime_version: string } {
   const bun = versions['bun'];
   if (bun !== undefined) return { runtime: 'bun', runtime_version: bun };
@@ -161,12 +120,10 @@ function runtime(versions: NodeJS.ProcessVersions): { readonly runtime: JsRuntim
   return { runtime: 'node', runtime_version: versions.node };
 }
 
-
 export function collectEnvironment(options: {
   readonly env: NodeJS.ProcessEnv;
   readonly cwd: string;
   readonly version: string;
-  /** The kernel release and runtime versions to describe; this machine's when absent. */
   readonly host?: { readonly release: string; readonly versions: NodeJS.ProcessVersions };
 }): TelemetryEnvironment {
   const { env } = options;

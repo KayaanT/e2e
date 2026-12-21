@@ -1,8 +1,7 @@
 import type { LanguageModel } from 'ai';
-import type { ExecutorObservation, StepExecutor, StepExecutorContext, StepTurn, StepVerdict } from 'e2e';
-import { isAgentError } from 'e2e/agent';
+import { AgentError, isAgentError, type ExecutorObservation, type StepExecutor, type StepExecutorContext, type StepTurn, type StepVerdict } from 'e2e';
 import { ConfigurationError } from 'e2e/engine';
-import { decide, requireDecide, type Decision } from './decide.ts';
+import { decide, type Decision } from './decide.ts';
 import { perform, type Action } from './dispatch.ts';
 import { actionSpace, type ActionSpace, type Control, type Element, type Operation, type Target } from './elements.ts';
 import { PointLocator, type Aim } from './locator.ts';
@@ -13,16 +12,13 @@ import { describe, gated, invalid, need, pick, verdictOf, type Gates, type Verdi
 import { assertionRequest, completionRequest, operationRequest, targetRequest, type DecisionRequest, type HistoryEntry } from './questions.ts';
 import { askText, DRAWN_FIELD, PATHS, TARGET, TEXT, type Ask, type FieldInput } from './text.ts';
 import type { DecisionExecutorOptions } from './types.ts';
-/** Error codes the runtime owns: rethrown untouched, never absorbed as history. */
 const RUNTIME_CODES = new Set(['STEP_BUDGET_EXHAUSTED', 'STEP_TIMEOUT', 'CANCELLED']);
-/** The handle in the runner's secret-fill summary: `fill secret "<json string>"` at the start. */
 const SECRET_FILL = /^fill secret "(?:[^"\\]|\\.)*"/;
 /** Builds a step executor that acts through a decision model and an optional text model. */
 export function decisionExecutor(options: DecisionExecutorOptions): StepExecutor {
   if (typeof options !== 'object' || options === null) {
     throw new ConfigurationError('INVALID_CONFIG', `decisionExecutor() takes an options object; ${EXAMPLE}`);
   }
-  requireDecide('decisionExecutor');
   checkModel(options.model, { caller: 'decisionExecutor', questionType: 'choice', example: EXAMPLE });
   const gates: Gates = { minProbability: options.minProbability ?? 0, minConfidence: options.minConfidence ?? 0 };
   if (!inUnit(gates.minProbability) || !inUnit(gates.minConfidence)) {
@@ -44,37 +40,25 @@ export function decisionExecutor(options: DecisionExecutorOptions): StepExecutor
     },
   };
 }
-/** How a valid model reads, for every model error. */
 const EXAMPLE = "pass an AI SDK decision model, e.g. decisionExecutor({ model: typeSafeAi.decisionModel('jev-latest') })";
 function inUnit(value: number): boolean {
   return Number.isFinite(value) && value >= 0 && value <= 1;
 }
-/** One look at the app: the path, the action space when the tree had nodes, and the pixels the step may show. */
 interface View {
   readonly path: string;
   readonly space: ActionSpace | undefined;
   readonly screenshot: Screenshot | undefined;
 }
-/** A look with nodes to act on. */
 type Acting = View & { readonly space: ActionSpace };
-/** An action the loop settled on, with how it reads in the turn and in history. */
 interface Prepared {
   readonly action: Action;
-  /** The turn's call label, e.g. `type [3] textbox "New todo" = "Buy milk"`. */
   readonly label: string;
-  /** The history line, e.g. `type into New todo [n3]`. */
   readonly description: string;
   readonly targetAnswer?: Decision;
   readonly typed?: string;
 }
-/** What the loop settled an operation into: an action, a verdict to finish with, or a turn to skip with its reason. */
 type Next = Prepared | { readonly verdict: StepVerdict } | { readonly skip: string; readonly because: string };
-/** What a terminal check found: a verdict, or why the screen could not be judged. */
 type Check = Verdict | 'below gate' | 'incomplete observation';
-/**
- * One `agent.act` or `agent.assert` step: the loop, the budget, the history
- * the model reads, and the turns and transcript the runner keeps.
- */
 class Step {
   private calls = 0;
   private readonly turns: StepTurn[] = [];
@@ -83,12 +67,10 @@ class Step {
   private readonly language: Exclude<LanguageModel, string> | undefined;
   private readonly canType: boolean;
   private readonly vision: boolean;
-  /** Whether the step can locate a drawn control: the decision model scores and the text model names it. */
   private readonly locates: boolean;
   private readonly locator: PointLocator;
   private previousFingerprint: string | undefined;
   private origin: string | undefined;
-  /** The turn of the last action taken, settled by the next observation. */
   private pendingTurn: StepTurn | undefined;
   private rejectedTerminals = 0;
   private attached = false;
@@ -108,14 +90,9 @@ class Step {
     try {
       return await (this.ctx.step.kind === 'assert' ? this.judge() : this.act());
     } finally {
-      // A thrown step keeps its evidence too: the transcript is what explains a refusal or a bad answer.
       this.attach();
     }
   }
-  /**
-   * A fresh look: the tree, and masked pixels when allowed. `typing` keeps a
-   * filled field's row for verdict views.
-   */
   private async view(typing: boolean): Promise<View> {
     const observation = await this.ctx.observe({ tree: true, pixels: this.vision });
     const path = observation.path ?? '';
@@ -126,7 +103,6 @@ class Step {
     const seen = screenshot === undefined ? base : { ...base, pixels: screenshot, locates: this.locates };
     return { path, space: actionSpace(this.ctx, seen, typing), screenshot };
   }
-  /** One decide call under the step budget, or undefined once it is spent. */
   private async ask(request: DecisionRequest): Promise<Record<string, Decision> | undefined> {
     if (!this.spend()) return undefined;
     this.transcript.push(transcriptLine(request));
@@ -134,7 +110,6 @@ class Step {
     this.transcript.push(JSON.stringify(answers));
     return answers;
   }
-  /** One text-model call under the step budget, or undefined once it is spent. */
   private async askText<T>(spec: Ask<T>, operation: string, page: string, field?: FieldInput['field']): Promise<T | undefined> {
     if (this.language === undefined) throw invalid(`The decision model chose ${operation} with no text model configured.`);
     if (!this.spend()) return undefined;
@@ -161,13 +136,14 @@ class Step {
     this.ctx.attachTurns(this.turns);
     this.ctx.attachTranscript(this.transcript.join('\n'));
   }
-  /** An assertion: one verdict on the current screen. */
   private async judge(): Promise<StepVerdict> {
     const { path, space, screenshot } = await this.view(true);
-    // `vision: 'only'` judges the pixels alone, tree or no tree; without granted pixels the tree still decides.
-    const pixelsOnly = this.ctx.step.vision === 'only' && screenshot !== undefined;
+    const pixelsOnly = this.ctx.step.vision === 'only';
+    if (pixelsOnly && screenshot === undefined) {
+      throw new AgentError('POLICY_DENIED', "agent.assert vision: 'only' requires available pixel evidence; the semantic tree is not judged instead");
+    }
     if (space === undefined && !pixelsOnly) return inconclusive('A complete semantic observation is required.');
-    const answers = await this.ask(assertionRequest(this.ctx.step.instruction, path, pixelsOnly ? undefined : space, screenshot));
+    const answers = await this.ask(assertionRequest(this.ctx.step.instruction, pixelsOnly ? '' : path, pixelsOnly ? undefined : space, screenshot));
     if (answers === undefined) return blocked(this.budgetMessage());
     const evidence = describe(need(answers.verdict, 'verdict'));
     const settled = verdictOf(answers.verdict, this.gates);
@@ -175,7 +151,6 @@ class Step {
     if (settled === 'fails') return { status: 'failed', errorCode: 'ASSERTION_FAILED', summary: `The screen contradicts the assertion (${evidence}).` };
     return inconclusive(`The screen does not settle the assertion (${evidence}).`);
   }
-  /** The act loop: observe, decide, perform, until a terminal claim is confirmed or the step cannot go on. */
   private async act(): Promise<StepVerdict> {
     for (;;) {
       const view = await this.view(this.canType);
@@ -194,7 +169,8 @@ class Step {
         if (terminal !== undefined) return terminal;
         continue;
       }
-      const next = await this.prepare(op, acting);
+      if (op.choice === undefined) throw invalid('The decision model chose an unavailable operation.');
+      const next = await this.prepare(op.choice, acting);
       if ('verdict' in next) return next.verdict;
       if ('skip' in next) {
         this.history.push({ action: next.skip, error: next.because });
@@ -203,12 +179,8 @@ class Step {
       await this.take(next, op);
     }
   }
-  /**
-   * Settles the last action against a fresh look: whether the page changed
-   * goes on its turn and its history entry, and the locator learns whether
-   * a point tap landed.
-   */
   private async settle({ space, screenshot }: Acting): Promise<void> {
+    const first = this.previousFingerprint === undefined;
     const changed = space.fingerprint !== this.previousFingerprint;
     this.previousFingerprint = space.fingerprint;
     if (this.pendingTurn !== undefined) {
@@ -216,27 +188,21 @@ class Step {
       this.pendingTurn = undefined;
     }
     const previous = this.history.at(-1);
-    if (previous !== undefined) this.history[this.history.length - 1] = { ...previous, pageChanged: changed };
+    if (previous !== undefined && !first) this.history[this.history.length - 1] = { ...previous, pageChanged: changed };
     await this.locator.settle(screenshot);
   }
-  /**
-   * Turns the chosen operation into an action: a control as is, a point
-   * through the locator, anything else through its target question and
-   * what the operation needs beside the target.
-   */
-  private async prepare(op: Decision, view: Acting): Promise<Next> {
+  private async prepare(choice: string, view: Acting): Promise<Next> {
     const { space } = view;
-    const control = space.control(op.choice);
+    const control = space.control(choice);
     if (control !== undefined) {
       return { action: { operation: control }, label: CONTROL_LABELS[control], description: CONTROL_LABELS[control] };
     }
-    const operation = space.operation(op.choice);
+    const operation = space.operation(choice);
     if (operation === undefined) throw invalid('The decision model chose an unavailable operation.');
     if (operation === 'tap_at') return this.prepareTapAt(view);
     if (operation === 'type_at') return this.prepareTypeAt(view);
     const group = space.targets.get(operation);
     if (group === undefined) throw invalid('The decision model chose an unavailable operation.');
-    // The target depends on the operation: its own request, after the operation settled.
     const request = targetRequest(this.ctx, space, operation, this.history, view.path);
     const answers = Object.keys(request.questions).length === 0 ? {} : await this.ask(request);
     if (answers === undefined) return { verdict: blocked(this.budgetMessage()) };
@@ -280,7 +246,6 @@ class Step {
         return prepared({ operation, target });
     }
   }
-  /** A point tap: the text model names the drawn control, the locator finds it or recalls where it last landed. */
   private async prepareTapAt(view: Acting): Promise<Next> {
     if (view.screenshot === undefined) throw invalid('The decision model chose tap_at with no screenshot.');
     const named = await this.askText(TARGET, 'tap_at', view.space.pageText);
@@ -290,7 +255,6 @@ class Step {
     const label = `tap ${named.target} at (${found.x}, ${found.y})`;
     return { action: { operation: 'tap_at', point: found }, label, description: label };
   }
-  /** A drawn field fill: the text model names the field and its value, the locator finds the field to tap and type into. */
   private async prepareTypeAt(view: Acting): Promise<Next> {
     if (view.screenshot === undefined) throw invalid('The decision model chose type_at with no screenshot.');
     const named = await this.askText(DRAWN_FIELD, 'type_at', view.space.pageText);
@@ -301,7 +265,6 @@ class Step {
     const label = `type into ${named.target} at (${found.x}, ${found.y})`;
     return { action: { operation: 'type_at', point: found, text: named.text }, label, description: label, typed: named.text };
   }
-  /** Where a drawn control is: recalled from a tap that landed, or located afresh, and recorded for the next look to settle. */
   private async pointFor({ path }: Acting, screenshot: Screenshot, wanted: string, aim: Aim): Promise<Point | { verdict: StepVerdict }> {
     const point = this.locator.known(path, wanted, aim) ?? (await this.locator.locate(screenshot, path, wanted, aim));
     if (point === undefined) return { verdict: blocked(this.budgetMessage()) };
@@ -309,11 +272,6 @@ class Step {
     await this.locator.tapped(path, wanted, aim, point, screenshot);
     return point;
   }
-  /**
-   * Performs a prepared action and records the turn and the history entry.
-   * Action failures go back to the model as history; only the runtime's own
-   * stop codes propagate.
-   */
   private async take({ action, label, description, targetAnswer, typed }: Prepared, op: Decision): Promise<void> {
     const targetPart = targetAnswer === undefined ? '' : `, target p=${targetAnswer.probability.toFixed(3)}`;
     const turn: StepTurn = { index: this.turns.length + 1, calls: [label], outcome: `op p=${op.probability.toFixed(3)}${targetPart}` };
@@ -324,16 +282,14 @@ class Step {
       const note = await perform(this.ctx, action);
       this.history.push(note === undefined ? entry : { ...entry, note });
     } catch (error) {
-      if (isAgentError(error) && RUNTIME_CODES.has(error.code)) throw error;
-      const code = isAgentError(error) ? error.code : error instanceof Error ? error.name : 'unknown';
-      this.history.push({ ...entry, error: code });
+      if (isAgentError(error)) {
+        if (RUNTIME_CODES.has(error.code)) throw error;
+        this.history.push({ ...entry, error: error.code });
+        return;
+      }
+      this.history.push({ ...entry, error: error instanceof Error ? error.name : 'unknown' });
     }
   }
-  /**
-   * Verifies a done/failed claim on a fresh screen with the actions taken so
-   * far, but no model reasoning. Returns a verdict, or undefined to continue
-   * the loop. A verdict under the gates confirms nothing.
-   */
   private async terminalCheck(claim: 'done' | 'failed'): Promise<StepVerdict | undefined> {
     const { path, space, screenshot } = await this.view(true);
     if (space === undefined) return this.rejectClaim(claim, 'incomplete observation');
@@ -347,11 +303,6 @@ class Step {
     }
     return this.rejectClaim(claim, settled);
   }
-  /**
-   * Records a rejected terminal claim and continues the loop. The second
-   * rejected claim in a step ends it, decided by the check: visible
-   * counter-evidence is a product failure, anything else an automation limit.
-   */
   private rejectClaim(claim: 'done' | 'failed', check: Check): StepVerdict | undefined {
     this.rejectedTerminals += 1;
     this.history.push({ action: claim, error: `check: ${check}` });
@@ -362,36 +313,25 @@ class Step {
     return blocked(`The screen does not confirm the ${claim} claim (check: ${check}).`);
   }
 }
-/** How a control reads in a turn and in history. */
 const CONTROL_LABELS: Readonly<Record<Control, string>> = {
   scroll_up: 'scroll viewport up',
   scroll_down: 'scroll viewport down',
   back: 'back one step in history',
   dismiss_keyboard: 'dismiss the keyboard',
 };
-/** The field a text ask describes: the element's label, role, and value; a textbox named by its key when the table has no row. */
 function fieldOf(key: string, element: Element | undefined): NonNullable<FieldInput['field']> {
   if (element === undefined) return { label: key, role: 'textbox' };
   return { label: element.label, role: element.role, ...(element.value === undefined ? {} : { value: element.value }) };
 }
-/** One turn call label, e.g. type [3] textbox "New todo" = "Buy milk". */
 function callLabel(element: Element | undefined, operation: Operation, target: Target, text?: string): string {
   if (element === undefined) return target.description;
   const value = text === undefined ? '' : ` = ${JSON.stringify(text)}`;
   return `${operation} [${element.index}] ${element.role} ${JSON.stringify(element.label)}${value}`;
 }
-/** One transcript line: the request without its pixels, which are named by size. */
 function transcriptLine(request: DecisionRequest): string {
   const { screenshot, ...rest } = request;
   return JSON.stringify(screenshot === undefined ? rest : { ...rest, screenshot: `${screenshot.width}x${screenshot.height}` });
 }
-/**
- * Seeds history from a replayed prefix, flagging the uncertain action. The
- * runner's summaries name a filled secret's handle (`fill secret "admin.password"
- * into ...`, cut at 40 characters); secret names reach the model only as
- * `secret` question criteria, so that handle becomes `<secret>`. Labels and
- * values elsewhere in a summary stay as they are, even when they match a name.
- */
 function seedHistory(ctx: StepExecutorContext): HistoryEntry[] {
   const prefix = ctx.replayedPrefix;
   if (prefix === undefined) return [];
@@ -402,25 +342,17 @@ function seedHistory(ctx: StepExecutorContext): HistoryEntry[] {
   }
   return seeded;
 }
-/**
- * Three recorded actions in a row that failed or left the page unchanged. A
- * failed action is no progress even when the page changed on its own, as a
- * ticking timer does.
- */
 function stalled(history: readonly HistoryEntry[]): boolean {
   if (history.length < 3) return false;
   return history.slice(-3).every((entry) => entry.error !== undefined || entry.pageChanged === false);
 }
-/** No nodes to build an action space from. A truncated observation still acts on what is there. */
 function emptyTree(observation: ExecutorObservation): boolean {
   const tree = observation.tree;
   return tree === undefined || ((tree.children ?? []).length === 0 && observation.text.trim() === '');
 }
-/** An automation limitation says nothing about the application correctness. */
 function blocked(summary: string): StepVerdict {
   return { status: 'blocked', errorCode: 'AUTOMATION_UNSUPPORTED', summary };
 }
-/** Insufficient evidence must never become an assertion pass. */
 function inconclusive(summary: string): StepVerdict {
   return { status: 'failed', errorCode: 'ASSERTION_INCONCLUSIVE', summary };
 }

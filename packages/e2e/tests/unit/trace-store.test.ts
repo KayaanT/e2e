@@ -1,5 +1,3 @@
-/** trace-1 file store: atomic writes, fail-to-miss reads. */
-
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -16,7 +14,6 @@ const payload: ActionTrace = {
   startPath: '/settings',
 };
 
-/** Temp dirs the cases here create, removed after each so a run leaves nothing behind. */
 const tempDirs: string[] = [];
 
 afterEach(async () => {

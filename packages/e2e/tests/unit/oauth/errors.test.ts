@@ -45,7 +45,6 @@ describe('readJsonBody', () => {
 
 describe('describeResponse and a token the vendor quotes back', () => {
   const token = 'oauth-access-token-5f2c9a71d3e84b60';
-  // The token starts 10 characters before the 200-character cut, so a cut made first would leave its head.
   const padding = 'x'.repeat(190);
 
   it('redacts the token before cutting a body that is not JSON', async () => {

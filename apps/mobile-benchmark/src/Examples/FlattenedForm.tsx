@@ -10,11 +10,6 @@ const FIELD_ERRORS: Record<FieldKey, string> = {
   password: "Password must be at least 8 characters",
 };
 
-/**
- * Validates one field the same way on every run so failures are
- * deterministic: names must be non-empty, the email needs an "@", and the
- * password needs at least 8 characters.
- */
 function fieldError(key: FieldKey, value: string): string | null {
   const trimmed = value.trim();
   if (key === "email") {
@@ -26,14 +21,6 @@ function fieldError(key: FieldKey, value: string): string | null {
   return trimmed.length > 0 ? null : FIELD_ERRORS[key];
 }
 
-/**
- * Distilled from a real production registration screen: the entire
- * scrollable form sits inside one `accessible={true}` container, so every
- * field, label, and button merges into a single accessibility node with a
- * giant concatenated label. Individual inputs are never focusable via the
- * tree and carry no testIDs — the agent must tap fields from vision and type
- * into whatever holds focus, across roughly two screens of content.
- */
 export default function FlattenedForm() {
   const [values, setValues] = useState<Record<FieldKey, string>>({
     firstName: "",

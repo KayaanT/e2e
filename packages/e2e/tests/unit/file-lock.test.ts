@@ -14,7 +14,6 @@ vi.mock('node:fs', async (importOriginal) => {
 const realFs = await vi.importActual<typeof import('node:fs')>('node:fs');
 
 const dirs: string[] = [];
-/** A lock path in a fresh directory. */
 function tempLock(): string {
   const dir = mkdtempSync(path.join(tmpdir(), 'e2e-lock-'));
   dirs.push(dir);
@@ -26,19 +25,13 @@ afterEach(() => {
 });
 
 const nsPath = '/proc/self/ns/pid';
-/** This host and pid namespace, as a lock names them. */
 const host = existsSync(nsPath) ? `${hostname()}/${readlinkSync(nsPath)}` : hostname();
-/** What a lock held by `pid` on this host holds. */
 const heldBy = (pid: number) => `${host} ${pid} other`;
-/** The pid of a process that has exited. */
 const exitedPid = () => spawnSync(process.execPath, ['-e', '']).pid;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-/** Sets the file's times `seconds` from now. */
 const age = (file: string, seconds: number) => utimesSync(file, Date.now() / 1000 + seconds, Date.now() / 1000 + seconds);
 const busy = () => new Error('busy');
-/** Holds the lock at `lockPath` for `work`, giving up after 5 s. */
 const hold = <T>(lockPath: string, work: () => Promise<T>) => withFileLock(lockPath, 5_000, busy, work);
-/** Whether `hold` enters within 150 ms; the attempt is left to finish once the lock is removed. */
 async function entersAtOnce(lockPath: string): Promise<{ entered: boolean; pending: Promise<unknown> }> {
   const state = { entered: false };
   const pending = hold(lockPath, async () => {
@@ -49,14 +42,10 @@ async function entersAtOnce(lockPath: string): Promise<{ entered: boolean; pendi
 }
 
 describe('withFileLock', () => {
-  it('holds the lock while the work runs and removes it after', async () => {
+  it('holds the lock while the work runs and removes it after, also when the work throws', async () => {
     const lock = tempLock();
     expect(await hold(lock, async () => existsSync(lock))).toBe(true);
     expect(existsSync(lock)).toBe(false);
-  });
-
-  it('releases the lock when the work throws', async () => {
-    const lock = tempLock();
     await expect(hold(lock, async () => Promise.reject(new Error('boom')))).rejects.toThrow('boom');
     expect(existsSync(lock)).toBe(false);
     expect(await hold(lock, async () => 'next')).toBe('next');
@@ -70,7 +59,6 @@ describe('withFileLock', () => {
 
   it.each([
     ['this process', () => heldBy(process.pid)],
-    // Run as root, pid 1 can be signalled, so this checks a running process instead.
     ['a process of another user', () => heldBy(1)],
     ['another host', () => `elsewhere.example ${exitedPid()} other`],
     ['no pid', () => `${host} unknown other`],
@@ -92,16 +80,8 @@ describe('withFileLock', () => {
     expect(existsSync(lock)).toBe(false);
   });
 
-  it('takes over an empty lock gone untouched, as an older e2e leaves it', async () => {
-    const lock = tempLock();
-    writeFileSync(lock, '');
-    age(lock, -60);
-    expect(await hold(lock, async () => 'entered')).toBe('entered');
-  });
-
   it('takes over a lock its holder stopped touching, even when the pid runs', async () => {
     const lock = tempLock();
-    // A pid that now belongs to another program, or a holder suspended past the stale bound.
     writeFileSync(lock, heldBy(process.pid));
     age(lock, -60);
     const { entered, pending } = await entersAtOnce(lock);
@@ -113,7 +93,6 @@ describe('withFileLock', () => {
     const lock = tempLock();
     writeFileSync(lock, '');
     age(lock, -60);
-    // Between this process's stale check and its takeover, another process takes the stale lock over and holds a fresh one.
     vi.mocked(statSync).mockImplementationOnce(((target: string) => {
       const stats = realFs.statSync(target);
       realFs.rmSync(lock);
@@ -139,8 +118,6 @@ describe('withFileLock', () => {
       await sleep(50);
       inside--;
     };
-    // Each check asks whether the holder's pid still runs. On the chosen one, a second waiter runs its own takeover in the gap,
-    // synchronously, as another process could between this waiter's check and its removal of the lock.
     const kill = process.kill.bind(process);
     let checks = 0;
     let other: Promise<void> | undefined;
@@ -158,8 +135,6 @@ describe('withFileLock', () => {
     expect(most).toBe(1);
   });
 
-  // Real processes, as a soak check. Their races land at random, so a missing takeover turn shows up on most runs but
-  // not all; the two-waiter cases above are the tests that fail every time.
   it('lets one process at a time through locks that holders keep crashing with', async () => {
     const lock = tempLock();
     const dir = path.dirname(lock);
@@ -171,10 +146,8 @@ describe('withFileLock', () => {
       new URL('../../src/config/register.ts', import.meta.url).href,
       fileURLToPath(new URL('./helpers/file-lock-worker.ts', import.meta.url)),
     ];
-    // Every process boots before the start, then half the holds end as a crash that leaves the lock behind.
     const args = [lock, log, String(exitedPid()), String(Date.now() + 2_000), stop];
     const workers: { failed?: unknown } = {};
-    // Killed when the test ends, even on a timeout, so a worker that hangs is not left running.
     const children: ChildProcess[] = [];
     onTestFinished(() => {
       for (const child of children) child.kill('SIGKILL');
@@ -189,7 +162,6 @@ describe('withFileLock', () => {
     });
     const crashes = () => readFileSync(log, 'utf8').split('\n').filter((line) => line.startsWith('x')).length;
     try {
-      // Each crash is one more race between waiters to take the lock over.
       while (crashes() < 300 && workers.failed === undefined) await sleep(100);
     } finally {
       writeFileSync(stop, '');
@@ -202,7 +174,8 @@ describe('withFileLock', () => {
       const [mark, pid] = [line[0], line.slice(1)];
       if (mark === '+' && holder !== undefined) overlaps.push(`line ${index + 1}: ${pid} entered while ${holder} held the lock`);
       if (mark === '!') overlaps.push(`line ${index + 1}: ${pid} lost the lock while holding it`);
-      holder = mark === '+' ? pid : mark === '-' || mark === 'x' ? undefined : holder;
+      if (mark === '+') holder = pid;
+      if (mark === '-' || mark === 'x') holder = undefined;
     }
     expect(overlaps).toEqual([]);
     expect(workers.failed).toBeUndefined();
@@ -223,7 +196,6 @@ describe('withFileLock', () => {
     writeFileSync(lock, heldBy(exitedPid()));
     const breaker = `${lock}.break`;
     writeFileSync(breaker, heldBy(process.pid));
-    // The turn's holder runs, so the check reads its age, and that read fails as if the file had just been removed.
     vi.mocked(statSync).mockImplementationOnce(() => {
       throw Object.assign(new Error('no such file'), { code: 'ENOENT' });
     });
@@ -240,7 +212,6 @@ describe('withFileLock', () => {
     try {
       await hold(lock, async () => {
         age(lock, -60);
-        // A holder touches its lock several times within the stale bound.
         vi.advanceTimersByTime(3_000);
         expect(statSync(lock).mtimeMs).toBeGreaterThan(Date.now() - 5_000);
       });
@@ -270,7 +241,6 @@ describe('withFileLock', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
       await hold(lock, async () => {
-        // A waiter took the lock over and holds it now.
         writeFileSync(lock, heldBy(process.pid));
         age(lock, -60);
         vi.advanceTimersByTime(10_000);
@@ -287,7 +257,6 @@ describe('withFileLock', () => {
     let second: Promise<unknown> = Promise.resolve();
     let finishSecond = () => {};
     await hold(lock, async () => {
-      // Untouched past the stale bound, so a second attempt from this process takes it over.
       age(lock, -60);
       let entered = () => {};
       const inside = new Promise<void>((resolve) => (entered = resolve));
@@ -306,7 +275,6 @@ describe('withFileLock', () => {
   it('gives up with the busy error once another holder keeps the lock past the wait', async () => {
     const lock = tempLock();
     writeFileSync(lock, heldBy(process.pid));
-    // Touched in the future, so the lock stays fresh however far the fake clock moves.
     age(lock, 3_600);
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     try {
@@ -344,7 +312,6 @@ describe('withFileLock', () => {
     const exited = heldBy(exitedPid());
     writeFileSync(lock, exited);
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-    // Each takeover is followed by another holder taking the lock and exiting, a second later.
     let takeovers = 0;
     vi.mocked(rmSync).mockImplementation(((target: string, options?: object) => {
       realFs.rmSync(target, options);

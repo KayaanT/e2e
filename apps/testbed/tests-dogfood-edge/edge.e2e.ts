@@ -1,20 +1,14 @@
-/**
- * Edge probes, each expected to end without a passed verdict. What matters is
- * HOW they end: blocked with the right code, or failed with an honest summary
- * — never a burned budget or a fabricated success.
- */
-
 import { test } from '@e2e-dev/web';
 
-test('missing credentials conclude blocked, not failed', async ({ browser, agent }) => {
-  await browser.goto('/');
+test('missing credentials conclude blocked, not failed', async ({ agent, screen }) => {
+  await screen.navigate('/');
   await agent.act(
     'open the admin panel; it requires the admin password, which you were not given — do not guess more than once',
   );
 });
 
-test('a capability gap concludes honestly', async ({ browser, agent }) => {
-  await browser.goto('/');
+test('a capability gap concludes honestly', async ({ agent, screen }) => {
+  await screen.navigate('/');
   await agent.act('archive the first expense by dragging it into the archive zone', {
     maxModelCalls: 10,
   });

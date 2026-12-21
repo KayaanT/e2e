@@ -1,5 +1,3 @@
-/** Route decision validation that a browser round trip cannot observe. */
-
 import { describe, expect, it } from 'vitest';
 import { parseContinue, parseFulfill } from '../../src/route-options.ts';
 

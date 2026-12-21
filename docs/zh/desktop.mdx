@@ -119,11 +119,9 @@ test('signs in', async ({ app, screen }) => {
 
 ## desktop 测试夹具
 
-`desktop` 用于向桌面本身发起操作：通过 `keyboard.press()` 和 `keyboard.type()` 发送按键，以及通过 `closeApp()` 结束应用。它的窗口方法已弃用：窗口现在是 [`context`](/reference/context) 的屏幕。[桌面端引擎参考](/reference/desktop#the-desktop-fixture)列出了每个成员的参数、默认值和错误。
+`desktop` 用于向桌面本身发起操作：通过 `keyboard.press()` 和 `keyboard.type()` 发送按键，以及通过 `closeApp()` 结束应用。它的窗口方法已弃用：窗口现在是 [`context`](/reference/context) 的屏幕。[桌面端引擎参考](/reference/desktop#context-members)列出了每个成员的参数、默认值和错误。
 
 ## 处理多个窗口
-
-自 `e2e` 0.27.0 配合 `@e2e-dev/desktop` 0.2.0 起可用：早期版本通过 `screen` 读取活动窗口。
 
 每个窗口都是测试 [`context`](/reference/context) 中的一个屏幕。在整个测试期间，`screen` 始终是应用的第一个窗口，包含其工作表（sheet）和已打开的菜单。`context.waitForScreen()` 运行打开另一个窗口的步骤，并将其作为独立的屏幕返回：
 
