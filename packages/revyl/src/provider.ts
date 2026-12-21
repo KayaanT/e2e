@@ -84,12 +84,10 @@ export function revyl(options: RevylOptions): DeviceProvider {
       });
     },
     release: (lease, context) => leases.release(lease, context),
-    // Runs in the worker, from the lease alone: the plugin starts the device under a session id it derives from `lease.id`.
     async record(lease: DeviceLease, context: ProviderRecordContext): Promise<ProviderRecording> {
       const { revylSessionIdForLease } = (await import(PLUGIN)) as { revylSessionIdForLease: (leaseId: string) => string };
       const client = new RevylDeviceClient(revylCredentials(context.env));
       const recording = await client.startRecording(revylSessionIdForLease(lease.id), context.signal);
-      // A stop the engine repeats shares one in flight and reuses one that ended the recording; a failed stop is asked again on the next call.
       let stopped: Promise<ProviderRecordingResult> | undefined;
       return {
         startedAt: recording.startedAt,

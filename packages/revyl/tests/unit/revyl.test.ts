@@ -21,7 +21,6 @@ vi.mock('@e2e-dev/mobile/lease', () => ({
   },
 }));
 
-// The session id the plugin starts a lease's device under; the plugin ships no types.
 const { revylSessionIdForLease } = (await import(import.meta.resolve('@agent-device/revyl'))) as { revylSessionIdForLease: (leaseId: string) => string };
 
 const ROOT = '/project';
@@ -235,7 +234,6 @@ describe('revyl()', () => {
         return running(call);
       };
       const recording = await revyl(options).record!(lease, recordContext);
-      // Timed from the start request, not from before the session lookup.
       expect(Date.parse(recording.startedAt)).toBeGreaterThanOrEqual(lookedUp);
       expect(calls.map((call) => `${call.method} ${new URL(call.url).pathname}`)).toEqual([
         `GET /api/v1/execution/device-sessions/${sessionId}`,
@@ -366,7 +364,6 @@ describe('revyl()', () => {
     });
 
     it('fails the start when the lease has no running device, and a refused start or stop with the reason the worker gives', async () => {
-      // An ended session, even one that still names its workflow run, and one with no workflow run at all.
       routes[`GET /api/v1/execution/device-sessions/${sessionId}`] = () => json({ session_id: sessionId, workflow_run_id: 'run-9', status: 'completed' });
       await expect(revyl(options).record!(lease, recordContext)).rejects.toThrow(`Revyl reports no running device for session ${sessionId}`);
       routes[`GET /api/v1/execution/device-sessions/${sessionId}`] = () => json({ session_id: sessionId, status: 'running' });
