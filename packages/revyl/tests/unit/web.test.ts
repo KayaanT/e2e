@@ -103,6 +103,10 @@ describe('revylBrowsers()', () => {
     expect(stops()).toEqual([]);
   });
 
+  it('declares a fixed viewport, since Revyl sizes the browser', () => {
+    expect(revylBrowsers(options).fixedViewport).toBe(true);
+  });
+
   it("leaves the viewport to Revyl when it is not set, and stops idle sessions after 600 s", async () => {
     await revylBrowsers(options).acquire(request());
 
