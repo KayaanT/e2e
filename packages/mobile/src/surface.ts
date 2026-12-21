@@ -1488,7 +1488,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         }, requestSignal)),
       );
     let presentationRetried = false;
-    let busy: unknown;
+    let busy: Error | undefined;
     for (;;) {
       if (signal.aborted) throw new EngineError('CANCELLED', 'snapshot cancelled', { retryable: false });
       const startedAt = Date.now();

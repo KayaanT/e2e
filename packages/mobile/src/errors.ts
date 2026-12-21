@@ -206,15 +206,9 @@ export function isUnreadableCapture(error: unknown): boolean {
 
 const UNREADABLE_CAPTURE_REASONS: ReadonlySet<unknown> = new Set(['empty-helper-output', 'system-window-only', 'content-poor-app-window']);
 
-/** HTTP statuses a device provider answers while it is busy or between workers. */
 const PROVIDER_BUSY_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
 
-/**
- * True for a translated read a device provider (Revyl) did not answer: its
- * client ran out of retries on a 502, 503, or 504, or never reached it. The
- * read changed nothing, so a caller may take it again.
- */
-export function isProviderBusy(error: unknown): boolean {
+export function isProviderBusy(error: unknown): error is Error {
   if (!(error instanceof Error)) return false;
   const { reason, providerStatus } = details(error.cause);
   if (reason === 'provider-unreachable') return true;
