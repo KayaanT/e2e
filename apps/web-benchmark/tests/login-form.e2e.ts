@@ -3,13 +3,11 @@ import { expect, credentials } from 'e2e';
 import type { Credential } from 'e2e';
 
 test.describe('login form', () => {
-  // The scenario's hardcoded account, declared once in e2e.config.ts. Every
-  // "valid" value below comes from here; only the invalid ones are literals.
   let account: Credential;
 
-  test.beforeEach(async ({ app }) => {
+  test.beforeEach(async ({ screen }) => {
     account = credentials.user('benchmark');
-    await app.open('/e/login-form');
+    await screen.navigate('/e/login-form');
   });
 
   test('rejects a malformed email', async ({ screen }) => {

@@ -4,12 +4,6 @@ import { WebView, type WebViewMessageEvent } from "react-native-webview";
 
 const EXPECTED_COUPON = "TA-BENCH-50";
 
-/**
- * Deterministic HTML fixture rendered inside a WebView. The agent has to work
- * through web semantics projected into the native accessibility tree: read the
- * coupon code from the page, fill the web text field with it, toggle the web
- * checkbox, and press the web submit button.
- */
 const FIXTURE_HTML = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -58,10 +52,6 @@ const FIXTURE_HTML = `<!DOCTYPE html>
 export default function WebViewAccessibility() {
   const [applied, setApplied] = useState(false);
 
-  /**
-   * Receives the web page's postMessage and flips the native success state
-   * once the correct coupon was applied inside the WebView.
-   */
   const handleMessage = (event: WebViewMessageEvent) => {
     try {
       const message = JSON.parse(event.nativeEvent.data) as { type?: string; code?: string };
@@ -69,7 +59,6 @@ export default function WebViewAccessibility() {
         setApplied(true);
       }
     } catch {
-      // Ignore malformed messages; the fixture only sends valid JSON.
     }
   };
 

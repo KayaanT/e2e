@@ -13,10 +13,6 @@ after(() => {
   for (const root of roots) rmSync(root, { recursive: true, force: true });
 });
 
-/**
- * Runs a copy of the check against a docs tree of one English page and its
- * Hindi translation, `hindi`, so the script reads the fixture, not the repo.
- */
 function check(
   hindi: string,
   navigation: object = { tabs: [] },
@@ -37,8 +33,8 @@ function check(
   return { status: run.status, stdout: run.stdout, stderr: run.stderr };
 }
 
-describe('check-docs-translations', () => {
-  it('asks for a label for a group nested inside a group', () => {
+void describe('check-docs-translations', () => {
+  void it('asks for a label for a group nested inside a group', () => {
     const { stdout } = check('---\ntitle: मोबाइल\n---\n\nयह केवल iOS है।\n', {
       tabs: [{ tab: 'Docs', groups: [{ group: 'Hosted', pages: [{ group: 'Browsers', pages: ['mobile'] }] }] }],
     });
@@ -46,7 +42,7 @@ describe('check-docs-translations', () => {
     assert.match(stdout, /no label in "groups" for "Browsers"/);
   });
 
-  it('fails on a translated line that repeats the end of the line above it, naming its line', () => {
+  void it('fails on a translated line that repeats the end of the line above it, naming its line', () => {
     const { status, stderr } = check(
       '---\ntitle: मोबाइल\n---\n\n' +
         'टोकन अगले लॉन्च पर नहीं रहता। यह सिर्फ़ iOS पर है।\n' +
@@ -57,7 +53,7 @@ describe('check-docs-translations', () => {
     assert.match(stderr, /no line repeats the end of the line above it/);
   });
 
-  it('passes the same page without the repeat', () => {
+  void it('passes the same page without the repeat', () => {
     const { status, stderr } = check('---\ntitle: मोबाइल\n---\n\nयह सिर्फ़ iOS पर है।\n');
     assert.equal(status, 0, stderr);
   });

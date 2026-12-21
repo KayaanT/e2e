@@ -1,4 +1,3 @@
-/** The exit-code table of the CLI reference; the runner decides which one applies. */
 export const EXIT_CODES: readonly (readonly [code: string, meaning: string])[] = [
   ['0', 'every selected test passed, was flaky, or was skipped'],
   ['1', 'a test failed or timed out'],

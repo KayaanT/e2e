@@ -1,11 +1,4 @@
-/**
- * The timings history (`<output>/timings.json`): a run that executes its tests
- * writes it, `--timings` moves it, a seeded file is read and smoothed into the
- * next one, a file a run only ran part of keeps its entry, and a run that stops
- * before its tests writes nothing.
- */
-
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createProject, runExistingWithConfigFile, workerFakeConfigSource } from '../helpers/run-project.ts';
@@ -55,7 +48,6 @@ describe('timings history', () => {
     seed(custom, { [A]: 60_000, 'gone::tests/a.e2e.ts': 5, 'fake::tests/deleted.e2e.ts': 5 });
     await runExistingWithConfigFile(dir, { runOptions: { timings: 'ci/timings.json' } });
     const history = read(custom);
-    // A third of the way from 60 s toward the few hundred ms the run took.
     expect(history.files[A]).toBeGreaterThan(30_000);
     expect(history.files[A]).toBeLessThan(45_000);
     expect(Object.keys(history.files).toSorted()).toEqual([A, B]);
@@ -71,6 +63,22 @@ describe('timings history', () => {
     expect(outcome.report.run.summary).toMatchObject({ selected: 2, executed: 2, discovered: 4 });
     expect(read(file).files).toEqual({ [A]: 60_000, [B]: 60_000 });
     dir.cleanup();
+  }, 120_000);
+
+  it('recovers an omitted file from the previous report before replacing it', async () => {
+    const dir = project();
+    try {
+      const file = path.join(dir.dir, '.e2e', 'timings.json');
+      await runExistingWithConfigFile(dir, {});
+      const previous = read(file).files[B];
+      expect(previous).toBeDefined();
+      unlinkSync(file);
+      const outcome = await runExistingWithConfigFile(dir, { runOptions: { files: ['tests/a.e2e.ts'] } });
+      expect(outcome.exitCode).toBe(0);
+      expect(read(file).files[B]).toBe(previous);
+    } finally {
+      dir.cleanup();
+    }
   }, 120_000);
 
   it('writes nothing for a run that stops before its tests', async () => {

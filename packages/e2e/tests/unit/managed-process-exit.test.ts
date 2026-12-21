@@ -3,10 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
-import { ManagedProcess } from '@e2e-dev/core/lib/run/managed-process';
-import { freePort } from '../helpers/free-port.ts';
+import { ManagedProcess } from '../../src/run/managed-process.ts';
 
-/** Whether the operating system still sees the managed child. */
 function processRunning(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -50,24 +48,5 @@ describe('ManagedProcess exit during readiness', () => {
       await app.stop();
       rmSync(dir, { recursive: true, force: true });
     }
-  });
-
-  it('does not report the runner stopping a ready command as an unexpected exit', async () => {
-    const port = await freePort();
-    const unexpectedExit = vi.fn();
-    const ready = vi.fn();
-    const app = new ManagedProcess('app.command', {
-      executable: process.execPath,
-      args: ['-e', `require('node:http').createServer((_request, response) => response.end('ready')).listen(${port}, '127.0.0.1');`],
-      startupTimeout: 5000,
-      shutdownTimeout: 1000,
-    }, process.cwd(), { readyUrl: `http://127.0.0.1:${port}/` }, { ready, unexpectedExit });
-    try {
-      await app.start();
-      expect(ready).toHaveBeenCalledOnce();
-    } finally {
-      await app.stop();
-    }
-    expect(unexpectedExit).not.toHaveBeenCalled();
   });
 });

@@ -1,8 +1,11 @@
-//! macOS accessibility roles in the engine's raw role vocabulary, which
-//! `nodes.ts` maps onto ARIA names. The vocabulary is agent-desktop's
-//! (Apache-2.0), kept so the snapshots it was tested on still project.
+//! The engine's raw role vocabulary, which `nodes.ts` maps onto ARIA names,
+//! and what each role does; on macOS, the accessibility roles each reads as.
+//! The vocabulary is agent-desktop's (Apache-2.0), kept so the snapshots it
+//! was tested on still project. The Windows driver reads its UI Automation
+//! control types into the same vocabulary (`win/roles.rs`).
 
 /// The raw role of an element, from its AX role and subrole.
+#[cfg(target_os = "macos")]
 pub fn role(ax_role: &str, subrole: Option<&str>) -> &'static str {
     match subrole {
         // An NSTabView item is an AXRadioButton that says by its subrole that it is a tab.
@@ -35,6 +38,9 @@ pub fn role(ax_role: &str, subrole: Option<&str>) -> &'static str {
         }
         Some("AXOutlineRow") => return "treeitem",
         Some("AXTableRow") => return "row",
+        // A toolbar search field too narrow to show collapses into a button that opens it: AXButton with the field's
+        // subrole, which takes a press and no text. Read as the field, it would be a text box no fill can reach.
+        Some("AXSearchField") if ax_role == "AXButton" => return "button",
         Some("AXSecureTextField" | "AXSearchField") => return "textfield",
         Some("AXCloseButton" | "AXMinimizeButton" | "AXZoomButton" | "AXToolbarButton" | "AXFullScreenButton" | "AXSortButton") => return "button",
         Some("AXToggle" | "AXSwitch") => return "switch",
@@ -44,6 +50,7 @@ pub fn role(ax_role: &str, subrole: Option<&str>) -> &'static str {
     base(ax_role)
 }
 
+#[cfg(target_os = "macos")]
 fn base(ax_role: &str) -> &'static str {
     match ax_role {
         "AXApplication" => "application",
@@ -106,6 +113,7 @@ fn base(ax_role: &str) -> &'static str {
 }
 
 /// The name macOS draws for a window's title-bar button, which has no title of its own.
+#[cfg(target_os = "macos")]
 pub fn window_control_name(subrole: Option<&str>) -> Option<&'static str> {
     match subrole {
         Some("AXCloseButton") => Some("Close"),
@@ -203,6 +211,7 @@ pub fn inert(role: &str) -> bool {
 }
 
 /// Roles that can hold many children, read a page at a time.
+#[cfg_attr(windows, allow(dead_code))]
 pub fn large(role: &str) -> bool {
     matches!(role, "table" | "outline" | "list" | "browser" | "grid" | "column")
 }
@@ -210,9 +219,17 @@ pub fn large(role: &str) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
+    #[cfg(target_os = "macos")]
     fn reads_an_appkit_tab_as_a_tab_not_a_radio_button() {
         assert_eq!(super::role("AXRadioButton", Some("AXTabButton")), "tab");
         assert_eq!(super::role("AXRadioButton", None), "radiobutton");
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn reads_a_collapsed_search_field_as_the_button_it_is() {
+        assert_eq!(super::role("AXButton", Some("AXSearchField")), "button");
+        assert_eq!(super::role("AXTextField", Some("AXSearchField")), "textfield");
     }
 
     #[test]

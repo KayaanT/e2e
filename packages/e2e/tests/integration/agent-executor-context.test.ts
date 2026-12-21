@@ -1,10 +1,3 @@
-/**
- * The executor owns its context: attempt identity and lifecycle, structured prior steps, the
- * per-attempt memory, opt-in tree and pixels on `observe()`, per-executor
- * cache opt-out, and the built-in agent carrying its conversation across the
- * steps of a test. Real Playwright observations throughout.
- */
-
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { StepExecutor, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 import { nodeIdFor } from '../helpers/fake-loop-model.ts';
@@ -92,7 +85,6 @@ describe('the executor context: attempt and memory', () => {
     expect(probes[0]!.testId).toBe(first.test.id);
     expect(probes[0]!.attemptId).toBe(first.attempts[0]!.id);
     expect(probes[0]!.attemptIndex).toBe(0);
-    // app.open is step 0.
     expect(probes[0]!.stepIndex).toBe(1);
     expect(probes[1]!.stepIndex).toBe(2);
     expect(probes[1]!.attemptId).toBe(probes[0]!.attemptId);
@@ -258,7 +250,6 @@ describe('assert evidence under a custom executor', () => {
   let outcome: RunOutcome;
   let project: FixtureProject;
 
-  /** Every instruction the executor was handed, in order. */
   const seen: string[] = [];
   const judging: StepExecutor = {
     name: 'judging',
@@ -299,7 +290,6 @@ describe('assert evidence under a custom executor', () => {
   });
 
   type Attempt = ReturnType<typeof resultByTitle>['attempts'][number];
-  /** The screenshot artifacts attached to one step. */
   const screenshotsOf = (attempt: Attempt, step: Attempt['steps'][number]) =>
     attempt.artifacts.filter((artifact) => artifact.kind === 'screenshot' && step.artifacts.includes(artifact.id));
   const lastAttempt = (title: string) => resultByTitle(outcome, title).attempts.at(-1)!;
@@ -322,11 +312,9 @@ describe('assert evidence under a custom executor', () => {
     const step = attempt.steps.find((candidate) => candidate.api === 'agent.assert')!;
     const [evidence, ...more] = screenshotsOf(attempt, step);
     expect(more).toEqual([]);
-    // The test body is handed the path inside the attempt's artifact directory; the record's path prefixes that directory.
     const handed = / \[screenshot=([^\]]+)\]$/.exec(attempt.error?.message ?? '')?.[1];
     expect(handed).toMatch(/^screenshots\/\d+-assert\.png$/);
     expect(evidence!.path!.endsWith(`/${handed}`)).toBe(true);
-    // What the runner saw when the failure landed is a capture of its own, not the step's evidence.
     expect(attempt.failure?.screen).toBeDefined();
     expect(attempt.failure?.screenshot).toBeDefined();
     expect(attempt.failure?.screenshot).not.toBe(evidence!.id);
@@ -338,9 +326,7 @@ describe('assert evidence under a custom executor', () => {
     expect(attempt.error?.code).toBe('UNSUPPORTED_CAPABILITY');
     expect(attempt.error?.message).toContain('vision');
     expect(seen).not.toContain('the counter shows zero, judged from pixels');
-    // Rejected at the call, before a step opens: the attempt records no assert step.
     expect(attempt.steps.filter((step) => step.api === 'agent.assert')).toEqual([]);
-    // A configuration error in one test decides the run's exit code, over the assertion failures beside it.
     expect(attempt.error?.category).toBe('configuration');
     expect(outcome.exitCode).toBe(2);
   });

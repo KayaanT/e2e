@@ -1,11 +1,3 @@
-/**
- * The keys of a US keyboard as Chromium's `Input.dispatchKeyEvent` takes
- * them, and the editing commands macOS runs only when a key event names
- * them. Characters outside this layout have no key: they are inserted as
- * text.
- */
-
-/** One key as a key event describes it. */
 export interface KeyDescription {
   readonly key: string;
   readonly keyCode: number;
@@ -13,11 +5,9 @@ export interface KeyDescription {
   readonly code: string;
   readonly text: string;
   readonly location: number;
-  /** The same key with Shift held, when Shift changes what it types. */
   readonly shifted?: KeyDescription;
 }
 
-/** `code: [keyCode, key, shiftKey?, location?, text?, keyCodeWithoutLocation?, shiftKeyCode?]` */
 type KeyRow = readonly [number, string, (string | undefined)?, (number | undefined)?, (string | undefined)?, (number | undefined)?, (number | undefined)?];
 
 const US_LAYOUT: Readonly<Record<string, KeyRow>> = {
@@ -58,7 +48,6 @@ const KEY_ALIASES: Readonly<Record<string, readonly string[]>> = {
   ShiftLeft: ['Shift'], ControlLeft: ['Control'], AltLeft: ['Alt'], MetaLeft: ['Meta'], Enter: ['\n', '\r'],
 };
 
-/** Editing commands macOS Chromium only runs when the key event names them; `insert*` commands are left to `text`. */
 export const MAC_EDITING_COMMANDS: Readonly<Record<string, readonly string[]>> = {
   Backspace: ['deleteBackward'], Enter: ['insertNewline'], NumpadEnter: ['insertNewline'], Escape: ['cancelOperation'],
   ArrowUp: ['moveUp'], ArrowDown: ['moveDown'], ArrowLeft: ['moveLeft'], ArrowRight: ['moveRight'], F5: ['complete'],
@@ -111,7 +100,6 @@ export const MAC_EDITING_COMMANDS: Readonly<Record<string, readonly string[]>> =
   'Shift+Meta+KeyZ': ['redo'],
 };
 
-/** Expands the layout into every name a key is pressed by: its code, its key, and its shifted key. */
 function buildLayout(): ReadonlyMap<string, KeyDescription> {
   const layout = new Map<string, KeyDescription>();
   for (const [code, [keyCode, key, shiftKey, location = 0, text, withoutLocation, shiftKeyCode]] of Object.entries(US_LAYOUT)) {
@@ -127,5 +115,4 @@ function buildLayout(): ReadonlyMap<string, KeyDescription> {
   return layout;
 }
 
-/** Every key the keyboard has, by each name it is pressed by. */
 export const KEY_LAYOUT = buildLayout();

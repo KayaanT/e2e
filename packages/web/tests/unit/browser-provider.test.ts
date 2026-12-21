@@ -1,63 +1,40 @@
-/**
- * The browser provider seam without a real browser: a scripted provider and a
- * mocked CDP attach. Leases per slot and the hand-off to workers, the endpoint
- * each worker attaches to, replacement after a dropped browser, per-attempt
- * leases, and release on every path.
- */
-
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import type { Browser, Page } from 'playwright-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { EngineAttemptContext, EngineCleanupContext, EngineFinishInfo, EngineInitInfo, EnginePrepareInfo, OperationContext, ProviderRecordContext, ProviderRecording } from '@e2e-dev/core/engine';
-import { connectCdp } from '../../src/browser-connection.ts';
-import { web } from '../../src/index.ts';
-import { LeasedBrowsers, type BrowserLease, type BrowserProvider, type BrowserReleaseContext, type BrowserRequest } from '../../src/provider.ts';
-import { PlaywrightSurface } from '../../src/surface.ts';
-import { ignoreTrace, noSecrets } from '../helpers/secrets.ts';
+import { launch, prepare } from '@e2e-dev/core';
+import { ConfigurationError, EngineError, type EngineDisposeOptions, type EngineProvisionOptions, type EngineProvisionResult } from '@e2e-dev/core/engine';
+import type { ProviderRecordContext, ProviderRecording } from '../../src/provider-recording.ts';
+import { connectChromium } from '../../src/chromium/launch.ts';
+import { web, type WebEngine } from '../../src/index.ts';
+import { WorkerLeases, type BrowserLease, type BrowserProvider, type BrowserReleaseContext, type BrowserRequest, type WebResource } from '../../src/provider.ts';
+import { appAt, call, openHandle, startWorker, type AnySurface, type AnyWorker, chromiumOf, fakeChromium, testPage } from '../helpers/harness.ts';
 
-vi.mock('../../src/browser-connection.ts', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/browser-connection.ts')>()),
-  connectCdp: vi.fn(),
+vi.mock('../../src/chromium/launch.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/chromium/launch.ts')>()),
+  connectChromium: vi.fn(),
 }));
 
-/** A browser the mocked attach hands back: enough of one for a context per attempt or a persistent default context. */
+vi.mock('../../src/chromium/video.ts', () => ({
+  VideoRecorder: class {
+    constructor(private readonly dir: string) {}
+    private armed = false;
+    async arm() { this.armed = true; }
+    async pageOpened() { if (this.armed) writeFileSync(path.join(this.dir, 'video.webm'), 'webm'); }
+    async stop() {
+      this.armed = false;
+      if (!existsSync(path.join(this.dir, 'video.webm'))) return [];
+      return [{ data: new Blob(['webm'], { type: 'video/webm' }), startedAt: new Date().toISOString() }];
+    }
+    async pageClosing() {}
+    async abandon() {}
+  },
+}));
+
 function fakeBrowser(contextId: string) {
-  let connected = true;
-  const page = {
-    // The tab listeners the session installs on every page it shows.
-    on: () => undefined,
-    once: () => undefined,
-    isClosed: () => false,
-    close: async () => undefined,
-    viewportSize: () => ({ width: 1280, height: 720 }),
-    screencast: { start: vi.fn(async ({ path: file, onFrame }: { path: string; onFrame?: () => void }) => { writeFileSync(file, 'webm'); onFrame?.(); }), stop: async () => undefined },
-  } as unknown as Page;
-  const context = {
-    newPage: async () => page,
-    addInitScript: async () => undefined,
-    setDefaultTimeout: () => undefined,
-    on: () => undefined,
-    route: async () => undefined,
-    close: async () => undefined,
-    pages: () => [],
-    _channel: { registerSelectorEngine: async () => undefined },
-  };
-  const browser = {
-    isConnected: () => connected,
-    newContext: async () => context,
-    newBrowserCDPSession: async () => ({
-      send: async () => ({ browserContextIds: [], defaultBrowserContextId: contextId }),
-      detach: async () => undefined,
-    }),
-    contexts: () => [context],
-    close: async () => { connected = false; },
-  } as unknown as Browser;
-  return { browser, drop: () => { connected = false; } };
+  const browser = fakeChromium(contextId);
+  return { browser, drop: () => browser.connection.close() };
 }
 
-/** A scripted provider: leases `lease-<n>` against `wss://<n>.example`, remembering every call. */
 function provider(options: { scope?: 'worker' | 'attempt'; failSlot?: number; failRelease?: boolean; reconnect?: boolean; sweep?: 'open' | 'fail' } = {}) {
   const acquired: BrowserRequest[] = [];
   const released: BrowserLease[] = [];
@@ -76,7 +53,6 @@ function provider(options: { scope?: 'worker' | 'attempt'; failSlot?: number; fa
         id: `lease-${n}`,
         cdpEndpoint: `wss://${n}.example`,
         ...(options.reconnect === true ? { reconnectEndpoint: `wss://${n}.example/reconnect` } : {}),
-        // A provider's own bookkeeping never reaches a worker.
         secret: 'x'.repeat(100),
       } as BrowserLease;
       open.set(lease.id, lease);
@@ -102,335 +78,509 @@ function provider(options: { scope?: 'worker' | 'attempt'; failSlot?: number; fa
   return { impl, acquired, released, swept };
 }
 
-const prepareInfo = (slots: number, log: (line: string) => void = () => undefined, env: Record<string, string> = { BROWSER_TOKEN: 't' }): EnginePrepareInfo => ({
-  runId: 'run-1',
-  targetName: 'web',
-  projectRoot: '/project',
-  app: {},
-  slots,
-  env,
-  signal: new AbortController().signal,
-  headed: false,
-  log,
-});
-const finishInfo = (log: (line: string) => void = () => undefined): EngineFinishInfo => ({
-  runId: 'run-1',
-  targetName: 'web',
-  env: { BROWSER_TOKEN: 't' },
-  signal: new AbortController().signal,
-  timeoutMs: 5_000,
-  log,
-});
-const initInfo = (workerSlot: number, env: Readonly<Record<string, string | undefined>> = {}, log: (line: string) => void = () => undefined): EngineInitInfo => ({
-  runId: 'run-1',
-  targetName: 'web',
-  projectRoot: '/project',
-  app: {},
-  env,
-  headed: false,
-  workerSlot,
-  signal: new AbortController().signal,
-  log,
-});
-const attempt = (attemptId: string): EngineAttemptContext => ({ attemptId, artifactsDir: '/tmp/e2e-provider-artifacts', signal: new AbortController().signal, resolveSecret: noSecrets, ...ignoreTrace });
-const cleanup = (): EngineCleanupContext => ({ timeoutMs: 1_000, signal: new AbortController().signal });
-const operation = (): OperationContext => ({ timeoutMs: 1_000, signal: new AbortController().signal, runId: 'run-1', attemptId: 'a1', origin: 'test' });
+function keyless(scope: 'worker' | 'attempt'): BrowserProvider {
+  return {
+    name: 'keyless',
+    scope,
+    acquire: async () => { throw new ConfigurationError('INVALID_CONFIG', 'TOY_API_KEY is not set'); },
+    release: async () => undefined,
+  };
+}
+const KEYLESS_FAILURE = { code: 'INVALID_CONFIG', message: 'browser provider "keyless" could not lease a browser: TOY_API_KEY is not set' };
 
-/** The variable `prepare` wrote for the `web` target, found by its readable prefix (the suffix is a digest of the name). */
-function leasesVariableIn(env: Readonly<Record<string, string | undefined>>): string {
-  const key = Object.keys(env).find((candidate) => /^E2E_WEB_BROWSERS_WEB_[0-9A-F]{8}$/.test(candidate));
-  if (key === undefined) throw new Error(`no leases variable in ${Object.keys(env).join(', ')}`);
-  return key;
+function grantLate(cloud: BrowserProvider, controller: AbortController): void {
+  const acquire = cloud.acquire.bind(cloud);
+  cloud.acquire = async (request) => {
+    controller.abort();
+    return acquire(request);
+  };
 }
 
-/** Runs `prepare` and returns the environment it left for the workers. */
-async function prepared(cloud: BrowserProvider, slots: number): Promise<{ runner: PlaywrightSurface; env: Record<string, string> }> {
-  const runner = new PlaywrightSurface({ browser: cloud });
-  const result = await runner.prepare(prepareInfo(slots));
-  return { runner, env: (result?.env ?? {}) as Record<string, string> };
+function stallSlot(cloud: BrowserProvider, slot: number): { grant: () => void } {
+  const acquire = cloud.acquire.bind(cloud);
+  let grant = (): void => undefined;
+  const asked = new Promise<void>((resolve) => { grant = resolve; });
+  cloud.acquire = async (request) => {
+    if (request.slot === slot) await asked;
+    return acquire(request);
+  };
+  return { grant };
+}
+
+const prepareOptions = (demand: number, onNotice: (line: string) => void = () => undefined): EngineProvisionOptions => ({
+  runId: 'run-1',
+  targetName: 'web',
+  app: appAt(undefined),
+  projectRoot: process.cwd(),
+  headed: false,
+  demand,
+  signal: new AbortController().signal,
+  onEvent: (event) => onNotice(event.message),
+});
+const cleanup = (): EngineDisposeOptions => ({ signal: new AbortController().signal });
+
+interface Prepared {
+  readonly engine: WebEngine;
+  readonly result: EngineProvisionResult<WebResource>;
+  readonly lines: string[];
+}
+
+async function prepared(cloud: BrowserProvider, demand: number): Promise<Prepared> {
+  const engine = web({ browser: cloud });
+  const lines: string[] = [];
+  const result = await engine.provision!(prepareOptions(demand, (line) => lines.push(line)));
+  return { engine, result, lines };
+}
+
+async function started({ engine, result }: Prepared, slot = 0, onNotice?: (line: string) => void): Promise<AnyWorker> {
+  const data = result.resources?.[slot];
+  const { worker } = await startWorker(engine, { ...(data === undefined ? {} : { resource: data }), ...(onNotice === undefined ? {} : { onEvent: (event) => onNotice(event.message) }) });
+  return worker;
+}
+
+async function opened(worker: AnyWorker, signal?: AbortSignal): Promise<AnySurface> {
+  return (await openHandle(worker, signal === undefined ? {} : { signal })).handle;
 }
 
 beforeEach(() => {
-  vi.mocked(connectCdp).mockReset();
-  vi.mocked(connectCdp).mockImplementation(async ({ endpoint }) => fakeBrowser(`context-${endpoint}`).browser);
+  vi.stubEnv('BROWSER_TOKEN', 't');
+  vi.mocked(connectChromium).mockReset();
+  vi.mocked(connectChromium).mockImplementation(async ({ endpoint }) => fakeBrowser(`context-${endpoint}`).browser);
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 describe('web({ browser: provider })', () => {
-  it('rejects a provider without a name, the two methods, or a known scope', () => {
-    expect(() => web({ browser: { name: '' } as unknown as BrowserProvider })).toThrow(/non-empty `name`/);
-    expect(() => web({ browser: { name: 'x', acquire: async () => ({}) } as unknown as BrowserProvider })).toThrow(
-      /provider "x" must implement release\(\)/,
-    );
-    expect(() => web({ browser: { ...provider().impl, scope: 'run' } as unknown as BrowserProvider })).toThrow(
-      /has scope "run"; use "worker" or "attempt"/,
-    );
-    expect(() => web({ browser: provider({ scope: 'attempt' }).impl })).not.toThrow();
-  });
-
-  it('rejects downloads that are not a directory and a read() or whose dir is relative, and takes an absolute POSIX or Windows dir', () => {
+  it('rejects an empty provider name, a relative downloads.dir, or a connect conflict, and accepts absolute POSIX and Windows download dirs', () => {
     const read = async () => new Uint8Array();
-    for (const downloads of [null, { dir: '', read }, { dir: '/downloads' }]) {
-      expect(() => web({ browser: { ...provider().impl, downloads } as unknown as BrowserProvider })).toThrow(
-        /provider "toy-cloud" has downloads that are not \{ dir, read\(\) \}/,
-      );
-    }
-    expect(() => web({ browser: { ...provider().impl, downloads: { dir: '/downloads', read } } })).not.toThrow();
+    expect(() => web({ browser: { ...provider().impl, name: '' } })).toThrow(/non-empty `name`/);
+    expect(() => web({ browser: { ...provider().impl, downloads: { dir: '', read } } })).toThrow(
+      /provider "toy-cloud" has downloads that are not \{ dir, read\(\) \}/,
+    );
     expect(() => web({ browser: { ...provider().impl, downloads: { dir: 'downloads', read } } })).toThrow(
       /provider "toy-cloud" has downloads.dir "downloads"; name an absolute path on the browser's machine/,
     );
+    expect(() => web({ browser: { ...provider().impl, downloads: { dir: '/downloads', read } } })).not.toThrow();
     expect(() => web({ browser: { ...provider().impl, downloads: { dir: 'C:\\Users\\kernel\\Downloads', read } } })).not.toThrow();
-  });
-
-  it.each([null, 'Authorization', {}])('rejects non-function cdpHeaders: %j', (cdpHeaders) => {
-    expect(() => web({ browser: { ...provider().impl, cdpHeaders } as unknown as BrowserProvider })).toThrow(
-      /provider "toy-cloud" has a cdpHeaders that is not a function/,
-    );
-  });
-
-  it('rejects a provider together with connect: two browser sources', () => {
+    expect(() => web({ browser: provider({ scope: 'attempt' }).impl })).not.toThrow();
     expect(() => web({ browser: provider().impl, connect: { cdpEndpoint: () => 'ws://x' } })).toThrow(/two browser sources/);
+  });
+
+  it('requires a local browser for a dedicated process', async () => {
+    const cloud = provider();
+    await expect(web({ browser: cloud.impl }).provision!({ ...prepareOptions(1), overrides: { dedicatedProcess: true } })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await using shared = prepare(web({ browser: cloud.impl }), { app: { url: 'https://app.example' } });
+    await expect(launch(shared, { overrides: { dedicatedProcess: true } })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(cloud.acquired).toHaveLength(0);
+    expect(() => web({ browser: provider().impl, dedicatedProcess: true })).toThrow(/requires a local browser/);
+    expect(() => web({ connect: { cdpEndpoint: () => 'ws://x' }, dedicatedProcess: true })).toThrow(/requires a local browser/);
   });
 
   it('rejects creation-time headers, credentials, user agent, locale, and time zone with an attempt-scoped provider, as persistent connect does', () => {
     const cloud = provider({ scope: 'attempt' }).impl;
     expect(() => web({ browser: cloud, headers: { 'x-preview': 'synthetic' } })).toThrow(/persistent context/);
-    expect(() => web({ browser: cloud, basicAuth: { username: 'user', password: 'synthetic' } })).toThrow(/persistent context/);
+    expect(() => web({ browser: cloud }).validate!({ url: 'https://app.example', basicAuth: { username: 'user', password: 'synthetic' } }, {})).toThrow(
+      /persistent context; app.basicAuth requires/,
+    );
     expect(() => web({ browser: cloud, userAgent: 'synthetic playwright' })).toThrow(/persistent context/);
     expect(() => web({ browser: cloud, locale: 'de-DE' })).toThrow(/persistent context; locale requires/);
     expect(() => web({ browser: cloud, timezoneId: 'Europe/Berlin' })).toThrow(/persistent context; timezoneId requires/);
     expect(() => web({ browser: cloud, deviceScaleFactor: 2 })).toThrow(/persistent context; deviceScaleFactor requires/);
+    expect(() => web({ browser: cloud, touchscreen: true })).toThrow(/persistent context; touchscreen requires/);
     expect(() => web({ browser: provider().impl, headers: { 'x-preview': 'synthetic' } })).not.toThrow();
+    expect(() => web({ browser: provider().impl }).validate!({ url: 'https://app.example', basicAuth: { username: 'user', password: 'synthetic' } }, {})).not.toThrow();
   });
 
-  it('declares context replacement for worker scope and not for attempt scope, and a finish hook for both', async () => {
-    const perWorker = web({ browser: provider().impl });
-    expect(perWorker.state).toBeDefined();
-    expect(perWorker.session?.reset).toBeTypeOf('function');
-    expect(perWorker.finish).toBeTypeOf('function');
-    const perAttempt = web({ browser: provider({ scope: 'attempt' }).impl });
-    expect(perAttempt.state).toBeUndefined();
-    await expect(perAttempt.session!.reset!(operation())).rejects.toMatchObject({
-      code: 'UNSUPPORTED_CAPABILITY',
-      message:
-        'app.clearState() is unavailable with browser provider "toy-cloud" with scope "attempt": it replaces the browser context, and the attempt rides one persistent context; every attempt already starts on a fresh browser, and scope "worker" can clear one mid-test',
-    });
-    expect(perAttempt.session?.restart).toBeTypeOf('function');
+  it('opens handles with context replacement for worker scope and not for attempt scope, and declares a prepare for both', async () => {
+    for (const scope of ['worker', 'attempt'] as const) {
+      const preparation = await prepared(provider({ scope }).impl, 1);
+      expect(preparation.engine.provision).toBeTypeOf('function');
+      const worker = await started(preparation);
+      const handle = await opened(worker);
+      expect(handle.openApp).toBeTypeOf('function');
+      expect(handle.storage !== undefined).toBe(scope === 'worker');
+      const unsupported = expect.objectContaining({
+        code: 'UNSUPPORTED_CAPABILITY',
+        message:
+          'context.storage.clear() is unavailable with browser provider "toy-cloud" with scope "attempt": it replaces the browser context, and the context rides one persistent context; every context already starts on a fresh browser, and scope "worker" can clear one mid-test',
+      });
+      const resets = await Promise.allSettled(scope === 'attempt' ? [handle.reset(call())] : []);
+      expect(resets).toMatchObject(scope === 'attempt' ? [{ status: 'rejected', reason: unsupported }] : []);
+      await worker.dispose(cleanup());
+      await preparation.result.dispose?.(cleanup());
+    }
   });
 });
 
 describe('worker scope', () => {
   it('leases one browser per slot at prepare, hands the declared fields to the workers, and each worker attaches to its own', async () => {
     const cloud = provider();
-    const runner = new PlaywrightSurface({ browser: cloud.impl });
-    const lines: string[] = [];
-    const result = await runner.prepare(prepareInfo(2, (line) => lines.push(line)));
-    expect(result?.workers).toBe(2);
+    const preparation = await prepared(cloud.impl, 2);
+    const { result, lines } = preparation;
     expect(cloud.acquired.map((request) => [request.slot, request.slots, request.attemptId, request.runId, request.targetName])).toEqual([
       [0, 2, undefined, 'run-1', 'web'],
       [1, 2, undefined, 'run-1', 'web'],
     ]);
-    expect(cloud.acquired[0]!.env).toEqual({ BROWSER_TOKEN: 't' });
-    expect(lines).toEqual([
-      'leasing 2 browser(s) from toy-cloud',
-      'toy-cloud (1 of 2): starting',
-      'toy-cloud (2 of 2): starting',
-      'toy-cloud: leased lease-0',
-      'toy-cloud: leased lease-1',
+    expect(cloud.acquired[0]!.env['BROWSER_TOKEN']).toBe('t');
+    expect(lines).toContain('toy-cloud (2 of 2): starting');
+    expect(result.resources).toEqual([
+      { runId: 'run-1', targetName: 'web', slot: 0, slots: 2, lease: { id: 'lease-0', cdpEndpoint: 'wss://0.example' } },
+      { runId: 'run-1', targetName: 'web', slot: 1, slots: 2, lease: { id: 'lease-1', cdpEndpoint: 'wss://1.example' } },
     ]);
-    const env = result?.env ?? {};
-    const variable = leasesVariableIn(env);
-    expect(JSON.parse(env[variable]!)).toEqual({
-      slots: 2,
-      leases: [
-        { id: 'lease-0', cdpEndpoint: 'wss://0.example' },
-        { id: 'lease-1', cdpEndpoint: 'wss://1.example' },
-      ],
-    });
-    // Nothing was attached in the runner: leasing is not connecting.
-    expect(connectCdp).not.toHaveBeenCalled();
+    expect(connectChromium).not.toHaveBeenCalled();
 
-    // A worker reads its slot's lease from the environment and attaches to that endpoint.
-    const worker = new PlaywrightSurface({ browser: cloud.impl });
-    await worker.init(initInfo(1, { [variable]: env[variable] }));
-    expect(vi.mocked(connectCdp).mock.calls.map(([target]) => target.endpoint)).toEqual(['wss://1.example']);
-    await worker.startAttempt(attempt('a1'));
-    await worker.endAttempt(cleanup());
+    const worker = await started(preparation, 1);
+    expect(vi.mocked(connectChromium).mock.calls.map(([target]) => target.endpoint)).toEqual(['wss://1.example']);
+    await (await opened(worker)).dispose(cleanup());
     await worker.dispose(cleanup());
-    // The worker acquired nothing of its own, so it released nothing.
     expect(cloud.acquired).toHaveLength(2);
     expect(cloud.released).toEqual([]);
 
-    // The runner releases what it leased, handing back the provider's own objects.
-    const finished: string[] = [];
-    await runner.finish(finishInfo((line) => finished.push(line)));
+    lines.length = 0;
+    await result.dispose!(cleanup());
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0', 'lease-1']);
     expect(cloud.released[0]).toHaveProperty('secret');
-    expect(finished).toEqual(['toy-cloud: released 2 browser(s)']);
-    await runner.finish(finishInfo());
+    expect(lines).toEqual(['toy-cloud: released 2 browser(s)']);
+    await result.dispose!(cleanup());
     expect(cloud.released).toHaveLength(2);
+
+    const empty = provider();
+    expect((await prepared(empty.impl, 0)).result).toEqual({});
+    expect(empty.acquired).toEqual([]);
+    expect(empty.released).toEqual([]);
   });
 
-  it('leases nothing for a target with no slots', async () => {
-    const cloud = provider();
-    const runner = new PlaywrightSurface({ browser: cloud.impl });
-    expect(await runner.prepare(prepareInfo(0))).toEqual({});
-    expect(cloud.acquired).toEqual([]);
-    await runner.finish(finishInfo());
-    expect(cloud.released).toEqual([]);
-  });
-
-  it('holds the slots that leased when another fails, so finish releases them, and fails the run before any test', async () => {
+  it('releases the slots that leased when another fails, and fails the run before any test', async () => {
     const cloud = provider({ failSlot: 1 });
-    const runner = new PlaywrightSurface({ browser: cloud.impl });
-    await expect(runner.prepare(prepareInfo(2))).rejects.toMatchObject({
+    await expect(prepared(cloud.impl, 2)).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
       message: expect.stringContaining('browser provider "toy-cloud" could not lease a browser: no capacity for slot 1'),
     });
-    await runner.finish(finishInfo());
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
-  });
-
-  it('treats an acquire that throws before its first await like any other failed slot', async () => {
-    const sync: BrowserProvider = {
-      name: 'sync',
-      acquire(request) {
-        if (request.slot === 1) throw new Error('token missing');
-        return Promise.resolve({ id: `l-${request.slot}`, cdpEndpoint: 'wss://d.example' });
-      },
-      async release() {},
-    };
-    const runner = new PlaywrightSurface({ browser: sync });
-    await expect(runner.prepare(prepareInfo(2))).rejects.toMatchObject({
-      code: 'ENGINE_FAILURE',
-      message: expect.stringContaining('token missing'),
-    });
   });
 
   it('reports a release failure once every lease was tried', async () => {
     const cloud = provider({ failRelease: true });
-    const runner = new PlaywrightSurface({ browser: cloud.impl });
-    await runner.prepare(prepareInfo(2));
-    await expect(runner.finish(finishInfo())).rejects.toMatchObject({
+    const { result } = await prepared(cloud.impl, 2);
+    await expect(result.dispose!(cleanup())).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
-      message: expect.stringContaining('browser provider "toy-cloud" could not release a browser: stop failed'),
+      message: 'browser provider "toy-cloud" could not release browser lease-0: stop failed; could not release browser lease-1: stop failed',
     });
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0', 'lease-1']);
   });
 
-  it('rejects leases too large for a worker environment, by bytes', async () => {
-    const oversized: BrowserProvider = {
-      name: 'huge',
-      async acquire(request) {
-        // Multi-byte characters: the cap is on bytes, not string length.
-        return { id: `l-${request.slot}`, cdpEndpoint: `wss://d.example/${'ż'.repeat(9_000)}` };
-      },
-      async release() {},
-    };
-    const runner = new PlaywrightSurface({ browser: oversized });
-    await expect(runner.prepare(prepareInfo(1))).rejects.toMatchObject({
-      message: expect.stringContaining('the worker environment carries at most 16384'),
-    });
-  });
-
-  it('refuses a lease without an id and a cdpEndpoint, or with a reconnectEndpoint that is not one, and still releases nothing for it', async () => {
-    for (const lease of [{}, { id: 'bare' }, { cdpEndpoint: 'wss://d.example' }, { id: ' ', cdpEndpoint: 'wss://d.example' }, { id: 'x', cdpEndpoint: 'wss://d.example', reconnectEndpoint: 7 }]) {
-      const released: BrowserLease[] = [];
-      const odd: BrowserProvider = { name: 'odd', acquire: async () => lease as unknown as BrowserLease, release: async (granted) => { released.push(granted); } };
-      const runner = new PlaywrightSurface({ browser: odd });
-      await expect(runner.prepare(prepareInfo(1))).rejects.toMatchObject({
-        message: expect.stringContaining('browser provider "odd" returned a lease without an id and a cdpEndpoint'),
-      });
-      await runner.finish(finishInfo());
-      expect(released).toEqual([]);
-    }
-  });
-
-  it('fails init when prepare left nothing it can read, or the slot is outside the leases', async () => {
-    const cloud = provider();
-    const { env } = await prepared(cloud.impl, 1);
-    const variable = leasesVariableIn(env);
-    await expect(new PlaywrightSurface({ browser: cloud.impl }).init(initInfo(0))).rejects.toMatchObject({
+  it('names every rejected release alongside the acquisition failure when the rollback fails', async () => {
+    const cloud = provider({ failSlot: 2 });
+    const release = vi.fn<BrowserProvider['release']>()
+      .mockRejectedValueOnce(new Error('access denied'))
+      .mockRejectedValueOnce(new Error('service unavailable'));
+    const notice = vi.fn();
+    const detail = 'browser provider "toy-cloud" could not release browser lease-0: access denied; could not release browser lease-1: service unavailable';
+    await expect(web({ browser: { ...cloud.impl, release } }).provision!(prepareOptions(3, notice))).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
-      message: expect.stringContaining('browser provider "toy-cloud" prepared nothing for target "web"'),
+      cause: expect.objectContaining({ message: 'browser provider "toy-cloud" could not lease a browser: no capacity for slot 2' }),
+      message: `browser provider "toy-cloud" could not lease a browser: no capacity for slot 2\n${detail}`,
     });
-    for (const raw of ['not json', '[]', '{"slots":1,"leases":[{"id":"x"}]}', '{"slots":-1,"leases":[]}']) {
-      await expect(new PlaywrightSurface({ browser: cloud.impl }).init(initInfo(0, { [variable]: raw }))).rejects.toMatchObject({
-        message: expect.stringContaining('prepared nothing for target "web"'),
-      });
-    }
-    await expect(new PlaywrightSurface({ browser: cloud.impl }).init(initInfo(1, { [variable]: env[variable] }))).rejects.toMatchObject({
-      message: expect.stringContaining('worker slot 1 is outside the 1 browser(s) "toy-cloud" leased'),
-    });
-    expect(connectCdp).not.toHaveBeenCalled();
+    expect(notice).toHaveBeenCalledWith(`cleanup after failed prepare: ${detail}`);
+    expect(release).toHaveBeenCalledTimes(2);
   });
 
-  it('leases a replacement in the worker once its browser dropped, releases only what the worker acquired, and the rest on dispose', async () => {
+  it('gives a stalling rollback release its 30 second budget while preserving sibling release failures', async () => {
+    const cloud = provider({ failSlot: 2, failRelease: true });
+    const release = vi.fn<BrowserProvider['release']>((lease, context) => (lease.id === 'lease-0' ? cloud.impl.release(lease, context) : new Promise(() => undefined)));
+    const notice = vi.fn();
+    vi.useFakeTimers();
+    try {
+      const preparing = web({ browser: { ...cloud.impl, release } }).provision!(prepareOptions(3, notice)).catch((cause: unknown) => cause);
+      await vi.advanceTimersByTimeAsync(29_999);
+      const stalledCall = release.mock.calls.find(([lease]) => lease.id === 'lease-1');
+      expect(stalledCall?.[1].signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stalledCall?.[1].signal.aborted).toBe(true);
+      const detail = 'browser provider "toy-cloud" could not release browser lease-0: stop failed; did not release browser lease-1 within 30000ms';
+      expect(await preparing).toMatchObject({
+        code: 'ENGINE_FAILURE',
+        cause: expect.objectContaining({ message: 'browser provider "toy-cloud" could not lease a browser: no capacity for slot 2' }),
+        message: `browser provider "toy-cloud" could not lease a browser: no capacity for slot 2\n${detail}`,
+      });
+      expect(notice).toHaveBeenCalledWith(`cleanup after failed prepare: ${detail}`);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops waiting for a prepared release once the dispose signal aborts, and skips the sweep past its deadline', async () => {
+    const cloud = provider({ sweep: 'open' });
+    const { result } = await prepared({ ...cloud.impl, release: () => new Promise(() => undefined) }, 1);
+    const abort = new AbortController();
+    const disposing = result.dispose!({ signal: abort.signal, timeoutMs: 50 });
+    abort.abort();
+    await expect(disposing).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: 'browser provider "toy-cloud" did not release browser lease-0 within 50ms' });
+    expect(cloud.swept).toHaveLength(0);
+  });
+
+  it('refuses a lease without an id without releasing, and releases a granted lease missing a cdpEndpoint', async () => {
+    const unreleased: BrowserLease[] = [];
+    const noId: BrowserProvider = { name: 'odd', acquire: async () => ({ cdpEndpoint: 'wss://d.example' }) as unknown as BrowserLease, release: async (granted) => { unreleased.push(granted); } };
+    await expect(prepared(noId, 1)).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: 'browser provider "odd" returned a lease without an id and a cdpEndpoint',
+    });
+    expect(unreleased).toEqual([]);
+
+    for (const bad of [{ id: 'bare' }, { id: 'x', cdpEndpoint: ' ' }]) {
+      const released: BrowserLease[] = [];
+      const mixed: BrowserProvider = {
+        name: 'mixed',
+        acquire: async (request) => (request.slot === 0 ? { id: 'lease-0', cdpEndpoint: 'wss://0.example' } : (bad as unknown as BrowserLease)),
+        release: async (granted) => { released.push(granted); },
+      };
+      await expect(prepared(mixed, 2)).rejects.toMatchObject({
+        code: 'ENGINE_FAILURE',
+        message: 'browser provider "mixed" returned a lease without an id and a cdpEndpoint',
+      });
+      expect(released).toHaveLength(2);
+      expect(released).toContain(bad);
+    }
+  });
+
+  it('preserves a configuration error from acquire and wraps an EngineError as ENGINE_FAILURE', async () => {
+    const preparing = prepared(keyless('worker'), 1);
+    await expect(preparing).rejects.toBeInstanceOf(ConfigurationError);
+    await expect(preparing).rejects.toMatchObject(KEYLESS_FAILURE);
+
+    const timedOut: BrowserProvider = {
+      name: 'slow',
+      acquire: async () => { throw new EngineError('OPERATION_TIMEOUT', 'session API timed out', { retryable: false }); },
+      release: async () => undefined,
+    };
+    await expect(prepared(timedOut, 1)).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: 'browser provider "slow" could not lease a browser: session API timed out',
+    });
+  });
+
+  it('asks for nothing when prepare is already cancelled, and releases a late grant under a signal of its own', async () => {
+    const skipped = provider();
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(web({ browser: skipped.impl }).provision!({ ...prepareOptions(2), signal: preAborted.signal })).rejects.toMatchObject({
+      code: 'CANCELLED',
+      message: 'browser lease from "toy-cloud" cancelled',
+    });
+    expect(skipped.acquired).toEqual([]);
+    expect(skipped.released).toEqual([]);
+
+    const cloud = provider();
+    const controller = new AbortController();
+    grantLate(cloud.impl, controller);
+    const signals: AbortSignal[] = [];
+    const release = cloud.impl.release.bind(cloud.impl);
+    cloud.impl.release = async (granted, context) => {
+      signals.push(context.signal);
+      context.signal.throwIfAborted();
+      await release(granted, context);
+    };
+    const lines: string[] = [];
+    const options = { ...prepareOptions(1, (line) => lines.push(line)), signal: controller.signal };
+    await expect(web({ browser: cloud.impl }).provision!(options)).rejects.toMatchObject({
+      code: 'CANCELLED',
+      message: 'browser lease from "toy-cloud" cancelled',
+    });
+    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
+    expect(signals.map((signal) => signal.aborted)).toEqual([false]);
+    expect(lines).toContain('toy-cloud: released 1 browser(s)');
+    expect(lines).not.toContain('toy-cloud: leased lease-0');
+  });
+
+  it('releases the granted slot as soon as prepare is cancelled, without waiting for a slot that never answers', async () => {
+    const cloud = provider();
+    const stalled = stallSlot(cloud.impl, 1);
+    const signals: AbortSignal[] = [];
+    const release = cloud.impl.release.bind(cloud.impl);
+    cloud.impl.release = async (granted, context) => {
+      signals.push(context.signal);
+      await release(granted, context);
+    };
+    const controller = new AbortController();
+    const lines: string[] = [];
+    vi.useFakeTimers();
+    try {
+      let settled = false;
+      const preparing = web({ browser: cloud.impl })
+        .provision!({ ...prepareOptions(2, (line) => lines.push(line)), signal: controller.signal })
+        .catch((cause: unknown) => cause)
+        .finally(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(lines).toContain('toy-cloud: leased lease-0');
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
+      expect(signals.map((signal) => signal.aborted)).toEqual([false]);
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const detail = 'browser provider "toy-cloud" did not answer 1 browser request(s) within 30000ms';
+      expect(await preparing).toMatchObject({ code: 'CANCELLED', message: `browser lease from "toy-cloud" cancelled\n${detail}` });
+      expect(lines).toContain(`cleanup after failed prepare: ${detail}`);
+      stalled.grant();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0', 'lease-1']);
+      expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('releases a slot granted after another failed as it arrives, once, and fails without spending the rest of the budget', async () => {
+    const cloud = provider({ failSlot: 1 });
+    const stalled = stallSlot(cloud.impl, 2);
+    vi.useFakeTimers();
+    try {
+      let settled = false;
+      const preparing = web({ browser: cloud.impl })
+        .provision!(prepareOptions(3))
+        .catch((cause: unknown) => cause)
+        .finally(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
+      expect(settled).toBe(false);
+      stalled.grant();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await preparing).toMatchObject({ code: 'ENGINE_FAILURE', message: 'browser provider "toy-cloud" could not lease a browser: no capacity for slot 1' });
+      expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0', 'lease-1']);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts the request of a slot still waiting on its browser as soon as another slot fails, and leaves the caller\'s signal alone', async () => {
+    const cloud = provider({ failSlot: 0 });
+    const acquire = cloud.impl.acquire.bind(cloud.impl);
+    let waiting: AbortSignal | undefined;
+    let deleted = false;
+    cloud.impl.acquire = async (request) => {
+      if (request.slot !== 1) return acquire(request);
+      waiting = request.signal;
+      return new Promise<BrowserLease>((_, reject) => {
+        request.signal.addEventListener('abort', () => {
+          deleted = true;
+          reject(request.signal.reason as Error);
+        }, { once: true });
+      });
+    };
+    const caller = new AbortController();
+    vi.useFakeTimers();
+    try {
+      const preparing = web({ browser: cloud.impl })
+        .provision!({ ...prepareOptions(2), signal: caller.signal })
+        .catch((cause: unknown) => cause);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(waiting?.aborted).toBe(true);
+      expect(deleted).toBe(true);
+      expect(caller.signal.aborted).toBe(false);
+      expect(await preparing).toMatchObject({ code: 'ENGINE_FAILURE', message: 'browser provider "toy-cloud" could not lease a browser: no capacity for slot 0' });
+      expect(cloud.released).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fails the worker start when prepare handed it nothing it can read, or no lease', async () => {
+    const cloud = provider();
+    const engine = web({ browser: cloud.impl });
+    const malformed: unknown[] = [
+      undefined,
+      'not json',
+      {},
+      { runId: 'run-1', targetName: 'web', slot: 1, slots: 1 },
+      { runId: 'run-1', targetName: 'web', slot: 0, slots: 1, lease: { id: 'x' } },
+    ];
+    for (const data of malformed) {
+      await expect(startWorker(engine, { resource: data as WebResource })).rejects.toMatchObject({
+        code: 'ENGINE_FAILURE',
+        message: expect.stringContaining('browser provider "toy-cloud" prepared nothing for this worker'),
+      });
+    }
+    await expect(startWorker(engine, { resource: { runId: 'run-1', targetName: 'web', slot: 0, slots: 1 } })).rejects.toMatchObject({
+      message: expect.stringContaining('worker slot 0 has no browser "toy-cloud" leased'),
+    });
+    expect(connectChromium).not.toHaveBeenCalled();
+  });
+
+  it('leases a replacement in the worker once its browser dropped, reports its progress, releases only what the worker acquired, and the rest on dispose', async () => {
     const cloud = provider();
     const browsers: ReturnType<typeof fakeBrowser>[] = [];
-    vi.mocked(connectCdp).mockImplementation(async ({ endpoint }) => {
+    vi.mocked(connectChromium).mockImplementation(async ({ endpoint }) => {
       const fake = fakeBrowser(`context-${endpoint}`);
       browsers.push(fake);
       return fake.browser;
     });
-    const { runner, env } = await prepared(cloud.impl, 2);
-    const variable = leasesVariableIn(env);
-    const worker = new PlaywrightSurface({ browser: cloud.impl });
-    await worker.init(initInfo(0, { [variable]: env[variable] }));
-    await worker.startAttempt(attempt('a1'));
-    await worker.endAttempt(cleanup());
-    // A connected browser is kept across attempts: no new lease.
+    const preparation = await prepared(cloud.impl, 2);
+    const lines: string[] = [];
+    const worker = await started(preparation, 0, (line) => lines.push(line));
+    await (await opened(worker)).dispose(cleanup());
     expect(cloud.acquired).toHaveLength(2);
+    expect(lines).toEqual([]);
 
     browsers[0]!.drop();
-    await worker.startAttempt(attempt('a2'));
-    expect(vi.mocked(connectCdp).mock.calls.map(([target]) => target.endpoint)).toEqual(['wss://0.example', 'wss://2.example']);
-    // The replacement is asked for the same slot, from the worker, with no attempt id.
+    const second = await opened(worker);
+    expect(lines).toEqual(['toy-cloud: starting']);
+    expect(vi.mocked(connectChromium).mock.calls.map(([target]) => target.endpoint)).toEqual(['wss://0.example', 'wss://2.example']);
     expect(cloud.acquired.at(-1)).toMatchObject({ slot: 0, slots: 2, runId: 'run-1', targetName: 'web' });
     expect(cloud.acquired.at(-1)?.attemptId).toBeUndefined();
-    // The dead lease came from prepare: the runner's finish releases it, not the worker.
     expect(cloud.released).toEqual([]);
-    await worker.endAttempt(cleanup());
+    await second.dispose(cleanup());
 
     browsers[1]!.drop();
-    await worker.startAttempt(attempt('a3'));
-    // A dead replacement is the worker's own to release.
+    const third = await opened(worker);
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-2']);
-    await worker.endAttempt(cleanup());
+    await third.dispose(cleanup());
     await worker.dispose(cleanup());
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-2', 'lease-3']);
 
-    await runner.finish(finishInfo());
+    await preparation.result.dispose!(cleanup());
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-2', 'lease-3', 'lease-0', 'lease-1']);
   });
 
-  it('reports the progress a replacement lease logs through the worker\'s line to the reporter', async () => {
+  it('opens a second context on the worker\'s browser: no lease, attach, or release of its own, and the browser outlives it', async () => {
     const cloud = provider();
-    const fake = fakeBrowser('context');
-    vi.mocked(connectCdp).mockResolvedValue(fake.browser);
-    const { env } = await prepared(cloud.impl, 1);
-    const lines: string[] = [];
-    const worker = new PlaywrightSurface({ browser: cloud.impl });
-    await worker.init(initInfo(0, env, (line) => lines.push(line)));
-    await worker.startAttempt(attempt('a1'));
-    await worker.endAttempt(cleanup());
-    expect(lines).toEqual([]);
-    fake.drop();
-    await worker.startAttempt(attempt('a2'));
-    expect(lines).toEqual(['toy-cloud: starting']);
+    const browsers: ReturnType<typeof fakeBrowser>[] = [];
+    vi.mocked(connectChromium).mockImplementation(async ({ endpoint }) => {
+      const fake = fakeBrowser(`context-${endpoint}`);
+      browsers.push(fake);
+      return fake.browser;
+    });
+    const preparation = await prepared(cloud.impl, 1);
+    const worker = await started(preparation);
+    const first = await opened(worker);
+    const second = await opened(worker);
+    expect(chromiumOf(second).cookieJar().root).toBe(chromiumOf(first).cookieJar().root);
+    await second.dispose(cleanup());
+    expect(cloud.acquired).toHaveLength(1);
+    expect(cloud.released).toEqual([]);
+    expect(connectChromium).toHaveBeenCalledTimes(1);
+    expect(browsers[0]!.browser.isConnected()).toBe(true);
+
+    await first.dispose(cleanup());
     await worker.dispose(cleanup());
+    await preparation.result.dispose!(cleanup());
+    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
   });
 
-  it('releases the replacement on dispose even when ending the attempt failed', async () => {
+  it('releases the replacement on dispose even when closing a handle failed', async () => {
     const cloud = provider();
     const fake = fakeBrowser('context');
-    vi.mocked(connectCdp).mockResolvedValue(fake.browser);
-    const { env } = await prepared(cloud.impl, 1);
-    const worker = new PlaywrightSurface({ browser: cloud.impl });
-    await worker.init(initInfo(0, env));
+    vi.mocked(connectChromium).mockResolvedValueOnce(fake.browser);
+    const worker = await started(await prepared(cloud.impl, 1));
     fake.drop();
-    await worker.startAttempt(attempt('a1'));
+    const handle = await opened(worker);
     expect(cloud.acquired).toHaveLength(2);
-    vi.spyOn(worker, 'endAttempt').mockRejectedValueOnce(new Error('video flush failed'));
+    vi.spyOn(handle, 'dispose').mockRejectedValueOnce(new Error('video flush failed'));
     await expect(worker.dispose(cleanup())).rejects.toThrow(/video flush failed/);
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-1']);
   });
@@ -438,291 +588,322 @@ describe('worker scope', () => {
   it('gives back a replacement that arrives after the worker was disposed, and never commits it', async () => {
     const cloud = provider();
     const fake = fakeBrowser('context');
-    vi.mocked(connectCdp).mockResolvedValue(fake.browser);
-    const { env } = await prepared(cloud.impl, 1);
+    vi.mocked(connectChromium).mockResolvedValueOnce(fake.browser);
+    const preparation = await prepared(cloud.impl, 1);
     let grant!: () => void;
     const granted = new Promise<void>((resolve) => { grant = resolve; });
     const inner = cloud.impl.acquire.bind(cloud.impl);
     let requested = false;
     cloud.impl.acquire = async (request) => { requested = true; await granted; return inner(request); };
-    const worker = new PlaywrightSurface({ browser: cloud.impl });
-    await worker.init(initInfo(0, env));
+    const worker = await started(preparation);
     fake.drop();
-    // Disposing ends the pending attempt, so the start fails as soon as dispose runs.
-    const starting = expect(worker.startAttempt(attempt('a1'))).rejects.toMatchObject({ code: 'CANCELLED' });
+    const opening = expect(opened(worker)).rejects.toMatchObject({ code: 'CANCELLED' });
     await expect.poll(() => requested).toBe(true);
-    // The connection's dispose waits on the pending attach; the cleanup budget cuts that short.
-    await worker.dispose({ timeoutMs: 50, signal: new AbortController().signal });
-    await starting;
+    await worker.dispose({ signal: AbortSignal.timeout(50) }).catch(() => undefined);
     expect(cloud.released).toEqual([]);
     grant();
+    await opening;
     await expect.poll(() => cloud.released.map((lease) => lease.id)).toEqual(['lease-1']);
-    expect(vi.mocked(connectCdp).mock.calls.map(([target]) => target.endpoint)).toEqual(['wss://0.example']);
+    expect(vi.mocked(connectChromium).mock.calls.map(([target]) => target.endpoint)).toEqual(['wss://0.example']);
   });
 
-  it('fails the attempt start, naming the provider, when no replacement can be leased', async () => {
+  it('names the provider when a replacement cannot be leased, and preserves a configuration error', async () => {
     const cloud = provider();
     const fake = fakeBrowser('context');
-    vi.mocked(connectCdp).mockResolvedValue(fake.browser);
-    const { env } = await prepared(cloud.impl, 1);
-    const worker = new PlaywrightSurface({ browser: cloud.impl });
-    await worker.init(initInfo(0, env));
+    vi.mocked(connectChromium).mockResolvedValueOnce(fake.browser);
+    const worker = await started(await prepared(cloud.impl, 1));
     fake.drop();
     cloud.impl.acquire = async () => { throw new Error('quota exhausted'); };
-    await expect(worker.startAttempt(attempt('a1'))).rejects.toMatchObject({
+    await expect(opened(worker)).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
       message: expect.stringContaining('browser provider "toy-cloud" could not lease a browser: quota exhausted'),
     });
-    await worker.endAttempt(cleanup());
+
+    cloud.impl.acquire = keyless('worker').acquire;
+    const opening = opened(worker);
+    await expect(opening).rejects.toBeInstanceOf(ConfigurationError);
+    await expect(opening).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: 'browser provider "toy-cloud" could not lease a browser: TOY_API_KEY is not set' });
     await worker.dispose(cleanup());
     expect(cloud.released).toEqual([]);
   });
 });
 
 describe('attempt scope', () => {
-  it('leases nothing at prepare, hands the workers the slot count alone, and attaches nothing at init', async () => {
+  it('leases nothing at prepare, hands the workers their slots alone, and attaches nothing at start', async () => {
     const cloud = provider({ scope: 'attempt' });
-    const runner = new PlaywrightSurface({ browser: cloud.impl });
-    const result = await runner.prepare(prepareInfo(2));
-    expect(result?.workers).toBeUndefined();
-    const env = result?.env ?? {};
-    expect(JSON.parse(env[leasesVariableIn(env)]!)).toEqual({ slots: 2, leases: [] });
-    expect(await runner.prepare(prepareInfo(0))).toEqual({});
-    await runner.init(initInfo(0, env));
+    const preparation = await prepared(cloud.impl, 2);
+    expect(preparation.result.resources).toEqual([
+      { runId: 'run-1', targetName: 'web', slot: 0, slots: 2 },
+      { runId: 'run-1', targetName: 'web', slot: 1, slots: 2 },
+    ]);
+    expect((await prepared(cloud.impl, 0)).result).toEqual({});
+    const worker = await started(preparation);
     expect(cloud.acquired).toEqual([]);
-    expect(connectCdp).not.toHaveBeenCalled();
-    await runner.finish(finishInfo());
+    expect(connectChromium).not.toHaveBeenCalled();
+    await worker.dispose(cleanup());
+    await preparation.result.dispose!(cleanup());
     expect(cloud.released).toEqual([]);
   });
 
-  it('leases a browser per attempt with the attempt id, attaches to it, and releases it at endAttempt, once', async () => {
+  it('leases a browser per handle with an id of its own, attaches to it, and releases it when the handle closes, once', async () => {
     const cloud = provider({ scope: 'attempt' });
-    const { env } = await prepared(cloud.impl, 2);
-    const worker = new PlaywrightSurface({ browser: cloud.impl });
     const lines: string[] = [];
-    await worker.init(initInfo(1, { ...env, BROWSER_TOKEN: 't' }, (line) => lines.push(line)));
-    await worker.startAttempt(attempt('a1'));
-    expect(cloud.acquired.map((request) => [request.slot, request.slots, request.attemptId, request.env])).toEqual([[1, 2, 'a1', { ...env, BROWSER_TOKEN: 't' }]]);
-    // Its progress reaches the reporter through the worker, as a lease from prepare does through the runner.
-    expect(lines).toEqual(['toy-cloud: starting']);
-    expect(vi.mocked(connectCdp).mock.calls.map(([target]) => target.endpoint)).toEqual(['wss://0.example']);
-    await worker.endAttempt(cleanup());
+    const worker = await started(await prepared(cloud.impl, 2), 1, (line) => lines.push(line));
+    const { handle: first, events } = await openHandle(worker);
+    expect(cloud.acquired.map((request) => [request.slot, request.slots, request.env['BROWSER_TOKEN']])).toEqual([[1, 2, 't']]);
+    const firstId = cloud.acquired[0]!.attemptId;
+    expect(firstId).toEqual(expect.any(String));
+    expect(events).toContainEqual({ type: 'notice', message: 'toy-cloud: starting' });
+    expect(lines).toEqual([]);
+    expect(vi.mocked(connectChromium).mock.calls.map(([target]) => target.endpoint)).toEqual(['wss://0.example']);
+    await first.dispose(cleanup());
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
     expect(cloud.released[0]).toHaveProperty('secret');
-    await worker.endAttempt(cleanup());
+    await first.dispose(cleanup());
     expect(cloud.released).toHaveLength(1);
 
-    await worker.startAttempt(attempt('a2'));
-    expect(cloud.acquired.at(-1)).toMatchObject({ attemptId: 'a2' });
-    expect(vi.mocked(connectCdp).mock.calls.map(([target]) => target.endpoint)).toEqual(['wss://0.example', 'wss://1.example']);
+    await openHandle(worker, { id: 'attempt-1' });
+    expect(cloud.acquired.at(-1)?.attemptId).toBe('attempt-1');
+    expect(cloud.acquired.at(-1)?.attemptId).not.toBe(firstId);
+    expect(vi.mocked(connectChromium).mock.calls.map(([target]) => target.endpoint)).toEqual(['wss://0.example', 'wss://1.example']);
     await worker.dispose(cleanup());
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0', 'lease-1']);
+  });
+
+  it('leases a browser of its own for a second handle open beside the first', async () => {
+    const cloud = provider({ scope: 'attempt' });
+    const worker = await started(await prepared(cloud.impl, 1));
+    const first = await opened(worker);
+    const second = await opened(worker);
+    expect(vi.mocked(connectChromium).mock.calls.map(([target]) => target.endpoint)).toEqual(['wss://0.example', 'wss://1.example']);
+    expect(chromiumOf(second).cookieJar().root).not.toBe(chromiumOf(first).cookieJar().root);
+    await second.dispose(cleanup());
+    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-1']);
+    await worker.dispose(cleanup());
+    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-1', 'lease-0']);
   });
 
   it('trusts every lease to be a fresh browser, even one whose default context id an earlier lease had', async () => {
     const cloud = provider({ scope: 'attempt' });
-    vi.mocked(connectCdp).mockImplementation(async () => fakeBrowser('snapshot-context').browser);
-    const { env } = await prepared(cloud.impl, 1);
-    const worker = new PlaywrightSurface({ browser: cloud.impl });
-    await worker.init(initInfo(0, env));
-    await worker.startAttempt(attempt('a1'));
-    await worker.endAttempt(cleanup());
-    await worker.startAttempt(attempt('a2'));
-    await worker.endAttempt(cleanup());
+    vi.mocked(connectChromium).mockImplementation(async () => fakeBrowser('snapshot-context').browser);
+    const worker = await started(await prepared(cloud.impl, 1));
+    await (await opened(worker)).dispose(cleanup());
+    await (await opened(worker)).dispose(cleanup());
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0', 'lease-1']);
     await worker.dispose(cleanup());
   });
 
-  it('releases the lease at endAttempt after a start that failed to attach', async () => {
+  it('releases the lease when the handle fails to attach', async () => {
     const cloud = provider({ scope: 'attempt' });
-    vi.mocked(connectCdp).mockRejectedValue(new Error('endpoint refused'));
-    const worker = new PlaywrightSurface({ browser: cloud.impl });
-    await worker.init(initInfo(0, (await prepared(cloud.impl, 1)).env));
-    await expect(worker.startAttempt(attempt('a1'))).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    vi.mocked(connectChromium).mockRejectedValue(new Error('endpoint refused'));
+    const worker = await started(await prepared(cloud.impl, 1));
+    await expect(opened(worker)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     expect(cloud.acquired).toHaveLength(1);
-    expect(cloud.released).toEqual([]);
-    await worker.endAttempt(cleanup());
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
+    await worker.dispose(cleanup());
+    expect(cloud.released).toHaveLength(1);
   });
 
-  it('fails the attempt start, naming the provider, when the lease is refused, and endAttempt has nothing to release', async () => {
+  it('fails the open, naming the provider, when the lease is refused, and has nothing to release', async () => {
     const cloud = provider({ scope: 'attempt', failSlot: 0 });
-    const worker = new PlaywrightSurface({ browser: cloud.impl });
-    await worker.init(initInfo(0, (await prepared(cloud.impl, 1)).env));
-    await expect(worker.startAttempt(attempt('a1'))).rejects.toMatchObject({
+    const worker = await started(await prepared(cloud.impl, 1));
+    await expect(opened(worker)).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
       message: expect.stringContaining('browser provider "toy-cloud" could not lease a browser: no capacity for slot 0'),
     });
-    expect(connectCdp).not.toHaveBeenCalled();
-    await worker.endAttempt(cleanup());
+    expect(connectChromium).not.toHaveBeenCalled();
+    await worker.dispose(cleanup());
     expect(cloud.released).toEqual([]);
   });
 
-  it('reports an acquire that gave up on the aborted attempt as CANCELLED, not a provider failure', async () => {
+  it('asks for nothing when the open is already cancelled, and reports an aborted acquire as CANCELLED', async () => {
     const cloud = provider({ scope: 'attempt' });
+    const worker = await started(await prepared(cloud.impl, 1));
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(opened(worker, preAborted.signal)).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(cloud.acquired).toHaveLength(0);
+
+    let requested = false;
     cloud.impl.acquire = async (request) => {
+      requested = true;
       await new Promise((resolve) => request.signal.addEventListener('abort', resolve, { once: true }));
       throw new Error('aborted by the service client');
     };
-    const worker = new PlaywrightSurface({ browser: cloud.impl });
-    await worker.init(initInfo(0, (await prepared(provider({ scope: 'attempt' }).impl, 1)).env));
     const controller = new AbortController();
-    const starting = worker.startAttempt({ attemptId: 'a1', artifactsDir: '/tmp/e2e-provider-artifacts', signal: controller.signal, resolveSecret: noSecrets, ...ignoreTrace });
+    const opening = opened(worker, controller.signal);
+    await expect.poll(() => requested).toBe(true);
     controller.abort();
-    await expect(starting).rejects.toMatchObject({ code: 'CANCELLED' });
-    await worker.endAttempt(cleanup());
+    await expect(opening).rejects.toMatchObject({ code: 'CANCELLED' });
+    await worker.dispose(cleanup());
     expect(cloud.released).toEqual([]);
   });
 
-  it('gives back a lease that arrives after the attempt was cancelled or ended, and never commits it', async () => {
-    for (const how of ['aborted', 'ended'] as const) {
+  it('gives back a lease that arrives after the open was cancelled or the worker disposed, and never commits it', async () => {
+    for (const how of ['aborted', 'disposed'] as const) {
       const cloud = provider({ scope: 'attempt' });
+      const worker = await started(await prepared(cloud.impl, 1));
       let grant!: () => void;
       const granted = new Promise<void>((resolve) => { grant = resolve; });
+      let asked!: () => void;
+      const asking = new Promise<void>((resolve) => { asked = resolve; });
       const inner = cloud.impl.acquire.bind(cloud.impl);
-      cloud.impl.acquire = async (request) => { await granted; return inner(request); };
-      const worker = new PlaywrightSurface({ browser: cloud.impl });
-      await worker.init(initInfo(0, (await prepared(provider({ scope: 'attempt' }).impl, 1)).env));
+      cloud.impl.acquire = async (request) => { asked(); await granted; return inner(request); };
       const controller = new AbortController();
-      const starting = worker.startAttempt({ attemptId: 'a1', artifactsDir: '/tmp/e2e-provider-artifacts', signal: controller.signal, resolveSecret: noSecrets, ...ignoreTrace });
+      const opening = opened(worker, controller.signal);
+      await asking;
       if (how === 'aborted') controller.abort();
-      else await worker.endAttempt(cleanup());
+      else await worker.dispose(cleanup());
       grant();
-      await expect(starting).rejects.toMatchObject({ code: 'CANCELLED', message: expect.stringContaining('arrived after the attempt ended; released') });
+      await expect(opening).rejects.toMatchObject({ code: 'CANCELLED', message: 'browser lease from "toy-cloud" arrived after the attempt ended' });
       expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
-      expect(connectCdp).not.toHaveBeenCalled();
-      // The next attempt starts clean and leases its own browser.
-      await worker.startAttempt(attempt('a2'));
-      expect(cloud.acquired.at(-1)).toMatchObject({ attemptId: 'a2' });
-      await worker.dispose(cleanup());
-      expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0', 'lease-1']);
-      vi.mocked(connectCdp).mockClear();
+      expect(connectChromium).not.toHaveBeenCalled();
+      if (how === 'aborted') {
+        await opened(worker);
+        await worker.dispose(cleanup());
+      }
+      expect(cloud.released.map((lease) => lease.id)).toEqual(how === 'aborted' ? ['lease-0', 'lease-1'] : ['lease-0']);
+      const nextLease = expect.objectContaining({ attemptId: expect.any(String) });
+      expect(cloud.acquired.slice(1)).toEqual(how === 'aborted' ? [nextLease] : []);
+      vi.mocked(connectChromium).mockClear();
     }
   });
 
   it('reports a release that failed as a cleanup error, once, and never holds the lease again', async () => {
     const cloud = provider({ scope: 'attempt', failRelease: true });
-    const worker = new PlaywrightSurface({ browser: cloud.impl });
-    await worker.init(initInfo(0, (await prepared(cloud.impl, 1)).env));
-    await worker.startAttempt(attempt('a1'));
-    await expect(worker.endAttempt(cleanup())).rejects.toMatchObject({
+    const worker = await started(await prepared(cloud.impl, 1));
+    const handle = await opened(worker);
+    await expect(handle.dispose(cleanup())).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
       message: expect.stringContaining('browser provider "toy-cloud" could not release browser lease-0: stop failed'),
     });
-    await worker.endAttempt(cleanup());
+    await handle.dispose(cleanup());
+    await worker.dispose(cleanup());
     expect(cloud.released).toHaveLength(1);
   });
+});
 
-  it('reattaches through the lease\'s reconnectEndpoint after the transport drops, and through cdpEndpoint without one', async () => {
-    for (const reconnect of [true, false]) {
-      vi.mocked(connectCdp).mockReset();
-      const fakes: ReturnType<typeof fakeBrowser>[] = [];
-      vi.mocked(connectCdp).mockImplementation(async () => {
-        // One browser identity: recovery must land on the same persistent context.
-        const fake = fakeBrowser('same-browser');
-        fakes.push(fake);
-        return fake.browser;
+describe('a lease the worker cannot use', () => {
+  const live = (): AbortSignal => new AbortController().signal;
+
+  async function workerLeases(cloud: BrowserProvider): Promise<{ leases: WorkerLeases; lines: string[] }> {
+    const { result } = await prepared(cloud, 1);
+    const lines: string[] = [];
+    const leases = new WorkerLeases(cloud, result.resources?.[0], (line) => lines.push(line));
+    if (cloud.scope !== 'attempt') await leases.endpoint(live());
+    return { leases, lines };
+  }
+
+  const lease = (leases: WorkerLeases, signal: AbortSignal): Promise<unknown> => (leases.scope === 'worker' ? leases.endpoint(signal) : leases.leaseFor('attempt-1', signal));
+
+  it('releases a late lease under a live signal of its own, and reports a failed late release to both error and reporter', async () => {
+    const cloud = provider({ scope: 'worker' });
+    const { leases, lines } = await workerLeases(cloud.impl);
+    const controller = new AbortController();
+    grantLate(cloud.impl, controller);
+    const signals: AbortSignal[] = [];
+    const release = cloud.impl.release.bind(cloud.impl);
+    cloud.impl.release = async (granted, context) => {
+      signals.push(context.signal);
+      context.signal.throwIfAborted();
+      await release(granted, context);
+    };
+    await expect(lease(leases, controller.signal)).rejects.toMatchObject({
+      code: 'CANCELLED',
+      message: 'browser lease from "toy-cloud" arrived after the worker gave up',
+    });
+    expect(cloud.released.map((granted) => granted.id)).toEqual(['lease-1']);
+    expect(signals.map((signal) => signal.aborted)).toEqual([false]);
+    expect(lines).toContain('toy-cloud: released 1 browser(s)');
+
+    const failing = provider({ scope: 'attempt', failRelease: true });
+    const failed = await workerLeases(failing.impl);
+    const aborted = new AbortController();
+    grantLate(failing.impl, aborted);
+    const detail = 'browser provider "toy-cloud" could not release browser lease-0: stop failed';
+    await expect(lease(failed.leases, aborted.signal)).rejects.toMatchObject({
+      code: 'CANCELLED',
+      message: expect.stringContaining(`\n${detail}`),
+    });
+    expect(failed.lines).toContain(detail);
+    expect(failed.lines).not.toContain('toy-cloud: released 1 browser(s)');
+  });
+
+  it('gives back a lease with an id but no cdpEndpoint, and fails the request', async () => {
+    for (const scope of ['worker', 'attempt'] as const) {
+      const cloud = provider({ scope });
+      const { leases } = await workerLeases(cloud.impl);
+      const bad = { id: 'no-endpoint' } as BrowserLease;
+      cloud.impl.acquire = async () => bad;
+      await expect(lease(leases, live())).rejects.toMatchObject({
+        code: 'ENGINE_FAILURE',
+        message: 'browser provider "toy-cloud" returned a lease without an id and a cdpEndpoint',
       });
-      const cloud = provider({ scope: 'attempt', reconnect });
-      const worker = new PlaywrightSurface({ browser: cloud.impl });
-      await worker.init(initInfo(0, (await prepared(cloud.impl, 1)).env));
-      await worker.startAttempt(attempt('a1'));
-      fakes[0]!.drop();
-      await expect(worker.guard(operation(), 'probe', async () => 'reattached')).resolves.toBe('reattached');
-      expect(vi.mocked(connectCdp).mock.calls.map(([target]) => target.endpoint)).toEqual([
-        'wss://0.example',
-        reconnect ? 'wss://0.example/reconnect' : 'wss://0.example',
-      ]);
-      // Recovery is the same browser: no second lease.
-      expect(cloud.acquired).toHaveLength(1);
-      await worker.dispose(cleanup());
-      expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
+      expect(cloud.released).toHaveLength(1);
+      expect(cloud.released[0]).toBe(bad);
     }
   });
 });
 
 describe('leases a worker left open', () => {
-  it('rejects a sweep that is not a function', () => {
-    expect(() => web({ browser: { ...provider().impl, sweep: 'all' } as unknown as BrowserProvider })).toThrow(
-      /provider "toy-cloud" has a sweep that is not a function/,
-    );
-  });
-
-  it('has the provider sweep up an attempt\'s browser once the worker died holding it', async () => {
+  it('has the provider sweep up a handle\'s browser once the worker died holding it', async () => {
     const cloud = provider({ scope: 'attempt', sweep: 'open' });
-    const { runner, env } = await prepared(cloud.impl, 1);
-    const worker = new PlaywrightSurface({ browser: cloud.impl });
-    await worker.init(initInfo(0, env));
-    await worker.startAttempt(attempt('a1'));
-    // The worker is killed here: neither endAttempt nor dispose runs.
-    const lines: string[] = [];
-    await runner.finish(finishInfo((line) => lines.push(line)));
+    const preparation = await prepared(cloud.impl, 1);
+    const worker = await started(preparation);
+    await opened(worker);
+    await preparation.result.dispose!(cleanup());
     expect(cloud.swept).toHaveLength(1);
-    expect(cloud.swept[0]).toMatchObject({ runId: 'run-1', targetName: 'web', env: { BROWSER_TOKEN: 't' } });
-    expect(lines).toEqual(['toy-cloud: released 1 browser(s) a worker left open: lease-0']);
+    expect(cloud.swept[0]).toMatchObject({ runId: 'run-1', targetName: 'web' });
+    expect(cloud.swept[0]!.env['BROWSER_TOKEN']).toBe('t');
+    expect(preparation.lines).toEqual(['toy-cloud: released 1 browser(s) a worker left open: lease-0']);
+    await worker.dispose(cleanup());
   });
 
   it('sweeps after releasing what prepare leased, so only a dead worker\'s replacement is left to find', async () => {
     const cloud = provider({ sweep: 'open' });
     const fake = fakeBrowser('context');
-    vi.mocked(connectCdp).mockResolvedValue(fake.browser);
-    const { runner, env } = await prepared(cloud.impl, 1);
-    const worker = new PlaywrightSurface({ browser: cloud.impl });
-    await worker.init(initInfo(0, env));
-    await worker.startAttempt(attempt('a1'));
-    await worker.endAttempt(cleanup());
+    vi.mocked(connectChromium).mockResolvedValueOnce(fake.browser);
+    const preparation = await prepared(cloud.impl, 1);
+    const worker = await started(preparation);
+    await (await opened(worker)).dispose(cleanup());
     fake.drop();
-    await worker.startAttempt(attempt('a2'));
-    const lines: string[] = [];
-    await runner.finish(finishInfo((line) => lines.push(line)));
+    await opened(worker);
+    preparation.lines.length = 0;
+    await preparation.result.dispose!(cleanup());
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
-    expect(lines).toEqual(['toy-cloud: released 1 browser(s)', 'toy-cloud: released 1 browser(s) a worker left open: lease-1']);
+    expect(preparation.lines).toEqual(['toy-cloud: released 1 browser(s)', 'toy-cloud: released 1 browser(s) a worker left open: lease-1']);
+    await worker.dispose(cleanup());
   });
 
-  it('logs nothing when every worker gave its leases back, and sweeps nothing for a target with no slots', async () => {
+  it('logs nothing when every worker gave its leases back, and sweeps nothing for a target with no workers', async () => {
     const cloud = provider({ scope: 'attempt', sweep: 'open' });
-    const { runner, env } = await prepared(cloud.impl, 1);
-    const worker = new PlaywrightSurface({ browser: cloud.impl });
-    await worker.init(initInfo(0, env));
-    await worker.startAttempt(attempt('a1'));
-    await worker.endAttempt(cleanup());
+    const preparation = await prepared(cloud.impl, 1);
+    const worker = await started(preparation);
+    await (await opened(worker)).dispose(cleanup());
     await worker.dispose(cleanup());
-    const lines: string[] = [];
-    await runner.finish(finishInfo((line) => lines.push(line)));
+    await preparation.result.dispose!(cleanup());
     expect(cloud.swept).toHaveLength(1);
-    expect(lines).toEqual([]);
+    expect(preparation.lines).toEqual([]);
 
-    const idle = new PlaywrightSurface({ browser: cloud.impl });
-    await idle.prepare(prepareInfo(0));
-    await idle.finish(finishInfo());
+    expect((await prepared(cloud.impl, 0)).result.dispose).toBeUndefined();
     expect(cloud.swept).toHaveLength(1);
   });
 
   it('sweeps even when a release failed and reports the release failure, and only logs a sweep that failed', async () => {
     const failing = provider({ failRelease: true, sweep: 'open' });
-    const { runner } = await prepared(failing.impl, 1);
-    await expect(runner.finish(finishInfo())).rejects.toMatchObject({ message: expect.stringContaining('could not release a browser: stop failed') });
+    const { result } = await prepared(failing.impl, 1);
+    await expect(result.dispose!(cleanup())).rejects.toMatchObject({ message: expect.stringContaining('could not release browser lease-0: stop failed') });
     expect(failing.swept).toHaveLength(1);
 
     const broken = provider({ scope: 'attempt', sweep: 'fail' });
-    const { runner: sweeper } = await prepared(broken.impl, 1);
-    const lines: string[] = [];
-    await expect(sweeper.finish(finishInfo((line) => lines.push(line)))).resolves.toBeUndefined();
-    expect(lines).toEqual(['toy-cloud: could not release the browsers a worker left open: list failed']);
-  });
-
-  it('sweeps nothing when prepare failed and no worker started', async () => {
-    const cloud = provider({ failSlot: 0, sweep: 'open' });
-    const runner = new PlaywrightSurface({ browser: cloud.impl });
-    await expect(runner.prepare(prepareInfo(1))).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
-    await runner.finish(finishInfo());
-    expect(cloud.swept).toEqual([]);
+    const sweeper = await prepared(broken.impl, 1);
+    await expect(sweeper.result.dispose!(cleanup())).resolves.toBeUndefined();
+    expect(sweeper.lines).toEqual(['toy-cloud: could not release the browsers a worker left open: list failed']);
   });
 });
 
 describe('recording', () => {
-  /** A provider that records: `stop` writes `replay.mp4`, or whatever name it is told to report. */
-  function recordingProvider(options: { failStart?: boolean; report?: string } = {}) {
+  function recordingProvider(options: { failStart?: boolean } = {}) {
     const cloud = provider();
     const recorded: { lease: BrowserLease; context: ProviderRecordContext }[] = [];
     const stopped: string[] = [];
@@ -736,7 +917,7 @@ describe('recording', () => {
           async stop({ dir }) {
             stopped.push(lease.id);
             writeFileSync(path.join(dir, 'replay.mp4'), 'mp4');
-            return options.report === undefined ? { file: 'replay.mp4' } : { file: options.report };
+            return { file: 'replay.mp4' };
           },
         };
       },
@@ -744,76 +925,79 @@ describe('recording', () => {
     return { impl, recorded, stopped };
   }
 
-  const artifactDirs: string[] = [];
-  afterEach(() => {
-    for (const dir of artifactDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
-  });
-
-  /** A worker holding slot 0's lease, attempt `a1` started in a fresh artifact directory, removed after the test. */
   async function recordingWorker(impl: BrowserProvider) {
-    const { env } = await prepared(impl, 1);
-    const worker = new PlaywrightSurface({ browser: impl });
-    await worker.init(initInfo(0, env));
-    const artifactsDir = mkdtempSync(path.join(tmpdir(), 'e2e-provider-recording-'));
-    artifactDirs.push(artifactsDir);
-    await worker.startAttempt({ attemptId: 'a1', artifactsDir, signal: new AbortController().signal, resolveSecret: noSecrets, ...ignoreTrace });
-    return { worker, artifactsDir };
+    const worker = await started(await prepared(impl, 1));
+    return { worker, handle: await opened(worker) };
   }
 
-  it('rejects a record that is not a function', () => {
-    expect(() => web({ browser: { ...provider().impl, record: 'yes' } as unknown as BrowserProvider })).toThrow(/record that is not a function/);
-  });
-
-  it('records the attempt through the provider instead of the screencast, as one segment in the attempt directory', async () => {
+  it('records the handle through the provider under the open id instead of the screencast, in a subdirectory of its own', async () => {
     const cloud = recordingProvider();
-    const { worker, artifactsDir } = await recordingWorker(cloud.impl);
-    await worker.startVideo(operation());
-    expect(cloud.recorded.map(({ lease, context }) => [lease.id, context.attemptId, context.runId, context.targetName])).toEqual([['lease-0', 'a1', 'run-1', 'web']]);
-    const segments = await worker.stopVideo(operation());
-    expect(segments).toEqual([{ path: 'video/replay.mp4', startedAt: '2026-09-28T10:00:00.000Z' }]);
-    expect(readFileSync(path.join(artifactsDir, 'video', 'replay.mp4'), 'utf8')).toBe('mp4');
-    expect(existsSync(path.join(artifactsDir, 'video', 'video.webm'))).toBe(false);
-    await worker.endAttempt(cleanup());
+    const worker = await started(await prepared(cloud.impl, 1));
+    const { handle } = await openHandle(worker, { id: 'attempt-1' });
+    await handle.artifacts.startVideo!(call());
+    expect(cloud.recorded.map(({ lease, context }) => [lease.id, context.attemptId, context.runId, context.targetName])).toEqual([['lease-0', 'attempt-1', 'run-1', 'web']]);
+    const segments = await handle.artifacts.stopVideo!(call());
+    expect(segments).toEqual([{ data: expect.any(Blob), startedAt: '2026-09-28T10:00:00.000Z' }]);
+    const [segment] = segments;
+    if (segment === undefined || !('data' in segment)) throw new Error('expected one video file');
+    expect(segment.data.type).toBe('video/mp4');
+    expect(await segment.data.text()).toBe('mp4');
+    expect(readdirSync(handle.dir, { recursive: true, encoding: 'utf8' }).filter((name) => /\.(mp4|webm)$/.test(name))).toEqual([expect.stringMatching(/^[0-9a-f]{8}\/replay\.mp4$/)]);
+    await handle.dispose(cleanup());
     expect(cloud.stopped).toEqual(['lease-0']);
     await worker.dispose(cleanup());
   });
 
   it('turns a recording the provider keeps into a link segment, with nothing written locally', async () => {
-    const cloud = provider();
     const linking: BrowserProvider = {
-      ...cloud.impl,
+      ...provider().impl,
       async record(): Promise<ProviderRecording> {
         return { startedAt: '2026-09-28T10:00:00.000Z', stop: async () => ({ url: 'https://recordings.example/r1.mp4', mediaType: 'video/mp4' }) };
       },
     };
-    const { worker, artifactsDir } = await recordingWorker(linking);
-    await worker.startVideo(operation());
-    expect(await worker.stopVideo(operation())).toEqual([
+    const { worker, handle } = await recordingWorker(linking);
+    await handle.artifacts.startVideo!(call());
+    expect(await handle.artifacts.stopVideo!(call())).toEqual([
       { url: 'https://recordings.example/r1.mp4', mediaType: 'video/mp4', startedAt: '2026-09-28T10:00:00.000Z' },
     ]);
-    expect(existsSync(path.join(artifactsDir, 'video', 'video.webm'))).toBe(false);
+    await worker.dispose(cleanup());
+  });
+
+  it('records through the provider for only the first of two handles opening at once', async () => {
+    const cloud = recordingProvider();
+    const worker = await started(await prepared(cloud.impl, 1));
+    const [first, second] = await Promise.all([opened(worker), opened(worker)]);
+    await Promise.all([first.artifacts.startVideo!(call()), second.artifacts.startVideo!(call())]);
+    expect(cloud.recorded).toHaveLength(1);
+    await Promise.all([testPage(first), testPage(second)]);
+    const segments = await Promise.all([first.artifacts.stopVideo!(call()), second.artifacts.stopVideo!(call())]);
+    expect(segments.flat().map((segment) => ('data' in segment ? segment.data.type : segment.url)).toSorted()).toEqual(['video/mp4', 'video/webm']);
     await worker.dispose(cleanup());
   });
 
   it('records the screencast when the provider does not record', async () => {
-    const { worker, artifactsDir } = await recordingWorker(provider().impl);
-    await worker.startVideo(operation());
-    const segments = await worker.stopVideo(operation());
-    expect(segments.map((segment) => ('path' in segment ? segment.path : segment.url))).toEqual(['video/video.webm']);
-    expect(existsSync(path.join(artifactsDir, 'video', 'video.webm'))).toBe(true);
+    const { worker, handle } = await recordingWorker(provider().impl);
+    await handle.artifacts.startVideo!(call());
+    await testPage(handle);
+    const segments = await handle.artifacts.stopVideo!(call());
+    expect(segments).toHaveLength(1);
+    const [segment] = segments;
+    if (segment === undefined || !('data' in segment)) throw new Error('expected one video file');
+    expect(segment.data.type).toBe('video/webm');
+    expect(existsSync(path.join(handle.dir, 'video.webm'))).toBe(true);
     await worker.dispose(cleanup());
   });
 
-  it('stops a recording the attempt never collected when the attempt ends', async () => {
+  it('stops a recording the handle never collected when the handle closes', async () => {
     const cloud = recordingProvider();
-    const { worker } = await recordingWorker(cloud.impl);
-    await worker.startVideo(operation());
-    await worker.endAttempt(cleanup());
+    const { worker, handle } = await recordingWorker(cloud.impl);
+    await handle.artifacts.startVideo!(call());
+    await handle.dispose(cleanup());
     expect(cloud.stopped).toEqual(['lease-0']);
     await worker.dispose(cleanup());
   });
 
-  it('stops a recording that started after the attempt ended, and keeps nothing of it', async () => {
+  it('stops a recording that started after the handle closed, and keeps nothing of it', async () => {
     const cloud = recordingProvider();
     let resume!: () => void;
     const record = cloud.impl.record!.bind(cloud.impl);
@@ -824,42 +1008,38 @@ describe('recording', () => {
         return record(lease, context);
       },
     };
-    const { worker } = await recordingWorker(late);
-    const starting = worker.startVideo(operation());
+    const { worker, handle } = await recordingWorker(late);
+    const starting = expect(handle.artifacts.startVideo!(call())).rejects.toMatchObject({ code: 'CANCELLED' });
     await vi.waitFor(() => expect(resume).toBeTypeOf('function'));
-    await worker.endAttempt(cleanup());
+    await handle.dispose(cleanup());
+    await starting;
     resume();
-    await expect(starting).rejects.toMatchObject({ code: 'CANCELLED' });
-    expect(cloud.stopped).toEqual(['lease-0']);
+    await expect.poll(() => cloud.stopped).toEqual(['lease-0']);
     await worker.dispose(cleanup());
   });
 
-  it('reports a recording that failed to start once the attempt was cancelled as CANCELLED, not a provider failure', async () => {
-    const cancelling: BrowserProvider = {
-      ...provider().impl,
-      async record() {
-        throw new Error('aborted by the signal');
-      },
-    };
-    const { env } = await prepared(cancelling, 1);
-    const leases = new LeasedBrowsers(cancelling);
-    leases.init(initInfo(0, env));
+  it('classifies recording start failures: cancellation, provider error, and malformed recording', async () => {
+    const failing = recordingProvider({ failStart: true }).impl;
+    const { result } = await prepared(failing, 1);
+    const leases = new WorkerLeases(failing, result.resources?.[0], () => undefined);
+    const lease = (): BrowserLease | undefined => result.resources?.[0]?.lease;
     const controller = new AbortController();
     controller.abort();
-    await expect(leases.recorder('a1')!(controller.signal)).rejects.toMatchObject({ code: 'CANCELLED' });
-    await expect(leases.recorder('a1')!(new AbortController().signal)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
-  });
+    await expect(leases.recorder('a1', lease)!(controller.signal)).rejects.toMatchObject({ code: 'CANCELLED' });
+    await expect(leases.recorder('a1', lease)!(new AbortController().signal)).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringContaining('browser provider "toy-cloud" could not start recording browser lease-0: recordings unavailable'),
+    });
 
-  it('refuses, at the start and named, a recording without a start time and a stop', async () => {
     const malformed = await recordingWorker({ ...provider().impl, record: async () => undefined as unknown as ProviderRecording });
-    await expect(malformed.worker.startVideo(operation())).rejects.toMatchObject({
+    await expect(malformed.handle.artifacts.startVideo!(call())).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
       message: expect.stringContaining('browser provider "toy-cloud" returned a recording of browser lease-0 without a start time and a stop()'),
     });
     await malformed.worker.dispose(cleanup());
   });
 
-  it('shares a stop that timed out and is still in flight, so ending the attempt never stops a recording twice', async () => {
+  it('shares a stop that timed out and is still in flight, so closing the handle never stops a recording twice', async () => {
     let stops = 0;
     let finish!: () => void;
     const slow: BrowserProvider = {
@@ -876,22 +1056,21 @@ describe('recording', () => {
         };
       },
     };
-    const { worker } = await recordingWorker(slow);
-    await worker.startVideo(operation());
-    // The runner's cleanup budget runs out while the provider is still stopping; the close then waits for that same stop.
+    const { worker, handle } = await recordingWorker(slow);
+    await handle.artifacts.startVideo!(call());
     const budget = new AbortController();
-    const collecting = worker.stopVideo({ ...operation(), signal: budget.signal });
+    const collecting = handle.artifacts.stopVideo!(call({ signal: budget.signal }));
     await vi.waitFor(() => expect(stops).toBe(1));
     budget.abort();
     await expect(collecting).rejects.toMatchObject({ code: 'CANCELLED' });
-    const ending = worker.endAttempt(cleanup());
+    const closing = handle.dispose(cleanup());
     finish();
-    await ending;
+    await closing;
     expect(stops).toBe(1);
     await worker.dispose(cleanup());
   });
 
-  it('keeps a recording whose stop failed, so ending the attempt stops it once more', async () => {
+  it('keeps a recording whose stop failed, so closing the handle stops it once more', async () => {
     const cloud = recordingProvider();
     let failures = 1;
     const record = cloud.impl.record!.bind(cloud.impl);
@@ -908,78 +1087,60 @@ describe('recording', () => {
         };
       },
     };
-    const { worker } = await recordingWorker(flaky);
-    await worker.startVideo(operation());
-    await expect(worker.stopVideo(operation())).rejects.toThrow('download interrupted');
-    await worker.endAttempt(cleanup());
+    const { worker, handle } = await recordingWorker(flaky);
+    await handle.artifacts.startVideo!(call());
+    await expect(handle.artifacts.stopVideo!(call())).rejects.toThrow('download interrupted');
+    await handle.dispose(cleanup());
     expect(cloud.stopped).toEqual(['lease-0']);
     await worker.dispose(cleanup());
-  });
-
-  it('names the provider when a recording cannot start, and refuses a stop that names no file it wrote', async () => {
-    const failing = await recordingWorker(recordingProvider({ failStart: true }).impl);
-    await expect(failing.worker.startVideo(operation())).rejects.toMatchObject({
-      code: 'ENGINE_FAILURE',
-      message: expect.stringContaining('browser provider "toy-cloud" could not start recording browser lease-0: recordings unavailable'),
-    });
-    await failing.worker.dispose(cleanup());
-    for (const report of ['../escape.mp4', 'missing.mp4']) {
-      const { worker } = await recordingWorker(recordingProvider({ report }).impl);
-      await worker.startVideo(operation());
-      await expect(worker.stopVideo(operation())).rejects.toMatchObject({
-        code: 'ENGINE_FAILURE',
-        message: expect.stringContaining('browser provider "toy-cloud" recording lease lease-0 finished without naming a file it wrote'),
-      });
-      await worker.dispose(cleanup());
-    }
   });
 });
 
 it.each(['worker', 'attempt'] as const)('resolves CDP credentials from the worker environment in %s scope', async (scope) => {
   const toy = provider({ scope });
-  const cdpHeaders = vi.fn(async (_lease: BrowserLease, context: BrowserRequest) => ({ Authorization: context.env.WORKER_TOKEN! }));
+  const cdpHeaders = vi.fn(async (_lease: BrowserLease, context: BrowserRequest) => ({ Authorization: context.env['WORKER_TOKEN']! }));
   const cloud = { ...toy.impl, cdpHeaders };
-  const { runner, env } = await prepared(cloud, 1);
+  const preparation = await prepared(cloud, 1);
   expect(cdpHeaders).not.toHaveBeenCalled();
-  expect(JSON.stringify(env)).not.toContain('worker-secret');
-  const worker = new PlaywrightSurface({ browser: cloud });
-  await worker.init(initInfo(0, { ...env, WORKER_TOKEN: 'worker-secret' }));
-  await worker.startAttempt(attempt('with-headers'));
-  expect(connectCdp).toHaveBeenCalledWith({ endpoint: 'wss://0.example', headers: { Authorization: 'worker-secret' } }, expect.any(Number));
+  vi.stubEnv('WORKER_TOKEN', 'worker-secret');
+  expect(JSON.stringify(preparation.result.resources)).not.toContain('worker-secret');
+  const worker = await started(preparation);
+  await opened(worker);
+  expect(connectChromium).toHaveBeenCalledWith({ endpoint: 'wss://0.example', headers: { Authorization: 'worker-secret' } }, expect.objectContaining({ timeoutMs: expect.any(Number), signal: expect.any(AbortSignal) }));
   expect(cdpHeaders).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'lease-0' }), expect.objectContaining({ env: expect.objectContaining({ WORKER_TOKEN: 'worker-secret' }) }));
-  await worker.endAttempt(cleanup());
   await worker.dispose(cleanup());
-  await runner.finish(finishInfo());
+  await preparation.result.dispose!(cleanup());
 });
 
 it('accepts endpoint and handshake headers together from a connect resolver', async () => {
   const target = { endpoint: 'wss://authenticated.example', headers: { Authorization: 'synthetic-token' } };
-  const worker = new PlaywrightSurface({ connect: { cdpEndpoint: async () => target } });
-  await worker.init(initInfo(0));
-  expect(connectCdp).toHaveBeenCalledWith(target, expect.any(Number));
+  const { worker } = await startWorker({ connect: { cdpEndpoint: async () => target } });
+  expect(connectChromium).toHaveBeenCalledWith(target, expect.objectContaining({ timeoutMs: expect.any(Number), signal: expect.any(AbortSignal) }));
   await worker.dispose(cleanup());
 });
 
-it.each([false, true])('retains attempt CDP credentials on reconnect, dedicated endpoint %s', async (reconnect) => {
+it.each([false, true])('retains per-handle CDP credentials on reconnect, for the lease\'s attempt, dedicated endpoint %s', async (reconnect) => {
   const toy = provider({ scope: 'attempt', reconnect });
   const headers = { Authorization: 'synthetic-reconnect-token' };
-  const cdpHeaders = vi.fn(async () => headers);
+  const cdpHeaders = vi.fn(async (_lease: BrowserLease, _request: BrowserRequest) => headers);
   const cloud = { ...toy.impl, cdpHeaders };
   const browsers: ReturnType<typeof fakeBrowser>[] = [];
-  vi.mocked(connectCdp).mockImplementation(async () => {
+  vi.mocked(connectChromium).mockImplementation(async () => {
     const browser = fakeBrowser('same-browser');
     browsers.push(browser);
     return browser.browser;
   });
-  const { runner, env } = await prepared(cloud, 1);
-  const worker = new PlaywrightSurface({ browser: cloud });
-  await worker.init(initInfo(0, env));
-  await worker.startAttempt(attempt('a1'));
+  const preparation = await prepared(cloud, 1);
+  const worker = await started(preparation);
+  const handle = await opened(worker);
   browsers[0]!.drop();
-  await expect(worker.guard(operation(), 'probe', async () => 'recovered')).resolves.toBe('recovered');
-  expect(connectCdp).toHaveBeenNthCalledWith(2, { endpoint: reconnect ? 'wss://0.example/reconnect' : 'wss://0.example', headers }, expect.any(Number));
-  expect(cdpHeaders).toHaveBeenCalledTimes(2);
+  await expect(handle.guard(call(), 'probe', async () => 'recovered')).resolves.toBe('recovered');
+  expect(connectChromium).toHaveBeenNthCalledWith(2, { endpoint: reconnect ? 'wss://0.example/reconnect' : 'wss://0.example', headers }, expect.objectContaining({ timeoutMs: expect.any(Number), signal: expect.any(AbortSignal) }));
+  const attemptId = toy.acquired[0]?.attemptId;
+  expect(attemptId).toEqual(expect.any(String));
+  expect(cdpHeaders.mock.calls.map(([, request]) => request.attemptId)).toEqual([attemptId, attemptId]);
   expect(toy.acquired).toHaveLength(1);
   await worker.dispose(cleanup());
-  await runner.finish(finishInfo());
+  expect(toy.released.map((lease) => lease.id)).toEqual(['lease-0']);
+  await preparation.result.dispose!(cleanup());
 });

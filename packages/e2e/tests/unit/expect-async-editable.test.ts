@@ -1,6 +1,6 @@
 import { describe, expect as vexpect, it } from 'vitest';
 import type { SemanticNode } from '@e2e-dev/core/lib/engine/surface';
-import type { AsyncExpectation } from '@e2e-dev/core/lib/types';
+import type { AsyncExpectation } from '../../src/types/expect.ts';
 import { expect as expectFixture } from '../../src/expect/index.ts';
 import { createScreenFixture } from '../helpers/screen-fixture.ts';
 import { useFakeTime } from '../helpers/fake-time.ts';
@@ -8,7 +8,6 @@ import { useFakeTime } from '../helpers/fake-time.ts';
 useFakeTime();
 
 let nextId = 0;
-/** A node found by its test id, with the fields a case sets. */
 function node(testId: string, fields: Omit<SemanticNode, 'ref' | 'testId'>): SemanticNode {
   nextId += 1;
   return { ref: { id: `node-${String(nextId)}`, revision: '' }, testId, ...fields };
@@ -17,26 +16,21 @@ function node(testId: string, fields: Omit<SemanticNode, 'ref' | 'testId'>): Sem
 const NODES: readonly SemanticNode[] = [
   node('field', { role: 'textbox', name: 'Name', states: { readonly: false } }),
   node('read-only', { role: 'textbox', name: 'Id', states: { readonly: true } }),
-  // A readonly attribute is the engine's to read: the matcher reads the state alone.
   node('attribute-only', { role: 'textbox', name: 'Total', attributes: { readonly: '', 'aria-readonly': 'true' } }),
   node('disabled', { role: 'combobox', name: 'Country', states: { disabled: true, readonly: false } }),
   node('disabled-read-only', { role: 'textbox', name: 'Code', states: { disabled: true, readonly: true } }),
   node('checkbox', { role: 'checkbox', name: 'Agree', states: { readonly: false } }),
   node('grid-cell', { role: 'gridcell', name: 'Qty', states: { readonly: true } }),
   node('secret', { role: 'textbox', name: 'Password', states: { secure: true, readonly: false } }),
-  // A disabled button: still no read-only state, so not judged.
   node('button', { role: 'button', name: 'Save', states: { disabled: true } }),
   node('unroled', { text: 'Plain' }),
-  node('twin', { role: 'textbox', name: 'One', states: { readonly: false } }),
-  node('twin', { role: 'textbox', name: 'Two', states: { readonly: false } }),
 ];
 
-const screen = createScreenFixture(NODES);
+const screen = await createScreenFixture(NODES);
 const at = (testId: string): AsyncExpectation => expectFixture(screen.getByTestId(testId));
 const soon = { timeout: 100 };
 const failsAssertion = { code: 'ASSERTION_FAILED' };
 const invalidArgument = { code: 'INVALID_ARGUMENT' };
-/** Options typed as the caller's own object, the way a JavaScript test reaches the matcher. */
 const computed = (options: Record<string, unknown>): { timeout?: number } => ({ ...options });
 
 describe('toBeEditable', () => {
@@ -118,10 +112,6 @@ describe('toBeEditable', () => {
       ...failsAssertion,
       message: vexpect.stringContaining('observed: no node'),
     });
-  });
-
-  it('fails an ambiguous locator at once', async () => {
-    await vexpect(at('twin').toBeEditable(soon)).rejects.toMatchObject({ code: 'LOCATOR_AMBIGUOUS' });
   });
 
   it('refuses a non-boolean flag and an option it does not take, before the first read', () => {

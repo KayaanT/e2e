@@ -42,6 +42,18 @@ describe('call', () => {
     expect(started).toBe(false);
   });
 
+  it("reports the call's timeout abort as a timeout, never a cancel, and an input it cut off as possibly committed", async () => {
+    const timedOut = (): AbortSignal => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new EngineError('OPERATION_TIMEOUT', 'the operation exceeded its budget', { retryable: false })), 50);
+      return controller.signal;
+    };
+    await expect(call(() => later({ ok: true, data: {} }, 2_000), { label: 'click', input: true, signal: timedOut(), timeoutMs: 5_000 })).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+    await expect(call(() => later({ ok: true, data: {} }, 2_000), { label: 'read', input: false, signal: timedOut(), timeoutMs: 5_000 })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    const spent = AbortSignal.abort(new EngineError('OPERATION_TIMEOUT', 'the operation exceeded its budget', { retryable: false }));
+    await expect(call(() => later({ ok: true, data: {} }, 10), { label: 'click', input: true, signal: spent, timeoutMs: 5_000 })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+  });
+
   it('reports a native call that threw as an engine failure', async () => {
     await expect(call(() => Promise.reject(new Error('addon crashed')), { label: 'read', input: false, signal, timeoutMs: 1_000 })).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringMatching(/addon crashed/) });
   });
@@ -55,11 +67,17 @@ describe('translate', () => {
     expect(translate(failed('APP_UNRESPONSIVE', 'not_delivered'), 'snapshot', false)).toMatchObject({ code: 'ENGINE_FAILURE' });
     expect(translate(failed('ACTION_NOT_SUPPORTED', 'not_delivered'), 'click', true)).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     expect(translate(failed('POLICY_DENIED', 'not_delivered'), 'press', true)).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
-    expect(translate(failed('WINDOW_NOT_FOUND', 'not_delivered'), 'snapshot', false)).toMatchObject({ code: 'INVALID_STATE', message: expect.stringMatching(/app\.open\(\)/) });
+    expect(translate(failed('APP_NOT_FOUND', 'not_delivered'), 'snapshot', false)).toMatchObject({ code: 'INVALID_STATE', message: expect.stringMatching(/app\.open\(\)/) });
+    expect(translate(failed('WINDOW_NOT_FOUND', 'not_delivered'), 'press', true)).toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.not.stringMatching(/app\.open\(\)/) });
     expect(translate(failed('ACTION_FAILED', 'not_delivered'), 'click', true)).toMatchObject({ code: 'NOT_ACTIONABLE' });
     expect(translate(failed('TIMEOUT', 'not_delivered'), 'click', true)).toMatchObject({ code: 'NOT_ACTIONABLE' });
     expect(translate(failed('TIMEOUT', 'not_delivered'), 'snapshot', false)).toMatchObject({ code: 'OPERATION_TIMEOUT' });
     expect(translate(failed('INTERNAL', 'not_delivered'), 'snapshot', false)).toMatchObject({ code: 'ENGINE_FAILURE' });
+  });
+
+  it('names the operation once, when the driver message already starts with it', () => {
+    expect(translate(new DriverFailure({ code: 'ACTION_FAILED', message: 'type: the control lost the keyboard focus', disposition: { delivery: 'not_delivered' } }), 'type', true).message).toBe('type: the control lost the keyboard focus');
+    expect(translate(new DriverFailure({ code: 'ACTION_FAILED', message: 'the control lost the keyboard focus', disposition: { delivery: 'not_delivered' } }), 'type', true).message).toBe('type: the control lost the keyboard focus');
   });
 
   it('never lets an input that may have landed look retryable', () => {
@@ -91,55 +109,62 @@ describe('call: onCutOff', () => {
   });
 });
 
-/** Every function of `DesktopDriver`; `satisfies` fails the typecheck when the interface gains or loses one. */
 const NATIVE_FUNCTIONS = [
   'status',
   'screenLocked',
   'processStarted',
+  'inDock',
   'processesCarrying',
   'forgetProcess',
   'launch',
+  'runningCopies',
+  'reopen',
   'listWindows',
   'snapshot',
+  'statusItems',
   'act',
+  'typeText',
   'inputId',
   'cancelInput',
   'press',
   'checkCombo',
+  'releaseClipboard',
   'focusWindow',
   'closeWindow',
   'pointer',
+  'menuBar',
+  'menuLevel',
+  'menuClick',
   'screenshot',
 ] as const satisfies readonly Exclude<keyof DesktopDriver, 'version'>[];
 type Missing = Exclude<Exclude<keyof DesktopDriver, 'version'>, (typeof NATIVE_FUNCTIONS)[number]>;
-const everyFunction: [Missing] extends [never] ? true : Missing = true;
+true satisfies ([Missing] extends [never] ? true : Missing);
 
 describe('loadNativeDriver', () => {
-  it('lists every function of the driver interface', () => expect(everyFunction).toBe(true));
-
-  // Skipped wherever no addon was built, but never in CI's `native` job, which sets REQUIRE_DESKTOP_NATIVE once it built one.
-  // It runs only on a checkout build, which the loader must take before a platform package a canary left behind.
-  it.skipIf(process.env.REQUIRE_DESKTOP_NATIVE !== '1' && (process.platform !== 'darwin' || !existsSync(new URL(`../../desktop.darwin-${process.arch}.node`, import.meta.url))))(
+  it.skipIf(process.env.REQUIRE_DESKTOP_NATIVE !== '1' && !existsSync(new URL(`../../desktop.${process.platform}-${process.arch}.node`, import.meta.url)))(
     'names the build it loaded and keeps every native function callable',
     () => {
       const driver = loadNativeDriver();
       expect(driver.version).toBe('checkout build');
       expect(typeof driver.status().accessibility).toBe('boolean');
-      // The loader casts the addon to the types its build wrote (`native.ts`): one built from other sources would fail only on a real app.
       for (const name of NATIVE_FUNCTIONS) expect(typeof driver[name], name).toBe('function');
-      // Input ids come from the addon, which every worker thread of the process shares with its cancel marks.
       const first = driver.inputId();
       expect(driver.inputId()).toBeGreaterThan(first);
     },
   );
 
-  it.each(['linux', 'win32'] as const)('reports %s as unsupported: no driver is built for it', (platform) => {
-    const real = Object.getOwnPropertyDescriptor(process, 'platform');
+  it.each([
+    ['linux', 'x64'],
+    ['win32', 'arm64'],
+  ] as const)('reports %s on %s as unsupported: no driver is built for it', (platform, arch) => {
+    const real = { platform: Object.getOwnPropertyDescriptor(process, 'platform'), arch: Object.getOwnPropertyDescriptor(process, 'arch') };
     Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+    Object.defineProperty(process, 'arch', { value: arch, configurable: true });
     try {
-      expect(() => loadNativeDriver()).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining(`no native driver for ${platform}`) }));
+      expect(() => loadNativeDriver()).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining(`no native driver for ${platform} on ${arch}`) }));
     } finally {
-      if (real !== undefined) Object.defineProperty(process, 'platform', real);
+      if (real.platform !== undefined) Object.defineProperty(process, 'platform', real.platform);
+      if (real.arch !== undefined) Object.defineProperty(process, 'arch', real.arch);
     }
   });
 });

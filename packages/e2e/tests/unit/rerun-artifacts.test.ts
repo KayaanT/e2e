@@ -1,14 +1,8 @@
-/**
- * The artifact tree a `--last-failed` rerun starts from: the files the report
- * it reruns names stay byte for byte, everything else goes, and the rerun's
- * own attempts get a `rerun-<n>` directory no earlier run wrote into.
- */
-
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { nextRerunDir, pruneArtifacts } from '@e2e-dev/core/lib/run/artifacts';
+import { nextRerunDir, pruneArtifacts } from '../../src/run/result-paths.ts';
 
 let root: string;
 
@@ -20,14 +14,12 @@ afterEach(() => {
   rmSync(path.dirname(root), { recursive: true, force: true });
 });
 
-/** Writes a file at a report path under the root, with the path as its content. */
 function plant(reportPath: string): void {
   const file = path.join(root, ...reportPath.split('/'));
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, reportPath);
 }
 
-/** Every file under the root, as report paths, sorted. */
 function tree(): string[] {
   return (readdirSync(root, { recursive: true, withFileTypes: true }) as { name: string; parentPath: string; isFile(): boolean }[])
     .filter((entry) => entry.isFile())
@@ -65,7 +57,6 @@ describe('nextRerunDir', () => {
     plant('a-1111/rerun-1/attempt-1/x.png');
     plant('b-2222/rerun-3/attempt-1/x.png');
     expect(await nextRerunDir(root)).toBe('rerun-4');
-    // Names that only look alike do not count.
     plant('c-3333/rerun-07/x.png');
     plant('c-3333/rerun-x/x.png');
     expect(await nextRerunDir(root)).toBe('rerun-4');

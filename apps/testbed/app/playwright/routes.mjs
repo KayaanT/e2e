@@ -1,11 +1,3 @@
-/**
- * The routes of the tests ported from Playwright: its test assets (`assets/`,
- * copied from microsoft/playwright `tests/assets` at v1.64.1, Apache-2.0) plus
- * the few dynamic routes Playwright's test server sets per test, fixed here as
- * paths. `127.0.0.1` and `localhost` on the app's port are the two origins of
- * the cross-origin cases, and the only ones trusted.
- */
-
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import path from 'node:path';
@@ -16,16 +8,13 @@ const MAX_DELAY_MS = 30_000;
 const MAX_BYTES = 16 << 20;
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.pdf': 'application/pdf', '.svg': 'image/svg+xml', '.txt': 'text/plain' };
 
-/** The Playwright routes of the app on `port`: a request handler and a WebSocket upgrade handler. */
 export function playwrightRoutes(port) {
   const ORIGINS = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
 
-  /** `value` as a number in [0, max], `fallback` when absent. */
   function bounded(value, fallback, max) {
     return Math.min(Math.max(Number(value ?? fallback) || 0, 0), max);
   }
 
-  /** A redirect target on this server (a path, or either origin), else the empty page. */
   function sameServer(target) {
     if (target === null) return '/empty.html';
     const resolved = URL.canParse(target, `http://127.0.0.1:${port}`) ? new URL(target, `http://127.0.0.1:${port}`) : undefined;
@@ -33,17 +22,12 @@ export function playwrightRoutes(port) {
     return target.startsWith('/') ? `${resolved.pathname}${resolved.search}${resolved.hash}` : resolved.href;
   }
 
-  /**
-   * The request's origin when it is one of the server's own, the only ones
-   * granted credentials, or `null`, the origin a cross-origin redirect leaves.
-   */
   function trustedOrigin(request) {
     const { origin } = request.headers;
     if (origin === 'null') return 'null';
     return origin !== undefined && ORIGINS.has(origin) ? origin : `http://127.0.0.1:${port}`;
   }
 
-  /** The request body, read whole. */
   function body(request) {
     return new Promise((resolve) => {
       const chunks = [];
@@ -55,7 +39,6 @@ export function playwrightRoutes(port) {
   const counts = new Map();
   const logs = new Map();
 
-  /** Serves one request: a dynamic route, else an asset, else a 404. */
   async function handle(request, response) {
     const url = new URL(request.url, 'http://localhost');
     const query = url.searchParams;
@@ -206,10 +189,6 @@ export function playwrightRoutes(port) {
     createReadStream(file).pipe(response);
   }
 
-  /**
-   * `/ws` accepts the handshake and holds the socket open, as Playwright's
-   * server does, so an open WebSocket is in the page during network-idle tests.
-   */
   function upgrade(request, socket) {
     const key = request.headers['sec-websocket-key'];
     if (new URL(request.url, 'http://localhost').pathname !== '/ws' || typeof key !== 'string') {

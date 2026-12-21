@@ -2,6 +2,7 @@ import { randomInt } from 'node:crypto';
 import { classifyError, ConfigurationError, E2EError, errorMessage } from '@e2e-dev/core/lib/internal/errors';
 import { uuidv7 } from '@e2e-dev/core/lib/internal/ids';
 import { abortError, cancelledError } from '@e2e-dev/core/lib/internal/time';
+import type { SessionGateway } from '../session-tools/surface.ts';
 import { errorResult } from '../session-tools/tools.ts';
 import type { HeldTestAttachment } from './step-attachment-wire.ts';
 import type { UnitRunner } from './unit-runner.ts';
@@ -24,7 +25,6 @@ type PendingAttachmentReply = {
 
 type AttachmentReply<Kind extends StepAttachmentRequest['kind']> = Extract<StepAttachmentResponse, { kind: Kind }>;
 
-/** Narrows a worker reply to the kind of its matching request. */
 function isAttachmentReply<Kind extends StepAttachmentRequest['kind']>(
   response: StepAttachmentResponse,
   kind: Kind,
@@ -32,7 +32,6 @@ function isAttachmentReply<Kind extends StepAttachmentRequest['kind']>(
   return response.kind === kind;
 }
 
-/** Relays attachments and their tool calls to the worker holding each test. */
 export class StepAttachmentRelay {
   private readonly attempts = new Map<UnitRunner, HeldAttemptState>();
   private readonly holds = new Map<string, { readonly worker: UnitRunner; readonly attempt: HeldAttemptState }>();
@@ -40,7 +39,6 @@ export class StepAttachmentRelay {
 
   constructor(private readonly interrupting: () => boolean) {}
 
-  /** Reserves a pause ID until this attempt ends and exposes the current hold for attachment. */
   hold(worker: UnitRunner, holdId: string, attemptId: string, labels: StepHoldMessage['attachmentLabels']): string {
     let attempt = this.attempts.get(worker);
 
@@ -60,7 +58,6 @@ export class StepAttachmentRelay {
     return attempt.attachId;
   }
 
-  /** Drops a hold and ends any attachment to it. */
   release(holdId: string, reason: string): void {
     const hold = this.holds.get(holdId);
 
@@ -70,12 +67,10 @@ export class StepAttachmentRelay {
     }
   }
 
-  /** Releases the ID reserved for the worker's finished attempt. */
   endAttempt(worker: UnitRunner): void {
     this.attempts.delete(worker);
   }
 
-  /** Finishes every request still waiting for a worker that exited. */
   workerExited(worker: UnitRunner, reason: string): void {
     this.endAttempt(worker);
 
@@ -86,7 +81,6 @@ export class StepAttachmentRelay {
     }
   }
 
-  /** Completes a request only when the worker it was sent to answers. */
   reply(worker: UnitRunner, message: Extract<WorkerToMain, { type: 'step-attachment-reply' }>): void {
     const pending = this.replies.get(message.requestId);
 
@@ -95,7 +89,6 @@ export class StepAttachmentRelay {
     }
   }
 
-  /** Picks an ID that no active attempt uses. */
   private newId(): string {
     const used = new Set([...this.attempts.values()].map((attempt) => attempt.attachId));
     let id: string;
@@ -107,8 +100,7 @@ export class StepAttachmentRelay {
     return id;
   }
 
-  /** Opens an attachment to the worker running the test named by the pause ID. */
-  readonly attach = async (attachId: string, openingSignal?: AbortSignal, sessionId?: string): Promise<HeldTestAttachment> => {
+  readonly attach = async (attachId: string, gateway: SessionGateway, openingSignal?: AbortSignal, sessionId?: string): Promise<HeldTestAttachment> => {
     const held = [...this.holds].find(([, { attempt }]) => attempt.attachId === attachId);
 
     if (held === undefined || this.interrupting()) {
@@ -134,7 +126,6 @@ export class StepAttachmentRelay {
     const attachmentId = uuidv7();
     let closing: Promise<string | undefined> | undefined;
 
-    /** Cancels calls and asks the worker to save the recording. */
     const end = (reason: string, releasing = false): Promise<string | undefined> => {
       if (closing === undefined) {
         controller.abort(new ConfigurationError('NO_SESSION', reason));
@@ -171,6 +162,7 @@ export class StepAttachmentRelay {
           holdId,
           attachId,
           sessionId: sessionId ?? attachmentId,
+          gateway,
         },
         openingSignal === undefined ? signal : AbortSignal.any([signal, openingSignal]),
       );
@@ -187,9 +179,9 @@ export class StepAttachmentRelay {
         opening: opening.opening,
         signal: ended.signal,
         detail: async (name) => {
-          const detail = await this.requestAttachment(worker, uuidv7(), { kind: 'detail', attachmentId, name }, signal);
+          const { text, tool } = await this.requestAttachment(worker, uuidv7(), { kind: 'detail', attachmentId, name }, signal);
 
-          return detail.text;
+          return { text, tool };
         },
         call: async (name, args, cancel) => {
           try {
@@ -200,14 +192,18 @@ export class StepAttachmentRelay {
               cancel === undefined ? signal : AbortSignal.any([signal, cancel]),
             );
 
-            return call.errorCode === undefined ? call.result : {
+            return {
               ...call.result,
-              errorCode: call.errorCode,
+              tool: call.tool,
+              ...(call.errorCode === undefined ? {} : { errorCode: call.errorCode }),
+              ...(call.errorCategory === undefined ? {} : { errorCategory: call.errorCategory }),
             };
           } catch (cause) {
+            const classified = classifyError(cause);
             return {
               ...errorResult(cause),
-              errorCode: classifyError(cause).code,
+              errorCode: classified.code,
+              errorCategory: classified.category,
             };
           }
         },
@@ -224,7 +220,6 @@ export class StepAttachmentRelay {
     }
   };
 
-  /** Sends a request to the worker and waits for its reply or cancellation. */
   private async requestAttachment<Kind extends StepAttachmentRequest['kind']>(
     worker: UnitRunner,
     requestId: string,
@@ -240,13 +235,11 @@ export class StepAttachmentRelay {
     }
 
     const response = await new Promise<StepAttachmentResponse>((resolve, reject) => {
-      /** Removes the waiter when the request settles. */
       const finish = (): void => {
         this.replies.delete(requestId);
         signal?.removeEventListener('abort', cancel);
       };
 
-      /** Rejects the waiter and asks the worker to cancel the request. */
       const cancel = (): void => {
         finish();
         reject(signal === undefined ? cancelledError() : abortError(signal, cancelledError));

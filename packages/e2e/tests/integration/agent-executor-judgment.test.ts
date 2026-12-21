@@ -1,9 +1,3 @@
-/**
- * `agent.waitFor` and `agent.extract` on a custom executor that answers
- * judgment questions itself (`StepExecutor.answer`), with no model
- * configured: real Playwright observations, a scripted executor.
- */
-
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ExecutorQuestion, StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
@@ -29,7 +23,6 @@ test('repairs an answer that is not the JSON asked for', async ({ app, agent }) 
 });
 `;
 
-/** The screen a question carries. */
 function observed(question: ExecutorQuestion): string {
   return /<observation[\s\S]*<\/observation>/.exec(question.prompt)?.[0] ?? '';
 }
@@ -51,11 +44,9 @@ describe('judgments on a custom executor', () => {
     async answer(question) {
       questions.push(question);
       if (question.prompt.includes('Late arrival button exists')) {
-        // Judged from the evidence, not the instruction: the button arrives after the page loads.
         const met = observed(question).includes('Late arrival');
         return { text: JSON.stringify(judgment(met, met ? 'The button is listed.' : 'No such button yet.')), modelId: 'house-1', inputTokens: 7, outputTokens: 3 };
       }
-      // The first answer to the second test's question is prose; the runner asks again with the rejection.
       const repairing = question.prompt.includes('once more') && questions.filter((asked) => asked.prompt.includes('once more')).length === 1;
       return { text: repairing ? 'The counter reads 0.' : `\`\`\`json\n${JSON.stringify(extracted({ counter: '0' }))}\n\`\`\``, modelId: 'house-1' };
     },

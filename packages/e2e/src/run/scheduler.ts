@@ -1,17 +1,8 @@
-/**
- * The run engine: dispatches file-target work units across workers. Per target, setup units complete before ordinary units
- * dispatch; a worker is bound to one target, runs one unit at a time, and is
- * discarded after any failing unit or infrastructure fault.
- *
- * Workers are reached only through `SpawnUnitRunner`, so the same scheduling,
- * gating, and reporting logic covers both child-process and in-process
- * execution.
- */
-
-import type { TestTargetPair } from '../collect/select.ts';
-import type { SkipInfo } from '@e2e-dev/core/lib/run/records';
-import type { ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
-import type { AiTraceSnapshot } from '@e2e-dev/core/lib/internal/ai-trace';
+import { testIdentity } from '../collect/collect.ts';
+import { consumedSessions, type TestTargetPair } from '../collect/select.ts';
+import type { SkipInfo } from './records.ts';
+import type { ResolvedTarget } from '../config/project.ts';
+import type { AiTraceSnapshot } from '@e2e-dev/otel';
 import type { DebugSnapshot } from '@e2e-dev/core/lib/internal/debug';
 import {
   classifyError,
@@ -23,12 +14,12 @@ import {
 } from '@e2e-dev/core/lib/internal/errors';
 import { timestamp, uuidv7 } from '@e2e-dev/core/lib/internal/ids';
 import { MAX_TIMER_MS } from '@e2e-dev/core/lib/internal/time';
-import type { AttemptRecord, ResultRecord, RunError, SerialGroupRecord } from '@e2e-dev/core/lib/run/records';
+import type { AttemptRecord, ResultRecord, RunError, SerialGroupRecord } from './records.ts';
 import { retryVerdict } from './retry.ts';
-import { SerialGroupProgress, serialGroupId } from './serial.ts';
+import { memberResults, SerialGroupProgress, serialGroupId } from './serial.ts';
 import type { HeldStep, HoldReads, StepHold, StepHoldContext } from './step-hold.ts';
 import { StepAttachmentRelay } from './step-attachment-relay.ts';
-import type { StepProgress } from '@e2e-dev/core/lib/run/steps';
+import type { StepProgress } from './records.ts';
 import type { SpawnUnitRunner, UnitRunner } from './unit-runner.ts';
 import {
   INTERRUPTED_BEFORE_START,
@@ -61,100 +52,65 @@ type PendingHoldReply = {
   readonly resolve: (reply: HoldReply | undefined) => void;
 };
 
+interface PairIdentity {
+  readonly testId: string;
+  readonly agent: string;
+  readonly repeat: number;
+}
+
 export interface SchedulerEvents {
   onResult(result: ResultRecord): void;
   onSerialGroup(group: SerialGroupRecord): void;
   onRunError(error: RunError): void;
-  /** A worker asks the run to stop over a run-level configuration failure. */
   onRunAbort(error: RunError): void;
-  /**
-   * The failure limit was reached: the queues were skipped with cause
-   * `failure-limit` and every worker is being interrupted. `failures` is
-   * the count that tripped it.
-   */
   onFailureLimit?(failures: number, limit: number): void;
-  /**
-   * The time limit was reached: the queues were skipped with cause
-   * `time-limit`, the `RUN_TIMEOUT` run error was reported, and every
-   * worker is being interrupted.
-   */
   onTimeLimit?(): void;
-  /** Called when an interval with every running worker held begins or ends. */
   onHoldChange?(heldMs: number, heldSince: number | null): void;
-  /** A worker began executing one test-target pair. */
   onTestStart?(start: PairStart, targetName: string): void;
-  /** Live step progress of one running pair, identified by test id, agent, and repeat. */
-  onProgress?(pair: { testId: string; agent: string; repeat: number }, targetName: string, progress: StepProgress): void;
-  /** Text a worker's process wrote to stdout or stderr, attributed to the pair executing when one was. */
+  onAttemptStarted?(pair: PairIdentity, index: number, targetName: string): void;
+  onAttemptFinished?(pair: PairIdentity, attempt: AttemptRecord, targetName: string): void;
+  onProgress?(pair: PairIdentity, targetName: string, progress: StepProgress): void;
   onOutput?(output: Omit<OutputMessage, 'type'>, targetName: string): void;
-  /** One line a worker's engine `init` reported. */
   onNotice?(message: string, targetName: string): void;
-  /** Phase timings a child-process worker drained after one unit. */
   onDebug?(snapshot: DebugSnapshot): void;
-  /** Model calls a child-process worker drained after one unit. */
   onAiTrace?(snapshot: AiTraceSnapshot): void;
+  onActiveWorkers?(active: number): void;
 }
 
 export interface RunUnitsOptions {
-  /** Per-target work, built once by the runner; see `buildWorkPlans`. */
   readonly plans: readonly TargetWorkPlan[];
-  /** Maximum workers alive at once across all targets. */
   readonly workers: number;
-  /** Failures (failed or timed out results) after which the run stops dispatching and interrupts its workers. */
   readonly maxFailures?: number;
-  /** Time after which the run stops dispatching and interrupts its workers, counted from the scheduler's start. */
   readonly timeLimit?: TimeLimit;
-  /** Budget for a worker to finish an in-flight unit after an interrupt. */
   readonly interruptGraceMs: number;
   readonly interruptSignal: AbortSignal;
-  /**
-   * A forced interrupt: every busy worker is told to dispose its engine at
-   * once instead of finishing its unit, and is killed after `forceGraceMs`.
-   * The runner aborts it only with or after `interruptSignal`.
-   */
+  readonly externalInterruptSignal?: AbortSignal | undefined;
   readonly forceSignal: AbortSignal;
-  /** Budget for a worker to dispose its engine before it is killed. */
   readonly forceGraceMs: number;
   readonly spawn: SpawnUnitRunner;
   readonly events: SchedulerEvents;
-  /**
-   * Answers a worker's held step (`e2e run --step`) or pause: it resolves to
-   * let the step run or the test resume. `signal` aborts when the hold ends
-   * without an answer: the worker cancelled it, its attempt ended, it exited,
-   * or the run was interrupted. A rejection otherwise stops the run with its
-   * error, or fails the test at a pause. While any step is held, the time
-   * limit does not run. `readScreen` asks the worker for the screen at that
-   * wait. The attempt's app log is available through `readLogs` during the wait.
-   */
   readonly beforeStep?: ((step: HeldStep, context: Omit<StepHoldContext, 'show'>) => Promise<void>) | undefined;
-  /** App failures buffered during startup, then delivered while target work remains. */
   readonly subscribeTargetFailures?: (receive: (failure: TargetFailure) => void) => () => void;
 }
 
-/** One failed app command and all targets that declared it. */
 export interface TargetFailure {
   readonly targetNames: readonly string[];
   readonly error: SerializedError;
 }
 
-/** Consecutive worker-boot failures per target before its units are failed. */
 const MAX_INIT_FAILURES = 2;
 
-/** Why a pair of a target whose workers cannot boot never ran. */
 const WORKER_START_FAILED: SkipInfo = {
   cause: 'infrastructure-unavailable',
   reason: 'worker process failed to start',
 };
 
-/** The least time a worker past an attempt deadline gets to answer a ping, however small `cleanupTimeout` is. */
 const MIN_PING_REPLY_MS = 5_000;
 
-/** Whether a worker process died of a signal that interrupts the run, as a Ctrl-C to its process group does. */
 function isInterruptSignal(signal: NodeJS.Signals | null): boolean {
   return signal === 'SIGINT' || signal === 'SIGTERM' || signal === 'SIGHUP';
 }
 
-/** Runs planned units and returns the names of targets interrupted by app exits. */
 export async function runUnits(options: RunUnitsOptions): Promise<ReadonlySet<string>> {
   return new Scheduler(options).run();
 }
@@ -166,24 +122,20 @@ interface TargetUnavailable {
 
 interface TargetState {
   readonly target: ResolvedTarget;
-  /** Worker cap `prepare` reported for this run, when it did. */
   readonly workers: number | undefined;
   readonly setupQueue: WorkUnit[];
   readonly fileQueue: WorkUnit[];
-  /** session name -> id of the setup test that failed to produce it */
   readonly failedSessions: Map<string, string>;
   initFailures: number;
   unavailable: TargetUnavailable | undefined;
+  readonly notices: Set<string>;
 }
 
-/** The attempts of one pair heard ahead of its result. */
 interface PairAttempts {
   readonly finished: AttemptRecord[];
-  /** The index of the attempt that started and has not finished: a crash now is that attempt's. */
   running: number | undefined;
 }
 
-/** The result of a pair from the attempts it finished, with the verdict they reach. */
 function finishedResult(pair: TestTargetPair, attempts: AttemptRecord[]): ResultRecord {
   const last = attempts.at(-1);
   return pairResult(pair, {
@@ -194,9 +146,7 @@ function finishedResult(pair: TestTargetPair, attempts: AttemptRecord[]): Result
   });
 }
 
-/** The attempt a worker announced the deadline of, as the watchdog keeps it. */
 interface WatchedAttempt {
-  /** The pair (`pairKey`) the attempt belongs to. */
   readonly pair: string;
   readonly index: number;
   readonly id: string;
@@ -204,34 +154,22 @@ interface WatchedAttempt {
   readonly timeoutMs: number;
 }
 
-/**
- * One worker and the unit it is executing. Owns its own lifecycle so the
- * scheduler never has to keep a separate record in sync with the transport.
- */
 class SchedulerWorker {
   readonly runner: UnitRunner;
   state: 'starting' | 'idle' | 'busy' | 'retired' = 'starting';
-  /** Unit handed over but not yet acknowledged, while the worker starts up. */
   queued: WorkUnit | undefined;
   unit: WorkUnit | undefined;
-  /** Pairs (`pairKey`) already reported for `unit`, used to synthesize crash results. */
   readonly reported = new Set<string>();
-  /** The pair (`pairKey`) executing now, when one is. */
   inFlightPair: string | undefined;
-  /** Attempts of `unit`'s pairs heard ahead of the pair's result, by `pairKey`: what a crash keeps. */
   readonly attempts = new Map<string, PairAttempts>();
-  /** What was heard of `unit`'s serial groups still running, by group report id: what a crash keeps. */
   readonly serialGroups = new Map<string, SerialGroupProgress>();
+  readonly deliveredGroups = new Map<string, SerialGroupRecord>();
   sawFailure = false;
   becameReady = false;
-  /** Told to tear down at once by a forced interrupt; its exit is then the one asked for. */
   terminated = false;
-  /** Killed by the scheduler, once a grace budget ran out or over a fatal it reported; its exit is then the one asked for too. */
   killed = false;
-  /** The attempt whose worker stopped answering past its deadline, once the watchdog killed the worker over it. */
   hung: WatchedAttempt | undefined;
   private killTimer: NodeJS.Timeout | undefined;
-  /** The kill timer is the interrupt grace for `unit`, which ends with the unit. */
   private unitGrace = false;
   private watched: WatchedAttempt | undefined;
   private watchTimer: NodeJS.Timeout | undefined;
@@ -255,17 +193,17 @@ class SchedulerWorker {
     });
   }
 
-  /** Sends a unit, saying whether the run has a failure limit, and starts tracking it. */
   dispatch(unit: WorkUnit, answersFailures: boolean): void {
     this.state = 'busy';
     this.unit = unit;
     this.reported.clear();
     this.attempts.clear();
     this.serialGroups.clear();
+    this.deliveredGroups.clear();
     this.inFlightPair = undefined;
     this.sawFailure = false;
     const pairs: WirePair[] = unit.pairs.map((pair) => ({
-      test: pair.test,
+      test: testIdentity(pair.test),
       agent: pair.agent,
       repeat: pair.repeat,
       options: pair.options,
@@ -282,16 +220,11 @@ class SchedulerWorker {
     });
   }
 
-  /** Asks for a graceful exit and force-kills if it takes too long. */
   shutdown(graceMs: number, preserveResources: boolean): void {
     this.runner.send({ type: 'shutdown', ...(preserveResources ? { preserveResources: true } : {}) });
     this.killAfter(graceMs);
   }
 
-  /**
-   * Asks for immediate engine disposal and force-kills once the budget is
-   * spent, replacing the interrupt grace a busy worker was given.
-   */
   terminate(graceMs: number): void {
     this.terminated = true;
     this.runner.send({ type: 'terminate' });
@@ -299,11 +232,6 @@ class SchedulerWorker {
     this.killAfter(graceMs);
   }
 
-  /**
-   * Kills the worker once `graceMs` has passed. Grace budgets are sums of
-   * configured timeouts, so the delay is capped at what a timer can wait:
-   * `setTimeout` fires a longer one at once.
-   */
   private killAfter(graceMs: number): void {
     if (this.killTimer !== undefined || !this.runner.alive) return;
     this.killTimer = setTimeout(() => {
@@ -313,19 +241,16 @@ class SchedulerWorker {
     this.killTimer.unref();
   }
 
-  /** Kills the worker if its unit has not ended `graceMs` after an interrupt. */
   graceUnit(graceMs: number): void {
     if (this.killTimer !== undefined) return;
     this.killAfter(graceMs);
     this.unitGrace = this.killTimer !== undefined;
   }
 
-  /** The unit ended: the interrupt grace for it no longer applies, other kill timers stand. */
   endUnitGrace(): void {
     if (this.unitGrace) this.clearKillTimer();
   }
 
-  /** The attempts heard of one of `unit`'s pairs, started on first word of them. */
   pairAttempts(key: string): PairAttempts {
     let attempts = this.attempts.get(key);
     if (attempts === undefined) {
@@ -335,7 +260,6 @@ class SchedulerWorker {
     return attempts;
   }
 
-  /** The progress of one of `unit`'s serial groups, started on first word of it. */
   serialGroup(groupId: string): SerialGroupProgress {
     let progress = this.serialGroups.get(groupId);
     if (progress === undefined) {
@@ -352,15 +276,6 @@ class SchedulerWorker {
     this.killTimer = undefined;
   }
 
-  /**
-   * The watchdog over one attempt. The worker enforces the test timeout with
-   * timers in its own process, which a body that blocks the event loop
-   * (`while (true) {}`) never lets fire. From the deadline on, the worker is
-   * pinged once per cleanup budget (at least `MIN_PING_REPLY_MS`) for as
-   * long as the attempt lasts, teardown included: one still tearing it down
-   * answers and goes on, one that has not answered by the next ping is
-   * killed, and the attempt is the one it hung in.
-   */
   watch(message: AttemptDeadlineMessage): void {
     this.unwatch();
     this.watched = {
@@ -385,12 +300,10 @@ class SchedulerWorker {
     this.watchAfter(message.remainingMs ?? message.timeoutMs, check);
   }
 
-  /** The worker answered a ping: its event loop turns. */
   pong(): void {
     this.awaitingPong = false;
   }
 
-  /** Stops watching the attempt: it ended, or the worker is gone. */
   unwatch(): void {
     if (this.watchTimer !== undefined) clearTimeout(this.watchTimer);
     this.watchTimer = undefined;
@@ -411,50 +324,30 @@ type SchedulerHold = {
 
 class Scheduler {
   private readonly targets = new Map<string, TargetState>();
-  /** Every worker that has not exited yet, retired ones included. */
   private readonly workers: SchedulerWorker[] = [];
   private wake: (() => void) | undefined;
   private interruptBroadcast = false;
   private forceBroadcast = false;
-  /** Failed and timed-out results so far, counted toward `maxFailures`. */
   private failures = 0;
-  /**
-   * The skip the work left undone gets once the failure or time limit
-   * stopped the run; from then on the scheduler interrupts as if the signal
-   * had fired.
-   */
   private stopSkip: SkipInfo | undefined;
-  /** The workers alive when the first one died of an interrupt signal before it was ready; see `excusedSignal`. */
   private signalledWave: Set<SchedulerWorker> | undefined;
-  /** Steps waiting for `beforeStep`, by hold id: the worker holding each, and what ends its wait. */
   private readonly holds = new Map<string, SchedulerHold>();
 
   private readonly attachments = new StepAttachmentRelay(() => this.interrupting);
 
-  /** Pending reads of a held attempt, keyed by request ID. */
   private readonly holdReplies = new Map<string, PendingHoldReply>();
-  /** When the time limit is reached, 0 when it is not running; every hold pushes it back by how long it lasted. */
   private timeLimitDue = 0;
   private timeLimitTimer: NodeJS.Timeout | undefined;
   private timeLimitHeldSince: number | undefined;
-  /** Start of the current interval with every running worker held. */
   private heldSince: number | undefined;
-  /** Time in completed intervals when all running workers were held. */
   private heldMs = 0;
 
   constructor(private readonly options: RunUnitsOptions) {}
 
-  /** Whether dispatch has ended for good: the interrupt signal fired, or the run stopped at its failure or time limit. */
   private get interrupting(): boolean {
     return this.options.interruptSignal.aborted || this.stopSkip !== undefined;
   }
 
-  /**
-   * Every result leaves through here, so the failure count is one number
-   * however the result came about: a worker's verdict, a synthesized crash,
-   * or a skip. Reaching the limit stops the run at once. Returns whether the
-   * result was a counted failure the run goes on after.
-   */
   private report(result: ResultRecord): boolean {
     this.options.events.onResult(result);
     if (!countsTowardFailureLimit(result.status)) return false;
@@ -467,10 +360,6 @@ class Scheduler {
     return !this.interrupting;
   }
 
-  /**
-   * Stops the run at its time limit with a `RUN_TIMEOUT` run error, unless
-   * an interrupt or the failure limit already ended dispatch.
-   */
   private timeUp(limit: TimeLimit): void {
     if (this.interrupting) return;
     const skip = timeLimitSkip(limit);
@@ -480,23 +369,16 @@ class Scheduler {
     this.options.events.onTimeLimit?.();
   }
 
-  /**
-   * Stops the run at a limit: every queued pair is skipped with `skip`, and
-   * the loop wakes to interrupt the workers the way the interrupt signal
-   * would.
-   */
   private stopEarly(skip: SkipInfo): void {
     this.stopSkip = skip;
     for (const state of this.targets.values()) this.skipQueues(state, skip);
     this.wakeUp();
   }
 
-  /** Whether the run has a failure limit, so its workers wait for an answer to each failure they report. */
   private get answersFailures(): boolean {
     return this.options.maxFailures !== undefined;
   }
 
-  /** Empties a target's queues, reporting every pair they held as skipped for `skip`. */
   private skipQueues(state: TargetState, skip: SkipInfo): void {
     const units = [...state.setupQueue, ...state.fileQueue];
     state.setupQueue.length = 0;
@@ -516,10 +398,8 @@ class Scheduler {
         failedSessions: new Map(),
         initFailures: 0,
         unavailable: undefined,
+        notices: new Set(),
       });
-      // Every pair a plan holds leaves through `report` exactly once, an
-      // interrupt included: the non-run ones now, the queued ones when they
-      // run or when the interrupt skips them.
       for (const pair of plan.immediate) this.report(nonRunResult(pair));
     }
 
@@ -546,7 +426,6 @@ class Scheduler {
     } finally {
       unsubscribe?.();
       clearTimeout(this.timeLimitTimer);
-      // A hold that ends while the workers drain must not start the limit's timer again.
       this.timeLimitDue = 0;
       this.options.interruptSignal.removeEventListener('abort', onInterrupt);
       this.options.forceSignal.removeEventListener('abort', onInterrupt);
@@ -555,7 +434,6 @@ class Scheduler {
     return new Set([...this.targets.values()].filter((state) => state.unavailable?.kind === 'app-exit').map((state) => state.target.name));
   }
 
-  /** Stops only owners that still have test work, reporting one error for the shared command. */
   private appExited(failure: TargetFailure): void {
     if (this.interrupting) return;
     const affected: TargetState[] = [];
@@ -572,14 +450,12 @@ class Scheduler {
     this.wakeUp();
   }
 
-  /** Whether a target still owns queued work or pairs that have not reported a result. */
   private hasPendingWork(state: TargetState): boolean {
     return state.setupQueue.length > 0 || state.fileQueue.length > 0 || this.workers.some((worker) =>
       worker.targetName === state.target.name && (worker.queued !== undefined || worker.unit?.pairs.some((pair) => !worker.reported.has(pairKey(pair.test.id, pair.agent, pair.repeat))) === true),
     );
   }
 
-  /** Stops the run once the time limit is due, checking again at the new due time after a hold pushed it back. */
   private checkTimeLimit(limit: TimeLimit): void {
     clearTimeout(this.timeLimitTimer);
     this.timeLimitTimer = undefined;
@@ -589,12 +465,6 @@ class Scheduler {
     else this.timeUp(limit);
   }
 
-  /**
-   * Asks `beforeStep` about a worker's held step or pause, and releases it
-   * when the answer is yes. Nothing asks once the run is interrupted: the
-   * worker's interrupt cancels the hold, and a prompt then would be one
-   * nobody answers. A rejection at a pause fails the test there.
-   */
   private hold(
     worker: SchedulerWorker,
     holdId: string,
@@ -615,7 +485,6 @@ class Scheduler {
 
     const request = (type: HoldRequestMessage['type']): Promise<HoldReply | undefined> =>
       new Promise((resolve) => {
-        // The wait has ended or its worker is gone, so no reply can arrive.
         if (signal.aborted || !this.holds.has(holdId) || !worker.runner.alive) {
           resolve(undefined);
           return;
@@ -637,14 +506,12 @@ class Scheduler {
       },
     };
 
-    // Called inside the chain, so a hook that throws stops the run like one that rejects.
     const { number, ...details } = step;
     const held = { ...details, attachId };
     Promise.resolve()
       .then(() => beforeStep(held, { number, signal, labels: attachmentLabels, ...reads, attach: this.attachments.attach }))
       .then(
         () => {
-          // An answer that came after the hold ended (an interrupt, say) lets nothing run.
           if (this.endHold(holdId, 'the test resumed') && !signal.aborted && worker.runner.alive) {
             worker.runner.send({ type: 'step-release', holdId });
           }
@@ -659,10 +526,6 @@ class Scheduler {
       );
   }
 
-  /**
-   * Releases a hold and ends its attachment. Returns false if the hold already ended.
-   * The time limit runs again when the last hold ends.
-   */
   private endHold(holdId: string, reason: string): boolean {
     const hold = this.holds.get(holdId);
 
@@ -695,7 +558,6 @@ class Scheduler {
     return true;
   }
 
-  /** Updates the run duration when all running workers enter or leave a hold. */
   private updateHeldTime(): void {
     if (this.holds.size === 0 && this.heldSince === undefined) return;
 
@@ -713,9 +575,7 @@ class Scheduler {
     }
   }
 
-  /** Ends the waits of one hold, or of every hold a worker has, with no answer: its prompt goes away. */
   private cancelHolds(reason: string, match: (holdId: string, worker: SchedulerWorker) => boolean): void {
-    // Deleting the entry being visited is safe while iterating a Map.
     for (const [holdId, hold] of this.holds) {
       if (!match(holdId, hold.worker)) continue;
       this.endHold(holdId, reason);
@@ -729,26 +589,15 @@ class Scheduler {
     resolve?.();
   }
 
-  /**
-   * Stops dispatch for good and reports every pair no worker has started:
-   * the queues, and the unit a worker still starting was handed. A run
-   * stopped at its failure or time limit skipped its queues with that reason when it
-   * stopped and tells the workers why, so the pairs they have not started
-   * carry it too; a plain interrupt skips them as interrupted before they
-   * started, the skip `--last-failed` reads as work to run again.
-   */
   private broadcastInterrupt(): void {
     if (!this.interrupting || this.interruptBroadcast) return;
     this.interruptBroadcast = true;
     const skip = this.stopSkip ?? INTERRUPTED_BEFORE_START;
     for (const state of this.targets.values()) this.skipQueues(state, skip);
-    // Snapshot first: retiring a worker mutates `this.workers`, and iterating
-    // the live array would skip entries as they are spliced out.
     const live = [...this.workers];
     for (const worker of live) this.interruptWorker(worker, this.stopSkip);
   }
 
-  /** Interrupts one worker and reports any unit it has not started. */
   private interruptWorker(worker: SchedulerWorker, skip: SkipInfo | undefined): void {
     this.cancelHolds('the run was interrupted', (_, holder) => holder === worker);
     worker.runner.send({ type: 'interrupt', ...(skip === undefined ? {} : { skip }) });
@@ -765,16 +614,9 @@ class Scheduler {
     else this.retire(worker, false);
   }
 
-  /**
-   * The forced interrupt: no worker gets to finish its unit any more. Each
-   * busy one disposes its engine now and is killed after the force budget,
-   * however long the unit's own grace still had to run. A live retired
-   * worker also receives it to revoke resource reuse during disposal.
-   */
   private broadcastForce(): void {
     if (!this.options.forceSignal.aborted || this.forceBroadcast) return;
     this.forceBroadcast = true;
-    // Exits arrive asynchronously, so iterating the live array is safe here.
     for (const worker of this.workers) {
       if (worker.runner.alive) worker.terminate(this.options.forceGraceMs);
     }
@@ -789,13 +631,6 @@ class Scheduler {
     );
   }
 
-  // --- dispatch ---
-
-  /**
-   * Assigns as much work as capacity allows. A unit is always taken off its
-   * queue before a worker is acquired, so a spawn can never be left with
-   * nothing to do.
-   */
   private dispatch(): void {
     if (this.interrupting) return;
     for (;;) {
@@ -805,18 +640,21 @@ class Scheduler {
       if (unit === undefined) continue;
       const worker = this.acquireWorker(state);
       if (worker === undefined) {
-        // No capacity right now; put the unit back at the head of its queue.
         this.returnUnit(state, unit);
         return;
       }
       if (worker.state === 'idle') {
         worker.dispatch(unit, this.answersFailures);
+        this.reportActiveWorkers();
         this.updateHeldTime();
-      } else worker.queued = unit;
+      } else {worker.queued = unit;}
     }
   }
 
-  /** The first target that has a dispatchable unit and could accept a worker. */
+  private reportActiveWorkers(): void {
+    this.options.events.onActiveWorkers?.(this.workers.filter((candidate) => candidate.unit !== undefined).length);
+  }
+
   private nextTarget(): TargetState | undefined {
     for (const state of this.targets.values()) {
       if (this.peekUnit(state) === undefined) continue;
@@ -828,15 +666,10 @@ class Scheduler {
   private peekUnit(state: TargetState): WorkUnit | undefined {
     if (state.unavailable !== undefined) return undefined;
     if (state.setupQueue.length > 0) return state.setupQueue[0];
-    // Ordinary units wait until every setup for this target has finished.
     if (this.hasPendingSetup(state)) return undefined;
     return state.fileQueue[0];
   }
 
-  /**
-   * Setup gating is derived, not counted: a target has pending setups while
-   * any setup unit is queued or in flight for it.
-   */
   private hasPendingSetup(state: TargetState): boolean {
     if (state.setupQueue.length > 0) return true;
     return this.workers.some(
@@ -846,7 +679,6 @@ class Scheduler {
     );
   }
 
-  /** Pops the next unit, applying setup-failure gating; may complete it inline. */
   private takeUnit(state: TargetState): WorkUnit | undefined {
     for (;;) {
       const unit = this.peekUnit(state);
@@ -865,11 +697,6 @@ class Scheduler {
     }
   }
 
-  /**
-   * Puts an untaken unit back so capacity pressure never drops work. A
-   * failed target's queues were already drained and nothing takes from them
-   * again, so its unit skips instead.
-   */
   private returnUnit(state: TargetState, unit: WorkUnit): void {
     if (state.unavailable !== undefined) {
       for (const pair of unit.pairs) this.report(unstartedResult(pair, state.unavailable.skip));
@@ -879,21 +706,17 @@ class Scheduler {
     else state.fileQueue.unshift(unit);
   }
 
-  /** Skip info when a pair's session was not produced by a passing setup. */
   private dependencySkip(
     state: TargetState,
     pair: TestTargetPair,
   ): ReturnType<typeof setupFailedSkip> | undefined {
-    const session = pair.options.session;
-    if (session === undefined) return undefined;
-    const failedSetup = state.failedSessions.get(session);
-    if (failedSetup === undefined) return undefined;
-    return setupFailedSkip(session, failedSetup);
+    for (const session of consumedSessions(pair.options)) {
+      const failedSetup = state.failedSessions.get(session);
+      if (failedSetup !== undefined) return setupFailedSkip(session, failedSetup);
+    }
+    return undefined;
   }
 
-  // --- workers ---
-
-  /** Whether a worker for the target can be obtained without exceeding the run cap or the target's capacity. */
   private canPlaceWork(state: TargetState): boolean {
     if (this.findAvailable(state.target.name) !== undefined) return true;
     if (!this.hasCapacity(state)) return false;
@@ -901,32 +724,15 @@ class Scheduler {
     return this.findRetirableForeignWorker(state.target.name) !== undefined;
   }
 
-  /**
-   * Whether the target may start another worker: fewer of its workers exist
-   * than its engine serves at once, the run cap when it declares no bound.
-   * Derived from the live worker list, like setup gating: a retired worker
-   * counts until its exit is observed, because its surface is in use until
-   * it is gone.
-   */
   private hasCapacity(state: TargetState): boolean {
-    const capacity = state.workers ?? state.target.engine?.workers ?? this.options.workers;
+    const capacity = state.workers ?? this.options.workers;
     return this.workersOf(state.target.name).length < capacity;
   }
 
-  /** Every worker of one target that has not exited yet, retired ones included. */
   private workersOf(targetName: string): SchedulerWorker[] {
     return this.workers.filter((worker) => worker.targetName === targetName);
   }
 
-  /**
-   * A worker for this target, spawning one if the run cap and the target's
-   * capacity allow. Retired workers keep counting against both until they are
-   * gone, so a discarded worker never doubles the number of live surfaces. A
-   * target at its own capacity gets nothing and retires nobody: only one of
-   * its own workers finishing or exiting can make room. At the run cap this
-   * discards an idle worker bound to another target and returns nothing; its
-   * exit wakes the loop and dispatch retries with the freed slot.
-   */
   private acquireWorker(state: TargetState): SchedulerWorker | undefined {
     const available = this.findAvailable(state.target.name);
     if (available !== undefined) return available;
@@ -952,7 +758,6 @@ class Scheduler {
     );
   }
 
-  /** Starts a worker on the lowest slot none of the target's workers holds, so a replacement takes over the slot of the one that exited. */
   private spawn(state: TargetState): SchedulerWorker {
     const taken = new Set(this.workersOf(state.target.name).map((worker) => worker.workerSlot));
     let workerSlot = 0;
@@ -968,19 +773,12 @@ class Scheduler {
     return worker;
   }
 
-  /**
-   * Discards a worker. It stays in `this.workers` (so it keeps counting
-   * against the cap) until its exit is observed. No caller retires a worker
-   * still holding a queued unit: the interrupt broadcast reports and releases
-   * it first, and the others only ever retire idle workers.
-   */
   private retire(worker: SchedulerWorker, preserveResources: boolean): void {
     if (worker.state === 'retired') return;
     worker.state = 'retired';
     worker.shutdown(this.options.forceGraceMs, preserveResources);
   }
 
-  /** Revokes resource reuse without changing the worker's retirement state. */
   private revokeReuse(worker: SchedulerWorker): void {
     worker.shutdown(this.options.forceGraceMs, false);
   }
@@ -1009,6 +807,7 @@ class Scheduler {
         worker.queued = undefined;
         if (queued !== undefined) {
           worker.dispatch(queued, this.answersFailures);
+          this.reportActiveWorkers();
           this.updateHeldTime();
         }
         this.wakeUp();
@@ -1071,6 +870,11 @@ class Scheduler {
         break;
       }
       case 'notice': {
+        if (message.perTarget === true) {
+          const { notices } = this.targetState(worker);
+          if (notices.has(message.message)) break;
+          notices.add(message.message);
+        }
         this.options.events.onNotice?.(message.message, worker.targetName);
         break;
       }
@@ -1089,17 +893,20 @@ class Scheduler {
       }
       case 'serial-group': {
         worker.serialGroups.delete(message.group.id);
+        worker.deliveredGroups.set(message.group.id, message.group);
         this.options.events.onSerialGroup(message.group);
         break;
       }
       case 'attempt-start': {
         worker.pairAttempts(pairKey(message.testId, message.agent, message.repeat)).running = message.index;
+        this.options.events.onAttemptStarted?.({ testId: message.testId, agent: message.agent, repeat: message.repeat }, message.index, worker.targetName);
         break;
       }
       case 'attempt': {
         const attempts = worker.pairAttempts(pairKey(message.testId, message.agent, message.repeat));
         attempts.finished.push(message.attempt);
         attempts.running = undefined;
+        this.options.events.onAttemptFinished?.({ testId: message.testId, agent: message.agent, repeat: message.repeat }, message.attempt, worker.targetName);
         break;
       }
       case 'serial-member': {
@@ -1118,6 +925,7 @@ class Scheduler {
         worker.unit = undefined;
         worker.inFlightPair = undefined;
         worker.endUnitGrace();
+        this.reportActiveWorkers();
         this.updateHeldTime();
         if (unit !== undefined && unit.id !== message.unitId) {
           this.options.events.onRunError({
@@ -1130,12 +938,15 @@ class Scheduler {
           });
         }
         if (worker.state !== 'retired') {
-          // Discard the worker after a failing unit.
           if (worker.killed || this.targetState(worker).unavailable !== undefined) this.retire(worker, false);
           else if (worker.sawFailure) this.retire(worker, !this.interrupting);
           else worker.state = 'idle';
         }
         this.wakeUp();
+        break;
+      }
+      case 'cleanup-error': {
+        this.options.events.onRunError(message.runError);
         break;
       }
       case 'shutdown-done': {
@@ -1147,9 +958,6 @@ class Scheduler {
       case 'fatal': {
         this.options.events.onRunError({ error: message.error });
         worker.killed = true;
-        // It stays alive until its exit is observed and may still report
-        // `ready` or `unit-done`: it must not be handed a unit in the
-        // meantime, which its exit would then skip.
         if (worker.state === 'idle' || worker.state === 'starting') worker.state = 'retired';
         worker.runner.kill();
         break;
@@ -1179,18 +987,20 @@ class Scheduler {
     const state = this.targetState(worker);
     const unit = worker.unit;
     worker.unit = undefined;
+    if (unit !== undefined) this.reportActiveWorkers();
 
-    // A queued unit never reached the worker. Requeue it before any handling
-    // below, so that failing the target drains it along with the rest.
     if (worker.queued !== undefined) {
       this.returnUnit(state, worker.queued);
       worker.queued = undefined;
     }
 
     if (unit !== undefined) {
-      // A worker the scheduler told to stop and then killed when its grace
-      // ran out exited as asked; only an exit nobody asked for is an error.
-      if (!worker.terminated && !worker.killed && state.unavailable?.kind !== 'app-exit') {
+      const externalInterrupt = (this.options.externalInterruptSignal ?? this.options.interruptSignal).aborted;
+      const asked =
+        worker.terminated ||
+        worker.killed ||
+        (externalInterrupt && (isInterruptSignal(signal) || signal === 'SIGKILL'));
+      if (!asked && state.unavailable?.kind !== 'app-exit') {
         this.options.events.onRunError({
           error: serializeError(
             new InfrastructureError(
@@ -1200,56 +1010,31 @@ class Scheduler {
           ),
         });
       }
-      this.synthesizeCrashResults(state, worker, unit, active);
-    } else if (tracked && !worker.becameReady && state.unavailable === undefined && !this.interrupting && !this.excusedSignal(worker, signal)) {
-      // The interrupt retires every worker still starting; those exits were
-      // asked for and say nothing about whether the target can boot.
-      state.initFailures += 1;
-      if (state.initFailures >= MAX_INIT_FAILURES) this.failTarget(state, { kind: 'worker-start', skip: WORKER_START_FAILED });
+      this.synthesizeCrashResults(state, worker, unit, active, asked);
+    } else if (tracked && !worker.becameReady && state.unavailable === undefined) {
+      if (!this.interrupting && !this.excusedSignal(worker, signal)) {
+        state.initFailures += 1;
+        if (state.initFailures >= MAX_INIT_FAILURES) this.failTarget(state, { kind: 'worker-start', skip: WORKER_START_FAILED });
+      }
     }
     this.wakeUp();
   }
 
-  /**
-   * Whether a worker that died of `signal` before it was ready is excused as
-   * interrupted: a terminal Ctrl-C reaches every worker still loading before
-   * it ignores the signal, and the runner's own interrupt may land only after
-   * those exits. One signal reaches the workers alive at that moment, so only
-   * they are excused; a replacement that dies of a signal too is a boot
-   * failure like any other, and a target that kills its own workers still
-   * fails after `MAX_INIT_FAILURES`.
-   */
   private excusedSignal(worker: SchedulerWorker, signal: NodeJS.Signals | null): boolean {
     if (!isInterruptSignal(signal)) return false;
     this.signalledWave ??= new Set([...this.workers, worker]);
     return this.signalledWave.has(worker);
   }
 
-  /**
-   * Emits records for a unit whose worker died before reporting it done.
-   * Attempts the worker finished stand. The test in flight gets a
-   * `WORKER_CRASH` attempt after them when the crash landed during an
-   * attempt; one between attempts (an `afterAll` after the last) is recorded
-   * on the last attempt instead, whose cleanup it forced. A serial group in
-   * flight gets a failed group attempt after its finished ones. A worker the
-   * run's interrupt stopped charges no crash: a test keeps the attempts it
-   * finished and the verdict they reach, as a retry the interrupt cut short
-   * does, and a serial group's attempt in flight is recorded interrupted.
-   *
-   * A worker the watchdog killed hung in one attempt: that attempt timed out
-   * (`TEST_TIMEOUT`, after the attempts before it, never retried), and the
-   * unit's tests it never reached run on a fresh worker, as they would have
-   * after a timeout the worker enforced itself. Only the rest of a serial
-   * group it hung in is lost with it.
-   */
   private synthesizeCrashResults(
     state: TargetState,
     worker: SchedulerWorker,
     unit: WorkUnit,
     active: WatchedAttempt | undefined,
+    asked: boolean,
   ): void {
     const appExited = state.unavailable?.kind === 'app-exit';
-    const interrupted = appExited || (this.interrupting && (worker.terminated || worker.killed));
+    const interrupted = appExited || (this.interrupting && asked);
     const skip = state.unavailable?.skip ?? this.stopSkip ?? INTERRUPTED_BEFORE_START;
     const crash = serializeError(new InfrastructureError('WORKER_CRASH', 'worker process exited during this test'));
     const hung = appExited ? undefined : worker.hung;
@@ -1258,6 +1043,13 @@ class Scheduler {
       hungPair?.test.serialId === undefined
         ? undefined
         : serialGroupId(hungPair.test.serialId, worker.targetName, hungPair.agent, hungPair.repeat);
+    const settleGroup = (groupId: string, members: readonly TestTargetPair[]) => {
+      const progress = worker.serialGroups.get(groupId);
+      if (progress === undefined) return undefined;
+      if (hung !== undefined && groupId === hungGroupId) return progress.crashed(members, state.target, hangError(hung), 'timed-out');
+      if (interrupted) return progress.interrupted(members, state.target, skip);
+      return progress.crashed(members, state.target, crash, 'failed');
+    };
     const settledGroups = new Set<string>();
     const rescheduled: TestTargetPair[] = [];
     for (const pair of unit.pairs) {
@@ -1270,11 +1062,15 @@ class Scheduler {
         const members = unit.pairs.filter(
           (member) => member.test.serialId === serialId && member.agent === pair.agent && member.repeat === pair.repeat,
         );
-        const progress = worker.serialGroups.get(groupId);
-        let settled: ReturnType<SerialGroupProgress['crashed']>;
-        if (hung !== undefined && groupId === hungGroupId) settled = progress?.crashed(members, state.target, hangError(hung), 'timed-out');
-        else if (interrupted) settled = progress?.interrupted(members, state.target, skip);
-        else settled = progress?.crashed(members, state.target, crash, 'failed');
+        const delivered = worker.deliveredGroups.get(groupId);
+        if (delivered !== undefined) {
+          settledGroups.add(groupId);
+          for (const result of memberResults(delivered, members)) {
+            if (!worker.reported.has(pairKey(result.test.id, result.agent, result.repeat))) this.report(result);
+          }
+          continue;
+        }
+        const settled = settleGroup(groupId, members);
         if (settled !== undefined) {
           settledGroups.add(groupId);
           this.options.events.onSerialGroup(settled.group);
@@ -1349,7 +1145,6 @@ class Scheduler {
     if (rescheduled.length > 0) this.returnUnit(state, { ...unit, pairs: rescheduled });
   }
 
-  /** A crashed setup never persisted its sessions; dependents must skip. */
   private markSessionsFailed(state: TargetState, pair: TestTargetPair): void {
     if (pair.test.kind !== 'setup') return;
     for (const session of pair.test.sessions) {
@@ -1357,10 +1152,6 @@ class Scheduler {
     }
   }
 
-  /**
-   * Drains an unavailable target's queues. An app exit also interrupts its
-   * workers; a boot failure is recorded once before returned units skip.
-   */
   private failTarget(state: TargetState, unavailable: TargetUnavailable): void {
     if (state.unavailable === undefined && unavailable.kind === 'worker-start') {
       this.options.events.onRunError({
@@ -1378,7 +1169,6 @@ class Scheduler {
     for (const worker of this.workersOf(state.target.name)) this.interruptWorker(worker, unavailable.skip);
   }
 
-  /** Shuts every remaining worker down, force-killing stragglers. */
   private async drain(): Promise<void> {
     const remaining = [...this.workers];
     for (const worker of remaining) {
@@ -1388,7 +1178,6 @@ class Scheduler {
   }
 }
 
-/** Why the watchdog killed a worker that hung in `hung`. */
 function hangError(hung: WatchedAttempt): SerializedError {
   return serializeError(
     new TestTimeoutError(
@@ -1397,11 +1186,6 @@ function hangError(hung: WatchedAttempt): SerializedError {
   );
 }
 
-/**
- * The attempt a worker the watchdog killed hung in. It ends the pair's
- * attempts: a body that blocked the event loop once does so again, so it is
- * not retried.
- */
 function hungAttempt(hung: WatchedAttempt): AttemptRecord {
   return {
     id: hung.id,
@@ -1417,7 +1201,6 @@ function hungAttempt(hung: WatchedAttempt): AttemptRecord {
   };
 }
 
-/** An interrupted attempt synthesized when an app exit stops its worker. */
 function interruptedAttempt(active: WatchedAttempt | undefined, index: number): AttemptRecord {
   return {
     id: active?.id ?? uuidv7(),

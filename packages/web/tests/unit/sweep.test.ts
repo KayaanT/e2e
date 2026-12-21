@@ -1,5 +1,3 @@
-/** `releaseEach`: every lease released at once, sorted into released, already gone, and failed. */
-
 import { describe, expect, it } from 'vitest';
 import { releaseEach } from '../../src/sweep.ts';
 

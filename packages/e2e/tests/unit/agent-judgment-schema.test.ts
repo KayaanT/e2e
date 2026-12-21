@@ -1,10 +1,3 @@
-/**
- * `validateJudgmentResponse` and `schema/agent-judgment-v2.schema.json` give
- * the same answer for every input. The schema wins on divergence, so a case
- * that fails here is a runtime bug. The provider-facing `JUDGMENT_SCHEMA`,
- * the copy the model is asked to fill, is held to the same answers.
- */
-
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

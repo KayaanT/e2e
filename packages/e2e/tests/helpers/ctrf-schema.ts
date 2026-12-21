@@ -1,12 +1,3 @@
-/**
- * Validates a CTRF document against the CTRF 0.3.0 schema vendored in
- * `tests/fixtures/ctrf/` (ctrf-io/ctrf at tag v0.3.0, MIT, license beside it),
- * plus the rules on `retries` and `retryAttempts` the spec states and the
- * schema cannot: `retries` equals the number of earlier attempts, which are
- * numbered from 1. Stricter than the spec, which allows `retries: 0`: e2e
- * leaves both fields out when there are none.
- */
-
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -24,7 +15,6 @@ interface CtrfTestShape {
   retryAttempts?: { attempt: number }[];
 }
 
-/** Asserts the document is schema-valid CTRF 0.3.0 that keeps the retry rules; throws with details otherwise. */
 export function assertValidCtrf(document: unknown): void {
   if (validator === undefined) {
     const ajv = new Ajv({ allErrors: true, strict: false });

@@ -4,7 +4,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { describe, expect, it } from 'vitest';
 import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
-import { ManagedProcess } from '@e2e-dev/core/lib/run/managed-process';
+import { ManagedProcess } from '../../src/run/managed-process.ts';
 import { freePort } from '../helpers/free-port.ts';
 
 const SERVER_SCRIPT = `
@@ -60,7 +60,6 @@ describe('ManagedProcess', () => {
     await app.start();
     const stoppedAt = Date.now();
     await app.stop();
-    // shutdownTimeout (2s) + kill; anything much longer means the escalation hung.
     expect(Date.now() - stoppedAt).toBeLessThan(10_000);
     expect(await isReachable(`http://127.0.0.1:${port}/`)).toBe(false);
   });
@@ -89,8 +88,7 @@ describe('ManagedProcess', () => {
       await app.stop();
     } finally {
       await app.stop();
-      // Also release the owned descendant when the regression runs before the fix.
-      try { process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 'SIGKILL'); } catch { /* already gone */ }
+      try { process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 'SIGKILL'); } catch { }
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -126,7 +124,7 @@ describe('ManagedProcess', () => {
       expect(await isReachable(`http://127.0.0.1:${port}/`)).toBe(false);
     } finally {
       await app.stop();
-      try { process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 'SIGKILL'); } catch { /* already gone */ }
+      try { process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 'SIGKILL'); } catch { }
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

@@ -1,4 +1,3 @@
-/** The payload of a JWT, or undefined when the token is not one. Signatures are not checked: the values only steer requests. */
 export function decodeJwtPayload(token: string): Record<string, unknown> | undefined {
   const parts = token.split('.');
   if (parts.length !== 3) return undefined;

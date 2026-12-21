@@ -1,6 +1,5 @@
 import { createServer } from 'node:net';
 
-/** A loopback port nothing listens on right now, for an app command's readiness endpoint. */
 export async function freePort(): Promise<number> {
   const server = createServer();
   await new Promise<void>((resolve, reject) => {

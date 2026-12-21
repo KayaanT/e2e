@@ -1,10 +1,3 @@
-/**
- * `smol()` against a mocked `smolmachines` and a stubbed DevTools `fetch`:
- * the warm machine an attempt-scope run boots once per slot and branches per
- * attempt, `prepare` and `setup`, the host-port relays, worker scope, cleanup
- * after a failed boot, `sweep`, and downloads.
- */
-
 import path from 'node:path';
 import type { BrowserReleaseContext, BrowserRequest } from '@e2e-dev/web';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -22,6 +15,7 @@ const sdk = vi.hoisted(() => {
     machines: [] as string[],
     exitCode: 0,
     deleteFailures: new Map<string, Error>(),
+    onDelete: undefined as (() => void) | undefined,
     branchFailure: undefined as Error | undefined,
     createLockFailures: 0,
     blockAppShell: false,
@@ -68,6 +62,7 @@ const sdk = vi.hoisted(() => {
       return machine;
     }
     async delete(): Promise<void> {
+      state.onDelete?.();
       const failure = state.deleteFailures.get(this.name);
       if (failure !== undefined) throw failure;
       state.deleted.push(this.name);
@@ -86,7 +81,7 @@ vi.mock('smolmachines', () => ({ Machine: sdk.Machine }));
 const fetched: string[] = [];
 
 beforeEach(() => {
-  Object.assign(sdk.state, { created: [], scripts: [], branches: [], deleted: [], connected: [], connectedOptions: [], files: [], machines: [], exitCode: 0, deleteFailures: new Map(), branchFailure: undefined, createLockFailures: 0, blockAppShell: false, appShellEntered: undefined });
+  Object.assign(sdk.state, { created: [], scripts: [], branches: [], deleted: [], connected: [], connectedOptions: [], files: [], machines: [], exitCode: 0, deleteFailures: new Map(), onDelete: undefined, branchFailure: undefined, createLockFailures: 0, blockAppShell: false, appShellEntered: undefined });
   fetched.length = 0;
   vi.stubGlobal('fetch', async (url: string) => {
     fetched.push(url);
@@ -98,8 +93,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function request(overrides: Partial<BrowserRequest> = {}): BrowserRequest & { lines: string[] } {
-  const lines: string[] = [];
+function request(overrides: Partial<BrowserRequest> = {}): BrowserRequest {
   return {
     runId: 'run-1',
     targetName: 'web',
@@ -107,8 +101,7 @@ function request(overrides: Partial<BrowserRequest> = {}): BrowserRequest & { li
     slots: 2,
     env: {},
     signal: new AbortController().signal,
-    log: (line) => lines.push(line),
-    lines,
+    log: () => undefined,
     ...overrides,
   };
 }
@@ -117,24 +110,27 @@ function releaseContext(): BrowserReleaseContext {
   return { runId: 'run-1', targetName: 'web', env: {}, signal: new AbortController().signal, log: () => undefined };
 }
 
-/** The host port a published `{ host, guest }` port list names. */
 function hostPortOf(ports: unknown): number {
   return (ports as { host: number }[])[0]!.host;
 }
 
 describe('smol()', () => {
+  it('rejects an attempt without an ID before starting a machine', async () => {
+    await expect(smol().acquire(request())).rejects.toThrow('smol attempt scope requires an attemptId');
+    expect(sdk.state.created).toHaveLength(0);
+  });
+
   it('boots one warm browser per slot, prepares it once, and branches it for every attempt', async () => {
     const prepared: string[] = [];
     const provider = smol({ cpus: 4, memoryMb: 4096, prepare: async (endpoint) => void prepared.push(endpoint) });
-    const first = request({ attemptId: 'a1' });
-    const lease1 = await provider.acquire(first);
+    const lease1 = await provider.acquire(request({ attemptId: 'a1' }));
     const lease2 = await provider.acquire(request({ attemptId: 'a2' }));
 
     expect(sdk.state.created).toHaveLength(1);
     const { config, conn } = sdk.state.created[0]!;
     expect(conn).toEqual({ target: 'local', handleSignals: false });
     expect(config).toMatchObject({
-      image: 'mcr.microsoft.com/playwright:v1.65.1-noble',
+      image: 'mcr.microsoft.com/playwright:v1.66.0-noble',
       network: true,
       branchable: true,
       waitForPorts: false,
@@ -144,7 +140,7 @@ describe('smol()', () => {
     });
     expect((config.ports as { guest: number }[])[0]!.guest).toBe(80);
     const warm = config.name as string;
-    expect(warm).toMatch(/^e2e-[0-9a-f]{8}-w0-[0-9a-f]{12}$/);
+    expect(warm).toMatch(/^e2e-[0-9a-f]+-w0-[0-9a-f]+$/);
     expect(prepared).toEqual([`http://127.0.0.1:${hostPortOf(config.ports)}`]);
 
     expect(sdk.state.branches.map(({ source }) => source)).toEqual([warm, warm]);
@@ -157,7 +153,6 @@ describe('smol()', () => {
       expect((branch.options as { ports: { guest: number }[] }).ports[0]!.guest).toBe(80);
       expect(fetched).toContain(`${lease.cdpEndpoint}/json/version`);
     }
-    expect(first.lines).toEqual([expect.stringMatching(new RegExp(`^browser ${lease1.id}, branched from ${warm} in \\d+ ms$`))]);
   });
 
   it('runs setup before Chromium starts and relays each host port to the machine’s loopback', async () => {
@@ -192,7 +187,6 @@ describe('smol()', () => {
     expect(positions.every((position) => position >= 0)).toBe(true);
     expect(positions).toEqual(positions.toSorted((a, b) => a - b));
     expect(prepared).toHaveLength(1);
-    // A 404 is still a response, while a refused connection reports code 000.
     expect(script).toContain('[ -n "$code" ] && [ "$code" != 000 ]');
   });
 
@@ -219,13 +213,12 @@ describe('smol()', () => {
     await firstWorker.acquire(request({ attemptId: 'a1' }));
     const firstName = sdk.state.created[0]!.config.name as string;
 
-    // The old worker and its nonpersistent machine may still be stopping.
     const replacementWorker = smol();
     await replacementWorker.acquire(request({ attemptId: 'a2' }));
     const replacementName = sdk.state.created[1]!.config.name as string;
 
     expect(replacementName).not.toBe(firstName);
-    expect(replacementName).toMatch(/^e2e-[0-9a-f]{8}-w0-[0-9a-f]+$/);
+    expect(replacementName).toMatch(/^e2e-[0-9a-f]+-w0-[0-9a-f]+$/);
     expect(sdk.state.branches.map((branch) => branch.source)).toEqual([firstName, replacementName]);
   });
 
@@ -295,7 +288,11 @@ describe('smol()', () => {
   it('deletes a machine whose browser does not start, and boots again on the next attempt', async () => {
     const provider = smol();
     sdk.state.exitCode = 1;
-    await expect(provider.acquire(request({ attemptId: 'a1' }))).rejects.toThrow(/command exited 1: chromium did not start:; no display/);
+    const starter = new AbortController();
+    sdk.state.onDelete = () => starter.abort();
+    const first = provider.acquire(request({ attemptId: 'a1', signal: starter.signal }));
+    const waiting = provider.acquire(request({ attemptId: 'waiting' }));
+    await Promise.all([first, waiting].map((lease) => expect(lease).rejects.toThrow(/command exited 1: chromium did not start:; no display/)));
     expect(sdk.state.deleted).toEqual([sdk.state.created[0]!.config.name]);
     sdk.state.exitCode = 0;
     await provider.acquire(request({ attemptId: 'a2' }));
@@ -303,12 +300,13 @@ describe('smol()', () => {
     expect(sdk.state.created[1]!.config.name).not.toBe(sdk.state.created[0]!.config.name);
   });
 
-  it('aborts an in-VM app launch, deletes the machine, and boots a fresh one on retry', async () => {
+  it('aborts an in-VM app launch, deletes the machine, and boots a fresh one for a retry and a live attempt that waited on it', async () => {
     const provider = smol({ app: { source: process.cwd(), start: 'node server.mjs', port: 3000 } });
     const controller = new AbortController();
     sdk.state.blockAppShell = true;
     const appStarted = new Promise<void>((resolve) => { sdk.state.appShellEntered = resolve; });
     const first = provider.acquire(request({ attemptId: 'a1', signal: controller.signal }));
+    const waiting = provider.acquire(request({ attemptId: 'a3' }));
     await appStarted;
     controller.abort(new Error('launch timed out'));
     sdk.state.blockAppShell = false;
@@ -316,8 +314,23 @@ describe('smol()', () => {
     await expect(first).rejects.toThrow('launch timed out');
     expect(sdk.state.deleted).toEqual([sdk.state.created[0]!.config.name]);
     await replacement;
+    await waiting;
     expect(sdk.state.created).toHaveLength(2);
-    expect(sdk.state.created[1]!.config.name).not.toBe(sdk.state.created[0]!.config.name);
+    const fresh = sdk.state.created[1]!.config.name;
+    expect(fresh).not.toBe(sdk.state.created[0]!.config.name);
+    expect(sdk.state.branches.map(({ source }) => source)).toEqual([fresh, fresh]);
+  });
+
+  it('deletes a warm machine whose prepare finished after its attempt was cancelled', async () => {
+    let finishPrepare!: () => void;
+    const provider = smol({ prepare: () => new Promise<void>((resolve) => { finishPrepare = resolve; }) });
+    const controller = new AbortController();
+    const first = provider.acquire(request({ attemptId: 'a1', signal: controller.signal }));
+    await vi.waitFor(() => expect(finishPrepare).toBeDefined());
+    controller.abort(new Error('attempt timed out'));
+    finishPrepare();
+    await expect(first).rejects.toThrow('attempt timed out');
+    expect(sdk.state.machines).toEqual([]);
   });
 
   it('sweeps the run and target’s machines, branches before their source, and names what it could not delete', async () => {

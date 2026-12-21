@@ -1,7 +1,7 @@
 ---
 title: Cloudflare Browser Run
 sidebarTitle: Browser Run
-description: Rode alvos web no Chromium hospedado da Cloudflare com o provedor de navegadores browserRun().
+description: "Rode testes web do e2e no Chromium hospedado do Cloudflare Browser Run com o provedor de navegadores browserRun() de @e2e-dev/browser-run."
 ---
 
 `browserRun()` de `@e2e-dev/browser-run` dá a cada slot de worker, ou a cada tentativa de teste, um navegador Chromium hospedado pela Cloudflare.
@@ -58,7 +58,7 @@ O tempo limite conta o tempo sem comandos CDP, mesmo com a conexão aberta. Aume
 
 O escopo por worker cria um contexto isolado para cada tentativa.
 O escopo por tentativa usa o contexto padrão do navegador novo e permite reconectar a esse navegador depois de uma queda do transporte.
-Os [limites de provedores por tentativa](/reference/web) se aplicam.
+Os [limites de provedores por tentativa](/reference/web#hosted-browsers) se aplicam.
 
 As sessões são excluídas no encerramento. Se o runner sair antes da limpeza, o tempo limite de inatividade encerra o navegador.
 
@@ -67,7 +67,7 @@ As sessões são excluídas no encerramento. Se o runner sair antes da limpeza, 
 Chromium, navegação, localizadores, rotas de rede, cookies, capturas de tela e o vídeo de screencast da engine web usam CDP.
 Os cabeçalhos de autorização do CDP autenticam a conexão com o navegador e não viram cabeçalhos das requisições da página.
 
-A navegação pelo histórico pode estourar o tempo limite no Browser Run enquanto espera o evento `load` da página depois de `browser.back()` ou `browser.forward()`.
+A navegação pelo histórico pode estourar o tempo limite no Browser Run enquanto espera o evento `load` da página depois de `screen.back()` ou `screen.forward()`.
 
 Downloads de arquivos remotos não são suportados. O Browser Run não expõe nenhuma API de sistema de arquivos do navegador que o provedor possa ler.
 As gravações de sessão nativas da Cloudflare não são anexadas aos relatórios.
@@ -79,6 +79,6 @@ Um HTTP `401` ou `403` informa qual permissão do token verificar.
 ## Próximos passos
 
 <CardGroup cols={2}>
-  <Card title="Navegadores hospedados" href="/reference/web">Entenda os escopos dos provedores e o isolamento.</Card>
+  <Card title="Navegadores hospedados" href="/reference/web#hosted-browsers">Entenda os escopos dos provedores e o isolamento.</Card>
   <Card title="Engine web" href="/web">Configure viewports, acesso ao app e vídeo.</Card>
 </CardGroup>

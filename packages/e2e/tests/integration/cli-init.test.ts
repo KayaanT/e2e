@@ -10,8 +10,8 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { getStaticTOMLValue, parseTOML } from 'toml-eslint-parser';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dependencyRange } from '../../src/cli/init/versions.ts';
+import { linkPackageModules, linkWorkspacePackages } from '../helpers/link-workspace.ts';
 
-// Use the built modules, just as config and test imports use the installed packages.
 const loaderModule = '../../dist/config/load.js';
 const { loadConfigModule } = await import(loaderModule) as typeof import('../../src/config/load.ts');
 const resolveModule = '../../dist/config/resolve-run.js';
@@ -20,33 +20,24 @@ const collectModule = '../../dist/collect/collect.js';
 const { collect } = await import(collectModule) as typeof import('../../src/collect/collect.ts');
 const scaffoldModule = '../../dist/cli/init/scaffold.js';
 const { createScaffold } = await import(scaffoldModule) as typeof import('../../src/cli/init/scaffold.ts');
+const gatewaysModule = '../../dist/cli/init/gateways.js';
+const { GATEWAYS } = await import(gatewaysModule) as typeof import('../../src/cli/init/gateways.ts');
 
 const execFileAsync = promisify(execFile);
 const PACKAGE_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const CLI = path.join(PACKAGE_ROOT, 'dist', 'cli', 'bin.js');
-const CONFIG = "export default { targets: [{ name: 'local', platform: 'test' }] };\n";
+const CONFIG = "import { defineEngine } from 'e2e/engine';\nexport default { targets: [{ name: 'local', engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', start: async () => ({ launch: async () => ({ dispose: async () => {} }), dispose: async () => {} }) }) }] };\n";
 let dir: string;
 
-/** Links workspace packages into the fixture's node_modules, standing in for an install: the runner as `e2e`, everything else under `@e2e-dev`. */
 function linkPackages(...names: readonly string[]): void {
-  for (const name of names) {
-    const target = path.join(dir, 'node_modules', ...(name === 'e2e' ? [name] : ['@e2e-dev', name]));
-    mkdirSync(path.dirname(target), { recursive: true });
-    symlinkSync(path.resolve(PACKAGE_ROOT, '..', name), target, 'junction');
-  }
+  linkWorkspacePackages(dir, ...names);
 }
 
-/** Links provider packages the generated config imports (`ai`, a gateway's provider) from this package's own install. */
 function linkModules(...names: readonly string[]): void {
-  for (const name of names) {
-    const target = path.join(dir, 'node_modules', name);
-    mkdirSync(path.dirname(target), { recursive: true });
-    symlinkSync(path.join(PACKAGE_ROOT, 'node_modules', name), target, 'junction');
-  }
+  linkPackageModules(dir, ...names);
 }
 
 beforeEach(() => {
-  // Fixtures under the repository inherit its ESM package and hide this failure.
   dir = mkdtempSync(path.join(os.tmpdir(), 'e2e-init-integration-'));
 });
 
@@ -56,7 +47,6 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-// A project with no lockfile takes the manager that ran init, which is pnpm for this suite; these projects are npm's.
 const NPM_ENV = { ...process.env, npm_config_user_agent: 'npm/11.0.0 node/v24.0.0' };
 
 describe('initializing standalone projects', () => {
@@ -78,7 +68,7 @@ describe('initializing standalone projects', () => {
     const originalLink = readlinkSync(agentsLink);
 
     await execFileAsync(process.execPath, [
-      CLI, 'init', '--yes', '--engine', 'none', '--gateway', 'none', '--skills', '.claude/skills', '--mcp', 'none', '--no-install',
+      CLI, 'init', '--yes', '--gateway', 'none', '--skills', '.claude/skills', '--mcp', 'none', '--no-install',
     ], { cwd: dir });
 
     expect(readFileSync(note, 'utf8')).toBe('project note');
@@ -89,7 +79,6 @@ describe('initializing standalone projects', () => {
     expect(readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8')).toContain('.claude/skills/e2e/SKILL.md');
   });
 
-  // A pin on pnpm makes npx exit with EBADDEVENGINES before the handshake, so the pnpm project must not be registered through it.
   it.each([
     ['npm', NPM_ENV, {}, { command: 'npx', args: ['e2e', 'mcp'] }],
     ['pnpm', process.env, { devEngines: { packageManager: { name: 'pnpm', onFail: 'error' } } }, { command: 'pnpm', args: ['exec', 'e2e', 'mcp'] }],
@@ -98,7 +87,6 @@ describe('initializing standalone projects', () => {
     if (manager === 'pnpm') writeFileSync(path.join(dir, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
     await execFileAsync(process.execPath, [CLI, 'init', '--yes', '--mcp', '.codex/config.toml', '--no-install'], { cwd: dir, env });
     linkPackages('e2e');
-    // Linking the package alone does not create the executable shim an install provides.
     const bin = path.join(dir, 'node_modules', '.bin');
     mkdirSync(bin);
     writeFileSync(
@@ -135,6 +123,16 @@ describe('initializing standalone projects', () => {
     expect(readFileSync(path.join(dir, '.mcp.json'), 'utf8')).toBe(original);
   });
 
+  it('collects the generated example when bare imports also resolve against the tests directory', async () => {
+    mkdirSync(path.join(dir, 'tests'));
+    writeFileSync(path.join(dir, 'tests/tsconfig.json'), JSON.stringify({ compilerOptions: { paths: { '*': ['./*'] } } }));
+    await execFileAsync(process.execPath, [CLI, 'init', '--yes', '--gateway', 'none', '--skills', 'none', '--mcp', 'none', '--no-install'], { cwd: dir });
+    linkPackages('e2e', 'web');
+
+    const { stdout } = await execFileAsync(process.execPath, [CLI, 'list'], { cwd: dir });
+    expect(stdout).toContain('app opens');
+  });
+
   it.each([undefined, 'http://localhost:4173'])(
     'loads the generated config and collects its example with APP_URL=%s',
     async (appUrl) => {
@@ -148,7 +146,6 @@ describe('initializing standalone projects', () => {
       const collection = await collect(config);
 
       expect(config.targets).toMatchObject([{ name: 'web', platform: 'web', engine: { name: 'web' } }]);
-      // --yes writes the default gateway as its provider's constructor; the runner implies none, and no key is needed to load it.
       expect(readFileSync(path.join(dir, 'e2e.config.ts'), 'utf8')).toContain("model: gateway('openai/gpt-6-luna-fast'),");
       expect(config.agent.model).toMatchObject({ provider: 'gateway', id: 'openai/gpt-6-luna-fast' });
       expect(config.targets[0]!.app.base).toMatchObject({ origin: appUrl ?? 'http://localhost:3000' });
@@ -178,36 +175,16 @@ describe('initializing standalone projects', () => {
     expect(config.targets[0]!.app.command?.reuseExisting).toBe(reuseExisting);
   });
 
-  it('loads the engine-less scaffold and collects its HTTP example', async () => {
-    const scaffold = createScaffold([], { gateway: 'openrouter' });
-    writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module', devDependencies: scaffold.dependencies }));
-    writeFileSync(path.join(dir, 'e2e.config.ts'), scaffold.config);
-    mkdirSync(path.join(dir, 'tests'));
-    for (const test of scaffold.tests) writeFileSync(path.join(dir, 'tests', `${test.name}.e2e.ts`), test.content);
-    linkPackages('e2e');
-    linkModules('ai', '@openrouter/ai-sdk-provider');
-
-    const raw = await loadConfigModule(path.join(dir, 'e2e.config.ts'));
-    const config = resolveConfig(raw, { projectRoot: dir, env: {} });
-    const collection = await collect(config);
-
-    expect(scaffold.dependencies).not.toHaveProperty('@e2e-dev/web');
-    expect(scaffold.dependencies).not.toHaveProperty('@e2e-dev/core');
-    expect(scaffold.dependencies).toMatchObject({ ai: '^7.0.0', '@openrouter/ai-sdk-provider': '^3.0.0' });
-    expect(config.agent.model).toMatchObject({ provider: expect.stringMatching(/^openrouter/), id: 'openai/gpt-6-luna-fast' });
-    expect(config.targets[0]!.app.base).toBeUndefined();
-    expect(collection.tests.map((test) => test.title)).toEqual(['app responds']);
-  });
-
   it.each([
     { host: 'darwin', platform: 'ios' },
     { host: 'linux', platform: 'android' },
   ] as const)('loads the $platform device scaffold generated on $host without a simulator', async ({ host, platform }) => {
     vi.spyOn(os, 'platform').mockReturnValue(host);
-    const scaffold = createScaffold(['mobile'], { gateway: 'vercel' });
+    const scaffold = createScaffold(['mobile'], { gateway: GATEWAYS.find((gateway) => gateway.id === 'vercel')! });
     writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module', devDependencies: scaffold.dependencies }));
     writeFileSync(path.join(dir, 'e2e.config.ts'), scaffold.config);
     mkdirSync(path.join(dir, 'tests'));
+    writeFileSync(path.join(dir, 'tests', 'e2e-fixtures.ts'), scaffold.fixture);
     for (const test of scaffold.tests) writeFileSync(path.join(dir, 'tests', `${test.name}.e2e.ts`), test.content);
     linkPackages('e2e', 'mobile');
     linkModules('ai');
@@ -223,7 +200,6 @@ describe('initializing standalone projects', () => {
     expect(config.workers).toBe(1);
     expect(config.targets).toMatchObject([{ name: platform, platform, engine: { name: 'mobile' } }]);
     expect(collection.tests.map((test) => test.title)).toEqual(['Settings opens']);
-    // The engine installs agent-device itself; init writes the engine, never the driver.
     expect(scaffold.dependencies).toHaveProperty('@e2e-dev/mobile');
     expect(scaffold.dependencies).not.toHaveProperty('agent-device');
   });
@@ -234,6 +210,7 @@ describe('initializing standalone projects', () => {
     writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module', devDependencies: scaffold.dependencies }));
     writeFileSync(path.join(dir, 'e2e.config.ts'), scaffold.config);
     mkdirSync(path.join(dir, 'tests'));
+    writeFileSync(path.join(dir, 'tests', 'e2e-fixtures.ts'), scaffold.fixture);
     for (const test of scaffold.tests) writeFileSync(path.join(dir, 'tests', `${test.name}.e2e.ts`), test.content);
     linkPackages('e2e', 'web', 'mobile');
 
@@ -272,7 +249,6 @@ describe('initializing standalone projects', () => {
     try {
       const address = server.address();
       if (address === null || typeof address === 'string') throw new Error('expected TCP listener');
-      // The gateway model in the config constructs without a key; only an agent step would need one.
       const env: NodeJS.ProcessEnv = { ...process.env, APP_URL: `http://127.0.0.1:${address.port}` };
       delete env.AI_GATEWAY_API_KEY;
       const { stdout } = await execFileAsync(process.execPath, [CLI, 'run', '--workers', '1', '--no-cache'], { cwd: dir, env });
@@ -280,11 +256,10 @@ describe('initializing standalone projects', () => {
       const manifest = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'));
       const webVersion = (JSON.parse(readFileSync(path.resolve(PACKAGE_ROOT, '..', 'web', 'package.json'), 'utf8')) as { version: string }).version;
       expect(manifest.devDependencies['@e2e-dev/web']).toBe(dependencyRange(webVersion));
-      // The engine peers on core, and Yarn installs no peer the project does not list.
       const coreVersion = (JSON.parse(readFileSync(path.resolve(PACKAGE_ROOT, '..', 'core', 'package.json'), 'utf8')) as { version: string }).version;
       expect(manifest.devDependencies['@e2e-dev/core']).toBe(dependencyRange(coreVersion));
       const recorded = JSON.parse(readFileSync(path.join(PACKAGE_ROOT, 'dist', 'cli', 'init', 'sibling-versions.json'), 'utf8')) as Record<string, string>;
-      expect(Object.keys(recorded).toSorted()).toEqual(['@e2e-dev/core', '@e2e-dev/electron', '@e2e-dev/mobile', '@e2e-dev/web']);
+      expect(Object.keys(recorded).toSorted()).toEqual(['@e2e-dev/acp', '@e2e-dev/core', '@e2e-dev/desktop', '@e2e-dev/electron', '@e2e-dev/mobile', '@e2e-dev/web']);
       expect(manifest.devDependencies).not.toHaveProperty('playwright');
       expect(manifest.devDependencies.ai).toBe('^7.0.0');
       expect(manifest.scripts).toEqual({ 'test:e2e': 'e2e run' });
@@ -366,6 +341,13 @@ describe('initializing standalone projects', () => {
     await expect(execFileAsync(process.execPath, [CLI, 'run'], { cwd: dir })).rejects.toMatchObject({
       code: 2,
       stdout: expect.stringMatching(
+        /Cannot find package 'e2e' imported from [\s\S]*?e2e is declared in \S+package\.json but is not installed: run pnpm install/,
+      ),
+    });
+    linkPackages('e2e', 'core');
+    await expect(execFileAsync(process.execPath, [CLI, 'run'], { cwd: dir })).rejects.toMatchObject({
+      code: 2,
+      stdout: expect.stringMatching(
         /Cannot find package '@e2e-dev\/web' imported from [\s\S]*?@e2e-dev\/web is declared in \S+package\.json but is not installed: run pnpm install/,
       ),
     });
@@ -391,7 +373,7 @@ describe('initializing standalone projects', () => {
     writeFileSync(path.join(dir, 'package.json'), '{}');
     writeFileSync(
       path.join(dir, config),
-      "/** @type {import('e2e').E2EConfig} */\nexport default { tests: 'tests/**/*.e2e.js', targets: [{ name: 'local', platform: 'test' }] };\n",
+      "import { defineEngine } from 'e2e/engine';\n/** @type {import('e2e').E2EConfig} */\nexport default { tests: 'tests/**/*.e2e.js', targets: [{ name: 'local', engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', start: async () => ({ launch: async () => ({ dispose: async () => {} }), dispose: async () => {} }) }) }] };\n",
     );
     mkdirSync(path.join(dir, 'tests'));
     writeFileSync(path.join(dir, 'tests', 'example.e2e.js'), "import { expect, test } from 'e2e';\n\ntest('plain JavaScript', () => {\n  expect(1 + 1).toBe(2);\n});\n");
@@ -413,6 +395,80 @@ describe('initializing standalone projects', () => {
         /no test file matched "tests\/\*\*\/\*\.e2e\.ts" under \S+; found tests\/login\.test\.ts, which the pattern does not match: rename to \*\.e2e\.ts/,
       ),
     });
+  });
+
+  it('scaffolds into an empty subdirectory of a workspace package under npx and npm exec without touching the parent package', async () => {
+    const parentManifest = `${JSON.stringify({ name: 'rn-tester', private: true }, null, 2)}\n`;
+    writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'workspace-root', private: true, workspaces: ['packages/*'] }));
+    const pkgDir = path.join(dir, 'packages', 'rn-tester');
+    const subDir = path.join(pkgDir, 'e2e');
+    mkdirSync(subDir, { recursive: true });
+    writeFileSync(path.join(pkgDir, 'package.json'), parentManifest);
+
+    linkPackages('e2e');
+    const binDir = path.join(dir, 'node_modules', '.bin');
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(
+      path.join(binDir, process.platform === 'win32' ? 'e2e.cmd' : 'e2e'),
+      process.platform === 'win32'
+        ? `@"${process.execPath}" "${CLI}" %*\r\n`
+        : `#!/bin/sh\nexec "${process.execPath}" "${CLI}" "$@"\n`,
+      { mode: 0o755 },
+    );
+
+    const execEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      E2E_TELEMETRY_DISABLED: '1',
+      npm_config_offline: 'true',
+      npm_config_cache: path.join(dir, 'npm-cache'),
+    };
+    const execOptions = { cwd: subDir, env: execEnv, shell: process.platform === 'win32' };
+
+    await execFileAsync(
+      'npm',
+      ['exec', '--no', '--', 'e2e', 'init', 'nested', '--yes', '--gateway', 'none', '--skills', 'none', '--mcp', 'none', '--no-install'],
+      execOptions,
+    );
+    expect(existsSync(path.join(subDir, 'nested', 'e2e.config.ts'))).toBe(true);
+    expect(existsSync(path.join(pkgDir, 'nested'))).toBe(false);
+    expect(readFileSync(path.join(pkgDir, 'package.json'), 'utf8')).toBe(parentManifest);
+
+    rmSync(path.join(subDir, 'nested'), { recursive: true, force: true });
+    await execFileAsync(
+      'npx',
+      ['--no-install', 'e2e', 'init', '--yes', '--gateway', 'none', '--skills', '.agents/skills', '--mcp', 'none', '--no-install'],
+      execOptions,
+    );
+    expect(existsSync(path.join(subDir, 'e2e.config.ts'))).toBe(true);
+    expect(existsSync(path.join(subDir, 'package.json'))).toBe(true);
+    expect(existsSync(path.join(subDir, 'tests', 'example.e2e.ts'))).toBe(true);
+    expect(existsSync(path.join(subDir, '.agents', 'skills', 'e2e', 'SKILL.md'))).toBe(true);
+    expect(existsSync(path.join(pkgDir, 'e2e.config.ts'))).toBe(false);
+    expect(existsSync(path.join(pkgDir, 'tests'))).toBe(false);
+    expect(existsSync(path.join(pkgDir, '.agents'))).toBe(false);
+    expect(readFileSync(path.join(pkgDir, 'package.json'), 'utf8')).toBe(parentManifest);
+  });
+
+  it('ignores inherited INIT_CWD when invoked as an npm run script rather than npx/npm exec', async () => {
+    const pkgDir = path.join(dir, 'pkg');
+    const subDir = path.join(pkgDir, 'e2e');
+    mkdirSync(subDir, { recursive: true });
+    await execFileAsync(
+      process.execPath,
+      [CLI, 'init', '--yes', '--gateway', 'none', '--skills', 'none', '--mcp', 'none', '--no-install'],
+      {
+        cwd: pkgDir,
+        env: {
+          ...NPM_ENV,
+          E2E_TELEMETRY_DISABLED: '1',
+          INIT_CWD: subDir,
+          npm_command: 'run-script',
+          npm_lifecycle_event: 'init',
+        },
+      },
+    );
+    expect(existsSync(path.join(pkgDir, 'e2e.config.ts'))).toBe(true);
+    expect(existsSync(path.join(subDir, 'e2e.config.ts'))).toBe(false);
   });
 
 });

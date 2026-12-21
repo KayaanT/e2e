@@ -47,7 +47,6 @@ describe('loop guards', () => {
     expect(checkLoopGuards(observes(6), DEFAULT_LOOP_GUARD_THRESHOLDS, waiting)).toMatchObject({ waiting: true });
     expect(checkLoopGuards(observes(3))).not.toHaveProperty('waiting');
     expect(check(10)).toBe('stop');
-    // A tool named observe that the caller did not mark keeps the ordinary thresholds.
     expect(checkLoopGuards(observes(3)).kind).toBe('warn');
     expect(checkLoopGuards(observes(5)).kind).toBe('stop');
   });
@@ -59,7 +58,6 @@ describe('loop guards', () => {
     expect(check(2).kind).toBe('clear');
     expect(check(3)).toMatchObject({ kind: 'warn', waiting: true });
     expect(check(5).kind).toBe('stop');
-    // A cycle with an action in it is a circle, whatever else it contains.
     const withTap = [call('observe'), call('tap', '{"target":"n1"}')];
     expect(checkLoopGuards([...withTap, ...withTap], DEFAULT_LOOP_GUARD_THRESHOLDS, waiting).kind).toBe('warn');
     expect(checkLoopGuards([...withTap, ...withTap, ...withTap], DEFAULT_LOOP_GUARD_THRESHOLDS, waiting).kind).toBe('stop');
@@ -76,7 +74,6 @@ describe('loop guards', () => {
     expect(checkLoopGuards(extractGuardCalls(waits, 'complete_step', waiting), DEFAULT_LOOP_GUARD_THRESHOLDS, waiting).kind).toBe('warn');
     const saved = [...waits, ...turn('o9', 'Observed.\n\nScreen changes since revision b9 (now revision b10): 1 changed.\nchanged #n1 button "Saved" (was: #n1 button "Saving" [disabled])')];
     expect(checkLoopGuards(extractGuardCalls(saved, 'complete_step', waiting), DEFAULT_LOOP_GUARD_THRESHOLDS, waiting).kind).toBe('clear');
-    // Ten unchanged looks still force the verdict, and without the waiting set every observe counts.
     const stuck = [...waits, ...turn('o9', still(9))];
     expect(checkLoopGuards(extractGuardCalls(stuck, 'complete_step', waiting), DEFAULT_LOOP_GUARD_THRESHOLDS, waiting).kind).toBe('stop');
     expect(checkLoopGuards(extractGuardCalls(saved, 'complete_step')).kind).toBe('stop');
@@ -85,7 +82,6 @@ describe('loop guards', () => {
   describe('a wait, counted from the results the looks got', () => {
     const waiting = new Set(['observe', 'screenshot']);
     let id = 0;
-    /** One call and its result, as the transcript holds them. */
     const turn = (toolName: string, text: string, input: Record<string, unknown> = {}): ModelMessage[] => {
       id += 1;
       const toolCallId = `c${String(id)}`;
@@ -156,7 +152,6 @@ describe('loop guards', () => {
 
   it('recognizes a waiting handler marked by another installed copy, and nothing else', () => {
     const own = markWaitingTool({ execute: async () => 'observed' });
-    // Another copy of the package marks through the same registry symbol, not through this module's state.
     const foreignHandler = async () => 'observed';
     Object.defineProperty(foreignHandler, Symbol.for('e2e.agent.waiting-handler.v1'), { value: true });
     const names = waitingToolNames({ own, foreign: { execute: foreignHandler }, write: { execute: async () => 'wrote' }, bare: {} });
@@ -188,8 +183,6 @@ describe('loop guards', () => {
   });
 
   it('a uniform window is owned by the period-1 policy, not reported as a cycle', () => {
-    // Four identical calls: period 2 would call this two cycle repetitions
-    // (stop threshold not met), but period 1 warns — the stricter, correct read.
     const calls = Array.from({ length: 4 }, () => call('tap', '{"target":"n1"}'));
     const verdict = checkLoopGuards(calls);
     expect(verdict.kind).toBe('warn');
@@ -216,15 +209,12 @@ describe('failure streak', () => {
     expect(isFailedResult('tap', 'Action failed: the step budget is spent')).toBe(true);
     expect(isFailedResult('seed', 'Tool "seed" failed: connection refused')).toBe(true);
     expect(isFailedResult('tap', tapped)).toBe(false);
-    // An action's failure leads with the tool and what it was aimed at, never the success it did not have.
     expect(isFailedResult('navigate', 'navigate file:///etc/passwd failed: POLICY_DENIED: forbidden URL scheme: file:')).toBe(true);
     expect(isFailedResult('upload', 'upload "voucher.txt" to #n12006 failed: no file at "voucher.txt" under the project root')).toBe(true);
     expect(isFailedResult('back', 'back failed: there is no page to go back to')).toBe(true);
     expect(isFailedResult('navigate', 'Navigated to https://example.test/failed: x.\n\nScreen changes since revision b3:')).toBe(false);
-    // A project tool's own text is its result, however it reads; only a throw, reported by the guard, fails it.
     expect(isFailedResult('ci_status', 'build failed: 2 tests red')).toBe(false);
     expect(isFailedResult('ci_status', 'Action failed: the step budget is spent')).toBe(true);
-    // Text the model typed is not a failure, even when it reads like one.
     expect(isFailedResult('tap', 'Typed "failed: no" into #n3.\n\nScreen unchanged since revision b3 (2 nodes).')).toBe(false);
     expect(isFailedResult('tap', 'Typed "(x) failed: no" into #n3.\n\nScreen unchanged since revision b3 (2 nodes).')).toBe(false);
   });
@@ -256,7 +246,6 @@ describe('failure streak', () => {
     role: 'tool',
     content: [{ type: 'tool-result', toolCallId: toolName, toolName, output }],
   });
-  /** A grammar result once the step shows pixels: the text, then the screenshot as a file item. */
   const withScreenshot = (text: string): ToolResultPart['output'] => ({
     type: 'content',
     value: [
@@ -265,7 +254,6 @@ describe('failure streak', () => {
     ],
   });
 
-  // What the SDK hands back for an input outside the closed schema and for a tool the step does not offer.
   const undeclaredField = 'Invalid input for tool tap: Type validation failed: Value: {"target":"n6","force":true}.\nError message: [{"code":"unrecognized_keys","keys":["force"],"path":[],"message":"Unrecognized key: \\"force\\""}]';
   const unknownTool = "Model tried to call unavailable tool 'click'. Available tools: observe, tap, type, complete_step.";
   const refusedVerdict = 'Invalid input for tool complete_step: Type validation failed: Value: {"status":"passed","summary":"done","code":"ACTION_FAILED"}.\nError message: [{"code":"unrecognized_keys","keys":["code"],"path":[],"message":"Unrecognized key: \\"code\\""}]';
@@ -300,7 +288,6 @@ describe('failure streak', () => {
   });
 
   it('counts a refused conclusion toward the streak: three warn, five force the verdict, and the conclusion tool\'s own text neither counts nor resets', () => {
-    // The repeat guard never sees conclusion calls, so a model resending a complete_step the schema turns away has only this bound short of the turn budget.
     const refused = (count: number) => Array.from({ length: count }, () => result('complete_step', { type: 'error-text', value: refusedVerdict }));
     expect(extractToolResults(refused(1), 'complete_step')).toEqual([{ text: refusedVerdict, failed: true }]);
     expect(checkFailureStreak(extractToolResults(refused(2), 'complete_step')).kind).toBe('clear');

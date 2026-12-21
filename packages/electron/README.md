@@ -1,16 +1,24 @@
 # @e2e-dev/electron
 
 The Electron engine for [`e2e`](https://www.npmjs.com/package/e2e): an
-Electron app's windows, read through Chromium's accessibility tree over the
-DevTools protocol and driven with trusted input, through the same
+Electron app's windows, read by the reader the web engines share and driven
+with trusted input over the DevTools protocol, through the same
 `@e2e-dev/core/engine` contract the browser, mobile, and desktop engines
 implement. A test written against `screen`, `expect`, `app`, and `agent` runs
 on an Electron target unchanged.
 
-It is also the reference for an engine built outside this repository: it
-imports only `@e2e-dev/core/engine` and speaks the DevTools protocol itself,
-with no automation library and never another engine. [Engines](https://e2e.com/docs/engines) lists what
-building it changed in the contract.
+> [!NOTE]
+> **Electron support is experimental.** The `electron()` options, the members
+> it adds to `context`, and how the engine behaves can change in any release, including a
+> patch, until it's stable. Pin `@e2e-dev/electron` to an exact version in
+> `package.json`, with no `^`, and read the
+> [release notes](https://github.com/e2e-inc/e2e/releases) before you upgrade.
+
+It is also the reference for an engine built outside this repository, which
+needs only `@e2e-dev/core/engine`. This one speaks the DevTools protocol
+itself, with no automation library and never another engine.
+Its page reader, `@e2e-dev/dom`, is internal to the first-party engines:
+an outside engine should not depend on it.
 
 ## Install
 
@@ -50,17 +58,22 @@ test('signs in', async ({ app, screen }) => {
 
 ## How it works
 
-- **Launch.** `app.open()` starts the app on an empty user-data directory and
-  waits for a window to load. Every test ends with the app quit.
-- **Read.** Chromium's accessibility tree joined with one DOM snapshot.
-  Nothing runs in the app's page to read it.
+- **Launch.** `app.open()` waits for the first window to load. Each context
+  gets its own app process and an empty `app.userDataDir`, even when several
+  contexts share one prepared engine. Both `app.open({ restart: true })` and
+  `app.close()` preserve that directory.
+- **Read.** One in-page read of the window's document by `@e2e-dev/dom`,
+  the reader `web()` uses, so a window has the roles and names a web page has.
 - **Act.** Trusted mouse and keyboard input, once the node is enabled, on
   screen, and topmost at its point.
-- **Windows.** The agent sees them as tabs. The `electron` fixture has
-  `launch` (per-test arguments and environment), `userDataDir`, `evaluate`
-  (main process), `windows`, `activeWindow`, `waitForWindow`, `window`,
-  `waitForDownload`, `onDialog`, `locator` (CSS), `keyboard`, and `mouse`. A
-  window has `evaluate` (its page) and `reload`.
+- **Windows.** `screen` stays on the first window. Use `context.screens()`
+  to list windows or `context.waitForScreen()` to wait for one. Each screen
+  has its own `keyboard`, `mouse`, `locator()`, and `evaluate()`.
+  `expect(screen)` checks the window's URL or title. Use `expect(locator)`
+  to check an element's class.
+- **App and context.** Use `app.evaluate()` for the main process and
+  `app.menu` for the macOS menu bar. Handle dialogs and downloads with
+  `context.onDialog()` and `context.waitForDownload()`.
 - **Video.** The shown window's screencast, encoded to one `.webm` by ffmpeg,
   which the engine downloads on the first recording when the machine has none.
 - **Secrets.** Password fields report no value, and screenshots paint them
@@ -74,14 +87,14 @@ Not on Electron, because the platform has no such thing:
 | --- | --- |
 | `prompt()` | Electron does not implement it. Build the prompt in the page |
 | Headless mode | On Linux CI, run under a virtual display such as `xvfb-run` |
-| Menu accelerators from key presses | Call the menu item from `electron.evaluate` |
+| Menu accelerators from key presses sent to the page | On macOS, `screen.keyboard.press(key, { native: true })` or `app.menu.click`; elsewhere, call the menu item from `app.evaluate` |
 
 Not supported yet:
 
 | What | Until then |
 | --- | --- |
-| Content inside an `iframe` or `webview` | A `webview` guest is listed as a window: `electron.window()` |
-| Routes and cookies | `session.defaultSession` in `electron.evaluate` |
+| Content inside an `iframe` or `webview` | A `webview` guest is listed as a window: `context.waitForScreen()` |
+| Routes and cookies | `session.defaultSession` in `app.evaluate` |
 | Session save and restore | |
 
 [The Electron guide](https://e2e.com/docs/electron) lists every difference

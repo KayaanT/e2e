@@ -2,12 +2,12 @@ import { describe, expect, it } from 'vitest';
 import type { RedactedNode } from '@e2e-dev/core/lib/agent/observation';
 import type { SemanticNode } from '@e2e-dev/core/lib/engine/surface';
 import { redacted } from '../helpers/redacted.ts';
-import { containerKey, describeAction } from '@e2e-dev/core/lib/agent/actions';
+import { containerKey, containerText, describeAction, parentsOf } from '@e2e-dev/core/lib/agent/actions';
+import { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
 import { describePosition, relocateDescriptor } from '@e2e-dev/core/lib/cache/relocate';
 
 const identity = (text: string): string => text;
 
-/** A two-row table: identical "Delete" buttons told apart only by their row. */
 function table(): { nodes: Map<string, RedactedNode>; parents: Map<string, string> } {
   const nodes = new Map<string, RedactedNode>();
   const parents = new Map<string, string>();
@@ -32,7 +32,6 @@ describe('container keys', () => {
     const { nodes, parents } = table();
     expect(containerKey('d1', nodes, parents)).toBe('Budget draft');
     expect(containerKey('d2', nodes, parents)).toBe('Vendor list');
-    // The cell itself is the row's key: nothing to add.
     expect(containerKey('c1', nodes, parents)).toBeUndefined();
   });
 
@@ -43,17 +42,42 @@ describe('container keys', () => {
     expect(described.summary).toBe('tap button "Delete" in "Budget draft"');
   });
 
+  it('masks a secret learned after the look that the key\'s length limit would cut, and replay still finds the row by it', () => {
+    const token = 'tok_live_9f8e7d6c5b4a3210fedcba9876543210';
+    const row = (redaction?: SecretLedger) => {
+      const cell: SemanticNode = { ref: { id: 'c', revision: 'r' }, role: 'cell', text: `Deploy key ${'x'.repeat(61)} ${token} rotated` };
+      const button: SemanticNode = { ref: { id: 'd', revision: 'r' }, role: 'button', name: 'Delete' };
+      const tree: SemanticNode = { ref: { id: 'row', revision: 'r' }, role: 'row', children: [cell, button] };
+      return new Map([cell, button, tree].map((node) => [node.ref.id, redacted(node, redaction)]));
+    };
+    const seen = row();
+    const within = containerText('d', seen, parentsOf(seen));
+    expect(within).toContain(token);
+
+    const ledger = new SecretLedger([['deployToken', token]]);
+    const described = describeAction({ name: 'tap', node: seen.get('d')!, within: within! }, ledger);
+    expect(described.target?.within).toBe(`Deploy key ${'x'.repeat(61)} <secre…`);
+    expect(described.regrouped).toBe(true);
+    expect(JSON.stringify(described)).not.toContain(token.slice(0, 6));
+    const live = row(ledger);
+    expect(relocateDescriptor(described.target!, live)).toEqual({ kind: 'found', id: 'd' });
+  });
+
   it('relocates a same-named control by its row instead of diverging as ambiguous', () => {
-    const { nodes, parents } = table();
-    void parents;
+    const { nodes } = table();
     expect(relocateDescriptor({ role: 'button', name: 'Delete', within: 'Vendor list' }, nodes)).toEqual({ kind: 'found', id: 'd2' });
     expect(relocateDescriptor({ role: 'button', name: 'Delete' }, nodes)).toMatchObject({ kind: 'failed', failure: 'target-ambiguous' });
-    // The row is gone: not found, never the other row's button.
     expect(relocateDescriptor({ role: 'button', name: 'Delete', within: 'Offsite plan' }, nodes)).toEqual({ kind: 'failed', failure: 'target-not-found' });
   });
 
+  it('ignores an exact test id in another row before falling back to the name', () => {
+    const { nodes } = table();
+    nodes.set('d1', redacted({ ...nodes.get('d1')!, testId: 'delete' }));
+    const target = { role: 'button', name: 'Delete', testId: 'delete', within: 'Vendor list' };
+    expect(relocateDescriptor(target, nodes)).toEqual({ kind: 'found', id: 'd2' });
+  });
+
   it('keys an icon button by its row\'s own label when the row has no other text, and finds it after the rows reorder', () => {
-    // `<li>Alpha <button><svg/></button></li>`: the list item is named from its content, the button by nothing.
     const list = (order: readonly string[]) => {
       const nodes = new Map<string, RedactedNode>();
       const parents = new Map<string, string>();
@@ -75,7 +99,6 @@ describe('container keys', () => {
   });
 
   it('does not key a row of a windowed list by whichever twin row is rendered first', () => {
-    // An Android FlatList: an unnamed group of group rows, the rendered window moving with the scroll.
     const list = (first: number) => {
       const nodes = new Map<string, RedactedNode>();
       const parents = new Map<string, string>();
@@ -96,7 +119,6 @@ describe('container keys', () => {
     const recorded = list(500);
     expect(containerKey('row-512', recorded.nodes, recorded.parents)).toBeUndefined();
     expect(containerKey('t-512', recorded.nodes, recorded.parents)).toBeUndefined();
-    // A control inside a row is still keyed by its row.
     expect(containerKey('d1', table().nodes, table().parents)).toBe('Budget draft');
     const live = list(501);
     expect(relocateDescriptor({ role: 'group', name: 'Row 0512', testId: 'row-512' }, live.nodes)).toEqual({ kind: 'found', id: 'row-512' });
@@ -115,7 +137,6 @@ describe('container keys', () => {
     parents.set('t', 'r');
     expect(containerKey('b', nodes, parents)).toBeUndefined();
 
-    // A row whose first text is the link itself names it already: the list around it says nothing more.
     const link: SemanticNode = { ref: { id: 'l', revision: 'r' }, role: 'link', name: 'Beta' };
     nodes.set('l', redacted(link));
     nodes.set('li', redacted({ ref: { id: 'li', revision: 'r' }, role: 'listitem', name: 'Beta', children: [link] }));

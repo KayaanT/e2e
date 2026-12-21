@@ -14,12 +14,10 @@ const savedColumns = process.stdout.columns;
 afterEach(() => { setColumns(savedColumns); rmSync(file, { force: true }); });
 afterAll(() => { rmSync(directory, { recursive: true, force: true }); });
 
-/** Sets the terminal width the code frame measures against. */
 function setColumns(columns: number | undefined): void {
   Object.defineProperty(process.stdout, 'columns', { value: columns, configurable: true, writable: true });
 }
 
-/** Writes `line` as the source file and renders its code frame on a terminal `columns` wide. */
 function render(line: string, column: number, columns = 80): string[] {
   setColumns(columns);
   writeFileSync(file, line);

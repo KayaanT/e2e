@@ -1,14 +1,6 @@
-/**
- * What one worker slot drives, and how it travels from the runner's `prepare`
- * to the worker's `init`. Every way a pool comes by devices (a configured
- * list, the booted devices it discovered, the leases a provider granted) is
- * one `DeviceSource` that ends in one `SlotBinding` per slot, so the worker
- * reads one shape through one environment variable, whatever produced it.
- */
-
-import { createHash } from 'node:crypto';
 import type { createAgentDeviceClient } from 'agent-device';
-import { EngineError, obj, type EngineAppInfo, type EngineFinishInfo, type EnginePrepareInfo } from '@e2e-dev/core/engine';
+import { obj } from './objects.ts';
+import type { MobileAppDeclaration } from './app.ts';
 import type { MobilePlatform } from './options.ts';
 
 type AgentDeviceClientConfig = NonNullable<Parameters<typeof createAgentDeviceClient>[0]>;
@@ -28,9 +20,10 @@ export interface DeviceDaemon {
  * `leaseBackend`, `leaseProvider`), the `stateDir` of a daemon other than the
  * default one, provider options. JSON data only, since it travels to the
  * worker through the environment; `session`, `daemonBaseUrl`,
- * `daemonAuthToken`, and the transport are not part of it.
+ * `daemonAuthToken`, the transport, `coordinateUnit`, and `coordinateDensity`
+ * (the coordinates follow `mobile()`'s `coordinates` option) are not part of it.
  */
-export type DeviceClientConfig = Omit<AgentDeviceClientConfig, 'session' | 'daemonBaseUrl' | 'daemonAuthToken' | 'daemonTransport'>;
+export type DeviceClientConfig = Omit<AgentDeviceClientConfig, 'session' | 'daemonBaseUrl' | 'daemonAuthToken' | 'daemonTransport' | 'coordinateUnit' | 'coordinateDensity'>;
 
 /** How a worker's agent-device client reaches its device: which daemon, and with what configuration. */
 export type DeviceConnection = Pick<SlotBinding, 'daemon' | 'client'>;
@@ -52,37 +45,53 @@ export interface SlotBinding {
    * sessions across worker replacement and to find the lease for `record`.
    */
   readonly leaseId?: string | undefined;
-  /**
-   * The agent-device session the slot warmed under, when it is not the
-   * slot's own name: after `prepare` drops a slot, each later slot keeps the
-   * session it was bound under, so its worker resumes that session.
-   */
+  /** The agent-device session the slot warmed under, once `provision` named it; the worker resumes that session. */
   readonly session?: string | undefined;
+  /** Whether `session` is one the user opened and the run attached to: the engine never boots under it or closes it. */
+  readonly attached?: true | undefined;
 }
 
-/**
- * Where a pool's devices come from. `bind` runs once per run and target in
- * `prepare`; `finish` releases what `bind` acquired, when anything was.
- */
-export interface DeviceSource {
-  /** Workers served per target, one per device, when known before `prepare`. */
-  readonly size?: number | undefined;
-  /** What a worker drives when its run had no `prepare`; `undefined` leaves the choice to the local daemon. */
-  readonly fallback?: readonly SlotBinding[] | undefined;
-  /** One binding per worker slot the run will use, `info.slots` at most and never none. */
-  bind(info: EnginePrepareInfo): Promise<readonly SlotBinding[]>;
-  finish?(info: EngineFinishInfo): Promise<void>;
+/** A device and its warmed session. JSON only, since `start` can run in a different process. */
+export interface MobileResource {
+  /** The device, daemon and client configuration for this session. */
+  readonly binding: SlotBinding;
+  /** The agent-device session to resume, named after the run and slot. */
+  readonly session: string;
+  /** The run, for a device provider's recording of the lease. */
+  readonly runId: string;
+  /** The target, for a device provider's recording of the lease. */
+  readonly targetName: string;
+  /** Shared by replacement workers even if their temporary directories differ. */
+  readonly receiptDir?: string | undefined;
 }
 
-/** What a binding calls its device in progress and error lines: the name, else the id, else nothing. */
+export interface PoolPrepareInfo {
+  readonly runId: string;
+  readonly targetName: string;
+  readonly app: MobileAppDeclaration;
+  readonly projectRoot: string;
+  readonly slots: number;
+  readonly device?: string | undefined;
+  readonly reservedDevices?: ReadonlySet<string> | undefined;
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly signal: AbortSignal;
+  readonly log: (line: string) => void;
+}
+
+export function deviceKey(binding: Pick<SlotBinding, 'device' | 'deviceId'>): string | undefined {
+  return binding.deviceId ?? binding.device;
+}
+
 export function deviceLabel(binding: Pick<SlotBinding, 'device' | 'deviceId'> | undefined): string | undefined {
   return binding?.device ?? binding?.deviceId;
 }
 
-/** An Apple simulator UDID. */
 const UDID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
-/** An Android emulator's adb serial. */
 const EMULATOR_SERIAL = /^emulator-\d+$/;
+
+export function reservationId(platform: MobilePlatform, id: string): string {
+  return platform === 'ios' && UDID.test(id) ? id.toUpperCase() : id;
+}
 
 /** The fields agent-device commands select a device by: the platform, then one of a name, a simulator UDID, or an Android serial. */
 export interface DeviceSelection {
@@ -92,116 +101,45 @@ export interface DeviceSelection {
   readonly serial?: string;
 }
 
-/**
- * The selection agent-device commands take for a binding: an id the pool
- * discovered goes under the platform's id field (`udid` for a simulator,
- * `serial` for an Android device), a configured string too when it reads as
- * a UDID or an emulator serial, and any other string is a device name.
- */
+export function readsAsDeviceId(device: string): boolean {
+  return UDID.test(device) || EMULATOR_SERIAL.test(device);
+}
+
 export function deviceSelection(
   platform: MobilePlatform,
   binding: Pick<SlotBinding, 'device' | 'deviceId'> | undefined,
 ): DeviceSelection {
   const { device, deviceId } = binding ?? {};
-  const id = deviceId ?? (device !== undefined && (UDID.test(device) || EMULATOR_SERIAL.test(device)) ? device : undefined);
+  const id = deviceId ?? (device !== undefined && readsAsDeviceId(device) ? device : undefined);
   if (id === undefined) return obj({ platform, device });
   return platform === 'android' ? { platform, serial: id } : { platform, udid: id };
 }
 
-/**
- * The app a slot's `app.open()` launches, and its warm-up opens once: the
- * target's `bundleId`, else the app the build `appPath` installed, once the
- * suite's `device.installApp()` (or a device provider) has. `undefined` with
- * a build nobody has installed and no `bundleId`.
- */
-export function pinnedApp(app: Pick<EngineAppInfo, 'bundleId'>, installedApp: string | undefined): string | undefined {
+export function pinnedApp(app: Pick<MobileAppDeclaration, 'bundleId'>, installedApp: string | undefined): string | undefined {
   return app.bundleId ?? installedApp;
-}
-
-/**
- * The most the serialized bindings of one target may occupy in a worker's
- * environment: a lease comes from third-party code, and an oversized
- * environment fails the worker spawn with an opaque error.
- */
-const MAX_BINDINGS_ENV_BYTES = 16 * 1024;
-
-/**
- * The environment variable a target's bindings travel to the workers in: the
- * name made environment-safe for reading, plus a digest of the exact name so
- * `ios-a` and `ios.a` never share a key. A `launch()` host's `hostId` joins
- * the digest: a host opened inside a test inherits the run's environment,
- * where the run's own bindings for a target of the same name already sit.
- */
-export function bindingsVariable(targetName: string, hostId?: string): string {
-  const readable = targetName.replace(/[^A-Za-z0-9]/g, '_').toUpperCase();
-  const digest = createHash('sha256').update(hostId === undefined ? targetName : `${targetName}\0${hostId}`).digest('hex').slice(0, 8).toUpperCase();
-  return `E2E_AGENT_DEVICE_POOL_${readable}_${digest}`;
-}
-
-/** Serializes the bindings for the environment: declared fields only, bounded. */
-export function encodeBindings(bindings: readonly SlotBinding[]): string {
-  const encoded = JSON.stringify(
-    bindings.map((binding) =>
-      obj({
-        device: binding.device,
-        deviceId: binding.deviceId,
-        daemon: binding.daemon === undefined ? undefined : obj({ baseUrl: binding.daemon.baseUrl, authToken: binding.daemon.authToken }),
-        client: binding.client,
-        installedApp: binding.installedApp,
-        leaseId: binding.leaseId,
-        session: binding.session,
-      }),
-    ),
-  );
-  const bytes = Buffer.byteLength(encoded);
-  if (bytes > MAX_BINDINGS_ENV_BYTES) {
-    throw new EngineError(
-      'ENGINE_FAILURE',
-      `the device bindings take ${bytes} bytes; the worker environment carries at most ${MAX_BINDINGS_ENV_BYTES}`,
-      { retryable: false },
-    );
-  }
-  return encoded;
-}
-
-/** The bindings a `prepare` left in the environment, or `undefined` when there are none it can read. */
-export function decodeBindings(raw: string | undefined): readonly SlotBinding[] | undefined {
-  if (raw === undefined) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.every(isSlotBinding)) return parsed;
-  } catch {
-    // Not ours to read.
-  }
-  return undefined;
 }
 
 function isOptionalString(value: unknown): value is string | undefined {
   return value === undefined || typeof value === 'string';
 }
 
-/** A binding as JSON parses it back, or as a provider returned it: nothing the engine did not write is trusted. */
 export function isSlotBinding(value: unknown): value is SlotBinding {
   if (typeof value !== 'object' || value === null) return false;
-  const { device, deviceId, daemon, client, installedApp, leaseId, session } = value as Record<keyof SlotBinding, unknown>;
+  const { device, deviceId, daemon, client, installedApp, leaseId, session, attached } = value as Record<keyof SlotBinding, unknown>;
   return (
     isOptionalString(device) &&
     isOptionalString(deviceId) &&
     isOptionalString(installedApp) &&
     isOptionalString(leaseId) &&
     isOptionalString(session) &&
+    (attached === undefined || attached === true) &&
     (daemon === undefined || isDaemon(daemon)) &&
     (client === undefined || isClientConfig(client))
   );
 }
 
-/**
- * Reserved for the engine and the `daemon` field, where a provider's value would be
- * silently overruled; the transport is how the worker reaches the daemon, not a device fact.
- */
-const RESERVED_CLIENT_KEYS: ReadonlySet<string> = new Set(['session', 'daemonBaseUrl', 'daemonAuthToken', 'daemonTransport']);
+const RESERVED_CLIENT_KEYS: ReadonlySet<string> = new Set(['session', 'daemonBaseUrl', 'daemonAuthToken', 'daemonTransport', 'coordinateUnit', 'coordinateDensity']);
 
-/** Plain JSON data with none of the reserved keys: what survives the environment and what the engine will not override. */
 function isClientConfig(value: unknown): value is DeviceClientConfig {
   return isJsonObject(value) && Object.keys(value).every((key) => !RESERVED_CLIENT_KEYS.has(key));
 }
@@ -210,7 +148,6 @@ function isJsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value) && Object.values(value).every(isJsonValue);
 }
 
-/** What survives `JSON.stringify` unchanged: a non-finite number would reach the worker as `null`. */
 function isJsonValue(value: unknown): boolean {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
   if (typeof value === 'number') return Number.isFinite(value);

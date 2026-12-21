@@ -1,10 +1,3 @@
-/**
- * `video` modes: which attempts record a video and which videos are kept,
- * from the config, a test, and `--video`, for a test and for a serial
- * group's shared session alike. Driven through the runner on the real web
- * engine, whose videos are what a user watches.
- */
-
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { runProject, type RunOutcome } from '../helpers/run-project.ts';
@@ -45,7 +38,6 @@ test.describe('wizard', { serial: true }, () => {
 });
 `;
 
-/** How many video artifacts each attempt of a result carries, by attempt index. */
 function videosPerAttempt(outcome: RunOutcome, title: string): number[] {
   const result = outcome.report.run.results.find((candidate) => candidate.titlePath.at(-1) === title)!;
   return result.attempts.map((attempt) => attempt.artifacts.filter((artifact) => artifact.kind === 'video').length);
@@ -77,7 +69,6 @@ describe('video modes', () => {
         expect(videosPerAttempt(outcome, 'kept on failure, failing')).toEqual([1, 1, 1]);
         const group = outcome.report.run.serialGroups[0]!;
         expect(group.attempts.map((attempt) => attempt.artifacts.filter((artifact) => artifact.kind === 'video').length)).toEqual([0, 1, 1]);
-        // A mode somebody set is required: an attempt that never started a video must not stop one.
         const attempts = [...outcome.report.run.results.flatMap((result) => result.attempts), ...group.attempts];
         expect(attempts.map((attempt) => [attempt.cleanup, attempt.secondaryErrors])).toEqual(
           attempts.map(() => ['complete', []]),

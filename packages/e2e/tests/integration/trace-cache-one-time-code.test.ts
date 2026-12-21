@@ -1,14 +1,3 @@
-/**
- * The trace cache on a one-time code split over one box per digit: the page
- * issues a new code on every load, so no digit of it may replay. The first
- * run records the step as gaps from its first box on, and the second hands
- * the whole code to the executor without typing the last run's digits. The
- * same holds when each digit is typed into the focused box (`typeText`, which
- * names no field) on a screen that listed a one-time-code field, and on boxes
- * that declare no purpose, where the pieces typed in a row join into the code
- * the page showed.
- */
-
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { nodeIdFor } from '../helpers/fake-loop-model.ts';
@@ -18,8 +7,8 @@ import type { StepExecutor, StepExecutorContext } from '@e2e-dev/core/lib/agent/
 
 const CODE_SUITE = `import { test, expect } from 'e2e';
 
-test('confirms with the code', async ({ app, agent, screen }) => {
-  await app.open('/one-time-code');
+test('confirms with the code', async ({ agent, screen }) => {
+  await screen.navigate('/one-time-code');
   await agent.act('type the code shown on the page into the code boxes');
   await expect(screen.getByRole('status')).toHaveText('Code verified');
 });
@@ -27,15 +16,9 @@ test('confirms with the code', async ({ app, agent, screen }) => {
 
 interface CodeRecord {
   calls: number;
-  /** Whether the executor's first look found a verdict on a wrong code: a replay typed one. */
   sawIncorrect: boolean;
 }
 
-/**
- * As `codeExecutor`, but taps each box and types its digit into the focused
- * field, as a model does with `type` and no target after `tap`, or a custom
- * executor that types at the caret. No model.
- */
 function focusedCodeExecutor(record: CodeRecord): StepExecutor {
   return {
     name: 'focused-code-executor',
@@ -57,11 +40,6 @@ function focusedCodeExecutor(record: CodeRecord): StepExecutor {
   };
 }
 
-/**
- * Reads the code off the page and types it three and three: the first half
- * into the first box, then Tab and the second half into the focused box. No
- * model.
- */
 function halvesExecutor(record: CodeRecord): StepExecutor {
   return {
     name: 'halves-executor',
@@ -82,11 +60,6 @@ function halvesExecutor(record: CodeRecord): StepExecutor {
   };
 }
 
-/**
- * As `halvesExecutor`, but presses Enter in the first box and types the
- * second half into the second by name: an action other than a tap or Tab
- * between two pieces, which ends their run. No model.
- */
 function enterBetweenExecutor(record: CodeRecord): StepExecutor {
   return {
     name: 'enter-between-executor',
@@ -104,7 +77,6 @@ function enterBetweenExecutor(record: CodeRecord): StepExecutor {
   };
 }
 
-/** Reads the code off the page and types it one digit per box, as a model does. No model. */
 function codeExecutor(record: CodeRecord): StepExecutor {
   return {
     name: 'code-executor',
@@ -154,29 +126,23 @@ describe('trace cache: a one-time code typed one digit per box', () => {
     await app?.close();
   });
 
-  it('records every box as a gap and never types the last run\'s code', async () => {
+  it('records the first box as a gap and never types the last run\'s code', async () => {
     const first = await runExisting(project, options());
     expect(first.exitCode).toBe(0);
     const entries = readEntries(project);
     expect(entries).toHaveLength(1);
     const { actions } = entries[0]!.entry.payload;
-    // A lone digit is no word of the sentence that shows the code; only the field's
-    // purpose makes each fill this run's data.
-    expect(actions).toHaveLength(6);
-    for (const action of actions) {
-      expect(action).toEqual({ name: 'tool', summary: 'tool type (run-time value)', derived: 'minted-token' });
-    }
+    expect(actions).toEqual([{ name: 'tool', summary: 'tool type (run-time value)', derived: 'minted-token' }]);
 
     const second = await runExisting(project, options());
     expect(second.exitCode).toBe(0);
     expect(records.at(-1)!.calls).toBe(1);
     expect(records.at(-1)!.sawIncorrect).toBe(false);
     const step = resultByTitle(second, 'confirms with the code').attempts.at(-1)!.steps.find((s) => s.api === 'agent.act')!;
-    expect(step.cache).toMatchObject({ mode: 'missed', reason: 'gap', totalActions: 6 });
+    expect(step.cache).toMatchObject({ mode: 'missed', reason: 'gap', totalActions: 1 });
   }, 240_000);
 });
 
-/** The code suite on another page (`/one-time-code` or its unmarked twin), optionally with another instruction. */
 const suiteOn = (pathname: string, instruction?: string): string => {
   const suite = CODE_SUITE.replace("'/one-time-code'", `'${pathname}'`);
   return instruction === undefined ? suite : suite.replace('type the code shown on the page into the code boxes', instruction);
@@ -211,26 +177,20 @@ describe('trace cache: a one-time code typed into each focused box', () => {
     await app?.close();
   });
 
-  it('records every focused digit as a gap on a screen that listed a one-time-code field', async () => {
+  it('records the first focused digit as a gap on a screen that listed a one-time-code field', async () => {
     const first = await runExisting(marked, options());
     expect(first.exitCode).toBe(0);
     const entries = readEntries(marked);
     expect(entries).toHaveLength(1);
     const { actions } = entries[0]!.entry.payload;
-    // Each tap names its box and replays; each digit typed after it is this run's data.
-    expect(actions.filter((action) => action.name === 'typeText')).toEqual([]);
-    const gaps = actions.filter((action) => action.name === 'tool');
-    expect(gaps).toHaveLength(6);
-    for (const gap of gaps) {
-      expect(gap).toEqual({ name: 'tool', summary: 'tool type (run-time value)', derived: 'minted-token' });
-    }
+    expect(actions.map((action) => action.name)).toEqual(['tap', 'tool']);
+    expect(actions[1]).toEqual({ name: 'tool', summary: 'tool type (run-time value)', derived: 'minted-token' });
 
     const second = await runExisting(marked, options());
     expect(second.exitCode).toBe(0);
     expect(records.at(-1)!.calls).toBe(1);
     expect(records.at(-1)!.sawIncorrect).toBe(false);
     const step = resultByTitle(second, 'confirms with the code').attempts.at(-1)!.steps.find((s) => s.api === 'agent.act')!;
-    // The first tap names its box and replays; replay hands off at the first digit.
     expect(step.cache).toMatchObject({ mode: 'agent-concluded', reason: 'gap', derived: 'minted-token', replayedActions: 1 });
   }, 240_000);
 
@@ -281,7 +241,6 @@ describe('trace cache: a code typed across boxes that declare no purpose', () =>
     const project = projectFor(suiteOn(pathname));
     const first = await runExisting(project, options(executor));
     expect(first.exitCode).toBe(0);
-    // No piece is a word of "Your code is ...": the pieces typed in a row join into it.
     expect(readEntries(project)[0]!.entry.payload.actions).toEqual([gap]);
 
     const second = await runExisting(project, options(executor));
@@ -306,8 +265,6 @@ describe('trace cache: a code typed across boxes that declare no purpose', () =>
   }, 240_000);
 
   it('records the whole code as one gap when the page also shows one of its digits as a word', async () => {
-    // The "6" of 482613 is a word of "Enter the 6-digit code", so it is a gap on its own;
-    // the whole code still joins, and nothing before that piece replays.
     const project = projectFor(suiteOn('/one-time-code-plain?label=1&code=482613'));
     const first = await runExisting(project, options(codeExecutor));
     expect(first.exitCode).toBe(0);

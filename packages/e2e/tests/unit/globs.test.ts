@@ -19,7 +19,7 @@ function matches(pattern: string, candidate: string): boolean {
 describe('glob grammar', () => {
   it('* matches zero or more non-/ characters', () => {
     expect(matches('tests/*.e2e.ts', 'tests/a.e2e.ts')).toBe(true);
-    expect(matches('tests/*.e2e.ts', 'tests/.e2e.ts')).toBe(false); // dot segment rule
+    expect(matches('tests/*.e2e.ts', 'tests/.e2e.ts')).toBe(false);
     expect(matches('tests/*.e2e.ts', 'tests/sub/a.e2e.ts')).toBe(false);
   });
 
@@ -111,7 +111,6 @@ describe('glob grammar', () => {
 });
 
 describe('discoverFiles', () => {
-  /** Temp roots the cases here create, removed after each so a run leaves nothing behind. */
   const tempRoots: string[] = [];
 
   afterEach(() => {
@@ -131,7 +130,6 @@ describe('discoverFiles', () => {
 
     const files = discoverFiles(root, ['tests/**/*.e2e.ts', 'tests/*.e2e.ts']);
     expect(files).toEqual(['tests/a.e2e.ts', 'tests/b.e2e.ts', 'tests/nested/c.e2e.ts']);
-    // The `./` spelling selects the same files; the `.hidden` file stays out because no segment spells a dot.
     expect(discoverFiles(root, ['./tests/**/*.e2e.ts'])).toEqual(files);
   });
 });

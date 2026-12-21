@@ -1,0 +1,106 @@
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { readFileSync, rmSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const RELEASED = 'released';
+const EXITED = 'exited';
+
+const ENTRY = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './watchdog.ts' : './watchdog.js', import.meta.url));
+
+export interface Watchdog {
+  exited(): void;
+  release(): void;
+}
+
+export function startWatchdog(pid: number, profile: string): Watchdog {
+  const child: ChildProcess = spawn(process.execPath, [ENTRY, String(pid), profile], { stdio: ['pipe', 'ignore', 'ignore'], detached: process.platform !== 'win32', windowsHide: true });
+  child.on('error', () => undefined);
+  child.stdin?.on('error', () => undefined);
+  const say = (word: string): void => {
+    if (child.stdin?.writable === true) child.stdin.write(`${word}\n`);
+  };
+  return {
+    exited: () => say(EXITED),
+    release: () => {
+      say(RELEASED);
+      child.stdin?.end();
+    },
+  };
+}
+
+type ProcessStart = { readonly state: 'running'; readonly started: string } | { readonly state: 'gone' } | { readonly state: 'unknown' };
+
+function startedAt(pid: number): ProcessStart {
+  if (process.platform === 'linux') {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const started = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+      return started ? { state: 'running', started } : { state: 'unknown' };
+    } catch (cause) {
+      return (cause as NodeJS.ErrnoException | undefined)?.code === 'ENOENT' ? { state: 'gone' } : { state: 'unknown' };
+    }
+  }
+  const options = { encoding: 'utf8', timeout: 5_000, windowsHide: true } as const;
+  const answer = process.platform === 'win32'
+    ? spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid}).StartTime.ToFileTimeUtc()`], options)
+    : spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], options);
+  if (answer.error !== undefined || answer.status === null) return { state: 'unknown' };
+  const started = answer.status === 0 ? answer.stdout.trim() : '';
+  if (started !== '') return { state: 'running', started };
+  if (process.platform !== 'win32' && (answer.status === 0 || answer.status === 1)) return { state: 'gone' };
+  return { state: 'unknown' };
+}
+
+export function killGroup(pid: number): boolean {
+  if (process.platform === 'win32') {
+    return spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 5_000 }).status === 0;
+  }
+  try {
+    return process.kill(-pid, 'SIGKILL');
+  } catch {
+    return false;
+  }
+}
+
+function watch(pid: number, profile: string): void {
+  const initial = startedAt(pid);
+  const browserStarted = initial.state === 'running' ? initial.started : undefined;
+  let released = false;
+  let exited = false;
+  let heard = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk: string) => {
+    heard += chunk;
+    const lines = heard.split('\n');
+    heard = lines.pop() ?? '';
+    for (const line of lines) {
+      if (line === RELEASED) released = true;
+      if (line === EXITED) exited = true;
+    }
+  });
+  let done = false;
+  const finish = (): void => {
+    if (done) return;
+    done = true;
+    if (!released) {
+      if (!exited && browserStarted !== undefined) {
+        const now = startedAt(pid);
+        const sameProcess = now.state === 'running' && now.started === browserStarted;
+        const goneLeaderHelpers = process.platform !== 'win32' && now.state === 'gone';
+        if (sameProcess || goneLeaderHelpers) killGroup(pid);
+      }
+      rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    }
+    process.exit(0);
+  };
+  process.stdin.once('end', finish);
+  process.stdin.once('error', finish);
+  process.stdin.resume();
+}
+
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const pid = Number(process.argv[2]);
+  const profile = process.argv[3];
+  if (!Number.isInteger(pid) || pid <= 0 || profile === undefined || profile === '') process.exit(2);
+  watch(pid, profile);
+}

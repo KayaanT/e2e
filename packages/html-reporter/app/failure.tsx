@@ -1,14 +1,9 @@
 import { useEffect, useState } from 'react';
 import { formatDuration, type ReportError, type ReportModel, type Step } from './data.ts';
+import { tokenize, type TokenKind } from './highlight.ts';
 
 type Source = NonNullable<Step['source']>;
 
-/**
- * An error the way it reads best: its code and where it was thrown, the
- * first line of its message, the locator with the expected and received
- * values (the characters that differ marked), and the test code around the
- * failing call.
- */
 export function ErrorBlock({
   error,
   model,
@@ -18,7 +13,6 @@ export function ErrorBlock({
 }: {
   error: ReportError;
   model: ReportModel;
-  /** Where the frame points: the failing call when the caller knows it, else where the error was thrown. */
   source?: Source | undefined;
   secondary?: boolean;
   prompt?: () => string;
@@ -52,20 +46,13 @@ interface FactRow {
   readonly label: string;
   readonly value: string;
   readonly tone?: 'expected' | 'received';
-  /** The value to mark this one's differing characters against. */
   readonly against?: string;
 }
 
-/**
- * The error's facts as labelled rows: its structured details when the runner
- * sent them, else the `expected:` and `observed:` lines of its message. The
- * message lines the rows restate are left out of the text.
- */
 function errorFacts(error: ReportError, lines: readonly string[]): { rows: FactRow[]; text: string[] } {
   const { details } = error;
   const fromMessage = (key: string) => lines.find((line) => line.startsWith(`${key}: `))?.slice(key.length + 2);
   const expected = details?.expected ?? fromMessage('expected');
-  // The message adds the match count to the observed line; the row shows it on its own.
   const received = details?.observed ?? fromMessage('observed')?.replace(/ \(match count \d+\)$/u, '');
   const locator = details?.locator ?? fromMessage('locator');
   const rows: FactRow[] = [
@@ -79,13 +66,15 @@ function errorFacts(error: ReportError, lines: readonly string[]): { rows: FactR
   return { rows, text: lines.filter((line) => !restated.test(line) && line.trim() !== '') };
 }
 
+const FACT_COLOR = { expected: 'text-status-passed', received: 'text-status-failed', neutral: 'text-shade-200' };
+
 function FactTable({ rows }: { rows: readonly FactRow[] }) {
   return (
     <dl className="type-code-s grid grid-cols-[max-content_minmax(0,1fr)] gap-x-e2e-3 gap-y-e2e-half">
       {rows.map((row) => (
         <div key={row.label} className="contents">
           <dt className="text-shade-500">{row.label}</dt>
-          <dd className={`break-words ${row.tone === 'expected' ? 'text-status-passed' : row.tone === 'received' ? 'text-status-failed' : 'text-shade-200'}`}>
+          <dd className={`break-words ${FACT_COLOR[row.tone ?? 'neutral']}`}>
             {row.against === undefined ? row.value : <Marked text={row.value} against={row.against} tone={row.tone} />}
           </dd>
         </div>
@@ -94,7 +83,6 @@ function FactTable({ rows }: { rows: readonly FactRow[] }) {
   );
 }
 
-/** `text` with the characters `against` does not share marked, the way a test diff reads. */
 function Marked({ text, against, tone }: { text: string; against: string; tone: FactRow['tone'] }) {
   const mark = tone === 'expected' ? 'bg-status-passed/25 text-shade-100' : 'bg-status-failed/30 text-shade-100';
   return (
@@ -112,16 +100,9 @@ function Marked({ text, against, tone }: { text: string; against: string; tone: 
   );
 }
 
-/** Longest stretch a diff compares character by character; past it, the whole middle is marked. */
 const MAX_DIFF_CHARS = 300;
 
-/**
- * `text` split into runs that `other` shares (in order) and runs it does
- * not: the common start and end are cut off, and the middle is compared by
- * longest common subsequence.
- */
 function diffChars(text: string, other: string): Array<{ text: string; changed: boolean }> {
-  // By code point, so an emoji is one character and never splits into halves.
   const chars = [...text];
   const otherChars = [...other];
   let start = 0;
@@ -131,7 +112,6 @@ function diffChars(text: string, other: string): Array<{ text: string; changed: 
   const middle = chars.slice(start, chars.length - end);
   const otherMiddle = otherChars.slice(start, otherChars.length - end);
   const common = middle.length <= MAX_DIFF_CHARS && otherMiddle.length <= MAX_DIFF_CHARS ? commonChars(middle, otherMiddle) : new Set<number>();
-  // Two unrelated words share a stray letter or two; marking around them reads as noise, so mark the whole middle.
   const kept = common.size * 3 >= middle.length ? common : new Set<number>();
   const parts: Array<{ text: string; changed: boolean }> = [];
   const push = (char: string, changed: boolean) => {
@@ -145,7 +125,6 @@ function diffChars(text: string, other: string): Array<{ text: string; changed: 
   return parts;
 }
 
-/** The indexes of `a` in a longest common subsequence of `a` and `b`. */
 function commonChars(a: readonly string[], b: readonly string[]): Set<number> {
   const lengths = Array.from({ length: a.length + 1 }, () => Array.from({ length: b.length + 1 }, () => 0));
   for (let i = a.length - 1; i >= 0; i--) {
@@ -165,18 +144,20 @@ function commonChars(a: readonly string[], b: readonly string[]): Set<number> {
   return kept;
 }
 
-/** Whether the report holds the line a source points at, so a frame has something to show. */
 export function hasFrame(source: Source | undefined, model: ReportModel): source is Source {
   return source !== undefined && model.sources[source.file]?.[String(source.line)] !== undefined;
 }
 
-/**
- * The test code around a source location: line numbers, the line marked, and
- * a caret under the column. The marker is red only where the code `failed`;
- * a passed step's frame just points.
- */
-export function CodeFrame({ source, model, failed = false }: { source: Source; model: ReportModel; failed?: boolean }) {
-  const pointer = failed ? 'text-status-failed' : 'text-shade-300';
+const MAX_NOTE_CHARS = 120;
+
+export function errorNote(error: ReportError): string {
+  const [headline = '', ...rest] = error.message.split('\n');
+  const received = errorFacts(error, rest).rows.find((row) => row.tone === 'received');
+  const [note = ''] = (received === undefined ? headline : `received ${received.value}`).split('\n');
+  return note.length > MAX_NOTE_CHARS ? `${note.slice(0, MAX_NOTE_CHARS - 1)}…` : note;
+}
+
+export function CodeFrame({ source, model, failed = false, note }: { source: Source; model: ReportModel; failed?: boolean; note?: string | undefined }) {
   const lines = model.sources[source.file];
   if (lines === undefined || lines[String(source.line)] === undefined) return null;
   const numbers = Object.keys(lines)
@@ -184,35 +165,78 @@ export function CodeFrame({ source, model, failed = false }: { source: Source; m
     .filter((line) => Math.abs(line - source.line) <= 2)
     .toSorted((a, b) => a - b);
   const width = String(numbers.at(-1) ?? source.line).length;
+  const marked = failed
+    ? { row: 'bg-status-failed/10 shadow-[inset_2px_0_0_var(--color-status-failed)]', number: 'text-status-failed', call: 'bg-status-failed/30', note: 'text-status-failed' }
+    : { row: 'bg-shade-800 shadow-[inset_2px_0_0_var(--color-shade-500)]', number: 'text-shade-300', call: 'bg-shade-700', note: 'text-shade-400' };
   return (
-    <figure aria-label={`${source.file}:${source.line}`} className="flex flex-col gap-e2e-half">
-      <pre className="type-code-s overflow-x-auto bg-shade-900 px-e2e-2 py-e2e-1 [font-variant-ligatures:none]">
-        {numbers.map((line) => {
-          const at = line === source.line;
-          const code = lines[String(line)] ?? '';
-          const gutter = `${at ? '>' : ' '} ${String(line).padStart(width)} | `;
-          return (
-            <span key={line} className={`block ${at ? 'text-shade-100' : 'text-shade-500'}`}>
-              <span className={at ? pointer : 'text-shade-600'}>{gutter}</span>
-              {code}
-              {at ? (
-                // The caret sits under the column by laying out the same text, invisible: tabs and wide glyphs line up too.
-                <span aria-hidden className={`block ${pointer}`}>
-                  <span className="invisible">{gutter}{code.slice(0, Math.max(0, source.column - 1))}</span>^
-                </span>
-              ) : null}
-            </span>
-          );
-        })}
-      </pre>
-      <figcaption className="type-caption text-shade-500">
+    <figure aria-label={`${source.file}:${source.line}`} className="border border-shade-700 bg-shade-900">
+      <figcaption className="type-caption border-b border-shade-700 px-e2e-2 py-e2e-1 text-shade-500">
         {source.file}:{source.line}:{source.column}
       </figcaption>
+      <pre className="type-code-s overflow-x-auto py-e2e-1 [font-variant-ligatures:none]">
+        <span className="block w-max min-w-full">
+          {numbers.map((line) => {
+            const code = lines[String(line)] ?? '';
+            if (line !== source.line) {
+              return (
+                <span key={line} className="flex text-shade-300">
+                  <span className="shrink-0 px-e2e-2 text-shade-600 select-none">{String(line).padStart(width)}</span>
+                  <span className="pr-e2e-2">
+                    <Highlighted code={code} />
+                  </span>
+                </span>
+              );
+            }
+            const start = Math.max(0, source.column - 1);
+            const call = /^[\w$]+/u.exec(code.slice(start))?.[0] ?? '';
+            return (
+              <span key={line} className={`block text-shade-100 ${marked.row}`}>
+                <span className="flex">
+                  <span className={`shrink-0 px-e2e-2 select-none ${marked.number}`}>{String(line).padStart(width)}</span>
+                  <span className="pr-e2e-2">
+                    <Highlighted code={code.slice(0, start)} />
+                    {call === '' ? null : <mark className={`rounded-[1px] text-inherit ${marked.call}`}>{call}</mark>}
+                    <Highlighted code={code.slice(start + call.length)} />
+                  </span>
+                </span>
+                {note === undefined ? null : (
+                  <span className={`flex select-none ${marked.note}`}>
+                    <span className="shrink-0 px-e2e-2">{' '.repeat(width)}</span>
+                    <span className="pr-e2e-2">
+                      <span className="invisible">{code.slice(0, start)}</span>╰─ {note}
+                    </span>
+                  </span>
+                )}
+              </span>
+            );
+          })}
+        </span>
+      </pre>
     </figure>
   );
 }
 
-/** Copies the failure as a prompt for a coding agent: the error, the steps, and the files to read. */
+const TOKEN_TONE = {
+  comment: 'text-shade-500',
+  string: 'text-mint',
+  keyword: 'text-focus',
+  number: 'text-mint',
+} satisfies Record<TokenKind, string>;
+
+function Highlighted({ code }: { code: string }) {
+  return tokenize(code).map((token, index) =>
+    token.kind === undefined ? (
+      token.text
+    ) : (
+      <span key={index} className={TOKEN_TONE[token.kind]}>
+        {token.text}
+      </span>
+    ),
+  );
+}
+
+const COPY_LABEL = { idle: 'copy prompt', copied: 'copied', failed: 'copy failed' };
+
 function CopyPrompt({ prompt }: { prompt: () => string }) {
   const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
   useEffect(() => {
@@ -232,16 +256,11 @@ function CopyPrompt({ prompt }: { prompt: () => string }) {
         );
       }}
     >
-      {state === 'copied' ? 'copied' : state === 'failed' ? 'copy failed' : 'copy prompt'}
+      {COPY_LABEL[state]}
     </button>
   );
 }
 
-/**
- * Puts text on the clipboard. A page served over plain http has no
- * clipboard API, and a browser can refuse it on `file://`; the selection
- * copy still works in both.
- */
 async function copyText(text: string): Promise<void> {
   try {
     await navigator.clipboard.writeText(text);

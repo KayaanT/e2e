@@ -1,10 +1,9 @@
-/** The real reader maps explicit ARIA roles, implicit HTML semantics, and contenteditable hosts onto the vocabulary. */
-
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { SemanticNode } from '@e2e-dev/core/engine';
+import type { LocatorExpression, SemanticNode } from '@e2e-dev/core/engine';
 import { captureDocument } from '../../src/observation.ts';
 import { CLOSED_SHADOW_ROOTS_INIT_SCRIPT } from '../../src/closed-shadow.ts';
+import { appAt, call, openHandle, startWorker, testPage, type AnySurface, type AnyWorker, type OpenedHandle } from '../helpers/harness.ts';
 import { Published } from '../helpers/published.ts';
 
 let browser: Browser;
@@ -19,13 +18,12 @@ afterAll(async () => {
   await browser.close();
 });
 
-/** One observation of the page through the same capture the engine uses. */
 async function capture() {
   let nextId = 1;
   const published = new Published();
   const captured = await captureDocument(
     {
-      testIdAttribute: 'data-testid',
+      testIdAttribute: 'data-testid', base64Transfer: true,
       site: undefined,
       reserveIds: (count) => { const first = nextId; nextId += count; return first; },
       commit: published.commit,
@@ -43,7 +41,6 @@ function flatten(node: SemanticNode, out: SemanticNode[] = []): SemanticNode[] {
   return out;
 }
 
-/** Roles by test id, for a page whose every element of interest carries one. */
 async function rolesByTestId(): Promise<Map<string, SemanticNode>> {
   const { tree } = await capture();
   return new Map(flatten(tree).filter((node) => node.testId !== undefined).map((node) => [node.testId!, node]));
@@ -51,11 +48,6 @@ async function rolesByTestId(): Promise<Map<string, SemanticNode>> {
 
 const PIXEL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAAAAAAALAAAAAABAAEAAAIBRAA7';
 
-/**
- * An empty block lays out to no height and is hidden, to the reader as to
- * Playwright; the role fixtures below are about roles, so their empty
- * elements get a box.
- */
 const EMPTY_BOXES = '[data-testid]:empty { min-width: 1px; min-height: 1px }';
 
 describe('role mapping', () => {
@@ -80,6 +72,35 @@ describe('role mapping', () => {
     expect(await page.getByRole('gridcell').allTextContents()).toEqual(['Cell']);
   });
 
+  it('reads role, expanded, pressed, and disabled without case sensitivity', async () => {
+    await page.setContent(`
+      <div role="Button" tabindex="0" data-testid="role">Save</div>
+      <button role="unknown MenuItem" data-testid="token">File</button>
+      <button aria-expanded="True" data-testid="expanded">Menu</button>
+      <button aria-expanded="FALSE" data-testid="collapsed">Details</button>
+      <button aria-pressed="TrUe" data-testid="pressed">Bold</button>
+      <button aria-pressed="FALSE" data-testid="unpressed">Italic</button>
+      <div role="button" aria-disabled="TRUE" tabindex="0" data-testid="disabled">Delete</div>
+      <div role="Article"><header data-testid="article-header">Card</header></div>
+      <header data-testid="page-header">Site</header>
+    `);
+    const nodes = await rolesByTestId();
+    expect(nodes.get('role')?.role).toBe('button');
+    expect(nodes.get('token')?.role).toBe('menuitem');
+    expect(nodes.get('expanded')?.states).toMatchObject({ expanded: true });
+    expect(nodes.get('collapsed')?.states).toMatchObject({ expanded: false });
+    expect(nodes.get('pressed')?.states).toMatchObject({ pressed: true });
+    expect(nodes.get('unpressed')?.states).toMatchObject({ pressed: false });
+    expect(nodes.get('disabled')?.states).toMatchObject({ disabled: true });
+    expect(nodes.get('article-header')?.role).toBeUndefined();
+    expect(nodes.get('page-header')?.role).toBe('banner');
+    expect(await page.getByRole('button', { name: 'Save' }).count()).toBe(1);
+    expect(await page.getByRole('menuitem', { name: 'File' }).count()).toBe(1);
+    expect(await page.getByRole('button', { expanded: true }).allTextContents()).toEqual(['Menu']);
+    expect(await page.getByRole('button', { pressed: true }).allTextContents()).toEqual(['Bold']);
+    expect(await page.getByRole('button', { name: 'Delete' }).isDisabled()).toBe(true);
+  });
+
   it.each(['open', 'closed'] as const)('scopes nested shadow landmarks to their outer article (%s)', async (mode) => {
     await page.setContent('<article><div id="card"></div></article><div id="page"></div>');
     await page.evaluate(CLOSED_SHADOW_ROOTS_INIT_SCRIPT);
@@ -98,10 +119,8 @@ describe('role mapping', () => {
     expect(nodes.get('card-footer')?.role).toBeUndefined();
     expect(nodes.get('page-header')?.role).toBe('banner');
     expect(nodes.get('page-footer')?.role).toBe('contentinfo');
-    if (mode === 'open') {
-      expect(await page.getByRole('banner').count()).toBe(1);
-      expect(await page.getByRole('contentinfo').count()).toBe(1);
-    }
+    expect(await page.getByRole('banner').count()).toBe(mode === 'open' ? 1 : 0);
+    expect(await page.getByRole('contentinfo').count()).toBe(mode === 'open' ? 1 : 0);
   });
 
   it('reports ARIA img as image, alongside the img element', async () => {
@@ -116,7 +135,6 @@ describe('role mapping', () => {
     expect(nodes.get('picture')).toMatchObject({ role: 'image', name: 'Logo' });
     expect(nodes.get('drawn')).toMatchObject({ role: 'image', name: 'Chart' });
     expect(nodes.get('vector')).toMatchObject({ role: 'image', name: 'Icon' });
-    // An empty alt marks decoration: the element is not an image and, with nothing else to say, not a node.
     const { tree } = await capture();
     expect(flatten(tree).filter((node) => node.role === 'image').map((node) => node.name)).toEqual(['Logo', 'Chart', 'Icon']);
     expect(flatten(tree).some((node) => node.role === 'presentation')).toBe(false);
@@ -160,7 +178,8 @@ describe('role mapping', () => {
     expect(nodes.get('titled')).toMatchObject({ role: 'image', name: 'Close' });
     expect(nodes.get('labelled')).toMatchObject({ role: 'image', name: 'Labelled' });
     expect(nodes.has('decorative')).toBe(false);
-    expect(nodes.get('home')).toMatchObject({ role: 'link', name: 'Home' });
+    expect(nodes.get('home')).toMatchObject({ role: 'link' });
+    expect(nodes.get('home')?.name).toBeUndefined();
     const { tree } = await capture();
     expect(flatten(tree).filter((node) => node.role === 'presentation' || node.role === 'none')).toEqual([]);
     expect(await page.getByRole('img').evaluateAll((els) => els.map((el) => el.getAttribute('data-testid'))))
@@ -411,8 +430,6 @@ describe('role mapping', () => {
     });
     expect(nodes.get('number')).toMatchObject({ name: 'Quantity', value: '2' });
     expect(nodes.get('progress')?.name).toBe('Upload');
-    // A legend, a figcaption, and a caption name their parent, so the node the reader
-    // reports carries the name the role selector matched on.
     expect(nodes.get('fieldset')?.name).toBe('Notifications');
     expect(nodes.get('figure')?.name).toBe('Figure one');
     expect(nodes.get('table')?.name).toBe('Scores');
@@ -438,7 +455,6 @@ describe('contenteditable editing hosts', () => {
     `);
     const nodes = await rolesByTestId();
     expect(nodes.get('labelled')).toMatchObject({ role: 'textbox', name: 'Notes', value: 'Hello\n\nWorld' });
-    // Only the host is the control: a block inside it is content, not a second textbox.
     expect(nodes.get('block')?.role).toBeUndefined();
     expect(nodes.get('aria-placeholder')).toMatchObject({ role: 'textbox', name: 'Write here', value: '' });
     expect(nodes.get('tiptap')).toMatchObject({ role: 'textbox', name: 'Write something' });
@@ -449,11 +465,10 @@ describe('contenteditable editing hosts', () => {
     expect(nodes.get('outer')).toMatchObject({ role: 'textbox', name: 'Outer' });
     expect(nodes.get('island')?.role).toBeUndefined();
     expect(nodes.get('nested')).toMatchObject({ role: 'textbox', name: 'Nested', value: 'Inner' });
-    // Playwright's role selector knows a textbox only through an explicit role; where it has a rule, the two agree.
     expect(await page.getByRole('textbox', { name: 'Message' }).getAttribute('data-testid')).toBe('explicit');
   });
 
-  it('keeps the whitespace an editor renders as its value, and reads an empty editor as an empty value', async () => {
+  it('keeps the whitespace and blank lines an editor renders as its value, and reads an empty editor as an empty value', async () => {
     await page.setContent(`
       <div contenteditable style="white-space: pre-wrap" aria-label="Code" data-testid="pre">  keep spaces  </div>
       <div contenteditable style="white-space: pre-wrap" aria-label="Lines" data-testid="lines"><p>line1</p><p>  line2</p></div>
@@ -462,6 +477,7 @@ describe('contenteditable editing hosts', () => {
       <div contenteditable aria-label="Empty" data-testid="empty"><p><br></p></div>
       <div contenteditable style="white-space: pre-wrap" aria-label="Empty pre" data-testid="empty-pre"><p><br></p></div>
       <div contenteditable aria-label="Blank" data-testid="blank"></div>
+      <div contenteditable style="white-space: pre-wrap" aria-label="Blank lines" data-testid="blank-lines"><div><br></div><div><br></div></div>
       <div contenteditable style="white-space: pre-wrap" aria-label="Slate" data-testid="slate"><div><span>﻿<br></span></div></div>
       <div contenteditable style="white-space: pre-wrap" aria-label="Slate lines" data-testid="slate-lines"><div><span>hi</span></div><div><span>﻿<br></span></div></div>
       <input aria-label="Field" value="  keep spaces  " data-testid="field">
@@ -469,12 +485,12 @@ describe('contenteditable editing hosts', () => {
     const nodes = await rolesByTestId();
     expect(nodes.get('pre')?.value).toBe('  keep spaces  ');
     expect(nodes.get('lines')?.value).toBe('line1\n\n  line2');
-    // Under white-space: normal the browser renders no leading or trailing space, so none is read.
     expect(nodes.get('prose')?.value).toBe('collapsed text');
     expect(nodes.get('spaces')?.value).toBe('   ');
     expect(nodes.get('empty')?.value).toBe('');
     expect(nodes.get('empty-pre')?.value).toBe('');
     expect(nodes.get('blank')?.value).toBe('');
+    expect(nodes.get('blank-lines')?.value).toBe('\n\n\n');
     expect(nodes.get('slate')?.value).toBe('');
     expect(nodes.get('slate-lines')?.value).toBe('hi\n\n');
     expect(nodes.get('field')?.value).toBe('  keep spaces  ');
@@ -507,6 +523,20 @@ describe('contenteditable editing hosts', () => {
     expect(nodes.get('section')).toMatchObject({ name: 'Notes', value: '' });
   });
 
+  it('reads an editor adopted from another frame, which keeps that frame\'s prototypes, as a textbox with its value', async () => {
+    await page.setContent(`
+      <iframe></iframe>
+      <script>
+        const source = document.querySelector('iframe').contentDocument;
+        source.body.innerHTML = '<article contenteditable aria-label="Draft" data-testid="adopted"><p>Ship the</p><p>handoff.</p></article>';
+        document.body.append(source.body.firstChild);
+      </script>
+    `);
+    expect(await page.getByTestId('adopted').evaluate((el) => el instanceof HTMLElement)).toBe(false);
+    const adopted = (await rolesByTestId()).get('adopted');
+    expect(adopted).toMatchObject({ role: 'textbox', name: 'Draft', value: 'Ship the\n\nhandoff.', states: { readonly: false } });
+  });
+
   it('never makes a drawn or embedded surface a textbox, whatever its contenteditable says', async () => {
     await page.setContent(`
       <canvas contenteditable tabindex="0" width="120" height="60" data-testid="canvas"></canvas>
@@ -517,7 +547,6 @@ describe('contenteditable editing hosts', () => {
     await page.frames()[1]?.waitForLoadState('domcontentloaded');
     const { tree } = await capture();
     const roles = Object.fromEntries(flatten(tree).filter((node) => node.testId !== undefined).map((node) => [node.testId, node.role]));
-    // A canvas, with no role, name, or text, is not a node at all; an svg has the image role, so it is listed.
     expect(roles).toEqual({ svg: 'image', frame: 'iframe', host: 'textbox' });
   });
 
@@ -542,8 +571,6 @@ describe('contenteditable editing hosts', () => {
     for (const testId of ['tiptap', 'quill', 'aria-placeholder', 'labelled']) {
       await page.getByTestId(testId).fill('Hello');
     }
-    // TipTap's Placeholder extension paints the hint as a decoration on the
-    // empty block and removes it, class and attribute, once the block has text.
     await page.evaluate(() => {
       for (const block of document.querySelectorAll('.tiptap [data-placeholder]')) {
         block.removeAttribute('data-placeholder');
@@ -569,5 +596,223 @@ describe('contenteditable editing hosts', () => {
     expect(nodes.get('editor')).toMatchObject({ role: 'textbox', name: 'Notes', value: 'Typed', states: { focused: true } });
     expect(nodes.get('plain')).toMatchObject({ role: 'textbox', name: 'Plain', value: 'Typed' });
     expect(nodes.get('plain')?.states?.focused).toBeUndefined();
+  });
+});
+
+describe('HTML-AAM implicit roles in Chromium role queries', () => {
+  let worker: AnyWorker;
+  let opened: OpenedHandle;
+  let handle: AnySurface;
+  const op = call({ timeoutMs: 10_000 });
+
+  const byRole = (role: string, name?: string): LocatorExpression => ({
+    kind: 'query',
+    query: {
+      kind: 'role',
+      value: { kind: 'string', value: role, exact: true },
+      ...(name === undefined ? {} : { name: { kind: 'string', value: name, exact: true } }),
+    },
+  });
+
+  beforeAll(async () => {
+    ({ worker } = await startWorker({}, { app: appAt(undefined) }));
+    opened = await openHandle(worker);
+    handle = opened.handle;
+    await handle.navigate({ url: 'about:blank' }, op);
+    const tab = await testPage(handle);
+    await tab.setContent(`
+      <p data-testid="p">Paragraph with <strong data-testid="strong">bold</strong> and <em data-testid="em">italic</em></p>
+      <code data-testid="code">x = 1</code>
+      <del data-testid="del">old</del>
+      <s data-testid="s">struck</s>
+      <ins data-testid="ins">new</ins>
+      <blockquote data-testid="blockquote">Quote</blockquote>
+      <table><caption data-testid="caption">Totals</caption><tbody><tr><td>1</td></tr></tbody></table>
+      <sub data-testid="sub">2</sub><sup data-testid="sup">3</sup>
+      <time data-testid="time">2026-12-17</time>
+      <dfn data-testid="dfn">Term</dfn>
+      <dl><dt data-testid="dt">Key</dt><dd data-testid="dd">Value</dd></dl>
+      <dl role="presentation"><dt data-testid="pres-dt">Ignored</dt><dd data-testid="pres-dd">Ignored</dd></dl>
+      <search data-testid="search">Search area</search>
+      <math data-testid="math"><mi>x</mi></math>
+      <mark data-testid="mark">Highlighted</mark>
+      <details><summary data-testid="summary">More info</summary><summary data-testid="second-summary">Not first</summary><p>Body</p></details>
+      <summary data-testid="orphan-summary">Orphan</summary>
+    `);
+  });
+
+  afterAll(async () => {
+    await opened?.close();
+    await worker?.dispose({ signal: AbortSignal.timeout(30_000) });
+  });
+
+  it('matches HTML-AAM implicit text and structural roles without mapping summary to button', async () => {
+    const locateIds = async (role: string, name?: string) => (await handle.locate(byRole(role, name), op)).map((node) => node.testId);
+    expect(await locateIds('strong')).toEqual(['strong']);
+    expect(await locateIds('emphasis')).toEqual(['em']);
+    expect(await locateIds('code')).toEqual(['code']);
+    expect(await locateIds('deletion')).toEqual(['del', 's']);
+    expect(await locateIds('insertion')).toEqual(['ins']);
+    expect(await locateIds('paragraph')).toEqual(['p']);
+    expect(await locateIds('blockquote')).toEqual(['blockquote']);
+    expect(await locateIds('caption')).toEqual(['caption']);
+    expect(await locateIds('subscript')).toEqual(['sub']);
+    expect(await locateIds('superscript')).toEqual(['sup']);
+    expect(await locateIds('time')).toEqual(['time']);
+    expect(await locateIds('term')).toEqual(['dfn', 'dt']);
+    expect(await locateIds('definition')).toEqual(['dd']);
+    expect(await locateIds('search')).toEqual(['search']);
+    expect(await locateIds('math')).toEqual(['math']);
+    expect(await locateIds('mark')).toEqual(['mark']);
+    const rawRoleIds = async (role: string) => (await handle.locate({ kind: 'custom', type: 'selector', value: `role=${role}` }, op)).map((node) => node.testId);
+    expect(await rawRoleIds('term')).toEqual(['dfn', 'dt']);
+    expect(await rawRoleIds('math')).toEqual(['math']);
+    expect(await rawRoleIds('deletion')).toEqual(['del', 's']);
+    expect(await locateIds('button')).toEqual([]);
+
+    const observed = await handle.observe({}, op);
+    const byId = new Map(flatten(observed.root).map((node) => [node.testId, node]));
+    expect(byId.get('strong')?.role).toBeUndefined();
+    expect(byId.get('p')?.role).toBeUndefined();
+  });
+
+  it('respects aria-label and aria-labelledby on visible native labels and captions in role queries', async () => {
+    const tab = await testPage(handle);
+    await tab.setContent(`
+      <span id="ref-name">Work phone</span>
+      <label for="h" aria-label="Home phone">Phone</label><input id="h" data-testid="home">
+      <label for="m" aria-label="Phone">Mobile phone</label><input id="m" data-testid="mobile">
+      <label for="w" aria-labelledby="ref-name">Ignored text</label><input id="w" data-testid="work">
+      <fieldset data-testid="fs"><legend aria-label="Settings">Icon</legend><input></fieldset>
+    `);
+    const locateIds = async (role: string, name: string) => (await handle.locate(byRole(role, name), op)).map((node) => node.testId);
+    expect(await locateIds('textbox', 'Phone')).toEqual(['mobile']);
+    expect(await locateIds('textbox', 'Home phone')).toEqual(['home']);
+    expect(await locateIds('textbox', 'Work phone')).toEqual(['work']);
+    expect(await locateIds('group', 'Settings')).toEqual(['fs']);
+    expect(await locateIds('group', 'Icon')).toEqual([]);
+  });
+
+  it('excludes unassigned light-DOM children from shadow-host accessible names', async () => {
+    const tab = await testPage(handle);
+    await tab.setContent(`
+      <x-box id="noslot" role="button" data-testid="noslot"><span>Fallback</span></x-box>
+      <x-box id="slotted" role="button" data-testid="slotted"><span>Shown</span><span slot="unused">Hidden</span></x-box>
+    `);
+    await tab.evaluate(() => {
+      const noSlot = document.getElementById('noslot')!;
+      noSlot.attachShadow({ mode: 'open' }).innerHTML = '<span>Shadow</span>';
+      const slotted = document.getElementById('slotted')!;
+      slotted.attachShadow({ mode: 'open' }).innerHTML = '<slot></slot>';
+    });
+    const locateIds = async (role: string, name: string) => (await handle.locate(byRole(role, name), op)).map((node) => node.testId);
+    expect(await locateIds('button', 'Shadow')).toEqual(['noslot']);
+    expect(await locateIds('button', 'Fallback Shadow')).toEqual([]);
+    expect(await locateIds('button', 'Shown')).toEqual(['slotted']);
+    expect(await locateIds('button', 'Hidden Shown')).toEqual([]);
+  });
+
+  it('resolves reflected ariaLabelledByElements in role queries and raw role= selectors', async () => {
+    const tab = await testPage(handle);
+    await tab.setContent(`
+      <span id="ref">Ref</span>
+      <button id="btn" aria-label="fallback" data-testid="btn">Inner</button>
+    `);
+    await tab.evaluate(() => {
+      const btn = document.getElementById('btn') as HTMLElement & { ariaLabelledByElements?: Element[] };
+      const ref = document.getElementById('ref')!;
+      btn.ariaLabelledByElements = [ref];
+    });
+    const locateIds = async (role: string, name: string) => (await handle.locate(byRole(role, name), op)).map((node) => node.testId);
+    expect(await locateIds('button', 'Ref')).toEqual(['btn']);
+    expect(await locateIds('button', 'fallback')).toEqual([]);
+    const rawMatched = await handle.locate({ kind: 'custom', type: 'selector', value: 'role=button[name="Ref"]' }, op);
+    expect(rawMatched.map((node) => node.testId)).toEqual(['btn']);
+  });
+
+  it('filters testId candidates by value in-page past 50000 elements and fails broad queries with at most 50000', async () => {
+    const tab = await testPage(handle);
+    await tab.setContent('<div id="root"></div>');
+    await tab.evaluate(() => {
+      const root = document.getElementById('root')!;
+      const frag = document.createDocumentFragment();
+      for (let i = 0; i < 50_001; i += 1) {
+        const span = document.createElement('span');
+        span.setAttribute('data-testid', `r${i}`);
+        frag.appendChild(span);
+      }
+      root.appendChild(frag);
+    });
+    const exact = await handle.locate({ kind: 'query', query: { kind: 'testId', value: { kind: 'string', value: 'r1234', exact: true } } }, op);
+    expect(exact.map((node) => node.testId)).toEqual(['r1234']);
+    const regex = await handle.locate({ kind: 'query', query: { kind: 'testId', value: { kind: 'regexp', source: '^r1234$', flags: '' } } }, op);
+    expect(regex.map((node) => node.testId)).toEqual(['r1234']);
+    await expect(
+      handle.locate({ kind: 'query', query: { kind: 'testId', value: { kind: 'regexp', source: '^r', flags: '' } } }, op),
+    ).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('at most 50000 candidates') });
+  });
+
+  it('locates a form whose named control shadows getRootNode()', async () => {
+    const tab = await testPage(handle);
+    await tab.setContent(`
+      <form aria-label="Search" data-testid="search-form">
+        <input name="getRootNode" value="shadow">
+      </form>
+    `);
+    const found = await handle.locate(byRole('form', 'Search'), op);
+    expect(found.map((node) => node.testId)).toEqual(['search-form']);
+    const rawFound = await handle.locate({ kind: 'custom', type: 'selector', value: 'role=form[name="Search"]' }, op);
+    expect(rawFound.map((node) => node.testId)).toEqual(['search-form']);
+  });
+
+  it('checks mixed state by effective role on role-overridden inputs and indeterminate radios', async () => {
+    const tab = await testPage(handle);
+    await tab.setContent(`
+      <input id="btn-mixed" type="checkbox" role="button" aria-pressed="mixed" data-testid="btn-mixed">
+      <input id="btn-pressed" type="checkbox" role="button" aria-pressed="true" data-testid="btn-pressed">
+      <input id="ind-radio" type="radio" checked data-testid="ind-radio">
+    `);
+    await tab.evaluate(() => {
+      (document.getElementById('btn-pressed') as HTMLInputElement).indeterminate = true;
+      (document.getElementById('ind-radio') as HTMLInputElement).indeterminate = true;
+    });
+    const pressedTrue = await handle.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true }, states: { pressed: true } } }, op);
+    const pressedFalse = await handle.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true }, states: { pressed: false } } }, op);
+    const radioTrue = await handle.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'radio', exact: true }, states: { checked: true } } }, op);
+    const radioFalse = await handle.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'radio', exact: true }, states: { checked: false } } }, op);
+    expect(pressedTrue.map((node) => node.testId)).toEqual(['btn-pressed']);
+    expect(pressedFalse.map((node) => node.testId)).toEqual([]);
+    expect(radioTrue.map((node) => node.testId)).toEqual([]);
+    expect(radioFalse.map((node) => node.testId)).toEqual([]);
+  });
+
+  it('excludes name-prohibited titles, time/term/mark/definition/generic labels, aria-placeholder, and editor placeholders from strict getByRole names', async () => {
+    const tab = await testPage(handle);
+    await tab.setContent(`
+      <p title="Help" data-testid="para">Plain copy</p>
+      <p role="none" aria-label="Lead" data-testid="role-none">None role</p>
+      <div role="generic" aria-label="G" data-testid="role-generic">Box</div>
+      <time aria-label="AL" data-testid="time-el">2026-12-17</time>
+      <dfn aria-label="T" data-testid="term-el">Term</dfn>
+      <mark aria-label="M" data-testid="mark-el">Mark</mark>
+      <dl><dd aria-label="D" data-testid="def-el">Def</dd></dl>
+      <textarea aria-placeholder="Details" data-testid="ta"></textarea>
+      <div contenteditable="true" role="textbox" aria-placeholder="Hello" data-placeholder="World" data-testid="ed-both"></div>
+      <div contenteditable="true" role="textbox" data-placeholder="OnlyEditor" data-testid="ed-only"></div>
+    `);
+    const locateIds = async (role: string, name: string) => (await handle.locate(byRole(role, name), op)).map((node) => node.testId);
+    expect(await locateIds('paragraph', 'Help')).toEqual([]);
+    expect(await locateIds('paragraph', '')).toEqual(['para']);
+    expect(await locateIds('none', 'Lead')).toEqual(['role-none']);
+    expect(await locateIds('generic', 'G')).toEqual([]);
+    expect(await locateIds('time', 'AL')).toEqual([]);
+    expect(await locateIds('term', 'T')).toEqual([]);
+    expect(await locateIds('mark', 'M')).toEqual([]);
+    expect(await locateIds('definition', 'D')).toEqual([]);
+    expect(await locateIds('textbox', 'Details')).toEqual([]);
+    expect(await locateIds('textbox', 'Hello')).toEqual([]);
+    expect(await locateIds('textbox', 'World')).toEqual([]);
+    expect(await locateIds('textbox', 'OnlyEditor')).toEqual([]);
+    expect(await locateIds('textbox', '')).toEqual(['ta', 'ed-both', 'ed-only']);
   });
 });

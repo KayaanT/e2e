@@ -1,129 +1,36 @@
 ---
 name: ship-pr
-description: Take finished work in e2e-inc/e2e to a PR a human can review without fighting CI or bots - checks, verification against the built packages, a fresh-context self-review, the PR itself, then babysitting to the Ready for Human Review label. Use whenever you are asked to open, create, ship, or submit a PR, or when implementation is done and the next step is review.
+description: Take finished work in e2e-inc/e2e all the way to a merged PR (for eligible team risk:low PRs with no public API change) or a PR ready for a human to merge - checks, real user-level verification, fresh-context architectural and bug review, opening the PR, and automatically babysitting until self-merged or labeled Ready for Human Review by e2e-oss-bot. Use whenever work is ready to ship or open as a PR.
 metadata:
   internal: true
 ---
 
 # Ship a PR
 
-Opening a PR is not the finish line. The finish line is a PR labeled
-`Ready for Human Review`: verified against the built packages, reviewed by a
-fresh pair of eyes, green, and every bot thread handled. A human should only
-ever spend time on judgment.
+Deliver work end-to-end so the PR lands fast. Finish line: verified against built packages, reviewed fresh, opened ready, green in CI, all threads handled, and either self-merged through `main`'s merge queue (when eligible under [babysit](../babysit/SKILL.md#self-merge-low-risk-no-public-api)) or labeled `Ready for Human Review` by `e2e-oss-bot`. Never stop after opening the PR to ask whether to babysit - start babysitting automatically.
 
-Run every step. If one cannot run, say which and why in the handoff instead
-of skipping it quietly.
+## 1. Checks and verification
 
-## 1. Checks
+- Run `pnpm check` and targeted unit tests for touched packages (skip full-repo `pnpm test` and benchmark suites CI already runs).
+- Rebuild (`pnpm build`) and verify the real behavior a user actually sees against built `dist/` (both happy and failure paths), not just mocked unit tests. Capture visual/CLI or `pnpm bench:ab` evidence only when [writing-pr](../writing-pr/SKILL.md) calls for it.
+- Check contracts `pnpm check` cannot infer: changeset for user-visible `packages/*` changes ([writing-changesets](../writing-changesets/SKILL.md)), public `.d.ts` / `sdk-types.ts` / wire schema parity, `.github/filters.yml` for new build/benchmark inputs, and English `docs/` only for user-facing behavior or API changes ([authoring-docs](../authoring-docs/SKILL.md)).
 
-**Important:** first run the shortening pass from
-[authoring-docs](../authoring-docs/SKILL.md#important-shorten-every-page) on
-every guide page the change touches (`docs/**/*.mdx` outside
-`docs/reference/`), even for a one-paragraph edit. A reference page the
-change touches follows
-[authoring-docs, Reference pages](../authoring-docs/SKILL.md#reference-pages)
-instead: `## Reference` first, minimal summary tables, every fact kept. The
-checks below then catch an anchor either pass broke.
+## 2. Fresh-context review
 
-Run what CI runs for what you touched, and fix everything:
+Spawn independent reviewers with no conversation history using [references/review-prompt.md](references/review-prompt.md) (fill in `<base>`):
+- If the environment can delegate to both OpenAI's and Anthropic's best available models, spawn **two** reviewers (one on each) and reconcile their findings.
+- Otherwise spawn **one** reviewer (or re-read the diff cold against the prompt yourself if subagents are unavailable, and note that in the handoff).
 
-```bash
-pnpm check                    # lint, dead code, typecheck, error codes, peer ranges, docs
-pnpm test                     # or the touched package: pnpm --filter e2e run test:unit
-pnpm --filter @e2e-dev/testbed test
-pnpm test:web-benchmark       # when the runner, web engine, or benchmark changed
-```
+Fix real user-hittable bugs and architectural complexity; reject academic edge cases, pre-existing issues, and out-of-scope asks. Re-verify after behavioral fixes.
 
-Then the repo rules `pnpm check` cannot see (`AGENTS.md`, "Contracts"):
+## 3. Open and babysit (automatic)
 
-- A user-visible change to a published package adds a `.changeset/` entry,
-  bumped `patch` on `0.x` even for a feature. `minor` only when the change is
-  breaking (summary opens `**Breaking:**`) or the maintainer calls a big
-  release (`**Release:**`).
-- Behavior changes update the matching `docs/**/*.mdx` page in the same
-  change, "not implemented yet" callouts included, and `skills/e2e/` when it
-  describes the changed surface.
-- A public API change reviews the emitted `.d.ts` and updates
-  `packages/e2e/tests/types/sdk-types.ts`; a wire change edits the schema,
-  both fixtures, and the producer together.
-- A new build input or benchmark dependency goes into `.github/filters.yml`.
-- A new integration, CI service, or migration guide gets the vendor's logo
-  on every card that links to it, never a Font Awesome placeholder, and a
-  card on its section's overview
-  ([authoring-docs, Vendor logos](../authoring-docs/SKILL.md#vendor-logos)).
-  A package PR needs this as much as a docs PR.
-
-## 2. Verify
-
-Prove the change with the [verify](../verify/SKILL.md) skill on the surface
-it touches: the built CLI on the testbed or a benchmark, the MCP server, a
-scratch project for `init`, or the docs site. Bug fixes capture main against
-the branch. Keep the output and any video for the PR.
-
-Capture the evidence `## Verified` will need while the builds are warm
-([writing-pr](../writing-pr/SKILL.md) has the table): the
-`pnpm bench:ab` table for a perf claim or a runner, agent, or engine change,
-and a `pnpm record:terminal` recording, main beside the branch, when the
-terminal output or UI changes.
-
-## 3. Self-review in a fresh context
-
-The agent that wrote the change does not get to judge it. Spawn a reviewer
-with no memory of this conversation (a subagent, or a new session) and give
-it [references/review-prompt.md](references/review-prompt.md) with the base
-branch filled in. Fix every `critical` and `important` finding you agree
-with, then rerun steps 1 and 2 for what the fixes touched. For each finding
-you reject, keep the one-line reason for the PR body or handoff.
-
-No way to spawn a reviewer: re-read the whole diff cold against the same
-prompt yourself, and say so in the handoff.
-
-## 4. Commit and open
-
-- Branch off an up-to-date `origin/main`. Commits follow Conventional
-  Commits.
-- Title and body with the [writing-pr](../writing-pr/SKILL.md) skill:
-  `## What`, `## Why`, `## How it works`, and the evidence from step 2 under
-  `## Verified`. The body is the source of truth for the change, so check it
-  against `git diff --stat origin/main...HEAD` before opening: every area
-  the diff touches is in a step, and the body claims nothing the diff does
-  not do. Finish with the
-  [unslop](../../../.claude/skills/unslop/SKILL.md) pass on the title and
-  body.
-- For an e2e team member, the title ends with the Linear ticket id so the
-  merge closes the ticket: search Linear yourself when you have a Linear
-  tool, otherwise ask the user for it
-  ([writing-pr, Title](../writing-pr/SKILL.md#title)).
-- Open it ready, not draft:
-  `gh pr create --base main --title ... --body-file <file> --attach <each screenshot and video>`
-  (`gh` 2.99+). The body must carry the `## Verified` section `writing-pr`
-  describes; fix a thin one with `gh pr edit --body-file <file> --attach ...`.
-- Multi-PR change: open every layer, each based on the one below, before
-  babysitting.
-
-## 5. Babysit
-
-Hand the PR to the [babysit](../babysit/SKILL.md) skill and run it to the
-end: green, threads handled, `Ready for Human Review` label. For a stack,
-babysit bottom-up; a layer is labeled only when it is ready on its own.
-On a PR from a fork the label comes from a `/ready` comment; babysit's
-"From a fork" section has the gates.
-
-## After it is open
-
-Any later push to the PR, from you or a later session, goes through
-[writing-pr, After every push to an open PR](../writing-pr/SKILL.md#after-every-push-to-an-open-pr):
-update the description to match the change, then babysit again, because
-the push removed the label.
+- Branch off current `origin/main` with Conventional Commits, open ready (not draft), and write title/body per [writing-pr](../writing-pr/SKILL.md). For stacks, open layers bottom-up.
+- **Immediately run [babysit](../babysit/SKILL.md)** without asking. Stay on it until CI is green, every thread is handled, and either the PR is self-merged (when eligible under `babysit`'s low-risk self-merge gate) or `e2e-oss-bot` has applied `Ready for Human Review` (never add `Ready for Human Review` yourself). Update the PR body in place after pushes that change behavior, API, or scope.
 
 ## Handoff
 
-Reply to the human with:
-
-- the PR URL and its label state. The PR body explains the change, so do
-  not repeat it here
-- how it was verified (surface, what you ran, what you saw, the media)
-- what you fixed from review, what you dismissed and why
-- anything left for them: escalated threads, parts you could not verify,
-  scope you declined
+Only hand back once merged (if eligible for low-risk self-merge), `Ready for Human Review` is on, or a thread genuinely needs a human decision. Keep it brief:
+- PR URL and final state (merged or label state)
+- Findings fixed vs dismissed
+- Anything still needing the human (escalated questions, unverifiable parts)

@@ -1,48 +1,60 @@
-/** Exercises held test attachments through the built CLI and MCP server. */
-
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
+import { packageVersion } from '@e2e-dev/core/lib/internal/package-version';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Report1Document } from '../../src/report/build.ts';
 import { AttachHello, AttachRequest, type AttachReply } from '../../src/run/step-attachment-wire.ts';
 import { parseLine, readSocketLines, stepAddress } from '../../src/run/step-socket.ts';
+import { startFixtureApp } from '../helpers/fixture-app.ts';
 import { printedPauseId } from '../helpers/pause-id.ts';
 import { contentsUnder, createProject, type FixtureProject } from '../helpers/run-project.ts';
 
+const builtStepControl = '../../dist/cli/step-control.js';
+const { sendStep } = (await import(builtStepControl)) as typeof import('../../src/cli/step-control.ts');
+
+const builtMcp = '../../dist/mcp/server.js';
+const { serveMcp } = (await import(builtMcp)) as typeof import('../../src/mcp/server.ts');
+
+const builtProcess = '../../dist/session/process.js';
+const { createProjectSessionHost } = (await import(builtProcess)) as typeof import('../../src/session/process.ts');
+
 const CLI = fileURLToPath(new URL('../../dist/cli/bin.js', import.meta.url));
 const ENV = { ...process.env, CI: '', NO_COLOR: '1' };
-const STEP = 'await app.open("/after");';
+const STEP = 'await screen.navigate("/after");';
 const PASSWORD = 'fixture-password';
 const CREDENTIAL_PASSWORD = 'fixture-credential-password';
 const CONFIG = `import { defineTool, getToolContext } from 'e2e/agent';
 import { z } from 'zod';
 import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
 
-let appLog;
+let emit;
 const { engine } = createFakeEngine({
   video: true,
   pixels: () => ({
     pixels: {
-      data: Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]),
+      data: new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')),
       mediaType: 'image/png',
-      width: 1,
-      height: 1,
       scale: 1,
     },
     maskedRegionCount: 1,
   }),
-  onStartAttempt(context) {
-    appLog = context.appLog;
+  onOpen(options) {
+    emit = options.onEvent;
   },
   onNavigate(url) {
-    appLog({ level: 'warning', source: 'console', text: 'App log for ' + new URL(url).pathname });
+    emit({ type: 'console', level: 'warning', text: 'App log for ' + new URL(url).pathname });
   },
   scene: () => [
     {
@@ -60,7 +72,7 @@ const { engine } = createFakeEngine({
 });
 
 export default {
-  targets: [{ name: 'fake', platform: 'fake', engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine, app: FAKE_APP }],
   secrets: { password: '${PASSWORD}' },
   credentials: { buyer: { username: 'buyer@example.test', password: '${CREDENTIAL_PASSWORD}' } },
   agents: {
@@ -92,16 +104,15 @@ export default {
 
 const projects: FixtureProject[] = [];
 const runs: ReturnType<typeof spawn>[] = [];
-const clients: Client[] = [];
+const clientClosers: (() => Promise<void>)[] = [];
 
-/** Writes a test that opens its app before the given statements run. */
-function project(body: string, config = CONFIG): string {
+function project(body: string, config = CONFIG, fixtures = 'screen'): string {
   const created = createProject({
     'e2e.config.ts': config,
     'tests/checkout.e2e.ts': `import { test } from 'e2e';
 
-test('completes checkout', async ({ app, screen }) => {
-  await app.open('/checkout');
+test('completes checkout', async ({ ${fixtures} }) => {
+  await screen.navigate('/checkout');
   ${body}
 });
 `,
@@ -110,7 +121,6 @@ test('completes checkout', async ({ app, screen }) => {
   return created.dir;
 }
 
-/** Runs one step command from the project directory. */
 function e2e(dir: string, ...args: string[]) {
   const result = spawnSync(process.execPath, [CLI, ...args], {
     cwd: dir,
@@ -122,7 +132,6 @@ function e2e(dir: string, ...args: string[]) {
   return result;
 }
 
-/** Runs until the first explicit pause. */
 async function pause(dir: string, ...flags: string[]) {
   const child = spawn(process.execPath, [CLI, 'run', ...flags], {
     cwd: dir,
@@ -141,8 +150,7 @@ async function pause(dir: string, ...flags: string[]) {
   return { id: printedPauseId(output), exited, output: () => output };
 }
 
-/** Opens an MCP client in the run directory with the same temp directory settings. */
-async function mcp(dir: string) {
+async function mcpProcess(dir: string) {
   const temp = Object.fromEntries(['TMPDIR', 'TEMP', 'TMP'].flatMap((name) => {
     const value = process.env[name];
     return value === undefined ? [] : [[name, value]];
@@ -159,12 +167,34 @@ async function mcp(dir: string) {
   transport.stderr?.on('data', (chunk: Buffer) => {
     log.push(chunk.toString());
   });
-  clients.push(client);
+  clientClosers.push(() => client.close());
   await client.connect(transport);
   return { client, transport, log };
 }
 
-/** Invokes a tool and collects its text, including any error reason. */
+async function mcp(dir: string) {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const log: string[] = [];
+  const served = serveMcp({
+    cwd: dir,
+    version: packageVersion(import.meta.url, '../../package.json', '0.0.0'),
+    headed: false,
+    env: ENV,
+    stdin,
+    stdout,
+    log: (line) => { log.push(line); },
+  });
+  const client = new Client({ name: 'step-attachment-test', version: '1.0.0' });
+  clientClosers.push(async () => {
+    await client.close();
+    stdin.end();
+    await Promise.race([served, sleep(2_000, undefined, { ref: false })]);
+  });
+  await client.connect(new StdioServerTransport(stdout, stdin));
+  return { client, log };
+}
+
 async function invoke(client: Client, name: string, args: Record<string, unknown> = {}) {
   const result = await client.callTool({ name, arguments: args }, { timeout: 25_000 });
 
@@ -174,7 +204,6 @@ async function invoke(client: Client, name: string, args: Record<string, unknown
   };
 }
 
-/** Opens a session and reads its ID from the reply. */
 async function openSession(client: Client, args: Record<string, unknown> = {}) {
   const reply = await invoke(client, 'open_session', args);
   expect(reply.isError, reply.text).toBe(false);
@@ -187,7 +216,6 @@ async function openSession(client: Client, args: Record<string, unknown> = {}) {
   return { session, text: reply.text };
 }
 
-/** Reads the tool names from a session's catalog. */
 async function toolNames(client: Client, session: string): Promise<string[]> {
   const reply = await invoke(client, 'tools', { session });
   expect(reply.isError, reply.text).toBe(false);
@@ -195,17 +223,74 @@ async function toolNames(client: Client, session: string): Promise<string[]> {
   return [...reply.text.matchAll(/^- ([\w-]+)[ {:]/gm)].flatMap((match) => match[1] ?? []);
 }
 
-afterEach(async () => {
-  await Promise.allSettled(clients.splice(0).map((client) => client.close()));
+async function closeClients() {
+  await Promise.allSettled(clientClosers.splice(0).map((close) => close()));
+}
+
+async function stopRuns() {
   try {
-    for (const created of projects) e2e(created.dir, 'run', '--step', 'stop');
+    for (const created of projects) await Promise.race([sendStep(stepAddress(created.dir), 'stop').catch(() => undefined), sleep(2_000)]);
   } finally {
     for (const run of runs.splice(0)) run.kill();
     for (const created of projects.splice(0)) created.cleanup();
   }
-});
+}
 
 describe('MCP attachments to held tests', { timeout: 60_000 }, () => {
+  afterEach(async () => {
+    await closeClients();
+    await stopRuns();
+  });
+
+  it('drives a held test through e2e session with CLI wording and the standalone tools --json shape', async () => {
+    const dir = project(`await screen.pause(); ${STEP}`, CONFIG.replace('secrets: {', "secrets: { key: 'checkout',"));
+    const held = await pause(dir);
+    const sessionDir = mkdtempSync(path.join(os.tmpdir(), 'e2e-attach-cli-'));
+    chmodSync(sessionDir, 0o700);
+    const env = { ...ENV, E2E_SESSION_DIR: sessionDir, E2E_TELEMETRY_DISABLED: '1', E2E_UPDATE_CHECK_DISABLED: '1' };
+    const run = (status: number, ...args: string[]) => {
+      const result = spawnSync(process.execPath, [CLI, 'session', ...args], { cwd: dir, env, encoding: 'utf8', timeout: 30_000 });
+      expect(result.status, `${args.join(' ')}\n${result.stdout}${result.stderr}`).toBe(status);
+      return result.stdout;
+    };
+
+    const session = (...args: string[]) => run(0, ...args);
+    try {
+      const { text } = JSON.parse(session('open', '--attach', held.id, '--json')) as { text: string };
+      expect(text).toContain('Use e2e session close to detach.');
+      expect(text).toContain('e2e session call observe lists its nodes.');
+      expect(text).not.toMatch(/open_session|close_session|call \{tool/);
+
+      const listed = JSON.parse(session('tools', '--json')) as { tools: { name: string; project: boolean; readOnly: boolean }[] };
+      expect(Object.keys(listed).toSorted()).toEqual(['ok', 'sessionId', 'target', 'tools']);
+      expect(listed.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(['observe', 'tap', 'run_code', '<secret:key>_status']));
+      expect(listed.tools.find((tool) => tool.name === '<secret:key>_status')).toMatchObject({ project: true, readOnly: true });
+
+      for (const suffix of ['status', 'unknown']) {
+        const reply = run(suffix === 'status' ? 0 : 2, 'call', `checkout_${suffix}`, '--json');
+        expect(reply).not.toContain('checkout');
+        expect(JSON.parse(reply)).toMatchObject({ ok: suffix === 'status' });
+      }
+
+      const detail = JSON.parse(session('tools', 'tap', '--json')) as { tool: { name: string; description: string; inputSchema: { properties: Record<string, unknown> } } };
+      expect(Object.keys(detail).toSorted()).toEqual(['ok', 'sessionId', 'target', 'tool']);
+      expect(detail.tool.name).toBe('tap');
+      expect(detail.tool.description).not.toBe('');
+      expect(detail.tool.inputSchema.properties).toHaveProperty('target');
+
+      const runCode = session('tools', 'run_code');
+      expect(runCode).toContain('the ones e2e session open lists');
+      expect(runCode).not.toContain('open_session');
+
+      expect(session('call', 'start_recording')).toContain('e2e session close saves one still running.');
+      expect(JSON.parse(session('close', '--json'))).toMatchObject({ ok: true, closed: true });
+    } finally {
+      rmSync(sessionDir, { recursive: true, force: true });
+    }
+    expect(e2e(dir, 'run', '--step', 'next').status).toBe(0);
+    expect(await held.exited).toBe(0);
+  });
+
   it("reads and drives the paused test's app", async () => {
     const dir = project(`await screen.pause(); ${STEP}`);
     const held = await pause(dir);
@@ -237,12 +322,40 @@ describe('MCP attachments to held tests', { timeout: 60_000 }, () => {
     expect(drafted.text).toContain('.tap()');
     expect(drafted.text).toContain('Put them in the held test at the pause point');
     expect(drafted.text).not.toMatch(/split these lines into tests/i);
-    expect(e2e(dir, 'run', '--step', 'next').status).toBe(0);
+    expect(await sendStep(stepAddress(dir), 'next')).toBe(0);
     expect(await held.exited).toBe(0);
   });
 
+  it('records and replays an observed iframe tap on the held test screen', async () => {
+    const app = await startFixtureApp();
+    try {
+      const dir = project("await screen.navigate('/frame'); await screen.pause();", `
+        import { web } from '@e2e-dev/web';
+        export default { targets: [{ name: 'web', engine: web(), app: { url: '${app.url}' } }] };
+      `);
+      const held = await pause(dir);
+      const { client } = await mcp(dir);
+      await openSession(client, { attach: held.id });
+      const observed = await invoke(client, 'call', { tool: 'observe' });
+      const target = /#(n\d+) button "Frame button"/.exec(observed.text)?.[1];
+      expect(target, observed.text).toBeDefined();
+      const tapped = await invoke(client, 'call', { tool: 'tap', args: { target } });
+      expect(tapped.text).toContain('Frame clicked');
+      const draft = await invoke(client, 'call', { tool: 'test_lines' });
+      const line = draft.text.split('\n').find((entry) => entry.startsWith('await screen.frameLocator('));
+      expect(line, draft.text).toContain('.getByRole("button", "Frame button").tap();');
+      const replayed = await invoke(client, 'call', { tool: 'run_code', args: { code: `await screen.navigate('/frame');\n${line}` } });
+      expect(replayed.isError, replayed.text).toBe(false);
+      expect((await invoke(client, 'call', { tool: 'observe' })).text).toContain('button "Frame clicked"');
+      expect(await sendStep(stepAddress(dir), 'next')).toBe(0);
+      expect(await held.exited).toBe(0);
+    } finally {
+      await app.close();
+    }
+  });
+
   it('redacts a displayed secret from the screen, tool results, and errors', async () => {
-    const dir = project(`await app.open('/reset/${PASSWORD}'); await screen.pause();`);
+    const dir = project(`await screen.navigate('/reset/${PASSWORD}'); await screen.pause();`);
     const held = await pause(dir);
     const { client } = await mcp(dir);
     const opened = await openSession(client, { attach: held.id });
@@ -254,7 +367,6 @@ describe('MCP attachments to held tests', { timeout: 60_000 }, () => {
     expect(located.isError).toBe(false);
     expect(failed.isError).toBe(true);
     expect(failed.text).toContain('UNKNOWN_TOOL');
-    // The opening names the screen by its path, where the value sits URL-encoded once redacted.
     expect(opened.text).toContain('path /reset/%3Csecret:password%3E,');
     expect(opened.text).not.toContain(PASSWORD);
     for (const text of [observed.text, located.text, failed.text]) {
@@ -264,12 +376,12 @@ describe('MCP attachments to held tests', { timeout: 60_000 }, () => {
   });
 
   it('attaches at a stepped hold and prints the same id in the next pause header', async () => {
-    const dir = project(`await app.open("/review"); ${STEP}`);
+    const dir = project(`await screen.navigate("/review"); ${STEP}`);
     const first = e2e(dir, 'run', '--step');
     expect(first.status).toBe(0);
     const id = printedPauseId(first.stdout);
     expect(first.stdout).toContain(`Paused (${id}) before step 2`);
-    const { client } = await mcp(dir);
+    const { client } = await mcpProcess(dir);
     const opened = await openSession(client, { attach: id });
 
     const next = e2e(dir, 'run', '--step', 'next');
@@ -281,17 +393,6 @@ describe('MCP attachments to held tests', { timeout: 60_000 }, () => {
       expect(later.text).toContain('the test resumed');
     });
     expect(e2e(dir, 'run', '--step', 'rest').status).toBe(0);
-  });
-
-  it('lists held tests and their ids when an attachment id is unknown', async () => {
-    const dir = project('await screen.pause();');
-    const held = await pause(dir);
-    const { client } = await mcp(dir);
-    const unknown = `${held.id.startsWith('a') ? 'b' : 'a'}${held.id.slice(1)}`;
-    const reply = await invoke(client, 'open_session', { attach: unknown });
-    expect(reply.isError).toBe(true);
-    expect(reply.text).toContain('Held tests:');
-    expect(reply.text).toContain(`${held.id}  completes checkout [fake]`);
   });
 
   it('explains how to hold a test when no run listens in this directory', async () => {
@@ -323,21 +424,9 @@ describe('MCP attachments to held tests', { timeout: 60_000 }, () => {
     }
   });
 
-  it('leaves the test held and attachable again after close_session', async () => {
-    const dir = project(`await screen.pause(); ${STEP}`);
-    const held = await pause(dir);
-    const { client } = await mcp(dir);
-    const first = await openSession(client, { attach: held.id });
-    expect((await invoke(client, 'close_session', { session: first.session })).isError).toBe(false);
-    const second = await openSession(client, { attach: held.id });
-    expect(second.session).not.toBe(first.session);
-    expect(second.text).toContain('path /checkout');
-  });
-
   it('closes the MCP session when the test resumes before detach is acknowledged', async () => {
     const dir = project(STEP);
     let peer: net.Socket | undefined;
-    // Reply to detach with ended so the test controls which frame arrives first.
     const server = net.createServer((socket) => {
       peer = socket;
       readSocketLines(socket, (line) => {
@@ -355,10 +444,12 @@ describe('MCP attachments to held tests', { timeout: 60_000 }, () => {
               opening: {
                 target: 'fake',
                 platform: 'fake',
+                engine: { name: 'fake', version: '1.0.0' },
                 headed: false,
                 projectTools: [],
                 summary: '',
                 catalog: [],
+                tools: [],
                 observation: '',
               },
             };
@@ -393,6 +484,34 @@ describe('MCP attachments to held tests', { timeout: 60_000 }, () => {
       peer?.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  async function cancelStarted(client: Client, dir: string, session: string, tool: string, args: Record<string, unknown> = {}) {
+    const cancel = new AbortController();
+    const call = client.callTool({ name: 'call', arguments: { session, tool, args } }, { timeout: 25_000, signal: cancel.signal });
+    const cancelled = expect(call).rejects.toThrow();
+    try {
+      await vi.waitFor(() => expect(existsSync(path.join(dir, 'action-started'))).toBe(true), { timeout: 5_000 });
+    } finally {
+      cancel.abort();
+      await cancelled;
+    }
+  }
+
+  it('queues attached run_code until a cancelled project tool finishes', async () => {
+    const dir = project('await screen.pause();', CONFIG.replace("async () => 'ready'", `async (_, { abortSignal }) => {
+      const { writeFileSync } = await import('node:fs');
+      writeFileSync(new URL('./action-started', import.meta.url), '');
+      await new Promise(resolve => abortSignal.addEventListener('abort', resolve, { once: true }));
+      await new Promise(resolve => setTimeout(resolve, 300));
+      writeFileSync(new URL('./finished', import.meta.url), '');
+    }`));
+    const held = await pause(dir);
+    const { client } = await mcp(dir);
+    const { session } = await openSession(client, { attach: held.id });
+    await cancelStarted(client, dir, session, 'checkout_status');
+    const code = `return (await import('node:fs')).existsSync(${JSON.stringify(path.join(dir, 'finished'))});`;
+    expect((await invoke(client, 'call', { tool: 'run_code', args: { code } })).text).toContain('Returned: true');
   });
 
   it('can observe the same session after cancelling an action in progress', async () => {
@@ -437,7 +556,7 @@ ${CONFIG.replace('  video: true,', `  video: true,
   it('logs the saved recording and leaves the test attachable after the MCP server is killed', async () => {
     const dir = project(`await screen.pause(); ${STEP}`);
     const held = await pause(dir);
-    const first = await mcp(dir);
+    const first = await mcpProcess(dir);
     const { session } = await openSession(first.client, { attach: held.id });
     const started = await invoke(first.client, 'call', { session, tool: 'start_recording', args: { name: 'disconnected' } });
     expect(started.isError, started.text).toBe(false);
@@ -466,12 +585,12 @@ ${CONFIG.replace('  video: true,', `  video: true,
     expect(navigated.isError, navigated.text).toBe(false);
     expect(navigated.text).toContain('/attached-only');
 
-    expect(e2e(dir, 'run', '--step', 'next').status).toBe(0);
+    expect(await sendStep(stepAddress(dir), 'next')).toBe(0);
     expect(await held.exited).toBe(0);
     const report: Report1Document = JSON.parse(readFileSync(path.join(dir, '.e2e/report.json'), 'utf8'));
     expect(report.run.results[0]?.attempts[0]?.steps.map(({ api, label }) => ({ api, label }))).toEqual([
-      { api: 'app.open', label: '/checkout' },
-      { api: 'app.open', label: '/after' },
+      { api: 'screen.navigate', label: '/checkout' },
+      { api: 'screen.navigate', label: '/after' },
     ]);
     expect(JSON.stringify(report)).not.toContain('/attached-only');
     const pages = contentsUnder(path.join(dir, '.e2e/results')).filter(([file]) => file.endsWith('trace.md'));
@@ -502,11 +621,11 @@ ${CONFIG.replace('  video: true,', `  video: true,
     expect(captured.text).toBe(`${attached.session}:artifact:0`);
     expect(readFileSync(evidence).subarray(1, 4).toString()).toBe('PNG');
 
-    expect(e2e(dir, 'run', '--step', 'next').status).toBe(0);
+    expect(await sendStep(stepAddress(dir), 'next')).toBe(0);
     expect(await held.exited).toBe(0);
     expect(readFileSync(path.join(dir, '.e2e/report.json'), 'utf8')).not.toContain(captured.text);
     expect(contentsUnder(path.join(dir, '.e2e/results')).map(([file]) => file)).toEqual(
-      expect.arrayContaining([expect.stringMatching(/fake\.webm$/)]),
+      expect.arrayContaining([expect.stringMatching(/video\/001\.webm$/)]),
     );
     expect(existsSync(path.join(dir, '.e2e/videos', attached.session))).toBe(false);
   });
@@ -558,7 +677,7 @@ ${CONFIG.replace('  video: true,', `  video: true,
     const stopped = await invoke(client, 'call', { session, tool: 'stop_recording' });
     expect(stopped.isError, stopped.text).toBe(false);
     expect(stopped.text).toContain('Nothing is recording');
-    expect(e2e(dir, 'run', '--step', 'next').status).toBe(0);
+    expect(await sendStep(stepAddress(dir), 'next')).toBe(0);
     expect(await held.exited).toBe(0);
 
     const videos = contentsUnder(path.join(dir, '.e2e/results')).filter(([file]) => file.endsWith('.webm'));
@@ -632,14 +751,14 @@ ${CONFIG.replace('  video: true,', `  video: true,
     const ran = await invoke(client, 'call', {
       tool: 'run_code',
       args: {
-        code: 'await app.open("/from-code"); await screen.getByRole("button", "Submit").tap();',
+        code: 'await screen.navigate("/from-code"); await screen.getByRole("button", "Submit").tap();',
         timeout: 500,
       },
     });
     expect(ran.isError, ran.text).toBe(false);
     expect(ran.text).toContain('Test lines: 2.');
     expect(ran.text).toContain('Submitted');
-    expect((await invoke(client, 'call', { tool: 'test_lines' })).text).toContain("await app.open('/from-code');");
+    expect((await invoke(client, 'call', { tool: 'test_lines' })).text).toContain("await screen.navigate('/from-code');");
 
     const missed = await invoke(client, 'call', {
       tool: 'run_code',
@@ -649,7 +768,7 @@ ${CONFIG.replace('  video: true,', `  video: true,
     expect(missed.text).toContain('Test lines: 1, 1 failed.');
     expect(missed.text).toContain('LOCATOR_NOT_FOUND');
 
-    expect(e2e(dir, 'run', '--step', 'next').status).toBe(0);
+    expect(await sendStep(stepAddress(dir), 'next')).toBe(0);
     expect(await held.exited).toBe(0);
     const report = readFileSync(path.join(dir, '.e2e/report.json'), 'utf8');
     expect(report).toContain('/after');
@@ -657,59 +776,170 @@ ${CONFIG.replace('  video: true,', `  video: true,
     expect(report).not.toContain('Missing');
   });
 
-  it("gives attached run_code the engine's fixtures, as a standalone session's code has them", async () => {
-    const dir = project(`await screen.pause(); ${STEP}`, CONFIG.replace('video: true,', 'video: true,\n  fixtures: true,'));
+  it("gives attached run_code the held test's toPass and assertion timeout", async () => {
+    const dir = project(`await screen.pause(); ${STEP}`, CONFIG.replace('  workers: 1,', '  workers: 1,\n  expect: { timeout: 300 },'));
     const held = await pause(dir);
     const { client } = await mcp(dir);
     await openSession(client, { attach: held.id });
 
-    const ran = await invoke(client, 'call', { tool: 'run_code', args: { code: "return await gadget.poke('attached');" } });
+    const ran = await invoke(client, 'call', {
+      tool: 'run_code',
+      args: {
+        code: [
+          'let tries = 0;',
+          "await expect(() => { tries += 1; if (tries < 3) throw new Error('not yet'); }).toPass();",
+          'const started = Date.now();',
+          'const polled = await expect.poll(() => false).toBe(true).then(() => "passed", (error) => error.code);',
+          'return { tries, polled, quick: Date.now() - started < 2_000 };',
+        ].join('\n'),
+      },
+    });
     expect(ran.isError, ran.text).toBe(false);
-    expect(ran.text).toContain('Returned: "poked attached"');
-    expect((await invoke(client, 'call', { tool: 'test_lines' })).text).toContain("await gadget.poke('attached');");
+    expect(ran.text).toContain('Returned: {"tries":3,"polled":"ASSERTION_FAILED","quick":true}');
 
-    expect(e2e(dir, 'run', '--step', 'next').status).toBe(0);
+    expect(await sendStep(stepAddress(dir), 'next')).toBe(0);
     expect(await held.exited).toBe(0);
-    // The code's calls are the session's: the held test's report has none of them.
-    expect(readFileSync(path.join(dir, '.e2e/report.json'), 'utf8')).not.toContain('gadget.poke');
   });
 
-  it('keeps one set of engine fixtures for the whole attachment, so what a fixture holds carries to the next call', async () => {
-    const dir = project(`await screen.pause(); ${STEP}`, CONFIG.replace('video: true,', 'video: true,\n  fixtures: true,'));
+  it("opens the app from attached run_code on the first screen, as its screen reads, while a popup has focus", async () => {
+    const config = CONFIG.replace('const { engine } = createFakeEngine({', 'const fake = createFakeEngine({\n  screens: {},')
+      .replace('});\n\nexport default {', '});\nconst { engine } = fake;\n\nexport default {')
+      .replace('  onNavigate(url) {\n', "  onNavigate(url, _index, screen) {\n    if (new URL(url).pathname === '/from-code' && screen !== 'first') throw new Error('screen.navigate went to screen ' + screen);\n")
+      .replace("    { id: 'email', role: 'textbox', name: 'Email' },", "    { id: 'email', role: 'textbox', name: 'Email' },\n    { id: 'popup', role: 'button', name: 'Open popup', on(action) { if (action.kind === 'tap') fake.screens.add('Popup'); } },");
+    expect(config).toContain("screen !== 'first'");
+    expect(config).toContain("fake.screens.add('Popup')");
+    const dir = project(
+      `await screen.getByRole('button', 'Open popup').tap(); const [, popup] = await context.screens(); await popup.activate(); await screen.pause(); ${STEP}`,
+      config,
+      'screen, context',
+    );
+    const held = await pause(dir);
+    const { client } = await mcp(dir);
+    await openSession(client, { attach: held.id });
+
+    const ran = await invoke(client, 'call', {
+      tool: 'run_code',
+      args: { code: 'await screen.navigate("/from-code"); await screen.getByRole("button", "Submit").tap(); return await screen.getByRole("button", "Submitted").isVisible();' },
+    });
+    expect(ran.isError, ran.text).toBe(false);
+    expect(ran.text).toContain('Returned: true');
+
+    expect(await sendStep(stepAddress(dir), 'next')).toBe(0);
+    expect(await held.exited).toBe(0);
+  });
+
+  it("gives attached run_code what the engine adds to context, as a standalone session's code has it", async () => {
+    const dir = project(`await screen.pause(); ${STEP}`, CONFIG.replace('video: true,', 'video: true,\n  gadget: true,'));
     const held = await pause(dir);
     const { client } = await mcp(dir);
     await openSession(client, { attach: held.id });
     const run = (code: string) => invoke(client, 'call', { tool: 'run_code', args: { code } });
 
-    // A web route lives in the browser fixture it was added on: an unroute in the next call reaches it only on the same instance.
-    expect((await run("gadget.mark = 'set in the first call'; return 'set';")).text).toContain('Returned: "set"');
-    const next = await run("return gadget.mark ?? 'gone';");
+    const ran = await run("return await context.gadget.poke('attached');");
+    expect(ran.isError, ran.text).toBe(false);
+    expect(ran.text).toContain('Returned: "poked attached"');
+    expect((await invoke(client, 'call', { tool: 'test_lines' })).text).toContain("await context.gadget.poke('attached');");
+
+    expect((await run("context.gadget.mark = 'set in the first call'; return 'set';")).text).toContain('Returned: "set"');
+    const next = await run("return context.gadget.mark ?? 'gone';");
     expect(next.isError, next.text).toBe(false);
     expect(next.text).toContain('Returned: "set in the first call"');
 
-    expect(e2e(dir, 'run', '--step', 'next').status).toBe(0);
+    expect(await sendStep(stepAddress(dir), 'next')).toBe(0);
     expect(await held.exited).toBe(0);
+    expect(readFileSync(path.join(dir, '.e2e/report.json'), 'utf8')).not.toContain('gadget.poke');
+  });
+
+  it("gives a step on the test's time in attached run_code the same deadline on the code's first line as after an await", async () => {
+    const dir = project(`await screen.pause(); ${STEP}`, CONFIG.replace('video: true,', 'video: true,\n  gadget: true,'));
+    const held = await pause(dir);
+    const { client } = await mcp(dir);
+    await openSession(client, { attach: held.id });
+    const run = (code: string) => invoke(client, 'call', { tool: 'run_code', args: { code, timeout: 100 } });
+
+    const first = await run('return await context.gadget.pace(300);');
+    expect(first.isError, first.text).toBe(false);
+    expect(first.text).toContain('Returned: "paced"');
+
+    const later = await run('await Promise.resolve(); return await context.gadget.pace(300);');
+    expect(later.isError, later.text).toBe(false);
+    expect(later.text).toContain('Returned: "paced"');
+
+    expect(await sendStep(stepAddress(dir), 'next')).toBe(0);
+    expect(await held.exited).toBe(0);
+  });
+
+  it("gives attached run_code the request fixture, whose calls are the session's and not the held test's steps", async () => {
+    const api = createServer((incoming, response) => {
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({ asked: incoming.url }));
+    });
+    await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${String((api.address() as AddressInfo).port)}`;
+    try {
+      const dir = project(`await screen.pause(); ${STEP}`);
+      const held = await pause(dir);
+      const { client } = await mcp(dir);
+      await openSession(client, { attach: held.id });
+
+      const ran = await invoke(client, 'call', {
+        tool: 'run_code',
+        args: { code: `const found = await request.get('${url}/api/orders', { params: { id: 7 } });\nreturn { ok: found.ok, body: await found.json() };` },
+      });
+      expect(ran.isError, ran.text).toBe(false);
+      expect(ran.text).toContain('Returned: {"ok":true,"body":{"asked":"/api/orders?id=7"}}');
+      expect((await invoke(client, 'call', { tool: 'test_lines' })).text).toMatch(new RegExp(`const get\\d+ = await request\\.get\\('${url}/api/orders', \\{ params: \\{ id: 7 \\} \\}\\);`));
+
+      expect(e2e(dir, 'run', '--step', 'next').status).toBe(0);
+      expect(await held.exited).toBe(0);
+      expect(readFileSync(path.join(dir, '.e2e/report.json'), 'utf8')).not.toContain('request.get');
+    } finally {
+      api.closeAllConnections();
+      await new Promise((resolve) => api.close(resolve));
+    }
+  });
+
+  it("shares the held test's app.logs with attached run_code, both ways", async () => {
+    const dir = project(
+      "await screen.pause(); const texts = (await app.logs.snapshot()).map((entry) => entry.text); if (texts.join() !== 'App log for /checkout,App log for /from-code') throw new Error('held test read ' + JSON.stringify(texts));",
+      CONFIG.replace('video: true,', 'video: true,\n  logs: true,'),
+      'screen, app',
+    );
+    const held = await pause(dir);
+    const { client } = await mcp(dir);
+    await openSession(client, { attach: held.id });
+
+    const ran = await invoke(client, 'call', {
+      tool: 'run_code',
+      args: { code: 'await screen.navigate("/from-code"); return (await app.logs.snapshot()).map((entry) => entry.text);' },
+    });
+    expect(ran.isError, ran.text).toBe(false);
+    expect(ran.text).toContain('Returned: ["App log for /checkout","App log for /from-code"]');
+
+    expect(await sendStep(stepAddress(dir), 'next')).toBe(0);
+    expect(await held.exited, held.output()).toBe(0);
   });
 
   it("keeps what attached run_code leaves behind out of the held test's verdict", async () => {
     const dir = project(`await screen.pause(); ${STEP}`);
-    const held = await pause(dir);
+    const held = await pause(dir, '--update-snapshots');
     const { client } = await mcp(dir);
     await openSession(client, { attach: held.id });
     const run = (code: string) => invoke(client, 'call', { tool: 'run_code', args: { code } });
 
-    // A soft failure is the call's, not the test's.
+    const snapshot = await run('await expect(screen).toHaveScreenshot("probe.png");');
+    expect(snapshot.text).toContain('UNSUPPORTED_CAPABILITY');
+    expect(existsSync(path.join(dir, 'tests/checkout.e2e.ts-snapshots'))).toBe(false);
+
     const soft = await run('expect.soft(1).toBe(2);');
     expect(soft.isError, soft.text).toBe(true);
     expect(soft.text).toContain('1 soft assertion failed');
-    // Thrown outside the code's own promise, while the call runs: the call fails.
     const microtask = await run("queueMicrotask(() => { throw new Error('in a microtask'); });\nawait new Promise((resolve) => setTimeout(resolve, 100));");
     expect(microtask.text).toContain('Error: in a microtask');
-    // Thrown after the call ended: nobody is left to fail, and the worker goes on.
     expect((await run("setTimeout(() => { throw new Error('late'); }, 150);\nreturn 'returned';")).text).toContain('Returned: "returned"');
     await sleep(400);
 
-    expect(e2e(dir, 'run', '--step', 'next').status).toBe(0);
+    expect(await sendStep(stepAddress(dir), 'next')).toBe(0);
     expect(await held.exited).toBe(0);
   });
 
@@ -729,13 +959,17 @@ ${CONFIG.replace('export default {', `const inbox = {
 };
 
 export default {
-  services: { inbox },`)}`;
+  services: { inbox },`).replace('      tools: {', `      tools: {
+        inbox_record: ({ services }) => defineTool({
+          description: 'Records a line in the inbox.',
+          inputSchema: z.object({ what: z.string() }),
+          execute: async ({ what }) => services.inbox.url + ' ' + await services.inbox.record(what),
+        }, { mutates: false }),`)}`;
 
     const dir = project(`await screen.pause(); ${STEP}`, config);
     const held = await pause(dir);
     const { client } = await mcp(dir);
-
-    await openSession(client, { attach: held.id });
+    const attached = await openSession(client, { attach: held.id });
 
     const ran = await invoke(client, 'call', {
       tool: 'run_code',
@@ -746,7 +980,11 @@ export default {
     expect(ran.text).toContain('{"url":"http://inbox.test","length":8}');
     expect(readFileSync(path.join(dir, 'events.log'), 'utf8')).toBe('record attached\n');
 
-    expect(e2e(dir, 'run', '--step', 'next').status).toBe(0);
+    expect(await toolNames(client, attached.session)).toContain('inbox_record');
+    expect(await invoke(client, 'call', { tool: 'inbox_record', args: { what: 'tool' } })).toEqual({ text: 'http://inbox.test 4', isError: false });
+    expect(readFileSync(path.join(dir, 'events.log'), 'utf8')).toBe('record attached\nrecord tool\n');
+
+    expect(await sendStep(stepAddress(dir), 'next')).toBe(0);
     expect(await held.exited).toBe(0);
   });
 
@@ -793,7 +1031,7 @@ export default {
   it('fills a password through attached run_code and keeps its value out of the output', async () => {
     const dir = project('await screen.pause();');
     const held = await pause(dir, '--trace', 'on');
-    const { client, log } = await mcp(dir);
+    const { client, log } = await mcpProcess(dir);
     const opened = await openSession(client, { attach: held.id });
     const allowed = await invoke(client, 'call', {
       tool: 'run_code',
@@ -826,10 +1064,40 @@ export default {
     ].join('\n');
     expect(output).not.toContain(CREDENTIAL_PASSWORD);
   });
+});
+
+describe('MCP attachments that leave the held test as it was', { timeout: 60_000 }, () => {
+  let dir: string;
+  let held: Awaited<ReturnType<typeof pause>>;
+
+  beforeAll(async () => {
+    dir = project('await screen.pause();');
+    held = await pause(dir);
+  }, 60_000);
+
+  afterEach(closeClients);
+
+  afterAll(stopRuns);
+
+  it('lists held tests and their ids when an attachment id is unknown', async () => {
+    const { client } = await mcp(dir);
+    const unknown = `${held.id.startsWith('a') ? 'b' : 'a'}${held.id.slice(1)}`;
+    const reply = await invoke(client, 'open_session', { attach: unknown });
+    expect(reply.isError).toBe(true);
+    expect(reply.text).toContain('Held tests:');
+    expect(reply.text).toContain(`${held.id}  completes checkout [fake]`);
+  });
+
+  it('leaves the test held and attachable again after close_session', async () => {
+    const { client } = await mcp(dir);
+    const first = await openSession(client, { attach: held.id });
+    expect((await invoke(client, 'close_session', { session: first.session })).isError).toBe(false);
+    const second = await openSession(client, { attach: held.id });
+    expect(second.session).not.toBe(first.session);
+    expect(second.text).toContain('path /checkout');
+  });
 
   it('saves a masked attached screenshot to the requested project path', async () => {
-    const dir = project('await screen.pause();');
-    const held = await pause(dir);
     const { client } = await mcp(dir);
     await openSession(client, { attach: held.id });
     const screenshot = await invoke(client, 'tools', { tool: 'screenshot' });
@@ -846,9 +1114,7 @@ export default {
   });
 
   it('names both e2e versions when attachment protocols differ', async () => {
-    const dir = project('await screen.pause();');
-    await pause(dir);
-    const version = e2e(dir, '--version').stdout.trim();
+    const version = packageVersion(import.meta.url, '../../package.json', '0.0.0');
     const socket = net.connect(stepAddress(dir).socket);
     try {
       const reply = await new Promise<string>((resolve, reject) => {
@@ -864,11 +1130,49 @@ export default {
       expect(JSON.parse(reply)).toMatchObject({
         type: 'error',
         category: 'configuration',
-        message: expect.stringContaining(`e2e mcp (e2e 9.9.9) and e2e run (e2e ${version})`),
+        message: expect.stringContaining(`the session client (e2e 9.9.9) and e2e run (e2e ${version})`),
       });
-      expect(reply).toContain('Run the same e2e version for e2e mcp and e2e run.');
+      expect(reply).toContain('Run the same e2e version for both.');
     } finally {
       socket.destroy();
+    }
+  });
+
+  it('propagates worker telemetryEnabled from a held test config to attached sessions (positive and negative)', async () => {
+    const version = packageVersion(import.meta.url, '../../package.json', '0.0.0');
+
+    const enabledEnded: unknown[] = [];
+    const enabledHost = createProjectSessionHost({
+      cwd: dir,
+      version,
+      gateway: 'cli',
+      headed: false,
+      env: ENV,
+      log: () => undefined,
+      onSessionEnd: (summary) => enabledEnded.push(summary),
+    });
+    const enabledOpen = await enabledHost.open({ attach: held.id, cwd: dir });
+    await enabledHost.close('done', enabledOpen.id);
+    expect(enabledEnded).toHaveLength(1);
+
+    const noTelemetryDir = project('await screen.pause();', CONFIG.replace('workers: 1,', 'workers: 1,\n  telemetry: false,'));
+    const paused = await pause(noTelemetryDir);
+    const disabledEnded: unknown[] = [];
+    try {
+      const disabledHost = createProjectSessionHost({
+        cwd: noTelemetryDir,
+        version,
+        gateway: 'cli',
+        headed: false,
+        env: ENV,
+        log: () => undefined,
+        onSessionEnd: (summary) => disabledEnded.push(summary),
+      });
+      const disabledOpen = await disabledHost.open({ attach: paused.id, cwd: noTelemetryDir });
+      await disabledHost.close('done', disabledOpen.id);
+      expect(disabledEnded).toHaveLength(0);
+    } finally {
+      await sendStep(stepAddress(noTelemetryDir), 'stop').catch(() => undefined);
     }
   });
 });

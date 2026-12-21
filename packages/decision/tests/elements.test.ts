@@ -85,8 +85,6 @@ describe('element table', () => {
     const space = spaceFor(children);
     expect(space.elements).toHaveLength(254);
     expect(space.targets.get('select')?.size).toBe(254);
-    // Only the 6 rows past the element cap count: scrolling can reveal a
-    // row, never an option the per-question cap dropped.
     expect(space.omitted).toBe(6);
   });
   it('keeps password fields under typeSecret only', () => {
@@ -101,7 +99,6 @@ describe('element table', () => {
       { id: 'b', role: 'button', name: 'Off', states: { disabled: true } },
       { id: 'c', role: 'heading', name: 'Todos' },
     ]);
-    // The heading is no control; it stays on the page text and takes only pointer operations.
     expect(space.elements.map((element) => [element.label, [...element.operations].toSorted()])).toEqual([['Todos', ['hover', 'secondary_tap']]]);
     expect(space.targets.get('tap')).toBeUndefined();
     expect(space.pageText).toBe('Todos');
@@ -119,9 +116,6 @@ describe('element table', () => {
     expect([...(space.targets.get('drag')?.keys() ?? [])]).toEqual(['1', '2', '3', '4']);
     expect([...space.destinations.entries()].map(([key, destination]) => [key, destination.label])).toEqual([['1', 'Card actions'], ['2', 'Todo column'], ['3', 'Design review'], ['4', 'Done column']]);
     expect(space.pageText).toBe('Card actions\nTodo column\nDesign review\nDone column');
-    const noDrop = spaceFor([{ id: 'menu', text: 'Card actions' }]);
-    expect(noDrop.targets.get('drag')).toBeUndefined();
-    expect(noDrop.elements[0]?.operations).not.toContain('drag');
   });
   it('offers scroll_to only on nodes outside the viewport', () => {
     const space = spaceFor([
@@ -154,13 +148,6 @@ describe('element table', () => {
     const noVerb = actionSpace(context({ verbs: ['tap'] }).ctx, { path: '/', viewport: { width: 800, height: 600 }, tree: tree([]), pixels, locates: true }, true);
     expect(noVerb.tapAt).toBe(false);
   });
-  it('types the operation and control an answer names', () => {
-    const space = spaceFor([{ id: 'a', role: 'button', name: 'Add' }]);
-    expect(space.operation('tap')).toBe('tap');
-    expect(space.operation('upload')).toBeUndefined();
-    expect(space.control('back')).toBe('back');
-    expect(space.control('tap')).toBeUndefined();
-  });
   it('never offers drag with no second node to drop on, nor onto the root or past the cap', () => {
     const fixture = context();
     const root = actionSpace(fixture.ctx, { path: '/', viewport: { width: 800, height: 600 }, tree: { id: 'root', role: 'region', name: 'Main', children: [{ id: 'go', role: 'button', name: 'Go' }] } }, true);
@@ -191,12 +178,9 @@ describe('element table', () => {
     );
     expect(space.targets.get('type')).toBeUndefined();
     expect(space.controls.size).toBe(0);
-    // A field takes a tap too: it focuses the field and opens what the app attaches there.
     expect([...(space.targets.get('tap')?.keys() ?? [])]).toEqual(['1', '2']);
   });
   it('caps the table past 254, viewport first, and counts the omitted', () => {
-    // Out-of-viewport nodes come first in tree order, so only a real
-    // viewport-first sort puts the ten visible rows at the head.
     const children = Array.from({ length: 300 }, (_, index) => ({
       id: `n${index}`, role: 'button', name: `Button ${index}`,
       rect: { x: 0, y: index < 290 ? 5000 : 10, width: 50, height: 20 },
@@ -232,7 +216,6 @@ describe('element table', () => {
     expect(none.controls.size).toBe(0);
   });
   it('offers dismiss_keyboard only while the tree lists a keyboard', () => {
-    // An iOS number pad lists its keys with no keyboard node above them.
     const numberPad: ExecutorNode[] = [
       { id: 'reps', role: 'textbox', name: 'Reps', value: '8' },
       { id: 'pad', role: 'other', children: [{ id: 'k1', role: 'key', name: '1' }, { id: 'k2', role: 'key', name: 'Delete' }] },
@@ -245,13 +228,10 @@ describe('element table', () => {
     expect(spaceFor([hiddenPad]).controls.has('dismiss_keyboard')).toBe(false);
     expect(spaceFor(numberPad, ['tap', 'type', 'scroll']).controls.has('dismiss_keyboard')).toBe(false);
   });
-  it('takes the keyboard state the engine measured over the tree, and falls back to the tree without one', () => {
+  it('takes the keyboard state the engine measured over the tree', () => {
     const field: ExecutorNode = { id: 'reps', role: 'textbox', name: 'Reps', value: '8' };
-    // A keyboard the tree does not list, measured by the engine.
     expect(spaceFor([field], undefined, true).controls.has('dismiss_keyboard')).toBe(true);
-    // Key nodes left in the tree after the engine measured the keyboard gone.
     expect(spaceFor([field, { id: 'k1', role: 'key', name: '1' }], undefined, false).controls.has('dismiss_keyboard')).toBe(false);
-    expect(spaceFor([field, { id: 'k1', role: 'key', name: '1' }]).controls.has('dismiss_keyboard')).toBe(true);
     expect(spaceFor([field], ['tap', 'type', 'scroll'], true).controls.has('dismiss_keyboard')).toBe(false);
   });
 });

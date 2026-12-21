@@ -1,4 +1,3 @@
-/** Shows a faded prompt preview with an accessible expand and collapse button. */
 export const SetupPrompt = ({ children }) => {
   const [expanded, setExpanded] = useState(false);
 

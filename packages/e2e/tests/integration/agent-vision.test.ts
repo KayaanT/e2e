@@ -1,9 +1,3 @@
-/**
- * Vision tier for judgments: masked pixels as model input. The scripted model cannot
- * see; what is under test is the runner half — pixels attached, bounded,
- * masked, kept after a secret fill, and routed to the pinned vision model.
- */
-
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import {
@@ -108,9 +102,6 @@ describe('agent vision (judgments)', () => {
   });
 
   it('masks the secure field on the page before the pixels are sent', () => {
-    // The fixture home page has one password input. Clearance requires a masked
-    // region for every observed secure node, so a screenshot arriving at all
-    // proves the mask resolved, and the count is disclosed to the model.
     const judged = fakeCalls.find((call) => call.instruction === 'the page renders a chart')!;
     expect(judged.prompt).toContain('1 region(s) are masked for security');
   });
@@ -135,8 +126,6 @@ describe('agent vision (judgments)', () => {
     const step = stepOf(title, 'agent.assert');
     expect(step.visionOnly).toBe(true);
     expect(step.visionInput).toBe(true);
-    // The observation is still captured for the report; it just contributes
-    // nothing to the request, and the metric says so.
     expect(step.metrics!.observationBytes).toBe(0);
     expect(step.metrics!.pixelBytes).toBeGreaterThan(0);
     const judged = fakeCalls.find((call) => call.instruction === 'the chart trends upward')!;
@@ -144,7 +133,6 @@ describe('agent vision (judgments)', () => {
     expect(judged.observation).toBe('');
     expect(judged.prompt).not.toContain('<observation');
     expect(judged.prompt).toContain('no accessibility tree is attached, on purpose');
-    // The revision still has to be quoted, so it travels with the pixels.
     expect(judged.prompt).toMatch(/Its observation revision is "/);
   });
 

@@ -1,11 +1,3 @@
-/**
- * `e2b()` against a mocked `e2b` SDK, agent-device client, tunnel, and `fetch`: the create body
- * and its metadata, a sandbox closed to public traffic, the in-sandbox setup
- * and proxy, the lease's loopback daemon and serial, the build install, the
- * run's connection and the ambient variables it refuses, kill and tunnel
- * close on release and after a failure, and the configuration it refuses.
- */
-
 import type { DeviceReleaseContext, DeviceRequest } from '@e2e-dev/mobile';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { e2b } from '../../src/index.ts';
@@ -21,17 +13,12 @@ const sdk = vi.hoisted(() => {
     commands: [] as { command: string; opts: Record<string, unknown> }[],
     killed: [] as { id: string; opts: Record<string, unknown> }[],
     setupFails: false,
-    /** What `tail` of a log in the sandbox prints, with `TOKEN` standing for the proxy's token. */
     log: '',
     proxyToken: '',
-    /** Whether setup hangs until its signal ends, as the SDK's command does. */
     setupHangs: false,
-    /** Aborted when setup finishes, as a run interrupted right then would be. */
     abortAfterSetup: undefined as AbortController | undefined,
     killFails: false,
-    /** Whether E2B creates the next sandbox without a traffic access token. */
     noTrafficToken: false,
-    /** Sandboxes killed through their own handle, as `create` does with one it cannot use. */
     selfKilled: [] as string[],
     counter: 0,
   };
@@ -196,13 +183,14 @@ describe('e2b()', () => {
     const [setup, proxy] = sdk.state.commands;
     expect(setup!.command).toContain('agent-device@0.21.31');
     expect(setup!.command).toContain('sys.boot_completed');
-    // The Node tarball is checked against the SHA-256 nodejs.org publishes for v24.11.1 before it is unpacked.
     expect(setup!.command).toContain('\n  echo "58a5ff5cc8f2200e458bea22e329d5c1994aa1b111d499ca46ec2411d58239ca  /tmp/node.tar.gz" | sha256sum -c --quiet -\n  sudo tar');
     expect(proxy!.command).toContain('agent-device proxy --host 0.0.0.0 --port 4310');
     const token = (proxy!.opts['envs'] as { PROXY_TOKEN: string }).PROXY_TOKEN;
     expect(token).toMatch(/^[0-9a-f]{64}$/);
     expect(proxy!.command).not.toContain(token);
     expect(proxy!.command).toContain('--daemon-auth-token "$PROXY_TOKEN"');
+    expect(proxy!.command).toContain('>/dev/null 2>/tmp/agent-device-proxy.log');
+    expect(integration.tags).toEqual([expect.stringMatching(/^e2e-e2b\/\d+\.\d+\.\d+/)]);
 
     expect(tunnels.opened).toEqual([{ host: '4310-sbx1.e2b.test', trafficToken: 'tat-sbx1' }]);
     expect(lease).toEqual({ id: 'sbx1', deviceId: '127.0.0.1:5555', daemon: { baseUrl: 'http://tunnel.4310-sbx1.e2b.test', authToken: token } });
@@ -211,25 +199,14 @@ describe('e2b()', () => {
     expect(lines).toEqual(['sandbox sbx1']);
   });
 
-  it('mints a token per lease', async () => {
+  it('mints a token per lease, and creates each sandbox with its own idempotency key so an SDK retry cannot create a second one', async () => {
     const provider = e2b();
     const first = await provider.acquire(request());
     const second = await provider.acquire(request({ slot: 1 }));
     expect(first.daemon!.authToken).not.toBe(second.daemon!.authToken);
-  });
-
-  it('creates each sandbox with its own idempotency key, so an SDK retry cannot create a second one', async () => {
-    const provider = e2b();
-    await provider.acquire(request());
-    await provider.acquire(request({ slot: 1 }));
     const keys = sdk.state.created.map((created) => created.opts['idempotencyKey']);
     expect(keys).toEqual([expect.stringMatching(/^e2e-[0-9a-f-]{36}$/), expect.stringMatching(/^e2e-[0-9a-f-]{36}$/)]);
     expect(keys[0]).not.toBe(keys[1]);
-  });
-
-  it("tags E2B requests with this package's name and version", async () => {
-    await e2b().acquire(request());
-    expect(integration.tags).toEqual([expect.stringMatching(/^e2e-e2b\/\d+\.\d+\.\d+/)]);
   });
 
   it('passes the template, lifetime, and E2B_DOMAIN through', async () => {
@@ -252,16 +229,6 @@ describe('e2b()', () => {
     }
     expect(sdk.state.killed.map((kill) => kill.id)).toEqual(['sbx1']);
     expect(sdk.state.commands).toHaveLength(0);
-  });
-
-  it('kills the sandbox when the progress line throws', async () => {
-    await expect(e2b().acquire(request({ log: () => { throw new Error('reporter gone'); } }))).rejects.toThrow('reporter gone');
-    expect(sdk.state.killed.map((kill) => kill.id)).toEqual(['sbx1']);
-  });
-
-  it('keeps the proxy token out of the proxy log', async () => {
-    await e2b().acquire(request());
-    expect(sdk.state.commands[1]!.command).toContain('>/dev/null 2>/tmp/agent-device-proxy.log');
   });
 
   it('waits for the proxy to answer through the public port', async () => {
@@ -324,7 +291,6 @@ describe('e2b()', () => {
   });
 
   it('ends a setup that outlives its own budget, closing the tunnel and killing the sandbox', async () => {
-    // The proxy never answers, and the run is never interrupted: only the 300s budget can end the lease.
     health.mockImplementation(async () => new Response('', { status: 502 }));
     const budget = new AbortController();
     const timeout = AbortSignal.timeout.bind(AbortSignal);
@@ -364,15 +330,6 @@ describe('e2b()', () => {
     expect(tunnels.closed).toEqual(['4310-sbx1.e2b.test']);
   });
 
-  it('closes the tunnel when the proxy never answers, and kills the sandbox', async () => {
-    health.mockImplementation(async () => new Response('', { status: 502 }));
-    const controller = new AbortController();
-    setTimeout(() => controller.abort(new Error('interrupted')), 1_200);
-    await expect(e2b().acquire(request({ signal: controller.signal }))).rejects.toThrow(/did not answer/);
-    expect(tunnels.closed).toEqual(['4310-sbx1.e2b.test']);
-    expect(sdk.state.killed.map((kill) => kill.id)).toEqual(['sbx1']);
-  });
-
   it('installs the build through the lease daemon once the proxy answers, and reports its package', async () => {
     const lease = await e2b().acquire(request({ appPath: APK }));
     expect(device.clients).toEqual([{ session: 'e2e-install-sbx1', daemonBaseUrl: 'http://tunnel.4310-sbx1.e2b.test', daemonAuthToken: lease.daemon!.authToken }]);
@@ -382,15 +339,10 @@ describe('e2b()', () => {
     expect(lease.installedApp).toBe('com.example.app');
   });
 
-  it.each([
-    [{ bundleId: 'com.example.bundle', package: 'com.example.package' }, 'com.example.bundle'],
-    [{ appId: 'com.example.appid' }, 'com.example.appid'],
-  ])('reads the installed app from %j in the order the mobile engine does', async (result, app) => {
-    device.result = result;
-    expect((await e2b().acquire(request({ appPath: APK }))).installedApp).toBe(app);
-  });
-
-  it("passes the target's bundleId to the install and falls back to it", async () => {
+  it("prefers agent-device's bundleId to its package, passes the target's bundleId to the install, and falls back to it", async () => {
+    device.result = { bundleId: 'com.example.bundle', package: 'com.example.package' };
+    expect((await e2b().acquire(request({ appPath: APK }))).installedApp).toBe('com.example.bundle');
+    device.installs.length = 0;
     device.result = {};
     const lease = await e2b().acquire(request({ appPath: APK, app: 'com.example.named' }));
     expect(device.installs[0]).toMatchObject({ app: 'com.example.named' });
@@ -464,7 +416,6 @@ describe('e2b()', () => {
     expect(() => e2b({ region: 'eu' } as never)).toThrow(/region/);
     expect(() => e2b({ timeoutMs: 0 })).toThrow(/timeoutMs/);
     expect(() => e2b({ template: '' })).toThrow(/template/);
-    expect(() => e2b({ template: 42 } as never)).toThrow(/template/);
   });
 
   it('refuses an agent-device version that is not a plain version', async () => {

@@ -1,5 +1,3 @@
-/** Every selector engine the web engine registers, in a launched browser and in a CDP context alike. */
-
 import { CLOSED_SHADOW_SELECTOR_ENGINES } from './closed-shadow.ts';
 import { EXACT_LABEL_SELECTOR_ENGINE, EXACT_LABEL_SELECTOR_ENGINE_SOURCE } from './label-selector.ts';
 import { READ_SELECTOR_ENGINE, READ_SELECTOR_ENGINE_SOURCE } from './read-selector.ts';

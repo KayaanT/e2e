@@ -1,11 +1,3 @@
-/**
- * Records the engine versions `e2e init` installs, and the `@e2e-dev/core`
- * they peer on, read from the sibling packages' manifests at build time.
- *
- * Usage: `node scripts/write-sibling-versions.ts`, from the package directory,
- * after `tsc` emitted `dist`.
- */
-
 import { readFileSync, writeFileSync } from 'node:fs';
 
 type Manifest = { version: string };
@@ -17,5 +9,7 @@ const versions = {
   '@e2e-dev/web': read('web').version,
   '@e2e-dev/mobile': read('mobile').version,
   '@e2e-dev/electron': read('electron').version,
+  '@e2e-dev/desktop': read('desktop').version,
+  '@e2e-dev/acp': read('acp').version,
 };
 writeFileSync('dist/cli/init/sibling-versions.json', `${JSON.stringify(versions)}\n`);

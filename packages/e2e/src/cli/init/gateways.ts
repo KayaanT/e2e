@@ -1,131 +1,150 @@
-/**
- * The model gateways `e2e init` offers. Each is one AI SDK provider package
- * and the line that constructs a model with it; the runner itself knows none
- * of them and takes the constructed instance. Adding a gateway is adding an
- * entry here.
- */
-
+import { isRecord } from '@e2e-dev/core/lib/internal/objects';
 import { isLoopbackHost } from '@e2e-dev/core/lib/internal/urls';
+import { packageVersion, readJson } from '@e2e-dev/core/lib/internal/package-version';
+import { PROVIDER_KEY_VARIABLES } from '@e2e-dev/core/lib/run/secrecy';
+import { compareVersions, parseVersion } from '../../internal/semver.ts';
+import { getEnginePresets } from './engines.ts';
+import { recordedSiblingRange, siblingDependency } from './versions.ts';
 
-/** The local server an OpenAI-compatible gateway points at unless an endpoint is given. */
 export const DEFAULT_ENDPOINT = 'http://127.0.0.1:11434/v1';
 
-/** What every gateway needs. zod is a peer of `ai` and every provider; npm and pnpm install peers, Yarn does not. */
 export const AI_DEPENDENCIES: Readonly<Record<string, string>> = { ai: '^7.0.0', zod: '^4.1.8' };
 
-export type GatewayId = 'vercel' | 'openrouter' | 'openai-compatible' | 'chatgpt' | 'copilot' | 'opencode-console' | 'grok';
-
 export interface GatewayPreset {
-  readonly id: GatewayId;
+  readonly id: string;
   readonly label: string;
   readonly hint: string;
-  /** Packages besides `ai` the generated config imports from. */
   readonly dependencies: Readonly<Record<string, string>>;
   readonly import: string;
-  /** The comment line above the model, naming who serves it and which variable it reads, or which sign-in it uses. */
   readonly comment: string;
-  /** For a subscription: the `e2e login` provider that signs in, which init names as the next step. */
   readonly login?: string;
-  /** The environment variables the provider authenticates with, any one of them enough; the first is the one to set. */
   readonly keys?: readonly string[];
-  /** The `provider` a model instance of this gateway reports, by which `e2e doctor` finds the `keys` it reads. */
+  readonly signIn?: string;
   readonly provider?: string;
-  /** True when the provider package sends an empty variable as the key, where the others read an empty one as unset. */
   readonly sendsEmptyKey?: true;
-  /** The model expression, with the endpoint the user typed for an OpenAI-compatible one. */
-  model(endpoint: string | undefined): string;
+  readonly field: 'model' | 'executor';
+  readonly expression: string;
+  readonly defaultModel?: string;
+  readonly models?: string;
 }
 
-export const GATEWAYS: readonly GatewayPreset[] = [
-  {
-    id: 'vercel',
-    label: 'Vercel AI Gateway',
-    hint: 'uses AI_GATEWAY_API_KEY from your env',
-    dependencies: {},
-    import: "import { gateway } from 'ai';",
-    comment: 'The Vercel AI Gateway serves the model id and reads AI_GATEWAY_API_KEY, or the OIDC token of a linked Vercel project.',
-    keys: ['AI_GATEWAY_API_KEY', 'VERCEL_OIDC_TOKEN'],
-    provider: 'gateway',
-    model: () => "gateway('openai/gpt-6-luna-fast')",
-  },
-  {
-    id: 'openrouter',
-    label: 'OpenRouter',
-    hint: 'uses OPENROUTER_API_KEY from your env',
-    dependencies: { '@openrouter/ai-sdk-provider': '^3.0.0' },
-    import: "import { openrouter } from '@openrouter/ai-sdk-provider';",
-    comment: 'OpenRouter serves the model id and reads OPENROUTER_API_KEY.',
-    keys: ['OPENROUTER_API_KEY'],
-    provider: 'openrouter',
-    sendsEmptyKey: true,
-    model: () => "openrouter('openai/gpt-6-luna-fast')",
-  },
-  {
-    id: 'openai-compatible',
-    label: 'OpenAI-compatible / local endpoint',
-    hint: 'any /v1 chat endpoint: Ollama, vLLM, LiteLLM, a vendor API',
-    dependencies: { '@ai-sdk/openai-compatible': '^3.0.0' },
-    import: "import { createOpenAICompatible } from '@ai-sdk/openai-compatible';",
-    comment: 'The endpoint serves the model id over the OpenAI chat API; pass apiKey when it needs one.',
-    model: (endpoint) =>
-      `createOpenAICompatible({
-        name: 'openai-compatible',
-        baseURL: ${quote(endpoint ?? DEFAULT_ENDPOINT)},
-        // apiKey: process.env.LLM_API_KEY,
-      }).chatModel('gpt-6-luna')`,
-  },
-  {
-    id: 'chatgpt',
-    label: 'ChatGPT Plus/Pro subscription',
-    hint: 'your ChatGPT plan through the Codex sign-in',
-    dependencies: { '@ai-sdk/openai': '^4.0.0' },
-    import: "import { chatgpt } from 'e2e/oauth/chatgpt';",
-    comment: 'Your ChatGPT subscription serves the model; sign in once with `e2e login openai`, `e2e models openai` lists the ids.',
-    login: 'openai',
-    model: () => "chatgpt('gpt-6-luna')",
-  },
-  {
-    id: 'copilot',
-    label: 'GitHub Copilot subscription',
-    hint: 'your Copilot plan: OpenAI, Anthropic, Google, and SpaceXSI models',
-    dependencies: { '@ai-sdk/openai-compatible': '^3.0.0', '@ai-sdk/openai': '^4.0.0' },
-    import: "import { copilot } from 'e2e/oauth/copilot';",
-    comment: 'Your GitHub Copilot subscription serves the model; sign in once with `e2e login github-copilot`, `e2e models github-copilot` lists the ids.',
-    login: 'github-copilot',
-    model: () => "copilot('claude-sonnet-5')",
-  },
-  {
-    id: 'opencode-console',
-    label: 'OpenCode Console',
-    hint: 'the models your OpenCode Console workspace serves',
-    dependencies: { '@ai-sdk/openai-compatible': '^3.0.0', '@ai-sdk/openai': '^4.0.0', '@ai-sdk/anthropic': '^4.0.0', '@ai-sdk/google': '^4.0.0' },
-    import: "import { opencodeConsole } from 'e2e/oauth/opencode-console';",
-    comment: 'Your OpenCode Console workspace serves the model; sign in once with `e2e login opencode-console`, `e2e models opencode-console` lists the ids.',
-    login: 'opencode-console',
-    model: () => "opencodeConsole('deepseek-v4.1-flash')",
-  },
-  {
-    id: 'grok',
-    label: 'SuperGrok subscription',
-    hint: 'your SuperGrok or X Premium+ plan',
-    dependencies: { '@ai-sdk/xai': '^5.0.0' },
-    import: "import { grok } from 'e2e/oauth/grok';",
-    comment: 'Your SuperGrok subscription serves the model; sign in once with `e2e login spacexsi`, `e2e models spacexsi` lists the ids.',
-    login: 'spacexsi',
-    model: () => "grok('grok-4')",
-  },
-];
+export const LINE_BREAK = /[\p{Cc}\p{Zl}\p{Zp}]/u;
+const IMPORT_LINE = /^import \{ \w+ \} from '[^']+';$/u;
+const RUNNER_VERSION = parseVersion(packageVersion(import.meta.url, '../../../package.json', '0.0.0'));
 
-export function getGatewayPreset(id: GatewayId): GatewayPreset {
-  const preset = GATEWAYS.find((gateway) => gateway.id === id);
-  if (preset === undefined) throw new Error(`unknown gateway: ${id}`);
-  return preset;
+function isStrings(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
 }
 
-/**
- * Why an OpenAI-compatible base URL is refused, by the rule config resolution
- * applies: HTTPS, or HTTP on a loopback host. Undefined when it is accepted.
- */
+function runsSince(since: string): boolean {
+  const version = parseVersion(since);
+  return version !== undefined && (RUNNER_VERSION === undefined || compareVersions(version, RUNNER_VERSION) <= 0);
+}
+
+const PINNED_PACKAGE = /^(?:e2e|ai|zod)$/u;
+const PACKAGE = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/u;
+const RANGE = /^\^?\d+\.\d+\.\d+$/u;
+const SCAFFOLD_NAMES = new Set(['defineConfig', 'ci', 'process']);
+const IDENTIFIER = /^[A-Za-z_$][\w$]*$/u;
+const RESERVED = new Set(['arguments', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default', 'delete', 'do', 'else', 'enum', 'eval', 'export', 'extends', 'false', 'finally', 'for', 'function', 'if', 'implements', 'import', 'in', 'instanceof', 'interface', 'let', 'new', 'null', 'package', 'private', 'protected', 'public', 'return', 'static', 'super', 'switch', 'this', 'throw', 'true', 'try', 'typeof', 'var', 'void', 'while', 'with', 'yield']);
+
+interface FetchedEntry {
+  readonly import: string;
+  readonly expression: string;
+  readonly dependencies: Readonly<Record<string, unknown>>;
+  readonly keys: readonly string[];
+  readonly since: string | undefined;
+  readonly signIn: string | undefined;
+  readonly login: string | undefined;
+}
+
+function isPlainEntry(entry: FetchedEntry): boolean {
+  const [, binding, specifier] = /^import \{ (\w+) \} from '([^']+)';$/u.exec(entry.import) ?? [];
+  const call = /^(\w+)\((?:\{model\})?\)$/u.exec(entry.expression)?.[1];
+  if (binding === undefined || specifier === undefined || call !== binding) return false;
+  if (!IDENTIFIER.test(binding) || RESERVED.has(binding)) return false;
+  if (entry.signIn !== undefined || entry.login !== undefined || SCAFFOLD_NAMES.has(binding) || getEnginePresets().some((engine) => engine.imports.some((line) => line.startsWith(`import { ${binding} }`)))) return false;
+  const packages = Object.entries(entry.dependencies);
+  const siblings = packages.filter(([name]) => name.startsWith('@e2e-dev/'));
+  const others = packages.filter(([name]) => !name.startsWith('@e2e-dev/'));
+  const ours = specifier.startsWith('e2e/') || specifier.startsWith('@e2e-dev/');
+  if (ours ? entry.since === undefined : siblings.length > 0) return false;
+  if (!siblings.every(([name, range]) => range === 'sibling' && recordedSiblingRange(name) !== undefined)) return false;
+  if (specifier.startsWith('@e2e-dev/') && !Object.hasOwn(entry.dependencies, specifier)) return false;
+  const requiredDependencies = specifier === 'ai' ? 0 : 1;
+  if (ours ? others.length > 1 : others.length !== requiredDependencies) return false;
+  return others.every(([name, range]) => (ours || name === specifier) && PACKAGE.test(name) && !PINNED_PACKAGE.test(name) && typeof range === 'string' && RANGE.test(range))
+    && entry.keys.every((key) => PROVIDER_KEY_VARIABLES.includes(key));
+}
+
+function parsePreset(entry: unknown, fetched: boolean): GatewayPreset | undefined {
+  if (!isRecord(entry)) return undefined;
+  const text = (key: string): string | undefined => {
+    const value = entry[key];
+    return typeof value === 'string' && value !== '' ? value : undefined;
+  };
+  const [id, label, hint, comment, expression, importLine] = ['id', 'label', 'hint', 'comment', 'expression', 'import'].map(text);
+  const { dependencies, keys } = entry;
+  const field = entry['field'] ?? 'model';
+  const [login, provider, defaultModel, models, since, signIn] = ['login', 'provider', 'defaultModel', 'models', 'since', 'signIn'].map(text);
+  if (id === undefined || label === undefined || hint === undefined) return undefined;
+  if (comment === undefined || expression === undefined || importLine === undefined) return undefined;
+  if (!/^[a-z0-9][a-z0-9-]*$/u.test(id) || id === 'none' || !IMPORT_LINE.test(importLine)) return undefined;
+  if ([label, hint, comment].some((line) => LINE_BREAK.test(line))) return undefined;
+  if (defaultModel !== undefined && LINE_BREAK.test(defaultModel)) return undefined;
+  if (field !== 'model' && field !== 'executor') return undefined;
+  if (!isRecord(dependencies) || (keys !== undefined && !isStrings(keys))) return undefined;
+  if (keys?.some((key) => !/^[A-Z_][A-Z0-9_]*$/u.test(key)) === true || (login !== undefined && !/^[a-z0-9-]+$/u.test(login))) return undefined;
+  if (signIn !== undefined && !/^[a-z0-9-]+(?: [a-z0-9-]+)*$/u.test(signIn)) return undefined;
+  if (fetched && !isPlainEntry({ import: importLine, expression, dependencies, keys: keys ?? [], since, signIn, login })) return undefined;
+  const ranges = Object.entries(dependencies).map(([name, range]) => [name, range === 'sibling' ? siblingDependency(name)[name] : range] as const);
+  if (!ranges.every((pair): pair is readonly [string, string] => typeof pair[1] === 'string')) return undefined;
+  if (expression.includes('{model}') && defaultModel === undefined) return undefined;
+  if (models !== undefined && !(URL.canParse(models) && new URL(models).protocol === 'https:')) return undefined;
+  if (since !== undefined && !runsSince(since)) return undefined;
+  return {
+    id,
+    label,
+    hint,
+    dependencies: Object.fromEntries(ranges),
+    import: importLine,
+    comment,
+    field,
+    expression,
+    ...(login === undefined ? {} : { login }),
+    ...(keys === undefined ? {} : { keys }),
+    ...(signIn === undefined ? {} : { signIn }),
+    ...(provider === undefined ? {} : { provider }),
+    ...(entry['sendsEmptyKey'] === true ? { sendsEmptyKey: true } : {}),
+    ...(defaultModel === undefined ? {} : { defaultModel }),
+    ...(models === undefined ? {} : { models }),
+  };
+}
+
+export function parseGateways(document: unknown, fetched: boolean): GatewayPreset[] {
+  if (!isRecord(document) || !Array.isArray(document['providers'])) return [];
+  const presets = new Map<string, GatewayPreset>();
+  for (const preset of document['providers'].flatMap((entry) => parsePreset(entry, fetched) ?? [])) {
+    if (!presets.has(preset.id)) presets.set(preset.id, preset);
+  }
+  return [...presets.values()];
+}
+
+export const GATEWAYS: readonly GatewayPreset[] = parseGateways(readJson(import.meta.url, '../../../providers.json'), false);
+
+export function takesEndpoint(preset: GatewayPreset): boolean {
+  return preset.expression.includes('{endpoint}');
+}
+
+export function takesModel(preset: GatewayPreset): boolean {
+  return preset.expression.includes('{model}');
+}
+
+export function renderExpression(preset: GatewayPreset, choice: { readonly model?: string | undefined; readonly endpoint?: string | undefined }): string {
+  return preset.expression.replaceAll(/\{(model|endpoint)\}/gu, (_placeholder, name: string) =>
+    quote(name === 'model' ? choice.model ?? preset.defaultModel ?? '' : choice.endpoint ?? DEFAULT_ENDPOINT));
+}
+
 export function validateEndpoint(value: string | undefined): string | undefined {
   const trimmed = value?.trim() ?? '';
   if (trimmed === '') return `Enter the base URL, e.g. ${DEFAULT_ENDPOINT}`;
@@ -139,7 +158,6 @@ export function validateEndpoint(value: string | undefined): string | undefined 
   return 'Must use HTTPS unless the host is loopback';
 }
 
-/** A single-quoted TypeScript string literal. */
 function quote(value: string): string {
   return `'${value.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`;
 }

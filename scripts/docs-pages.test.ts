@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { REPO_ROOT } from './public-packages.ts';
-import { pages } from './docs-pages.ts';
+import { docsPath, pages, read } from './docs-pages.ts';
 
 const fixture = mkdtempSync(join(tmpdir(), 'e2e-docs-pages-'));
 after(() => rmSync(fixture, { recursive: true, force: true }));
@@ -16,20 +16,33 @@ writeFileSync(join(fixture, 'reference', 'errors.mdx'), '# Errors\n');
 mkdirSync(join(fixture, 'reference', 'node_modules'));
 writeFileSync(join(fixture, 'reference', 'node_modules', 'hidden.mdx'), '# Skipped\n');
 
-describe('pages', () => {
-  it('collects every .mdx under dir, nested folders included, skipping node_modules and other files', () => {
+void describe('pages', () => {
+  void it('collects every .mdx under dir, nested folders included, skipping node_modules and other files', () => {
     const found = pages(fixture).toSorted();
     assert.deepEqual(found, [join(fixture, 'index.mdx'), join(fixture, 'reference', 'errors.mdx')]);
   });
 
-  it('answers an empty list for a directory with no pages', () => {
+  void it('answers an empty list for a directory with no pages', () => {
     mkdirSync(join(fixture, 'nowhere'));
     assert.deepEqual(pages(join(fixture, 'nowhere')), []);
   });
 
-  it('finds the real docs tree, so a check over it cannot pass by reading nothing', () => {
+  void it('finds the real docs tree, so a check over it cannot pass by reading nothing', () => {
     const found = pages(join(REPO_ROOT, 'docs'));
     assert.ok(found.length > 50, `expected the docs tree to hold pages, found ${found.length}`);
     assert.ok(found.some((path) => path.endsWith(join('docs', 'index.mdx'))));
+  });
+});
+
+void describe('docsPath', () => {
+  void it('names a page relative to docs/ with / separators', () => {
+    assert.equal(docsPath(join(REPO_ROOT, 'docs', 'ja', 'reference', 'cli.mdx')), 'ja/reference/cli.mdx');
+  });
+});
+
+void describe('read', () => {
+  void it('turns CRLF line endings into LF', () => {
+    writeFileSync(join(fixture, 'crlf.mdx'), '---\r\ntitle: A\r\n---\r\n');
+    assert.equal(read(join(fixture, 'crlf.mdx')), '---\ntitle: A\n---\n');
   });
 });

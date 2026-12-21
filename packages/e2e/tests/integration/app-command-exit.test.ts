@@ -50,7 +50,6 @@ const WAIT_FOR_FILE = `async function waitForFile(file) {
   }
 }`;
 
-/** Builds a file-backed config for managed app targets. */
 function managedConfig(
   targets: readonly { name: string; port: number; control: string }[],
   timeout = 10000,
@@ -63,7 +62,7 @@ export default {
   timeout: ${timeout},
   cleanupTimeout: ${cleanupTimeout},
   targets: [${targets.map(({ name, port, control }) => `{
-    name: '${name}', platform: 'fake', engine: createFakeEngine().engine,
+    name: '${name}', engine: createFakeEngine().engine,
     app: { url: 'http://127.0.0.1:${port}', command: {
       executable: ${JSON.stringify(process.execPath)},
       args: ['server.cjs', '${port}', '1', '${control}'],
@@ -102,9 +101,8 @@ setInterval(() => {
       ]),
       'tests/buffered.e2e.ts': `import { writeFileSync } from 'node:fs';
 import { test } from 'e2e';
-const owner = (url: string) => new URL(url).port === '${portA}' ? 'a' : 'b';
-test('first test', async ({ app }) => { writeFileSync(owner(app.baseUrl!) + '-first-ran', 'ran'); });
-test('queued test', async ({ app }) => { writeFileSync(owner(app.baseUrl!) + '-queued-ran', 'ran'); });`,
+test('first test', async ({ context }) => { writeFileSync(context.target + '-first-ran', 'ran'); });
+test('queued test', async ({ context }) => { writeFileSync(context.target + '-queued-ran', 'ran'); });`,
     });
     const controller = new AbortController();
     let aReady = false;
@@ -164,7 +162,7 @@ export default {
   workers: 1,
   timeout: 5000,
   cleanupTimeout: 2000,
-  targets: [{ name: 'managed-app', platform: 'fake', engine: createFakeEngine({ state: true }).engine,
+  targets: [{ name: 'managed-app', engine: createFakeEngine({ storage: true }).engine,
     app: { url: 'http://127.0.0.1:${port}', command: {
       executable: ${JSON.stringify(process.execPath)},
       args: ['server.cjs', '${port}', '${mode}'],
@@ -277,7 +275,7 @@ test('passes before disposal', async () => {});`,
     try {
       const outcome = await runExisting(project, {
         config: {
-          targets: [{ name: 'finished', platform: 'fake', engine: fake.engine,
+          targets: [{ name: 'finished', engine: fake.engine,
             app: { url, command: { executable: process.execPath, args: ['server.cjs', String(port), '1'], shutdownTimeout: 1000 } },
           }],
         },
@@ -304,21 +302,21 @@ test('passes before disposal', async () => {});`,
       'tests/targets.e2e.ts': `import { existsSync, writeFileSync } from 'node:fs';
 import { test } from 'e2e';
 ${WAIT_FOR_FILE}
-test('running test', async ({ app }) => {
-  if (new URL(app.baseUrl!).port === '${portA}') {
+test('running test', async ({ context }) => {
+  if (context.target === 'a') {
     await waitForFile('b-running');
     writeFileSync('a-exit-now', 'requested');
     await new Promise(() => {});
   } else {
     writeFileSync('b-running', 'started');
     await waitForFile('app-exit-observed');
-    const response = await fetch(app.baseUrl!);
+    const response = await fetch('http://127.0.0.1:${portB}');
     if (!response.ok) throw new Error('healthy app stopped answering');
     writeFileSync('b-finished', 'finished');
   }
 });
-test('queued test', async ({ app }) => {
-  writeFileSync(new URL(app.baseUrl!).port === '${portA}' ? 'a-queued-ran' : 'b-queued-ran', 'ran');
+test('queued test', async ({ context }) => {
+  writeFileSync(context.target + '-queued-ran', 'ran');
 });`,
     });
     try {
@@ -405,8 +403,8 @@ test('queued test', async () => {
       'tests/completed.e2e.ts': `import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { test } from 'e2e';
 ${WAIT_FOR_FILE}
-test('completes its target', async ({ app }) => {
-  if (new URL(app.baseUrl!).port === '${portA}') {
+test('completes its target', async ({ context }) => {
+  if (context.target === 'a') {
     await waitForFile('b-running');
   } else {
     writeFileSync('b-running', 'started');

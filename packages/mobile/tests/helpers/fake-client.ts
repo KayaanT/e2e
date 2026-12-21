@@ -1,11 +1,3 @@
-/**
- * A scripted agent-device client: every nested method call is recorded as
- * `namespace.method` with its first argument and answered by the responder
- * registered under that name (or an empty object). Tests assert on the
- * command stream the engine produced, which is the whole of what the
- * engine owes agent-device.
- */
-
 import type { AgentDeviceClient } from '../../src/options.ts';
 import type { RawNode } from '../../src/nodes.ts';
 
@@ -20,11 +12,8 @@ export interface RecordedCall {
 export interface FakeClient {
   readonly client: AgentDeviceClient;
   readonly calls: RecordedCall[];
-  /** Registers or replaces the responder for one `namespace.method`. */
   respond(method: string, responder: Responder): void;
-  /** Methods called so far, in order. */
   methods(): string[];
-  /** The recorded argument of the last call to one method. */
   lastArgs(method: string): unknown;
 }
 
@@ -67,7 +56,6 @@ const rect = (y: number, height = 44): { x: number; y: number; width: number; he
   height,
 });
 
-/** An iOS Settings-like screen: app root, a titled navigation bar, a cell, a switch, two fields, a hidden button. */
 export const SETTINGS_NODES: readonly RawNode[] = [
   { ref: '@e1', index: 0, depth: 0, type: 'application', label: 'Settings', rect: { x: 0, y: 0, width: 390, height: 844 } },
   { ref: '@e2', index: 1, parentIndex: 0, depth: 1, type: 'navigation-bar', label: 'General', identifier: 'General', rect: rect(47, 44) },
@@ -89,15 +77,8 @@ export const SETTINGS_SNAPSHOT = {
   truncated: false,
 };
 
-/** The package of the app in `ANDROID_ID_SNAPSHOT`. */
 export const ANDROID_APP_PACKAGE = 'dev.e2e.examples.maui';
 
-/**
- * An Android screen whose resource ids carry package prefixes, as UIAutomator
- * reports them: the framework's content frame, the app's own views (the way a
- * .NET MAUI AutomationId or a native `android:id` reads), a view another
- * package owns, and one bare id the app set itself (React Native's `testID`).
- */
 export const ANDROID_ID_NODES: readonly RawNode[] = [
   { ref: '@e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', identifier: 'android:id/content', rect: { x: 0, y: 0, width: 390, height: 844 } },
   { ref: '@e2', index: 1, parentIndex: 0, depth: 1, type: 'android.view.ViewGroup', identifier: `${ANDROID_APP_PACKAGE}:id/form`, rect: rect(100, 300) },

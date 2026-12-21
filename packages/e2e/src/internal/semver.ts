@@ -1,38 +1,27 @@
-/**
- * The slice of semantic versioning the CLI needs to reason about releases:
- * parsing, ordering, and the ranges npm reads, in the peer ranges the
- * published packages carry and the specs a package.json declares.
- */
-
 const VERSION = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/u;
 const PART = String.raw`(\d+|[xX*])`;
 const COMPARATOR = new RegExp(String.raw`^(\^|~>?|>=|<=|>|<|=)?v?${PART}(?:\.${PART}(?:\.${PART}(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?)?)?$`, 'u');
 const HYPHEN = /^(\S+)\s+-\s+(\S+)$/u;
-/** The operators npm lets a space follow: `>= 1.2.3` is one comparator. */
 const SPACED_OPERATOR = /(\^|~>?|>=|<=|>|<|=)\s+/gu;
 
 export interface Version {
   readonly major: number;
   readonly minor: number;
   readonly patch: number;
-  /** The dot-separated prerelease identifiers; empty for a release. */
   readonly prerelease: readonly string[];
 }
 
-/** A full `major.minor.patch[-pre][+build]` version, a leading `v` allowed, or undefined. */
 export function parseVersion(text: string): Version | undefined {
   const match = VERSION.exec(text.trim());
   if (match === null) return undefined;
   return { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]), prerelease: match[4]?.split('.') ?? [] };
 }
 
-/** The version as npm writes it, without a build suffix. */
 export function formatVersion(version: Version): string {
   const core = `${version.major}.${version.minor}.${version.patch}`;
   return version.prerelease.length === 0 ? core : `${core}-${version.prerelease.join('.')}`;
 }
 
-/** Negative when `a` comes before `b`, positive after, 0 when they are the same release. */
 export function compareVersions(a: Version, b: Version): number {
   const core = a.major - b.major || a.minor - b.minor || a.patch - b.patch;
   if (core !== 0) return core;
@@ -48,13 +37,13 @@ export function compareVersions(a: Version, b: Version): number {
   return 0;
 }
 
-/** Numeric identifiers sort numerically and before alphanumeric ones, which sort by code point. */
 function compareIdentifiers(a: string, b: string): number {
   const numeric = /^\d+$/u;
   if (numeric.test(a) && numeric.test(b)) return Number(a) - Number(b);
   if (numeric.test(a)) return -1;
   if (numeric.test(b)) return 1;
-  return a < b ? -1 : a > b ? 1 : 0;
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
 }
 
 interface Comparator {
@@ -62,7 +51,6 @@ interface Comparator {
   readonly version: Version;
 }
 
-/** A version with the parts an x-range leaves open (`1.x`, `1`, `*`) undefined, each open part opening the ones after it. */
 interface Partial {
   readonly major: number | undefined;
   readonly minor: number | undefined;
@@ -70,28 +58,35 @@ interface Partial {
   readonly prerelease: readonly string[];
 }
 
-/**
- * Whether `version` satisfies `range`, read as `specAccepts` reads a spec. A
- * range outside that grammar is satisfied by nothing.
- */
 export function satisfies(version: Version, range: string): boolean {
   return specAccepts(range, version) === true;
 }
 
-/**
- * Whether a package.json spec admits `version`, by npm's range grammar:
- * comparator sets joined by `||`, each a hyphen range (`1.2 - 2`) or a
- * space-separated list of versions, `>=`, `>`, `<=`, `<`, `=`, `^`, and `~`
- * comparators, any of them partial or with `x` or `*` parts (`^0.23`,
- * `1.x`, `<=1.2`, `*`). As in node-semver, a prerelease satisfies a set only
- * when one of its comparators names a prerelease of the same
- * `major.minor.patch`. Undefined for a spec that is no range: a dist-tag, a
- * workspace or file link, an alias, a URL.
- */
 export function specAccepts(spec: string, version: Version): boolean | undefined {
   const sets = spec.split('||').map(parseComparatorSet);
   if (sets.includes(undefined)) return undefined;
   return sets.some((set) => set !== undefined && setSatisfies(version, set));
+}
+
+export function specAdmitsAtLeast(spec: string, floor: Version): boolean | undefined {
+  const sets = spec.split('||').map(parseComparatorSet);
+  if (sets.some((set) => set !== undefined && setAdmitsAtLeast(set, floor))) return true;
+  if (sets.includes(undefined)) return undefined;
+  return false;
+}
+
+function setAdmitsAtLeast(set: readonly Comparator[], floor: Version): boolean {
+  let first = floor;
+  for (const { operator, version } of set) {
+    if (operator !== '>=' && operator !== '>' && operator !== '=') continue;
+    const candidate = operator === '>' ? nextVersion(version) : version;
+    if (compareVersions(candidate, first) > 0) first = candidate;
+  }
+  return setSatisfies(first, set) || (first.prerelease.length > 0 && setSatisfies({ ...first, prerelease: [] }, set));
+}
+
+function nextVersion({ major, minor, patch, prerelease }: Version): Version {
+  return prerelease.length === 0 ? release(major, minor, patch + 1, ['0']) : release(major, minor, patch, [...prerelease, '0']);
 }
 
 function parseComparatorSet(text: string): Comparator[] | undefined {
@@ -127,19 +122,16 @@ function release(major: number, minor: number, patch: number, prerelease: readon
   return { major, minor, patch, prerelease };
 }
 
-/** `<major.minor.patch-0`: below every release and prerelease of that version, so a ceiling admits no prerelease of the next one. */
 function below(major: number, minor: number, patch: number): Comparator {
   return { operator: '<', version: release(major, minor, patch, ['0']) };
 }
 
 const NOTHING: readonly Comparator[] = [below(0, 0, 0)];
 
-/** The floor of a partial version: its open parts as zero. No comparator when every version is at least it. */
 function atLeast({ major, minor, patch, prerelease }: Partial): readonly Comparator[] {
   return major === undefined ? [] : [{ operator: '>=', version: release(major, minor ?? 0, patch ?? 0, prerelease) }];
 }
 
-/** The ceiling that holds every version a partial one stands for: `1.2` ends below `1.3.0`. */
 function upTo({ major, minor, patch, prerelease }: Partial): readonly Comparator[] {
   if (major === undefined) return [];
   if (minor === undefined) return [below(major + 1, 0, 0)];
@@ -147,13 +139,11 @@ function upTo({ major, minor, patch, prerelease }: Partial): readonly Comparator
   return [{ operator: '<=', version: release(major, minor, patch, prerelease) }];
 }
 
-/** The plain comparators one comparator of a range stands for, as node-semver desugars it. */
 function expand(operator: string | undefined, partial: Partial): readonly Comparator[] {
   const { major, minor, patch, prerelease } = partial;
   if (major === undefined) return operator === '>' || operator === '<' ? NOTHING : [];
   switch (operator) {
     case '^':
-      // A caret holds the leftmost nonzero part, or the last part the spec writes when all of them are zero.
       if (major > 0 || minor === undefined) return [...atLeast(partial), below(major + 1, 0, 0)];
       if (minor > 0 || patch === undefined) return [...atLeast(partial), below(major, minor + 1, 0)];
       return [...atLeast(partial), below(major, minor, patch + 1)];

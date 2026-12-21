@@ -1,19 +1,11 @@
-/**
- * TestMu AI's hosted Android emulators, iOS simulators, and real devices as a
- * `DeviceProvider` for the mobile engine, through agent-device's
- * `@agent-device/testmu` plugin: each lease comes from its own agent-device
- * daemon, which runs the session over TestMu AI's Appium hub.
- */
-
 import { isAbsolute, resolve } from 'node:path';
-import type { DeviceLease, DeviceProvider, DeviceRequest } from '@e2e-dev/mobile';
+import type { DeviceLease, DeviceProvider, DeviceRequest, ProviderRecordContext, ProviderRecording } from '@e2e-dev/mobile';
 import { agentDeviceLeases, agentDevicePlugin, type LeaseSelectors } from '@e2e-dev/mobile/lease';
-import { ConfigurationError, rejectUnknownKeys, type ProviderRecordContext, type ProviderRecording } from 'e2e/engine';
+import { ConfigurationError, rejectUnknownKeys } from 'e2e/engine';
 import { testmuCredentials } from './credentials.ts';
 import { DEFAULT_PROJECT, defaultSessionName } from './dashboard.ts';
 import { findSession, sessionVideoUrl, testmuApiEndpoint, type SessionRef } from './sessions.ts';
 
-/** agent-device's name for TestMu AI, as the lease provider and the tenant. */
 const PROVIDER = 'testmu';
 
 const plugin = agentDevicePlugin(import.meta.resolve('@agent-device/testmu'));
@@ -22,7 +14,6 @@ const DEVICE_TYPES: ReadonlySet<string> = new Set(['virtual', 'real']);
 
 const ORIENTATIONS: ReadonlySet<string> = new Set(['portrait', 'landscape']);
 
-/** Each device-feature option and the agent-device lease key it is allocated under. */
 const DEVICE_FEATURES = {
   orientation: 'providerDeviceOrientation',
   geoLocation: 'providerGeoLocation',
@@ -32,10 +23,8 @@ const DEVICE_FEATURES = {
   appiumVersion: 'providerAppiumVersion',
 } as const satisfies Partial<Record<keyof TestmuOptions, string>>;
 
-/** The options that are strings when given, checked at config load. */
 const OPTIONAL_STRING_KEYS = ['project', 'build', 'sessionName', ...(Object.keys(DEVICE_FEATURES) as (keyof typeof DEVICE_FEATURES)[])] as const;
 
-/** Every option `testmu()` takes, kept equal to `TestmuOptions` by the compiler. */
 const OPTION_KEYS: readonly string[] = Object.keys({
   device: true,
   osVersion: true,
@@ -106,7 +95,6 @@ export function testmu(options: TestmuOptions): DeviceProvider {
       throw new ConfigurationError('INVALID_CONFIG', `testmu: \`${key}\` is required, as a non-empty string`);
     }
   }
-  // Only an absent value takes the default: `null` from a JavaScript config is refused like any other.
   const deviceType = options.deviceType === undefined ? 'virtual' : options.deviceType;
   if (!DEVICE_TYPES.has(deviceType)) {
     throw new ConfigurationError('INVALID_CONFIG', `testmu: \`deviceType\` must be 'virtual' or 'real', not ${JSON.stringify(deviceType)}`);
@@ -152,7 +140,6 @@ export function testmu(options: TestmuOptions): DeviceProvider {
       });
     },
     release: (lease, context) => leases.release(lease, context),
-    // Runs in the worker, from the lease alone. TestMu AI records the whole session, so its video starts when the session did.
     async record(lease: DeviceLease, context: ProviderRecordContext): Promise<ProviderRecording> {
       const calledAt = new Date().toISOString();
       const session = sessionRef(lease);
@@ -161,7 +148,6 @@ export function testmu(options: TestmuOptions): DeviceProvider {
       const endpoint = testmuApiEndpoint(context.env);
       const found = await findSession(endpoint, credentials, session, context.signal);
       return {
-        // Without a usable start time from TestMu AI, the moment recording was asked for is the closest known bound.
         startedAt: found.startedAt ?? calledAt,
         stop: async ({ signal }) => ({ url: await sessionVideoUrl(endpoint, credentials, found.id, session, signal), mediaType: 'video/mp4' }),
       };
@@ -169,22 +155,16 @@ export function testmu(options: TestmuOptions): DeviceProvider {
   };
 }
 
-/**
- * The dashboard name of a slot's session, unique among the run's slots of the
- * target so `record` can find the session by it within its build.
- */
 function slotSessionName(sessionName: string | undefined, request: DeviceRequest): string {
   if (sessionName === undefined) return defaultSessionName(request);
   return request.slots > 1 ? `${sessionName}-${request.slot + 1}` : sessionName;
 }
 
-/** `app` as the daemon reads it: an `lt://` id or URL as written, a local path resolved against the project root, never the daemon's working directory. */
 function appSource(app: string, projectRoot: string): string {
   if (isAbsolute(app) || /^[a-z][a-z0-9+.-]*:\/\//i.test(app)) return app;
   return resolve(projectRoot, app);
 }
 
-/** The build and session name `acquire` put on a lease's `client`, when they are there. */
 function sessionRef({ client }: DeviceLease): SessionRef | undefined {
   const build = client?.providerBuild;
   const sessionName = client?.providerSessionName;

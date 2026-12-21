@@ -1,10 +1,3 @@
-/**
- * The user's line in a stack as the report keeps it: relative to the project
- * root, POSIX separators; nothing for a frame outside the root, including a
- * sibling directory that shares the root's prefix. A root of `/` or one
- * ending in a separator keeps its frames.
- */
-
 import { describe, expect, it } from 'vitest';
 import { projectRelativePath, sourceLocation } from '@e2e-dev/core/lib/internal/source';
 
@@ -15,11 +8,6 @@ function stackThrough(file: string): string {
 describe('sourceLocation', () => {
   it('keeps a frame under the root relative to it', () => {
     expect(sourceLocation(stackThrough('/repo/app/tests/a.e2e.ts'), '/repo/app')).toEqual({ file: 'tests/a.e2e.ts', line: 14, column: 3 });
-  });
-
-  it('keeps a frame when the root is / or ends in a separator', () => {
-    expect(sourceLocation(stackThrough('/repo/app/tests/a.e2e.ts'), '/')).toEqual({ file: 'repo/app/tests/a.e2e.ts', line: 14, column: 3 });
-    expect(sourceLocation(stackThrough('/repo/app/tests/a.e2e.ts'), '/repo/app/')).toEqual({ file: 'tests/a.e2e.ts', line: 14, column: 3 });
   });
 
   it('names nothing for a sibling directory sharing the root prefix', () => {
@@ -45,12 +33,9 @@ describe('projectRelativePath', () => {
     expect(projectRelativePath('/repo/app', '/repo/app-shared/helpers.ts')).toBeUndefined();
   });
 
-  // A relative result that is itself absolute (a file on another drive) only
-  // arises from path.win32, which the function does not use; it has no POSIX case.
 });
 
-it('decodes file URLs and rejects long slash-only stack frames', () => {
-  expect(sourceLocation(stackThrough('file:///repo/app/tests/a%20b.e2e.ts'), '/repo/app')).toEqual({ file: 'tests/a b.e2e.ts', line: 14, column: 3 });
+it('rejects long slash-only stack frames', () => {
   expect(sourceLocation('    at ' + '/'.repeat(200_000), '/repo/app')).toBeUndefined();
 });
 

@@ -1,22 +1,3 @@
-/**
- * One part of the provider setup on the Models and Quickstart pages: `show`
- * is `select`, `install`, `env`, `config` (a whole web config), or `model`
- * (the import and model alone, for any target). All parts share one selection.
- *
- * Mintlify evaluates each snippet export alone, so exports share no module
- * scope. For this reason, one component takes `show`, and the selection is a
- * store on `globalThis` read with `React.useSyncExternalStore`. The server
- * snapshot is the default, and only event handlers write the store.
- *
- * The list comes from https://ai-sdk.dev/providers. It excludes providers
- * without a language model, models without tool calls (Perplexity,
- * llama.cpp, QuiverAI), agent CLIs with their own tool loop (Claude Code,
- * Codex CLI, Gemini CLI, OpenCode, ACP, A2A), browser- and device-only
- * runtimes, packages on the v1 model specification, and packages that do not
- * load as ESM or do not typecheck (Apertis 3.0.0, Requesty 3.6.2).
- * `readsAtLoad` marks providers that throw at construction when their
- * variables are missing.
- */
 export const ModelProvider = ({ show }) => {
   const providers = [
     {
@@ -286,7 +267,7 @@ const local = createOpenResponses({
       group: 'Community',
       packages: ['@openrouter/ai-sdk-provider'],
       code: "import { openrouter } from '@openrouter/ai-sdk-provider';",
-      model: "openrouter('openai/gpt-6-luna-fast')",
+      model: "openrouter('openai/gpt-6-luna')",
       env: ['OPENROUTER_API_KEY'],
       docs: 'https://ai-sdk.dev/providers/community-providers/openrouter',
     },
@@ -661,7 +642,6 @@ export default {
 
 const agent = { model: ${provider.model} };`;
 
-  /** Mintlify's own code block: Shiki highlighting in the site theme, and its copy button. */
   const code = (text, language) => <CodeBlock language={language}>{text}</CodeBlock>;
 
   const part = (title, body, aside = null) => (

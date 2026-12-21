@@ -1,13 +1,3 @@
-/**
- * What user code in an `e2e run` process prints outside a test body: the
- * config's top-level code, a test file's top level while it is collected,
- * test filters, and reporters in the runner; the config's top-level code
- * again in each worker. It is redacted with every secret value the process
- * knows, as a test's output is. Until a config has loaded its secrets are
- * unknown, so what is printed meanwhile is held, and withheld if the load
- * fails.
- */
-
 import { StreamRedactor, type SecretLedger } from '@e2e-dev/core/lib/internal/redact';
 import { AsyncLocalStorage, AsyncResource } from 'node:async_hooks';
 import { writeSync } from 'node:fs';
@@ -29,7 +19,6 @@ type AlternateScreen = {
   readonly close: () => void;
 };
 
-/** What a stream `write` was handed: a string with an encoding as the bytes Node writes for it; any other chunk as is. */
 export function writtenChunk(chunk: string | Uint8Array, encoding: unknown): string | Uint8Array {
   return typeof chunk === 'string' && typeof encoding === 'string' && Buffer.isEncoding(encoding) ? Buffer.from(chunk, encoding) : chunk;
 }
@@ -37,7 +26,7 @@ export function writtenChunk(chunk: string | Uint8Array, encoding: unknown): str
 interface OutputRouting {
   readonly scope: AsyncLocalStorage<RunnerOutput | null>;
   readonly terminal: Record<OutputStream, TerminalWrite>;
-  direct?: Record<OutputStream, TerminalWrite>;
+  readonly direct: Record<OutputStream, TerminalWrite>;
   readonly dispatchers: Partial<Record<OutputStream, typeof process.stdout.write>>;
   process: RunnerOutput | undefined;
   held?: BufferedWrite[] | undefined;
@@ -45,40 +34,26 @@ interface OutputRouting {
 
 const routingSlot = realmSlot<OutputRouting>('e2e.process-output.routing.v1');
 
-/** One process dispatcher preserves redaction for asynchronous work that outlives a suite. */
-function routing() {
+function routing(): OutputRouting {
   const streams = { stdout: process.stdout, stderr: process.stderr } as const;
-  let state = routingSlot.get(process);
-  if (state === undefined) {
-    state = {
-      scope: new AsyncLocalStorage(),
-      terminal: {
-        stdout: streams.stdout.write.bind(streams.stdout),
-        stderr: streams.stderr.write.bind(streams.stderr),
-      },
-      dispatchers: {},
-      process: undefined,
-    };
-    routingSlot.set(process, state);
-  }
-
-  const upgrading = state.direct === undefined;
-  const direct = state.direct ??= { ...state.terminal };
+  const existing = routingSlot.get(process);
+  const state: OutputRouting = existing ?? {
+    scope: new AsyncLocalStorage(),
+    terminal: {} as Record<OutputStream, TerminalWrite>,
+    direct: {} as Record<OutputStream, TerminalWrite>,
+    dispatchers: {},
+    process: undefined,
+  };
+  const { direct } = state;
 
   for (const name of ['stdout', 'stderr'] as const) {
-    const installed = streams[name].write === state.dispatchers[name];
-    if (installed && !upgrading) continue;
+    if (streams[name].write === state.dispatchers[name]) continue;
 
     const forward = streams[name].write.bind(streams[name]) as (chunk: string | Uint8Array, encoding?: BufferEncoding | (() => void), callback?: () => void) => boolean;
-
-    // An older dispatcher ignores the viewer. Replace it in the shared slot,
-    // but keep its terminal writer so the viewer can reach the underlying stream.
-    if (!installed) {
-      direct[name] = (text, callback) => {
-        const done = callback === undefined ? undefined : AsyncResource.bind(callback);
-        return state.scope.run(null, () => forward(text, done));
-      };
-    }
+    direct[name] = (text, callback) => {
+      const done = callback === undefined ? undefined : AsyncResource.bind(callback);
+      return state.scope.run(null, () => forward(text, done));
+    };
 
     state.terminal[name] = (text, callback) => {
       if (state.held === undefined || streams[name].isTTY !== true) {
@@ -112,12 +87,13 @@ function routing() {
     streams[name].write = dispatch;
   }
 
-  return { state, direct };
+  if (existing === undefined) routingSlot.set(process, state);
+  return state;
 }
 
-/** Opens the viewer's alternate screen. Buffered terminal writes are replayed in order after the screen is restored. */
 export function openAlternateScreen(stream: OutputStream): AlternateScreen {
-  const { state, direct } = routing();
+  const state = routing();
+  const { direct } = state;
   const write = direct[stream];
   const held: BufferedWrite[] = [];
   const leave = '\u001b[?1049l\u001b[?25h';
@@ -141,16 +117,14 @@ export function openAlternateScreen(stream: OutputStream): AlternateScreen {
   return { write, close };
 }
 
-/** The CLI owns every process write, including timers that print after a run ends. */
 export function claimProcessOutput(ledger: SecretLedger): RunnerOutput {
-  const { state } = routing();
+  const state = routing();
   state.process ??= new RunnerOutput(state.terminal, ledger);
   return state.process;
 }
 
-/** Embedded runs own their async output; caller output resumes once cleanup ends. */
 export async function withProcessOutput<T>(ledger: SecretLedger, run: (output: RunnerOutput) => Promise<T>): Promise<T> {
-  const { state } = routing();
+  const state = routing();
   const output = new RunnerOutput(state.terminal, ledger);
   try {
     return await state.scope.run(output, () => run(output));
@@ -159,18 +133,12 @@ export async function withProcessOutput<T>(ledger: SecretLedger, run: (output: R
   }
 }
 
-/** Writes the runner's own text straight to the terminal's `stream`, past the routing of user output. */
 export function writeTerminal(stream: OutputStream, text: string): void {
   const terminal = routingSlot.get(process)?.terminal;
   if (terminal === undefined) process[stream].write(text);
   else terminal[stream](text);
 }
 
-/**
- * Runs `hook`, an interactive reporter showing a run that claimed no process
- * output, past the routing of user output another run in the process set
- * up: what it writes reaches the terminal as written.
- */
 export function uncaptured<T>(hook: () => T): T {
   const state = routingSlot.get(process);
   return state === undefined ? hook() : state.scope.run(null, hook);
@@ -186,31 +154,19 @@ export interface OutputView {
   end(): void;
 }
 
-/** The warning that stands in for what a config printed before it failed to load. */
 function withheldWarning(bytes: number): string {
   return `withheld ${bytes} bytes of output printed while the config failed to load: its secrets are unknown, so the output cannot be redacted`;
 }
 
-/**
- * Holds what is written while a config loads. Released once the load
- * registered the config's secrets; dropped for a warning when it failed.
- */
 export class ConfigLoadHold {
   private held: { readonly stream: OutputStream; readonly chunk: string | Uint8Array }[] | undefined;
 
-  /** Holds `chunk` if a load is in flight; answers whether it did. */
   hold(stream: OutputStream, chunk: string | Uint8Array): boolean {
     if (this.held === undefined) return false;
-    // A copy: the writer may reuse its buffer once the write returns.
     this.held.push({ stream, chunk: typeof chunk === 'string' ? chunk : Buffer.from(chunk) });
     return true;
   }
 
-  /**
-   * Runs `load`, which loads a config and registers its secrets, holding
-   * what is written meanwhile. Then hands each held write to `release` in
-   * order, or, if `load` threw, `warn`s with how much was withheld.
-   */
   async during<T>(
     load: () => Promise<T>,
     release: (stream: OutputStream, chunk: string | Uint8Array) => void,
@@ -235,25 +191,22 @@ export class ConfigLoadHold {
   }
 }
 
+type Passing = 'redacted' | 'printed' | 'written' | 'document' | false;
+
+const passings = new AsyncLocalStorage<ReadonlyMap<RunnerOutput, Passing>>();
+
 /**
  * The runner process's user output, on its way to the terminal or, while
  * the list reporter shows it, through the reporter, which prints it above
  * its live window instead of letting it land inside.
  */
 export class RunnerOutput {
-  /** Each stream redacted on its own, across writes: a value split over two writes is still caught. */
   private readonly redactors: Readonly<Record<OutputStream, StreamRedactor>>;
-  /** The same for what is written inside `passThrough`, kept apart so it never waits behind, or completes, what the view holds. */
   private readonly passRedactors: Readonly<Record<OutputStream, StreamRedactor>>;
-  /** The same for what is written inside `asPrinted`, which lands on other streams. */
   private readonly printRedactors: Readonly<Record<OutputStream, StreamRedactor>>;
   private readonly loadHold = new ConfigLoadHold();
   private view: OutputView | undefined;
-  /** How the writes of an async context reach the terminal, past the config hold and the view: see `passThrough`, `asWritten`, and `asDocument`. */
-  private readonly passing = new AsyncLocalStorage<'redacted' | 'printed' | 'written' | 'document' | false>();
-  /** The terminal stream user stdout lands on: stderr once a run left stdout to its reporters. */
   private stdoutTo: OutputStream = 'stdout';
-  /** The same for an interactive reporter's stdout: stderr once a run reserved stdout for its document. */
   private viewStdoutTo: OutputStream = 'stdout';
   constructor(
     private readonly terminal: Readonly<Record<OutputStream, TerminalWrite>>,
@@ -270,7 +223,7 @@ export class RunnerOutput {
    * config loads. Answers what the terminal did.
    */
   write(stream: OutputStream, chunk: string | Uint8Array, callback?: () => void): boolean {
-    const passing = this.passing.getStore();
+    const passing = passings.getStore()?.get(this);
     if (passing === 'redacted') return this.handed(stream, this.passRedactors[stream].push(chunk), callback);
     if (passing === 'printed') return this.reporterPrint(stream, this.printRedactors[stream].push(chunk), callback);
     if (passing === 'document') return this.terminal[stream](chunk, callback);
@@ -317,7 +270,7 @@ export class RunnerOutput {
    * the terminal without a view.
    */
   passThrough<T>(hook: () => T): T {
-    return this.passing.run('redacted', hook);
+    return this.passingAs('redacted', hook);
   }
 
   /**
@@ -327,7 +280,7 @@ export class RunnerOutput {
    * stderr once the run reserved stdout.
    */
   asWritten<T>(hook: () => T): T {
-    return this.passing.run('written', hook);
+    return this.passingAs('written', hook);
   }
 
   /**
@@ -337,17 +290,17 @@ export class RunnerOutput {
    * reserved stdout.
    */
   asPrinted<T>(hook: () => T): T {
-    return this.passing.run('printed', hook);
+    return this.passingAs('printed', hook);
   }
 
   /** Runs `hook`, the reporter that prints the run's document, so that what it writes to stdout is the only thing there. */
   asDocument<T>(hook: () => T): T {
-    return this.passing.run('document', hook);
+    return this.passingAs('document', hook);
   }
 
   /** Runs `hook`, the runner's own write inside `passThrough`, captured and redacted like any other. */
   captured<T>(hook: () => T): T {
-    return this.passing.run(false, hook);
+    return this.passingAs(false, hook);
   }
 
   /** Prints what user code writes to stdout on stderr from now on: during a run stdout holds only what a reporter prints there. */
@@ -402,6 +355,10 @@ export class RunnerOutput {
     await Promise.all((['stdout', 'stderr'] as const).map((stream) => new Promise<void>((resolve) => void this.terminal[stream]('', resolve))));
   }
 
+  private passingAs<T>(passing: Passing, hook: () => T): T {
+    return passings.run(new Map(passings.getStore()).set(this, passing), hook);
+  }
+
   private release(): void {
     this.emit('stdout', this.redactors.stdout.flush());
     this.emit('stderr', this.redactors.stderr.flush());
@@ -411,21 +368,18 @@ export class RunnerOutput {
     this.reporterPrint('stderr', this.printRedactors.stderr.flush());
   }
 
-  /** Writes what a reporter prints to the terminal, its stdout on stderr once the run reserved stdout. */
   private reporterPrint(stream: OutputStream, chunk: string | Uint8Array, callback?: () => void): boolean {
     if (chunk.length > 0) return this.terminal[stream === 'stdout' ? this.viewStdoutTo : stream](chunk, callback);
     if (callback !== undefined) process.nextTick(callback);
     return true;
   }
 
-  /** Writes redacted text to the terminal; nothing to write still calls back. */
   private toTerminal(stream: OutputStream, text: string, callback?: () => void): boolean {
     if (text !== '') return this.terminal[stream === 'stdout' ? this.stdoutTo : stream](text, callback);
     if (callback !== undefined) process.nextTick(callback);
     return true;
   }
 
-  /** Shows what a reporter wrote while it was handed output: through the view, or on the terminal without one. */
   private handed(stream: OutputStream, text: string, callback?: () => void): boolean {
     if (text === '' || this.view === undefined) return this.toTerminal(stream, text, callback);
     this.view.showHanded(stream, text);

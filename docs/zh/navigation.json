@@ -11,16 +11,16 @@
     "Features": "功能",
     "Models and agents": "模型与智能体",
     "Run in CI": "在 CI 中运行",
-    "Hosted browsers and devices": "托管浏览器与设备",
+    "Integrations": "集成",
     "Extend": "扩展",
     "Engines": "引擎",
-    "Deep dive": "深入了解",
+    "Guides": "指南",
     "Migrate": "迁移",
     "Test API": "测试 API",
     "Project": "项目",
-    "Browsers": "浏览器",
-    "Devices": "设备",
     "Browsers and devices": "浏览器与设备",
+    "Email": "电子邮件",
+    "Digital twins": "数字孪生",
     "Ecosystem": "生态系统"
   }
 }

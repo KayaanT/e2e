@@ -26,12 +26,6 @@ function getModule(): ApplePayLabModule {
   return nativeModule;
 }
 
-/**
- * Presents the Apple Pay payment sheet and resolves with the outcome:
- * status "authorized" once the payment is confirmed (with the billing postal
- * code when one was required), or "dismissed" when the sheet is closed
- * without paying.
- */
 export async function presentPaymentSheet(
   options: PaymentSheetOptions = {},
 ): Promise<PaymentSheetResult> {

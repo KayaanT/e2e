@@ -1,10 +1,3 @@
-/**
- * What an executor does about the keys its agent signs in with. The run
- * redacts the provider keys it finds in the environment on its own; these
- * are for an executor that knows of others, or that cuts or keeps text
- * before the run sees it.
- */
-
 import { processSecrets, redactProviderKeys, registerProviderKey, registerProviderKeys } from '../run/secrecy.ts';
 import type { StepExecutorContext } from './executor.ts';
 import { executorRedactors } from './redaction.ts';

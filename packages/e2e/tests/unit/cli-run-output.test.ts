@@ -4,20 +4,18 @@ const { killManagedProcessGroups, stopsSettled } = vi.hoisted(() => ({
   killManagedProcessGroups: vi.fn(),
   stopsSettled: vi.fn<() => Promise<void>>(),
 }));
-vi.mock('@e2e-dev/core/lib/run/managed-process', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@e2e-dev/core/lib/run/managed-process')>()),
+vi.mock('../../src/run/managed-process.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/run/managed-process.ts')>()),
   killManagedProcessGroups,
   stopsSettled,
 }));
 
-/** `exitIfStopped`, `exitAfterGrace`, and `leaveWorkBehind` from fresh modules, so work one test leaves behind is not the next one's. */
 async function fresh() {
   vi.resetModules();
   const [{ exitAfterGrace, exitIfStopped }, { leaveWorkBehind }] = await Promise.all([import('../../src/cli/run-output.ts'), import('@e2e-dev/core/lib/internal/abandoned')]);
   return { exitAfterGrace, exitIfStopped, leaveWorkBehind };
 }
 
-/** Stdout and stderr backed up, as a slow pipe is: each write's callback waits in `pending` until the test releases it. */
 function backedUpTerminal(): { stream: 'stdout' | 'stderr'; release: () => void }[] {
   const pending: { stream: 'stdout' | 'stderr'; release: () => void }[] = [];
   for (const stream of ['stdout', 'stderr'] as const) {
@@ -30,7 +28,6 @@ function backedUpTerminal(): { stream: 'stdout' | 'stderr'; release: () => void 
   return pending;
 }
 
-/** Lets every pending callback and timer phase run. */
 async function settle(): Promise<void> {
   await new Promise((resolve) => setImmediate(resolve));
 }

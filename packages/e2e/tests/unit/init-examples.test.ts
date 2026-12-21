@@ -21,7 +21,6 @@ interface Entry {
   readonly type?: '0' | '5' | 'x' | 'L' | 'g' | '2';
 }
 
-/** One 512-byte ustar header. */
 function header(name: string, size: number, mode: number, type: string): Buffer {
   const block = Buffer.alloc(512);
   block.write(name.slice(0, 100), 0, 'utf8');
@@ -32,7 +31,6 @@ function header(name: string, size: number, mode: number, type: string): Buffer 
   return block;
 }
 
-/** A tar archive of the entries, padded the way tar pads them. */
 function tar(entries: readonly Entry[]): Buffer {
   const blocks: Buffer[] = [];
   for (const entry of entries) {
@@ -43,7 +41,6 @@ function tar(entries: readonly Entry[]): Buffer {
   return Buffer.concat(blocks);
 }
 
-/** A pax `path` record, length prefix included. */
 function paxRecord(value: string): string {
   const body = ` path=${value}\n`;
   let length = body.length + 1;
@@ -51,12 +48,10 @@ function paxRecord(value: string): string {
   return `${length}${body}`;
 }
 
-/** The archive split into small chunks, as a network body arrives. */
 async function* chunks(buffer: Buffer, size = 700): AsyncGenerator<Buffer> {
   for (let offset = 0; offset < buffer.length; offset += size) yield buffer.subarray(offset, offset + size);
 }
 
-/** A GitHub tarball of the `with-vite` example as the codeload service serves it. */
 function viteTarball(root = 'e2e-e2e-1.0.0', config = 'export default {};\n'): Buffer {
   return gzipSync(
     tar([
@@ -79,7 +74,6 @@ function viteTarball(root = 'e2e-e2e-1.0.0', config = 'export default {};\n'): B
 let dir: string;
 let stdoutSpy: ReturnType<typeof vi.spyOn>;
 
-/** Captured user-facing output. */
 function output(): string {
   return stdoutSpy.mock.calls.map((call: readonly unknown[]) => String(call[0])).join('');
 }
@@ -104,7 +98,6 @@ afterEach(() => {
 describe('example presets', () => {
   it('list every standalone app in examples/, each with its e2e project and the script the Next line names', () => {
     const folders = readdirSync(path.join(REPO_ROOT, 'examples'), { withFileTypes: true })
-      // Example apps are the with-* folders; examples/icons holds the site's logos.
       .filter((entry) => entry.isDirectory() && entry.name.startsWith('with-'))
       .map((entry) => entry.name)
       .toSorted();
@@ -138,7 +131,7 @@ describe('extractFolder', () => {
     const top: string[] = [];
     expect(await extractFolder(chunks(archive), 'examples/with-x/', dir, (entry) => top.push(entry))).toBe(3);
     expect(readFileSync(path.join(dir, 'gradlew'), 'utf8')).toBe('#!/bin/sh\n');
-    if (process.platform !== 'win32') expect(statSync(path.join(dir, 'gradlew')).mode & 0o111).not.toBe(0);
+    expect(statSync(path.join(dir, 'gradlew')).mode & 0o100).toBe(process.platform === 'win32' ? 0 : 0o100);
     expect(readFileSync(path.join(dir, ...'deep/'.repeat(30).split('/').filter(Boolean), 'file.txt'), 'utf8')).toBe('from pax');
     expect(readFileSync(path.join(dir, 'gnu-long.txt'), 'utf8')).toBe('from gnu');
     expect(existsSync(path.join(dir, 'link'))).toBe(false);
@@ -162,7 +155,6 @@ describe('e2e init --example', () => {
     expect(outcome).toMatchObject({ exitCode: 0, result: 'scaffolded', example: 'with-vite', existingConfig: true, engine: null });
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(String((fetchMock.mock.calls[0] as unknown[])[0])).toBe(`https://codeload.github.com/e2e-inc/e2e/tar.gz/refs/tags/e2e%40${RUNNER_VERSION}`);
-    // The example's stale runner pin moves to this CLI's range; from source no sibling version is recorded, so the engine pin stays.
     expect(JSON.parse(readFileSync(path.join(target, 'package.json'), 'utf8'))).toEqual({
       name: 'my-app',
       private: true,
@@ -179,14 +171,12 @@ describe('e2e init --example', () => {
   });
 
   it('writes a CI pipeline for the example before its dependencies are installed', async () => {
-    // Its engine is not installed yet, so the config cannot load. (@e2e-dev/web would resolve beside this CLI here.)
     const config = "import { web } from 'engine-not-installed-yet';\nexport default { targets: [{ engine: web() }] };\n";
     vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(viteTarball(undefined, config)))));
     const target = path.join(dir, 'my-app');
     expect(await init(target, { yes: true, example: 'with-vite', ci: 'github-actions' })).toMatchObject({ exitCode: 0, ci: 'github-actions' });
     const workflow = readFileSync(path.join(target, '.github/workflows/e2e.yml'), 'utf8');
     expect(workflow).toContain('run: npx e2e run --reporter list,junit');
-    // clack wraps the long warning to the terminal's width.
     expect(output()).toContain('The pipeline runs every target in one');
   });
 
@@ -217,7 +207,6 @@ describe('e2e init --example', () => {
   });
 
   it('stops the download on Ctrl-C, removes the partial copy, and exits 130', async () => {
-    // Half the archive arrives, then the connection stalls until the request is aborted, as a real fetch body does.
     const archive = new Uint8Array(viteTarball());
     vi.stubGlobal('fetch', vi.fn(async (_url: string, request?: RequestInit) => new Response(new ReadableStream<Uint8Array>({
       start(stream) {
@@ -225,7 +214,6 @@ describe('e2e init --example', () => {
         request?.signal?.addEventListener('abort', () => stream.error(request.signal?.reason));
       },
     }))));
-    // The spinner owns SIGINT while it spins; a stand-in fires its cancel once the download is under way.
     vi.mocked(clack.spinner).mockImplementation((options) => ({
       start: () => { setTimeout(() => options?.onCancel?.(), 20); },
       stop: () => {},
@@ -266,6 +254,13 @@ describe('e2e init --example', () => {
     expect(await init(dir, { interactive: false, example: true })).toMatchObject({ exitCode: 2, result: 'not-interactive' });
     expect(clack.select).not.toHaveBeenCalled();
     expect(output()).toContain('with-vite');
+  });
+
+  it('asks only for --yes when a named example runs without a terminal', async () => {
+    expect(await init(dir, { interactive: false, example: 'with-vite' })).toMatchObject({ exitCode: 2, result: 'not-interactive' });
+    expect(clack.select).not.toHaveBeenCalled();
+    expect(output()).toContain('--yes');
+    expect(output()).not.toContain('--gateway');
   });
 
   it('removes the copied example when the wizard is cancelled, keeping what was there', async () => {

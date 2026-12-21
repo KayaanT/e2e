@@ -366,7 +366,7 @@
       "slug": "with-swiftui",
       "title": "e2e with SwiftUI",
       "shortTitle": "SwiftUI",
-      "description": "A native iOS app, tested on an iPhone simulator.",
+      "description": "A native iOS and macOS app, tested on an iPhone simulator and on the Mac.",
       "icon": "swiftui.png",
       "source": "official",
       "repository": "https://github.com/e2e-inc/e2e/tree/main/examples/with-swiftui",
@@ -383,7 +383,8 @@
           "starter"
         ],
         "platform": [
-          "ios"
+          "ios",
+          "desktop"
         ]
       }
     },
@@ -487,6 +488,31 @@
         "platform": [
           "ios",
           "android"
+        ]
+      }
+    },
+    {
+      "slug": "with-electron",
+      "title": "e2e with Electron",
+      "shortTitle": "Electron",
+      "description": "An Electron desktop app, launched by the runner and tested through Chromium's accessibility tree.",
+      "icon": "electron.svg",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e/tree/main/examples/with-electron",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "Apache-2.0",
+      "tags": {
+        "framework": [
+          "electron"
+        ],
+        "useCase": [
+          "starter"
+        ],
+        "platform": [
+          "desktop"
         ]
       }
     },
@@ -1033,6 +1059,76 @@
       }
     },
     {
+      "slug": "software-factory",
+      "title": "Building a software factory with e2e",
+      "shortTitle": "Software factory",
+      "description": "Label a GitHub issue and four coding agents plan, build, review, and merge the change to a Vite todo app, each pull request proved by e2e tests, screenshots, and recordings.",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e-software-factory",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/e2e-inc/e2e-software-factory/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "vite"
+        ],
+        "useCase": [
+          "ci",
+          "automation"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "electron",
+      "title": "Testing an Electron app with e2e",
+      "shortTitle": "Electron app",
+      "description": "A demo Electron app, tested on macOS, Windows, and Linux with locator tests and agent tests.",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e-electron",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/e2e-inc/e2e-electron/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "electron"
+        ],
+        "platform": [
+          "desktop"
+        ]
+      }
+    },
+    {
+      "slug": "macos",
+      "title": "Testing a SwiftUI macOS app with e2e",
+      "shortTitle": "macOS app",
+      "description": "A SwiftUI messaging app for macOS with a mock backend, tested through the accessibility tree with locator tests and agent tests.",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e-macos",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/e2e-inc/e2e-macos/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "swiftui"
+        ],
+        "platform": [
+          "desktop"
+        ]
+      }
+    },
+    {
       "slug": "smolmachines",
       "title": "Testing in smol machines with e2e",
       "shortTitle": "smol machines",
@@ -1254,6 +1350,65 @@
         ],
         "platform": [
           "android",
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "codemagic",
+      "title": "Testing a Flutter app on Codemagic with e2e",
+      "shortTitle": "Codemagic",
+      "description": "A Flutter coffee-ordering app tested on an iOS simulator and an Android emulator in Codemagic, with the suite gating each release and the agent test replayed from a committed recording.",
+      "icon": "codemagic.svg",
+      "source": "partner",
+      "repository": "https://github.com/codemagic-ci-cd/codemagic-e2e-flutter-sample",
+      "author": {
+        "name": "Codemagic",
+        "github": "codemagic-ci-cd",
+        "website": "https://codemagic.io"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/codemagic-ci-cd/codemagic-e2e-flutter-sample/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "flutter"
+        ],
+        "useCase": [
+          "ci",
+          "replay-cache"
+        ],
+        "platform": [
+          "ios",
+          "android"
+        ]
+      }
+    },
+    {
+      "slug": "resend",
+      "title": "Testing email verification with Resend and e2e",
+      "shortTitle": "Resend",
+      "description": "A Next.js app that sends a 6 digit code with Resend, tested end to end by reading each code from a real inbox with Resend's receiving API.",
+      "icon": "resend.svg",
+      "invertIcon": true,
+      "source": "partner",
+      "repository": "https://github.com/resend/resend-examples/tree/main/e2e-resend-examples/typescript",
+      "author": {
+        "name": "Resend",
+        "github": "resend",
+        "website": "https://resend.com"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/resend/resend-examples/blob/main/LICENSE.md",
+      "tags": {
+        "framework": [
+          "nextjs",
+          "react"
+        ],
+        "useCase": [
+          "email",
+          "authentication"
+        ],
+        "platform": [
           "web"
         ]
       }

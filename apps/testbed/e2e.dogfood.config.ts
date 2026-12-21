@@ -1,10 +1,3 @@
-/**
- * Dogfood config: the built-in agent extended with project tools (seed/reset
- * over the app's test API) in its agents entry. Run manually:
- *
- *   AI_GATEWAY_API_KEY=... node node_modules/e2e/dist/cli/bin.js run --config e2e.dogfood.config.ts
- */
-
 import type { E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { defineTool } from 'e2e/agent';

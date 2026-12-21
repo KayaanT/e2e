@@ -1,12 +1,3 @@
-/**
- * The loopback tunnel against a real upstream on this machine, standing in
- * for E2B's edge: every request and WebSocket upgrade reaches it with the
- * sandbox's `Host` and the traffic access token, while the client's URL
- * carries neither; a JSON link to that host leads back to the tunnel; a
- * client that goes away ends its upstream request or socket; a dead upstream
- * answers 502.
- */
-
 import { createHash } from 'node:crypto';
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type Server } from 'node:http';
 import { createServer as createNetServer, connect as netConnect, Server as NetServer, type Socket } from 'node:net';
@@ -22,12 +13,9 @@ let port: number;
 let tunnel: Tunnel;
 const seen: { path: string; headers: IncomingHttpHeaders }[] = [];
 const upgraded: Duplex[] = [];
-/** Every byte each upgraded socket received past its request head, whether it came with the head or after it. */
 const received: string[] = [];
-/** Resolves when the upstream sees the hanging request's connection close. */
 let hangClosed: Promise<void> = Promise.resolve();
 
-/** One request to the tunnel, resolving to its status, body, and response headers. */
 function get(path: string): Promise<{ status: number; body: string; headers: IncomingHttpHeaders }> {
   return new Promise((resolve, reject) => {
     const req = httpRequest(`${tunnel.url}${path}`, (res) => {
@@ -53,7 +41,6 @@ beforeAll(async () => {
     }
     if (req.url === '/cut') {
       res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': '100' });
-      // Once the head and the first bytes are out, so the tunnel has started its answer.
       res.write('only part', () => setTimeout(() => res.socket?.destroy(), 50));
       return;
     }
@@ -153,18 +140,15 @@ describe('tunnel', () => {
     received.length = 0;
     const client = netConnect(Number(new URL(tunnel.url).port), '127.0.0.1');
     client.on('error', () => {});
-    // Corked, so the request and the bytes after it leave as one segment and reach the tunnel as its upgrade `head`.
     client.cork();
     client.write(`GET /devtools/browser/b6 HTTP/1.1\r\nHost: 127.0.0.1:${new URL(tunnel.url).port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`);
     client.write('first-frame');
     client.uncork();
-    // TCP may hand the upstream these bytes with the head or after it; either way they must all arrive.
     await expect.poll(() => received[0]).toBe('first-frame');
     client.destroy();
   });
 
   it('ends the upstream socket when a WebSocket client goes away before it connects', async () => {
-    // A TLS tunnel to a server that never answers the handshake: the upstream never connects.
     const silent = createNetServer();
     const accepted = new Promise<Socket>((resolve) => silent.once('connection', resolve));
     await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve));
@@ -174,7 +158,6 @@ describe('tunnel', () => {
       client.on('error', () => {});
       client.write(`GET /devtools/browser/b2 HTTP/1.1\r\nHost: 127.0.0.1:${new URL(stuck.url).port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`);
       const peer = await accepted;
-      // The TLS hello arriving means the tunnel is mid-handshake with the client attached.
       await new Promise((resolve) => peer.once('data', resolve));
       const ended = new Promise((resolve) => peer.once('close', resolve));
       client.destroy();

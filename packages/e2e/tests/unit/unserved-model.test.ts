@@ -1,5 +1,3 @@
-/** A marked provider failure is the run-stopping MODEL_UNAVAILABLE, told apart from a missing model and from any other failure; nothing here loads the AI SDK. */
-
 import { APICallError } from '@ai-sdk/provider';
 import { RetryError } from 'ai';
 import { describe, expect, it } from 'vitest';
@@ -9,7 +7,6 @@ import { markUnservedModel, unservedModelExplanation } from '@e2e-dev/core/lib/i
 
 const EXPLANATION = 'GitHub Copilot does not serve claude-haiku-4.5 to this account';
 
-/** The error the AI SDK raises for one refused call, before any constructor looked at it. */
 function refusal(): APICallError {
   return new APICallError({
     message: 'The requested model is not supported.',
@@ -44,7 +41,7 @@ describe('unservedModelError', () => {
   });
 
   it('is told apart from a model that was never configured', () => {
-    expect(isUnservedModelError(new AgentError('MODEL_UNAVAILABLE', 'the agent fixture requires a model'))).toBe(false);
+    expect(isUnservedModelError(new AgentError('MODEL_UNAVAILABLE', 'the agent requires a model'))).toBe(false);
     expect(isUnservedModelError(new Error('MODEL_UNAVAILABLE'))).toBe(false);
   });
 });

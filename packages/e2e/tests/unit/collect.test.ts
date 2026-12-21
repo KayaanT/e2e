@@ -4,9 +4,8 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { collect, excludingEntry, relativeToRoot, selectPositionals } from '../../src/collect/collect.ts';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
+import { stubEngine } from '../helpers/fake-engine.ts';
 
-// What the config globs discovered, in discovery order. `tests/agent/notes.md`
-// exists on disk but is not in this list: positionals only narrow it.
 const DISCOVERED = [
   'tests/a.e2e.ts',
   'tests/agent/b.e2e.ts',
@@ -16,8 +15,6 @@ const DISCOVERED = [
 ];
 
 let root: string;
-// Windows and default macOS volumes resolve `tests/Agent` to `tests/agent`;
-// Linux does not. The casing tests assert the behavior the host actually has.
 let caseInsensitiveFs = false;
 
 beforeAll(() => {
@@ -68,7 +65,6 @@ describe('selectPositionals', () => {
   it('matches a file name with every extension dropped', () => {
     expect(selectPositionals(root, DISCOVERED, ['b']).files).toEqual(['tests/agent/b.e2e.ts']);
     expect(selectPositionals(root, DISCOVERED, ['d']).files).toEqual(['tests/other/d.e2e.ts']);
-    // With a dot the positional is a file name, so its extensions have to be spelled out.
     expect(selectPositionals(root, DISCOVERED, ['b.e2e']).unmatched).toEqual(['b.e2e']);
   });
 
@@ -153,7 +149,6 @@ describe('selectPositionals', () => {
 
   it('selects an existing file by its path whatever its name is spelled with', () => {
     expect(selectPositionals(root, DISCOVERED, ['tests/lit{x}.e2e.ts']).files).toEqual(['tests/lit{x}.e2e.ts']);
-    // The same spelling for a file that does not exist is read as a glob, and told why it cannot be one.
     expect(() => selectPositionals(root, DISCOVERED, ['tests/lit{y}.e2e.ts'])).toThrow(/brace expansion/);
   });
 
@@ -181,7 +176,7 @@ describe('collect', () => {
       mkdirSync(path.join(projectRoot, 'tests'));
       writeFileSync(path.join(projectRoot, 'tests', 'login.test.ts'), '');
       const config = resolveConfig(
-        { targets: [{ name: 'web', platform: 'web' }], tests: './tests/**/*.e2e.ts' },
+        { targets: [{ name: 'web', engine: stubEngine('web') }], tests: './tests/**/*.e2e.ts' },
         { projectRoot, env: {} as NodeJS.ProcessEnv },
       );
       const collection = await collect(config);
@@ -201,7 +196,7 @@ describe('collect', () => {
       }
       const resolve = (): ReturnType<typeof resolveConfig> =>
         resolveConfig(
-          { targets: [{ name: 'web', platform: 'web' }], tests: ['tests/**/*.e2e.ts', '!tests/wip/**'] },
+          { targets: [{ name: 'web', engine: stubEngine('web') }], tests: ['tests/**/*.e2e.ts', '!tests/wip/**'] },
           { projectRoot, env: {} as NodeJS.ProcessEnv },
         );
       const empty = await collect(resolve());
@@ -216,7 +211,6 @@ describe('collect', () => {
 });
 
 describe('relativeToRoot', () => {
-  // Simulated with path.win32 so the drive and UNC rules run on every host.
   it('normalizes Windows paths inside the root with / separators', () => {
     const win = path.win32;
     expect(relativeToRoot('C:\\proj', 'C:\\proj\\tests\\a.e2e.ts', win)).toBe('tests/a.e2e.ts');

@@ -1,7 +1,7 @@
 ---
 title: Migrating to e2e
 sidebarTitle: Overview
-description: "Migrate a Playwright, Cypress, Selenium, Appium, Detox, Maestro, or TesterArmy test suite to e2e one test at a time, by hand or with a coding agent."
+description: "Migrate a Playwright, Cypress, Selenium, Appium, Detox, Espresso, Maestro, XCUITest, or TesterArmy test suite to e2e one test at a time. Choose an existing subscription, another provider, or locators only before setup."
 ---
 
 A migration guide maps one test runner's config, API, and commands to e2e.
@@ -9,6 +9,15 @@ It also lists what e2e doesn't have yet: what is planned, what has no date,
 and what e2e leaves out on purpose, with a workaround where there is one. A
 test with no workaround stays in the old runner. Keep the old
 suite installed while you move one test at a time, so both suites stay green.
+
+For agent steps, you can use an existing [subscription](/subscriptions)
+such as Claude Code, Codex or GitHub Copilot without a separate API key.
+A local model or API key works too.
+
+If you're migrating with a coding agent, have it keep your chosen or
+configured provider. If you haven't picked one, the agent should ask
+which login to use and wait for your answer before writing config or
+tests. Ask explicitly for locators only to skip agent setup.
 
 ## Pick your runner
 
@@ -28,8 +37,14 @@ suite installed while you move one test at a time, so both suites stay green.
   <Card title="Detox" icon="/images/integrations/detox.png" href="/migrate/detox">
     Mobile. Your app build and testIDs, with no Detox framework.
   </Card>
+  <Card title="Espresso" icon="/images/integrations/espresso.png" href="/migrate/espresso">
+    Android. Your existing APK and view IDs, with no instrumentation APK or IdlingResource.
+  </Card>
   <Card title="Maestro" icon="/images/integrations/maestro.svg" href="/migrate/maestro">
     Mobile. YAML flows become TypeScript tests.
+  </Card>
+  <Card title="XCUITest" icon="/images/integrations/xcuitest.png" href="/migrate/xcuitest">
+    iOS. Swift UI tests become TypeScript tests, with your existing `.app` build and identifiers.
   </Card>
   <Card title="TesterArmy" icon="/images/integrations/testerarmy.png" href="/migrate/testerarmy">
     Web and mobile. Saved tests become agent steps in your repository.
@@ -56,35 +71,15 @@ Each guide follows the same steps:
 
 ## Let an agent migrate the suite
 
-To move one test with a coding agent, copy the agent prompt at the top of
-your runner's guide. For a migration over many sessions, install the
-`migrate-to-e2e` skill, which the [e2e plugin](/coding-agents#install-the-skill)
-also ships:
+Copy the agent prompt at the top of your runner's guide, or install the `e2e`
+skill (`npx e2e init` or `npx skills add e2e-inc/e2e`) and ask your coding
+agent to port one slice at a time.
 
-<CodeGroup>
-```bash npm
-npx skills add e2e-inc/e2e --skill migrate-to-e2e
-```
-
-```bash pnpm
-pnpm dlx skills add e2e-inc/e2e --skill migrate-to-e2e
-```
-
-```bash bun
-bunx skills add e2e-inc/e2e --skill migrate-to-e2e
-```
-</CodeGroup>
-
-Then ask the agent for `/migrate-to-e2e`. It moves the suite one slice per
-session, and the old suite keeps running beside the new tests, so you can
-stop after any session.
-
-- It reads the migration guide for your runner first, then ports the slice
-  you pick and runs each ported test three times on every target.
-- A `MIGRATION.md` file records progress for the next session.
-- It asks first, and only when you agree plants a temporary bug in the app,
-  such as a wrong checkout total, and checks whether both suites fail on it.
-- It deletes an old test only when you confirm.
+- The `e2e` skill points the agent at the bundled migration guide under
+  `node_modules/e2e/docs/migrate/` for your runner.
+- Keep the old suite running beside the new e2e tests, so both suites stay
+  green after every slice.
+- Delete an old test only when you confirm the ported test replaces it.
 
 ## Migrate from a runner with no guide
 

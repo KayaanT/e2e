@@ -14,7 +14,6 @@ import {
   type PackageManager,
 } from '../../src/internal/package-manager.ts';
 
-/** Mirrors cli-init.test.ts: Windows needs special privileges for symlinks. */
 const symlinks = ((): boolean => {
   const probe = mkdtempSync(path.join(os.tmpdir(), 'e2e-pm-symlink-'));
   try {

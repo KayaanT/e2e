@@ -9,11 +9,6 @@ const visibleExamples = examples.filter((example) =>
   example.platform ? example.platform === Platform.OS : true,
 );
 
-/**
- * The home list, two columns of compact rows so every scenario is on screen
- * on a phone: a suite reaches a scenario with one tap and no scrolling, and
- * a row is never straddling the edge where a tap lands on its neighbour.
- */
 function ExampleList() {
   const navigation = useNavigation();
   return (
@@ -42,11 +37,6 @@ function ExampleList() {
 
 const Stack = createNativeStackNavigator();
 
-/**
- * Deep links for the `e2e-benchmark` scheme in app.json: `e2e-benchmark://<slug>`
- * opens the scenario whose name the slug spells in kebab case
- * (`e2e-benchmark://login-form`), with the home list beneath it.
- */
 const linking: LinkingOptions<Record<string, undefined>> = {
   prefixes: ["e2e-benchmark://"],
   config: {

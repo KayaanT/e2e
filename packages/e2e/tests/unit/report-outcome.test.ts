@@ -3,7 +3,7 @@ import type { ReportResult, ReportSerialAttempt, ReportSerialGroup } from '../..
 import { outcome } from '../../src/report/outcome.ts';
 import { REPORT_AT, reportAttempt, reportError, reportResult } from '../helpers/report.ts';
 
-function serialAttempt(index: number, status: 'failed' | 'interrupted', durationMs: number): ReportSerialAttempt {
+function serialAttempt(index: number, status: 'passed' | 'failed' | 'interrupted', durationMs: number): ReportSerialAttempt {
   return {
     ...reportAttempt({ index, status }),
     status,
@@ -52,5 +52,18 @@ describe('serial verdict attempt', () => {
     expect(result.verdict.error).toBe(cutRetry ? error : launchError);
     expect(result.final.error).toBe(launchError);
     expect(result.attempts).toHaveLength(2);
+  });
+
+  it.each([
+    { cause: 'serial-predecessor-failed', reason: 'member 0 failed in this group attempt' },
+    { cause: 'explicit', reason: 'first attempt only' },
+  ] as const)('does not count a skip ($cause) as a failure when a sibling triggers a retry', (skip) => {
+    const skipped = serialAttempt(0, 'failed', 0);
+    skipped.error = reportError({ message: 'login failed' });
+    skipped.members = [{ ...skipped.members[0]!, status: 'skipped', skip }];
+    const result = serialOutcome([skipped, serialAttempt(1, 'passed', 40)], 'flaky');
+    expect(result.failedAttempts).toBe(0);
+    expect(result.lastFailed).toBeUndefined();
+    expect(result.attempts[0]?.error).toBeUndefined();
   });
 });

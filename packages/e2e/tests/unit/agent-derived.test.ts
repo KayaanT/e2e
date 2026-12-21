@@ -46,14 +46,7 @@ describe('derivedReason', () => {
   it('reads a value off the screen when a node says exactly that, never a word inside a sentence', () => {
     expect(derivedReason('Jane', 'fill in the form', undefined, { shown: ['Jane', 'Sign out'] })).toBe('whole-node');
     expect(derivedReason('Jane', 'fill in the form', undefined, { shown: ['  jane '] })).toBe('whole-node');
-    // Decided: a name inside a greeting is not the screen showing the value,
-    // so the fill replays. The cost is a false negative when the model did
-    // read it there: the replay types last run's name and self-finalizes,
-    // backstopped only when the value resurfaces in the end anchors. Taken
-    // so that the words a model composes keep replaying, as below.
     expect(derivedReason('Jane', 'fill in the form', undefined, { shown: ['Welcome back, Jane'] })).toBeUndefined();
-    // The regression: a page listing "Row one" and "Row two" does not make
-    // the words the model typed into its fields the screen's data.
     const rows = ['Row one', 'Row two', 'Filled'];
     expect(derivedReason('one', 'fill the two fields', undefined, { shown: rows })).toBeUndefined();
     expect(derivedReason('two', 'fill the two fields', undefined, { shown: rows })).toBeUndefined();
@@ -68,11 +61,6 @@ describe('derivedReason', () => {
   });
 
   it('flags a digit the model chose beside a numbered label: a known limit of the glyph test', () => {
-    // "1" typed into the field beside "Row 1" is the model's own choice, yet
-    // the digit makes it data-shaped and the label shows it as a word of its
-    // own, so the token rule cannot tell it from a code. Accepted: the cost
-    // is a gap where a replay was possible, and the executor runs that part
-    // live; the opposite error would replay a minted value as the flow's data.
     expect(derivedReason('1', 'fill the fields', undefined, { shown: ['Row 1', 'Row 2'] })).toBe('minted-token');
   });
 
@@ -83,14 +71,11 @@ describe('derivedReason', () => {
   it('names the token rule for any value typed into a one-time-code field, one digit per box included', () => {
     const shown = ['Your code is 482913'];
     const goal = 'type the code shown on the page into the code boxes';
-    // One digit per box: no screen shows a lone digit as a word of its own,
-    // so only the field's purpose tells the fill is this run's code.
     for (const digit of '482913') {
       expect(derivedReason(digit, goal, undefined, { shown }), digit).toBeUndefined();
       expect(derivedReason(digit, goal, undefined, { shown, inputPurpose: 'one-time-code' }), digit).toBe('minted-token');
     }
     expect(derivedReason('482913', goal, undefined, { inputPurpose: 'one-time-code' })).toBe('minted-token');
-    // Any other purpose keeps the rules above.
     expect(derivedReason('4', goal, undefined, { shown, inputPurpose: 'username' })).toBeUndefined();
     expect(derivedReason('4', goal, undefined, { shown, inputPurpose: 'none' })).toBeUndefined();
   });
@@ -103,23 +88,15 @@ describe('derivedReason', () => {
 
   it('never replays a lone digit in a one-time-code box, whatever the instruction or the params say', () => {
     const otp = { inputPurpose: 'one-time-code' } as const;
-    // "6-digit" contains a 6, which is no spelling of the code: a code that
-    // starts with 6 must not replay its first box as last run's.
     expect(derivedReason('6', 'enter the 6-digit code shown on the page', undefined, otp)).toBe('minted-token');
-    // Accepted cost: a fixed code passed in the params and typed one digit
-    // per box runs live instead of replaying, since a lone digit cannot tell
-    // that code from one the app minted.
     expect(derivedReason('4', 'enter the code', { code: '482913' }, otp)).toBe('minted-token');
   });
 
   it('never replays a chunk of a longer number in a one-time-code field', () => {
     const otp = { inputPurpose: 'one-time-code' } as const;
-    // A code split three and three: each half sits inside a longer param or
-    // word, which spells neither the code nor the half.
     expect(derivedReason('482', 'enter the code', { phone: '4825551234' }, otp)).toBe('minted-token');
     expect(derivedReason('482', 'enter the code', { code: '482913' }, otp)).toBe('minted-token');
     expect(derivedReason('482', 'enter the code 482913', undefined, otp)).toBe('minted-token');
-    // A half the step spells out on its own still replays.
     expect(derivedReason('482', 'enter 482 then 913', undefined, otp)).toBeUndefined();
     expect(derivedReason('482', 'enter the code', { first: '482' }, otp)).toBeUndefined();
   });
@@ -134,22 +111,22 @@ describe('derivedJoinReason', () => {
   const shown = ['Your code is 482913'];
 
   it('names the token rule for values typed in a row that join into a code the screen showed as a word', () => {
-    expect(derivedJoinReason('482913', 'enter the code', undefined, shown)).toBe('minted-token');
-    expect(derivedJoinReason('482913', 'enter the code', undefined, ['Code', '482913'])).toBe('whole-node');
+    expect(derivedJoinReason('482913', 'enter the code', undefined, { shown })).toBe('minted-token');
+    expect(derivedJoinReason('482913', 'enter the code', undefined, { shown: ['Code', '482913'] })).toBe('whole-node');
   });
 
   it('replays a joined value the instruction or the params spell out', () => {
-    expect(derivedJoinReason('482913', 'enter the code', { code: '482913' }, shown)).toBeUndefined();
-    expect(derivedJoinReason('482913', 'enter the code 482913', undefined, shown)).toBeUndefined();
+    expect(derivedJoinReason('482913', 'enter the code', { code: '482913' }, { shown })).toBeUndefined();
+    expect(derivedJoinReason('482913', 'enter the code 482913', undefined, { shown })).toBeUndefined();
   });
 
   it('keeps values that join into no shown text, or into part of a longer word', () => {
-    expect(derivedJoinReason('JaneDoe', 'fill in the name', undefined, ['Welcome'])).toBeUndefined();
-    expect(derivedJoinReason('82913', 'enter the code', undefined, shown)).toBeUndefined();
-    expect(derivedJoinReason('', 'enter the code', undefined, shown)).toBeUndefined();
+    expect(derivedJoinReason('JaneDoe', 'fill in the name', undefined, { shown: ['Welcome'] })).toBeUndefined();
+    expect(derivedJoinReason('82913', 'enter the code', undefined, { shown })).toBeUndefined();
+    expect(derivedJoinReason('', 'enter the code', undefined, { shown })).toBeUndefined();
   });
 
   it('applies none of the date rule to a join: each piece was already judged on its own', () => {
-    expect(derivedJoinReason('09:30', 'book the morning slot', undefined, [])).toBeUndefined();
+    expect(derivedJoinReason('09:30', 'book the morning slot', undefined, { shown: [] })).toBeUndefined();
   });
 });

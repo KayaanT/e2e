@@ -1,6 +1,6 @@
 ---
 title: API
-description: Verifique sua API com a fixture request e os matchers de valor, nos mesmos arquivos e na mesma execução dos testes de UI.
+description: "Teste APIs HTTP com a fixture request e os matchers de valor, nos mesmos arquivos, na mesma execução e no mesmo relatório dos seus testes de UI, sem chamadas ao modelo."
 "og:image": "https://e2e.com/docs/images/og/api-testing.png?v=bd427bf4fd"
 "twitter:image": "https://e2e.com/docs/images/og/api-testing.png?v=bd427bf4fd"
 ---
@@ -47,41 +47,87 @@ Quando a API salva o estado depois de responder, use
 [`expect.poll`](/reference/expect#polling-a-value) para ler de novo até um
 matcher passar.
 
+## Parâmetros de consulta, formulários e uploads
+
+`params` adiciona parâmetros de consulta à URL. `body` aceita texto, um
+formulário multipart, um formulário, um `Blob` ou bytes. Formulários definem
+o próprio tipo de conteúdo. O Node.js define o tipo de conteúdo para texto.
+O Bun 1.4.3 não define nenhum. Um `Blob` envia o seu `type`. Bytes não têm
+tipo de conteúdo, a menos que você defina um em `headers`.
+
+```ts title="tests/reports-api.e2e.ts"
+import { test, expect } from 'e2e';
+
+test('attaches a report to an open order', async ({ request }) => {
+  const orders = await request.get('/api/orders', { params: { status: 'open', page: 1 } });
+  const [order] = await orders.json<{ id: number }[]>();
+
+  const upload = new FormData();
+  upload.append('report', new Blob(['id,total\n1,42\n'], { type: 'text/csv' }), 'report.csv');
+  const attached = await request.post(`/api/orders/${order!.id}/reports`, { body: upload });
+  expect(attached).toBeOK();
+});
+```
+
+Para enviar um formulário, passe um `URLSearchParams` como `body`. O rótulo de
+um passo nunca mostra a query string, então um token em `params` fica fora do
+relatório. Veja as [opções de `request`](/reference/request#options) para
+todos os tipos de corpo.
+
+Para uma chamada que só prepara o estado, verifique-a com
+[`toBeOK`](/reference/expect#tobeok), para que uma preparação que o servidor
+recusou falhe ali, e não em um passo posterior:
+
+```ts
+expect(await request.post('/api/orders', { json: order })).toBeOK();
+```
+
 ## Requisições autenticadas
 
 `request` não envia os cookies do navegador. Para chamar a API como o usuário
 que o teste autenticou, envie em um cabeçalho os cookies que o navegador
-guarda para aquela URL. `browser` precisa de um alvo web:
+guarda para aquela URL. `context.cookies()` precisa de um alvo web:
 
 ```ts title="tests/orders-api.e2e.ts"
 import { expect } from 'e2e';
 import { test } from '@e2e-dev/web';
 
-test('lists my orders', async ({ app, browser, request }) => {
-  await app.open('/sign-in');
+test('lists my orders', async ({ context, request, screen }) => {
+  await screen.navigate('/sign-in');
   // ...sign in through the UI...
-  const cookies = await browser.cookies('/api/orders');
+  const cookies = await context.cookies('/api/orders');
   const headers = { cookie: cookies.map((c) => `${c.name}=${c.value}`).join('; ') };
   expect(await request.get('/api/orders', { headers })).toBeOK();
 });
 ```
 
-[`browser.cookies(url)`](/reference/web#cookies) retorna só os cookies que o
+[`context.cookies(url)`](/reference/web#cookies) retorna só os cookies que o
 navegador enviaria para aquela URL, então os de outro site, como os de um
 provedor de login, ficam fora do cabeçalho. Sem URL, ele retorna todos os
 cookies do navegador.
 
 ## Sem navegador
 
-Em um alvo web, um teste de API abre mesmo assim um contexto de navegador. Se
-você quer testes de API puros, sem o custo de um navegador, omita a engine no
-alvo e passe uma URL absoluta vinda de uma variável de ambiente:
+Em um alvo web, um teste de API ainda abre um contexto de navegador. Para rodar
+testes de API sem navegador, use um alvo com uma engine que não controla nada:
 
-```ts
-const response = await request.get(`${process.env.API_URL}/api/users`);
+```ts title="e2e.config.ts"
+import type { E2EConfig } from 'e2e';
+import { defineEngine } from 'e2e/engine';
+
+const empty = defineEngine({ name: 'empty', version: '1.0.0', platform: 'none' });
+
+export default {
+  targets: [{ name: 'api', engine: empty, app: { url: 'http://localhost:3000' } }],
+} satisfies E2EConfig;
 ```
 
-`e2e init` pode criar um alvo sem engine para você.
+`app.url` e [`app.command`](/reference/config#command) funcionam como em
+qualquer alvo: o e2e inicia o comando, espera pela URL e resolve os caminhos
+de `request` em relação a ela. Sem `app.url`, passe uma URL absoluta para
+`request`.
+
+Esse alvo não tem tela, então `app.open()` e `screen` falham.
 
 ## Próximos passos
 

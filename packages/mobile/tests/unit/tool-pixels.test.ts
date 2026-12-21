@@ -1,16 +1,11 @@
-/** The real tool pack and harness, driven by a fake device and a scripted model: a secret fill keeps the pixel verbs. */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { expect, it } from 'vitest';
-import { buildEngine } from '../../src/engine.ts';
-import { AgentDeviceSurface } from '../../src/surface.ts';
+import { buildEngine, mobileRuntime } from '../../src/engine.ts';
 import { mobileTools } from '../../src/tools.ts';
 import { createFakeClient, SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
 
-// The runner is internal to e2e; the test drives the built one the way
-// the core package's own integration tests do. The specifier is a file URL so
-// neither the bundler root nor the typechecker resolves it before a build.
 const builtRunnerModule = new URL('../../../e2e/dist/run/runner.js', import.meta.url).href;
 const { run } = (await import(builtRunnerModule)) as {
   run: (options: object) => Promise<{ status: string }>;
@@ -21,12 +16,13 @@ it('offers pixel verbs after a secret fill', async () => {
   mkdirSync(root, { recursive: true });
   const project = mkdtempSync(path.join(root, 'tool-pixels-'));
   writeFileSync(path.join(project, 'test.e2e.ts'), `import { test, credentials } from 'e2e';
-    test('keep pixels', async ({ screen, agent }) => {
+    test('keep pixels', async ({ app, screen, agent }) => {
+      await app.open();
       await screen.getByRole('textbox', { name: 'Password' }).fill(credentials.user('audit').password);
       await agent.act('inspect the pixels');
     });`);
   const fake = createFakeClient({ 'capture.snapshot': () => SETTINGS_SNAPSHOT });
-  const engine = buildEngine(new AgentDeviceSurface({ platform: 'ios' }, () => fake.client));
+  const engine = buildEngine(mobileRuntime({ platform: 'ios' }, () => fake.client));
   let offered: string[] = [];
   const model = {
     specificationVersion: 'v4' as const, provider: 'test', modelId: 'scripted', supportedUrls: {},
@@ -43,7 +39,7 @@ it('offers pixel verbs after a secret fill', async () => {
   };
   try {
     const outcome = await run({ cwd: project, quiet: true, env: {}, rawConfig: {
-      tests: '*.e2e.ts', targets: [{ name: 'ios', platform: 'ios', engine, app: { bundleId: 'Settings' } }], cache: 'off',
+      tests: '*.e2e.ts', targets: [{ name: 'ios', engine, app: { bundleId: 'Settings' } }], cache: 'off',
       credentials: { audit: { username: 'audit', password: () => 'synthetic-device-secret' } },
       agents: { default: { tools: mobileTools(engine), model } },
     } });

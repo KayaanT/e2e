@@ -1,33 +1,32 @@
-/** Session envelope wire format. */
-
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { uuidv7 } from '@e2e-dev/core/lib/internal/ids';
 import type { SavedSecrets } from '@e2e-dev/core/lib/run/secrecy';
-import { SessionStore, type SavedSession, type SessionIdentity } from '@e2e-dev/core/lib/run/sessions';
+import type { SessionIdentity } from '@e2e-dev/core/lib/run/sessions';
+import { SessionStore, type SavedSession } from '../../src/run/sessions.ts';
 import { assertValidSessionEnvelope } from '../helpers/session-schema.ts';
 
 const identity: SessionIdentity = {
   targetId: 'web',
   engineName: 'playwright',
   engineVersion: '1.61.1',
-  spiVersion: 1,
   platform: 'web',
   appIdentity: 'a'.repeat(64),
 };
 
 const SECRET_VALUE = 'provider-minted-token-7391';
 
-/** Temp dirs the cases in this file create, removed after each so a run leaves nothing behind. */
+const encoded = (value: unknown): Blob => new Blob([JSON.stringify(value)]);
+const decoded = async (data: Blob): Promise<unknown> => JSON.parse(await data.text()) as unknown;
+
 const tempDirs: string[] = [];
 
 afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
-/** Saves one state and returns the parsed envelope, its raw text, its file, and its store. */
 async function saveEnvelope(
   secrets: SavedSecrets = [],
 ): Promise<{ store: SessionStore; raw: string; file: string; envelope: Record<string, unknown> }> {
@@ -36,7 +35,7 @@ async function saveEnvelope(
   const runId = uuidv7();
   const store = SessionStore.create(runId, root);
   await store.save('member', identity, {
-    state: { format: 'playwright-state', version: 1, data: { cookies: [{ name: 'sid', value: 'abc' }] } },
+    state: { data: encoded({ cookies: [{ name: 'sid', value: 'abc' }] }) },
     secrets,
   });
   const [file] = await readdir(path.join(root, runId));
@@ -55,7 +54,7 @@ describe('session envelope', () => {
       expect(raw).not.toContain(SECRET_VALUE);
       expect(raw).not.toContain('rotated-token-0042');
       const loaded = await store.load('member', identity);
-      expect(loaded.state.data).toEqual({ cookies: [{ name: 'sid', value: 'abc' }] });
+      expect(await decoded(loaded.state.data)).toEqual({ cookies: [{ name: 'sid', value: 'abc' }] });
       expect(loaded.secrets).toEqual([['token', SECRET_VALUE], ['token', 'rotated-token-0042']]);
     } finally {
       store.cleanup();
@@ -87,7 +86,6 @@ describe('session load', () => {
 
   type Editable = { state: { ciphertext: string }; secrecy: { names: string[] }; expiresAt: string };
 
-  /** Rewrites a saved envelope file through `edit`, as a tamperer with write access to it would. */
   async function tamper(file: string, edit: (envelope: Editable) => void): Promise<void> {
     const envelope = JSON.parse(await readFile(file, 'utf8')) as Editable;
     edit(envelope);
@@ -106,7 +104,7 @@ describe('session load', () => {
         await expect(store.load('member', other)).rejects.toMatchObject({ code: 'SESSION_MISMATCH' });
       }
       const loaded = await store.load('member', identity);
-      expect(loaded.state.data).toEqual({ cookies: [{ name: 'sid', value: 'abc' }] });
+      expect(await decoded(loaded.state.data)).toEqual({ cookies: [{ name: 'sid', value: 'abc' }] });
       expect(loaded.secrets).toEqual([]);
     } finally {
       store.cleanup();
@@ -174,11 +172,9 @@ describe('session load', () => {
   it('refuses a truncated tag, a tag that is not a string, or a missing IV', async () => {
     type Sealed = { state: { iv?: string; tag: string | number[] } };
     const edits: ((envelope: Sealed) => void)[] = [
-      // A prefix of the real tag: GCM checks only as many bytes as it is given unless the length is pinned.
       (envelope) => {
         envelope.state.tag = Buffer.from(envelope.state.tag as string, 'base64').subarray(0, 4).toString('base64');
       },
-      // The same tag bytes as a JSON array: not what `save` writes.
       (envelope) => {
         envelope.state.tag = [...Buffer.from(envelope.state.tag as string, 'base64')];
       },
@@ -202,7 +198,6 @@ describe('session load', () => {
 });
 
 describe('session file names', () => {
-  /** Opens a store on a fresh temporary root. */
   async function openStore(): Promise<{ store: SessionStore; root: string; runId: string }> {
     const root = await mkdtemp(path.join(tmpdir(), 'e2e-sessions-'));
     tempDirs.push(root);
@@ -210,10 +205,9 @@ describe('session file names', () => {
     return { store: SessionStore.create(runId, root), root, runId };
   }
 
-  /** A session whose payload names the pair that produced it. */
   function stateFor(targetId: string, name: string): SavedSession {
     return {
-      state: { format: 'state', version: 1, data: { pair: `${targetId}/${name}` } },
+      state: { data: encoded({ pair: `${targetId}/${name}` }) },
       secrets: [],
     };
   }
@@ -227,8 +221,8 @@ describe('session file names', () => {
       await store.save('b--c', second, stateFor('a', 'b--c'));
       const one = await store.load('c', first);
       const two = await store.load('b--c', second);
-      expect(one.state.data).toEqual({ pair: 'a--b/c' });
-      expect(two.state.data).toEqual({ pair: 'a/b--c' });
+      expect(await decoded(one.state.data)).toEqual({ pair: 'a--b/c' });
+      expect(await decoded(two.state.data)).toEqual({ pair: 'a/b--c' });
     } finally {
       store.cleanup();
     }
@@ -241,8 +235,8 @@ describe('session file names', () => {
     try {
       await store.save('c', first, stateFor('a.b', 'c'));
       await store.save('c', second, stateFor('a-b', 'c'));
-      expect((await store.load('c', first)).state.data).toEqual({ pair: 'a.b/c' });
-      expect((await store.load('c', second)).state.data).toEqual({ pair: 'a-b/c' });
+      expect(await decoded((await store.load('c', first)).state.data)).toEqual({ pair: 'a.b/c' });
+      expect(await decoded((await store.load('c', second)).state.data)).toEqual({ pair: 'a-b/c' });
     } finally {
       store.cleanup();
     }
@@ -262,10 +256,10 @@ describe('session file names', () => {
       for (const file of files) {
         expect(Buffer.byteLength(file)).toBeLessThan(200);
       }
-      expect((await store.load(longName, wide)).state.data).toEqual({
+      expect(await decoded((await store.load(longName, wide)).state.data)).toEqual({
         pair: `${longTarget}/${longName}`,
       });
-      expect((await store.load(longName, twin)).state.data).toEqual({
+      expect(await decoded((await store.load(longName, twin)).state.data)).toEqual({
         pair: `${longTarget}x/${longName}`,
       });
     } finally {
@@ -285,7 +279,7 @@ describe('session file names', () => {
         expect(file).toMatch(/^[A-Za-z0-9_%-]+\.json$/);
       }
       expect(await readdir(root)).toEqual([runId]);
-      expect((await store.load('..', hostile)).state.data).toEqual({ pair: '../../escape/..' });
+      expect(await decoded((await store.load('..', hostile)).state.data)).toEqual({ pair: '../../escape/..' });
     } finally {
       store.cleanup();
     }

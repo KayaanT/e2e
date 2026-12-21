@@ -1,5 +1,3 @@
-/** Moli as a BrowserProvider: one local CDP server for each worker slot. */
-
 import type { BrowserLease, BrowserProvider, BrowserRequest } from '@e2e-dev/web';
 import { findMoliBinary } from './binary.ts';
 import { serveMoli, type MoliServer } from './server.ts';

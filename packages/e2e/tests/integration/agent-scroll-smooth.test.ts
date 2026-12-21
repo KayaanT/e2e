@@ -1,11 +1,3 @@
-/**
- * Scrolling to a text in a real browser reaches its row when the page keeps
- * scrolling after the swipe resolved. A page read mid-animation counts as
- * landed, and the next swipe adds to the one in flight; the wheel's target
- * accumulates, so no row is skipped, and this pins that on a JS animation and
- * on `scroll-behavior: smooth`, at 450 ms and at 1.5 s.
- */
-
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
@@ -41,12 +33,11 @@ afterAll(async () => {
   await app?.close();
 });
 
-/** The one step's verdict and summary after scrolling `/smooth-scroll?smooth=<mode>` to the row. */
 async function scrollThrough(mode: 'none' | 'js' | 'css', ms = 450): Promise<{ status: string; summary: string }> {
   project = createProject({
     'tests/smooth.e2e.ts': `import { test } from 'e2e';
-test('reaches the row', async ({ app, agent }) => {
-  await app.open('/smooth-scroll?smooth=${mode}&ms=${String(ms)}');
+test('reaches the row', async ({ screen, agent }) => {
+  await screen.navigate('/smooth-scroll?smooth=${mode}&ms=${String(ms)}');
   await agent.act('reach the row');
 });`,
   });

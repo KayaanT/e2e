@@ -1,7 +1,7 @@
 ---
 title: TestMu AI
 sidebarTitle: TestMu AI
-description: Rode alvos mobile em emuladores, simuladores e dispositivos reais do TestMu AI (antigo LambdaTest), e alvos web no Chrome e no Edge hospedados pelo serviço, com @e2e-dev/testmu.
+description: "Rode testes mobile do e2e em emuladores, simuladores e dispositivos reais do TestMu AI (antigo LambdaTest), e testes web no Chrome e no Edge hospedados pelo serviço, com @e2e-dev/testmu."
 "og:image": "https://e2e.com/docs/images/og/integrations/testmu.png?v=4bc1e43b07"
 "twitter:image": "https://e2e.com/docs/images/og/integrations/testmu.png?v=4bc1e43b07"
 ---
@@ -10,7 +10,7 @@ description: Rode alvos mobile em emuladores, simuladores e dispositivos reais d
 [TestMu AI](https://www.lambdatest.com) (antigo LambdaTest). `testmu()` é um
 [provedor de dispositivos](/mobile#hosted-devices) para emuladores Android,
 simuladores iOS e dispositivos reais. `testmuBrowsers()` de
-`@e2e-dev/testmu/web` é um [provedor de navegadores](/reference/web)
+`@e2e-dev/testmu/web` é um [provedor de navegadores](/reference/web#hosted-browsers)
 para Chrome e Edge hospedados. Os testes continuam os mesmos.
 
 ## Autentique-se
@@ -98,7 +98,7 @@ uma URL `https` ou um caminho local, resolvido em relação ao diretório do
 `e2e.config.ts` e enviado por upload. Use um `.apk` ou `.aab` no Android, um
 `.app` compactado em zip em um simulador iOS e um `.ipa` assinado em um
 dispositivo iOS real. Deixe de fora o `app.appPath` do alvo e mantenha o
-`app.bundleId` para o `app.open()`.
+`app.bundleId` para que o teste saiba qual app iniciar.
 
 <Accordion title="Exemplo de teste">
 
@@ -249,6 +249,10 @@ Uma tentativa que grava [vídeo](/reference/config#video) recebe:
   logs do dispositivo pelo agent-device, e redirecionamento reverso de portas
   não estão disponíveis. Leia os logs no dashboard do TestMu AI e use o TestMu
   AI Tunnel para acessar um servidor na sua rede.
+- **Backspace em dispositivos Android.** `press('Backspace')` e
+  `screen.keyboard.press('Backspace')` falham com `UNSUPPORTED_CAPABILITY`:
+  esses dispositivos recebem texto pelo WebDriver, e o agent-device não envia
+  tecla de apagar ali. Use `clear()` ou `fill()`.
 - **Conexão do navegador em até 60 segundos.** A engine web espera no máximo
   60 segundos para uma sessão de navegador aceitar a conexão CDP. Um
   `launchTimeout` menor encerra a espera antes, mas um maior não estende esse
@@ -258,7 +262,7 @@ Uma tentativa que grava [vídeo](/reference/config#video) recebe:
 - **Conexões de navegador perdidas.** Uma sessão de navegador não pode ser
   retomada, então uma conexão perdida faz a tentativa falhar.
 - **Downloads no navegador.** Os navegadores do TestMu AI salvam os downloads
-  nas próprias máquinas, então `browser.waitForDownload` falha com
+  nas próprias máquinas, então `context.waitForDownload` falha com
   `ENGINE_FAILURE`. Em vez disso, faça a asserção sobre o link de download ou
   sobre a requisição.
 
@@ -268,7 +272,7 @@ Uma tentativa que grava [vídeo](/reference/config#video) recebe:
   <Card title="Dispositivos hospedados" icon="mobile" href="/mobile#hosted-devices">
     Como um provedor de dispositivos reserva dispositivos.
   </Card>
-  <Card title="Navegadores hospedados" icon="globe" href="/reference/web">
+  <Card title="Navegadores hospedados" icon="globe" href="/reference/web#hosted-browsers">
     Como um provedor de navegadores reserva navegadores.
   </Card>
 </CardGroup>

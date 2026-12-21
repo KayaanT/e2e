@@ -1,6 +1,6 @@
 ---
 title: Testes com autocorreção
-description: Como um passo do agente reproduzido se recupera quando a UI mudou e como a gravação se repara sozinha.
+description: "Saiba como funcionam os testes com autocorreção no e2e, em que um passo do agente, ao ser reproduzido, se recupera quando a UI muda e a gravação se repara sozinha para a próxima execução."
 ---
 
 Um teste com autocorreção continua passando mesmo quando a UI muda sob um
@@ -23,8 +23,8 @@ então:
 ```ts title="tests/checkout.e2e.ts"
 import { expect, test } from 'e2e';
 
-test('applies a discount code', async ({ app, agent, screen }) => {
-  await app.open('/checkout');
+test('applies a discount code', async ({ agent, screen }) => {
+  await screen.navigate('/checkout');
   await agent.act('apply the discount code SUMMER');
   await expect(screen.getByRole('status')).toHaveText('10% off');
 });
@@ -124,7 +124,7 @@ no modo `read-write` e
 [faça commit do cache atualizado](/cache#commit-the-replay-cache).
 
 Se você prefere que a CI falhe na hora em vez de chamar um modelo, passe
-`--strict-cache`. Veja
+`--strict-cache`. Um passo sem gravação também falha. Veja
 [Falhe quando uma gravação estiver desatualizada](/cache#fail-on-a-stale-recording).
 
 ## Próximos passos

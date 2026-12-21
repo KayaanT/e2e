@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { StepGate, stepKeyOf } from '../../src/cli/step.ts';
 import type { NumberedStep, StepHoldContext, StepPrompt } from '../../src/run/step-hold.ts';
 
-/** How long a prompt ignores keys after it appears. */
 const KEY_GUARD_MS = 150;
 
 function step(number: number, label: string, testId = 'checkout', target = 'web'): NumberedStep {
@@ -39,7 +38,6 @@ function pause(testId = 'checkout', target = 'web'): NumberedStep {
   };
 }
 
-/** A gate on a clock the test moves, recording what it showed and whether it asked to stop. */
 function gate(holdSteps = true) {
   let now = 0;
   const shown: (StepPrompt | undefined)[] = [];
@@ -50,7 +48,6 @@ function gate(holdSteps = true) {
     },
     { now: () => now, holdSteps },
   );
-  /** Holds `held` and reports, after the microtasks drain, whether it was let through. */
   const hold = ({ step: heldStep, number }: NumberedStep, signal = new AbortController().signal) => {
     let released = false;
     const context: StepHoldContext = {
@@ -70,7 +67,6 @@ function gate(holdSteps = true) {
   return {
     gate: subject,
     hold,
-    /** What the prompt shows now: each held step's number and label, or nothing. */
     showing: () => shown.at(-1)?.steps.map((held) => `${held.number} ${held.step.label}`).join(' + '),
     shown,
     stops: () => stops,

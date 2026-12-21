@@ -1,7 +1,5 @@
-/** The built-in `dot` reporter: one mark per test, then the `list` reporter's failures and summary. */
-
 import picocolors from 'picocolors';
-import type { ResultStatus } from '@e2e-dev/core/lib/run/records';
+import type { ResultStatus } from '../run/records.ts';
 import type { Reporter } from '../run-types.ts';
 import type { Colors } from './format.ts';
 import { ListReporter, runView } from './list.ts';
@@ -26,7 +24,6 @@ export function dot(options: DotReporterOptions = {}): Reporter {
   return runView('dot', stream, options.stream === undefined, (output) => new ListReporter(output, { live: false, progress: new DotProgress(stream, write) }));
 }
 
-/** The marks of the `dot` reporter, and the user output it prints between them. */
 export class DotProgress implements TerminalProgress {
   readonly failureTiming = 'at-end';
   private readonly marks: Record<ResultStatus, string>;
@@ -49,7 +46,6 @@ export class DotProgress implements TerminalProgress {
     };
   }
 
-  /** A retry contributes just the one mark its final verdict calls for. */
   finished(status: ResultStatus): undefined {
     const prefix = this.unfinished.delete(this.stream) ? '\n' : '';
     this.output(this.stream, prefix + this.marks[status]);
@@ -57,7 +53,6 @@ export class DotProgress implements TerminalProgress {
     if (this.columns === 80) this.finishMarks();
   }
 
-  /** Leaves a progress line before printing already-redacted user output. */
   show(stream: OutputStream, text: string): void {
     if (text === '') return;
     this.finishMarks();
@@ -67,7 +62,6 @@ export class DotProgress implements TerminalProgress {
     else this.unfinished.add(destination);
   }
 
-  /** Ends the row of marks and any user output a newline has not, so a permanent line starts on its own. */
   settle(): void {
     this.finishMarks();
     for (const stream of this.unfinished) this.output(stream, '\n');

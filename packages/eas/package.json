@@ -1,6 +1,6 @@
 {
   "name": "@e2e-dev/eas",
-  "version": "0.3.6",
+  "version": "0.3.7",
   "description": "Expo Simulators for e2e: run mobile targets on Expo's hosted iOS simulators and Android emulators",
   "keywords": [
     "e2e",
@@ -58,7 +58,7 @@
   },
   "devDependencies": {
     "@e2e-dev/mobile": "workspace:*",
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "e2e": "workspace:*",
     "typescript": "7.0.2",
     "vitest": "5.1.2"

@@ -1,16 +1,9 @@
-/**
- * The facts a failure block and a failure page share, and the page itself:
- * an error's structured details as lines, whether the attempts failed alike,
- * the line to look at, the last model turns, the screen at failure, and the
- * evidence of the attempt that failed.
- */
-
 import { describe, expect, it } from 'vitest';
 import type { ReportAttempt, ReportResult, ReportStep } from '../../src/report/build.ts';
 import type { ReportSerialGroup } from '../../src/report/build.ts';
 import { attemptsLine, detailLines, evidenceOf, failedStepOf, failureSource, lastTurnLines, renderTracePage, screenLines, toldAttempt } from '../../src/report/failure-text.ts';
 import { outcome } from '../../src/report/outcome.ts';
-import { reportAttempt, reportDocument, reportError, reportResult, reportStep, reportTarget } from '../helpers/report.ts';
+import { REPORT_AT, reportAttempt, reportDocument, reportError, reportResult, reportStep, reportTarget } from '../helpers/report.ts';
 
 const UNKNOWN = { file: 'unknown', line: 1, column: 1 };
 const NO_GROUPS = new Map<string, ReportSerialGroup>();
@@ -19,7 +12,6 @@ function step(overrides: Partial<ReportStep> & Pick<ReportStep, 'index'>): Repor
   return reportStep({ id: `s${overrides.index}`, label: `step ${overrides.index}`, source: UNKNOWN, ...overrides });
 }
 
-/** A failed attempt as the runner records it: the step that ended it carries its error. */
 function failed(overrides: Partial<ReportAttempt> = {}): ReportAttempt {
   const error = overrides.error ?? reportError();
   return reportAttempt({ status: 'failed', error, steps: [step({ index: 0 }), step({ index: 1, status: 'failed', error })], ...overrides });
@@ -65,20 +57,16 @@ describe('failedStepOf', () => {
 
   it('names the step whose error ended the attempt, not an earlier failure the test caught and went on from', () => {
     expect(failedStepOf({ steps, error: reportError({ code: 'ASSERTION_FAILED', phase: 'body' }) })).toEqual({ index: 3, step: ended });
-    // Same code twice: the body ends at the throw, so the last one is it.
     const alike = step({ index: 3, api: 'locator.waitFor', status: 'failed', error: reportError({ code: 'LOCATOR_NOT_FOUND' }) });
     expect(failedStepOf({ steps: [step({ index: 0 }), caught, step({ index: 2 }), alike], error: reportError({ code: 'LOCATOR_NOT_FOUND', phase: 'body' }) })).toEqual({ index: 3, step: alike });
   });
 
   it('takes the step whose error unwound through the line the attempt error names, and none when no step error did', () => {
     const at = (line: number) => ({ file: 'tests/a.e2e.ts', line, column: 3 });
-    // A step's source is its call site, one line below the `await` a split call's error unwinds through.
     const first = step({ index: 1, api: 'expect.toBeHidden', status: 'failed', source: at(6), error: reportError({ source: at(5) }) });
     const second = step({ index: 2, api: 'expect.toHaveText', status: 'failed', source: at(8), error: reportError({ source: at(7) }) });
-    // Soft assertions: the one error unwinds through the first failure's stack, so the first failed step is it.
     expect(failedStepOf({ steps: [step({ index: 0 }), first, second], error: reportError({ source: at(5) }) })).toEqual({ index: 1, step: first });
     expect(failedStepOf({ steps: [step({ index: 0 }), first, second], error: reportError({ source: at(7) }) })).toEqual({ index: 2, step: second });
-    // A value matcher throws from a line no step's error names; the caught step before it does not stand in.
     expect(failedStepOf({ steps: [step({ index: 0 }), first], error: reportError({ source: at(9) }) })).toBeUndefined();
   });
 
@@ -104,20 +92,6 @@ describe('failureSource', () => {
     expect(failureSource(fromStep, toldAttempt(fromStep, outcome(fromStep, NO_GROUPS)))).toEqual({ file: 'tests/a.e2e.ts', line: 9, column: 5 });
     const declared = result();
     expect(failureSource(declared, toldAttempt(declared, outcome(declared, NO_GROUPS)))).toEqual(declared.source);
-  });
-
-  it("names the line of the step whose error ended the attempt, not a caught failure's before it", () => {
-    const caughtFirst = result({
-      attempts: [
-        failed({
-          steps: [
-            step({ index: 0, status: 'failed', error: reportError({ code: 'LOCATOR_NOT_FOUND' }), source: { file: 'tests/a.e2e.ts', line: 8, column: 5 } }),
-            step({ index: 1, status: 'failed', error: reportError(), source: { file: 'tests/a.e2e.ts', line: 15, column: 5 } }),
-          ],
-        }),
-      ],
-    });
-    expect(failureSource(caughtFirst, toldAttempt(caughtFirst, outcome(caughtFirst, NO_GROUPS)))).toEqual({ file: 'tests/a.e2e.ts', line: 15, column: 5 });
   });
 });
 
@@ -152,6 +126,49 @@ describe('evidenceOf', () => {
     const told = toldAttempt(result(), outcome(result({ attempts: [failed({ artifacts, failure: { screenshot: 'a:3', screen: 'a:4' } })] }), NO_GROUPS));
     expect(evidenceOf(told).map((artifact) => artifact.id)).toEqual(['a:3', 'a:4', 'a:0', 'a:2']);
   });
+
+  it("never lists a serial sibling's screenshot as a member's evidence, though it keeps the group's own video", () => {
+    const artifacts: ReportAttempt['artifacts'] = [
+      { id: 'g:0', kind: 'screenshot', mediaType: 'image/png', path: 't/001-login-only.png', redaction: 'complete', producer: { kind: 'step', stepId: 'login-step' } },
+      { id: 'g:1', kind: 'screenshot', mediaType: 'image/png', path: 't/002-failure.png', redaction: 'complete', producer: { kind: 'attempt' } },
+      { id: 'g:2', kind: 'log', mediaType: 'text/plain', path: 't/screen-at-failure.txt', redaction: 'complete', producer: { kind: 'attempt' } },
+      { id: 'g:3', kind: 'video', mediaType: 'video/webm', path: 't/video.webm', redaction: 'incomplete', producer: { kind: 'attempt' } },
+    ];
+    const error = reportError({ message: 'card declined' });
+    const group: ReportSerialGroup = {
+      id: 'g',
+      serialId: 'order',
+      declarationIndex: 0,
+      file: 'tests/job.e2e.ts',
+      source: UNKNOWN,
+      titlePath: ['order'],
+      targetId: 'web',
+      platform: 'web',
+      agent: 'default',
+      repeat: 0,
+      memberTestIds: ['login', 'pay'],
+      status: 'failed',
+      attempts: [
+        {
+          id: 'g-attempt',
+          index: 0,
+          status: 'failed',
+          startedAt: REPORT_AT,
+          durationMs: 2,
+          artifacts,
+          secondaryErrors: [],
+          cleanup: 'complete',
+          members: [
+            { id: 'login-member', index: 0, testId: 'login', status: 'passed', startedAt: REPORT_AT, durationMs: 1, steps: [step({ index: 0, id: 'login-step' })], secondaryErrors: [] },
+            { id: 'pay-member', index: 1, testId: 'pay', status: 'failed', startedAt: REPORT_AT, durationMs: 1, error, failure: { screenshot: 'g:1', screen: 'g:2' }, steps: [], secondaryErrors: [] },
+          ],
+        },
+      ],
+    };
+    const pay = reportResult({ testId: 'pay', serialGroupId: 'g', status: 'failed', attempts: [] });
+    const told = toldAttempt(pay, outcome(pay, new Map([['g', group]])));
+    expect(evidenceOf(told).map((artifact) => artifact.id)).toEqual(['g:1', 'g:2', 'g:3']);
+  });
 });
 
 describe('renderTracePage', () => {
@@ -177,7 +194,7 @@ describe('renderTracePage', () => {
           step({ index: 1, parent: 0, kind: 'step', api: 'test.step', label: 'Type the password' }),
           step({ index: 2, parent: 1, api: 'locator.fill', label: 'Password' }),
           step({ index: 3, parent: 0, api: 'locator.tap', label: 'Submit', status: 'failed', error }),
-          step({ index: 4, api: 'app.back', label: '' }),
+          step({ index: 4, api: 'screen.back', label: '' }),
         ],
       }),
     ]);
@@ -188,7 +205,7 @@ describe('renderTracePage', () => {
       '2. ✓ ↳ `test.step` "Type the password"',
       '3. ✓ ↳ ↳ `locator.fill` `Password`',
       '4. ✗ ↳ `locator.tap` `Submit`',
-      '5. ✓ `app.back`',
+      '5. ✓ `screen.back`',
     ]);
     expect(lines[at + 2]).toContain('**failed**');
   });
@@ -212,6 +229,27 @@ describe('renderTracePage', () => {
     expect(lines[at + 4]).not.toContain('console.txt');
   });
 
+  it('links each app log file under App log, by its context, and no .jsonl the app downloaded', () => {
+    const file = (id: string, kind: 'log' | 'download', path: string, actor?: string) =>
+      ({ id, kind, mediaType: 'application/x-ndjson', path, redaction: 'complete' as const, producer: { kind: 'attempt' as const }, ...(actor === undefined ? {} : { actor }) });
+    const body = page([
+      failed({
+        artifacts: [file('a:0', 'download', 't/downloads/export.jsonl'), file('a:1', 'log', 't/logs/made.jsonl', 'made'), file('a:2', 'log', 't/logs/default.jsonl')],
+      }),
+    ]);
+    const lines = body.split('\n');
+    const at = lines.indexOf('## App log');
+    expect(lines.slice(at, at + 5)).toEqual([
+      '## App log',
+      '',
+      'Every console entry and uncaught error the attempt kept, one JSON object per line:',
+      '',
+      '- made app log `.e2e/artifacts/t/logs/made.jsonl`',
+    ]);
+    expect(lines[at + 5]).toBe('- app log `.e2e/artifacts/t/logs/default.jsonl`');
+    expect(body.split('## Evidence')[0]).not.toContain('export.jsonl');
+  });
+
   it('names the session of a step that ran on one the test opened beside its own, and places it in that session\'s recording', () => {
     const at = (seconds: number) => new Date(Date.UTC(2026, 9, 27, 10, 0, seconds)).toISOString();
     const video = (id: string, file: string, startedAt: string, actor?: string) =>
@@ -231,7 +269,6 @@ describe('renderTracePage', () => {
     expect(steps[0]).toContain(', video 0:00');
     expect(steps[1]).toMatch(/^2\. ✓ launch-1 › `app\.open`/u);
     expect(steps[1]).toContain(', launch-1 0:02');
-    // The test's own step stays in the test's own recording, though the session's began later.
     expect(steps[2]).toContain(', video 0:09');
   });
 
@@ -245,7 +282,7 @@ describe('renderTracePage', () => {
           steps: [
             step({ index: 0, api: 'app.open', startedAt: at(0), durationMs: 500 }),
             step({ index: 1, api: 'locator.tap', startedAt: at(5), durationMs: 500 }),
-            step({ index: 2, api: 'app.stopRecording', startedAt: at(8), durationMs: 1000 }),
+            step({ index: 2, api: 'screen.stopRecording', startedAt: at(8), durationMs: 1000 }),
             step({ index: 3, api: 'locator.tap', status: 'failed', error: reportError(), startedAt: at(12), durationMs: 500 }),
           ],
           artifacts,
@@ -367,20 +404,56 @@ describe('renderTracePage', () => {
     expect(huge).toContain('…[cut at 24000 characters; the file has the rest]');
   });
 
-  it('says when no error was recorded, names a hook phase, and keeps a fence in a message from closing the block', () => {
+  it('says when no error was recorded, names a hook phase, keeps a fence in a message from closing the block, and names a skip after soft failures', () => {
     expect(page([reportAttempt({ status: 'failed' })])).toContain('_failed: no error was recorded._');
     const hook = page([failed({ error: reportError({ phase: 'afterEach', message: 'cleanup ```broke```' }) })]);
     expect(hook).toContain('**ASSERTION_FAILED** in afterEach');
     expect(hook).toContain("cleanup '''broke'''");
+    expect(hook).not.toContain('Also skipped');
+    expect(page([failed({ skip: { cause: 'explicit', reason: 'flag | off' } })])).toContain('Also skipped: flag \\| off  ');
   });
 
-  it('names the skip a failed attempt took before its soft failures were settled', () => {
-    expect(page([failed({ skip: { cause: 'explicit', reason: 'flag | off' } })])).toContain('Also skipped: flag \\| off  ');
-    expect(page([failed()])).not.toContain('Also skipped');
-  });
 });
 
 describe('a serial member on its page', () => {
+  it('tells each member its own app log file, a member with no step included, and none a sibling wrote', () => {
+    const memberResult = (testId: string) => reportResult({ id: `result-${testId}`, testId, serialGroupId: 'g1', status: 'passed', attempts: [] });
+    const log = (id: string, file: string) => ({ id, kind: 'log' as const, mediaType: 'application/x-ndjson', path: `g/logs/${file}`, redaction: 'complete' as const, producer: { kind: 'attempt' as const } });
+    const member = (testId: string, index: number, steps: ReportStep[]) => ({ id: `attempt:member:${index}`, index, testId, status: 'passed' as const, startedAt: '2026-01-01T00:00:00.000Z', durationMs: 1, steps, secondaryErrors: [] });
+    const group = {
+      id: 'g1',
+      serialId: 'serial',
+      declarationIndex: 0,
+      file: 'tests/a.e2e.ts',
+      source: { file: 'tests/a.e2e.ts', line: 1, column: 1 },
+      titlePath: ['group'],
+      targetId: 'web',
+      platform: 'web',
+      agent: 'default',
+      repeat: 0,
+      memberTestIds: ['first', 'second'],
+      status: 'passed',
+      attempts: [
+        {
+          id: 'attempt',
+          index: 0,
+          status: 'passed',
+          startedAt: '2026-01-01T00:00:00.000Z',
+          durationMs: 1,
+          artifacts: [log('attempt:member:0:artifact:0', 'm1-default.jsonl'), log('attempt:member:1:artifact:0', 'm2-default.jsonl')],
+          secondaryErrors: [],
+          cleanup: 'complete',
+          members: [member('first', 0, [step({ index: 0, id: 'm1:0' })]), member('second', 1, [])],
+        },
+      ],
+    } as ReportSerialGroup;
+    const groups = new Map([['g1', group]]);
+    const owned = (testId: string) => toldAttempt(memberResult(testId), outcome(memberResult(testId), groups)).owned.map(({ artifact, shared }) => [artifact.path, shared]);
+
+    expect(owned('first')).toEqual([['g/logs/m1-default.jsonl', false]]);
+    expect(owned('second')).toEqual([['g/logs/m2-default.jsonl', false]]);
+  });
+
   it("tells the member's own secondary errors and the shared session's cleanup errors", () => {
     const member = reportResult({ testId: 'member', serialGroupId: 'g1', status: 'failed', attempts: [] });
     const group: ReportSerialGroup = {

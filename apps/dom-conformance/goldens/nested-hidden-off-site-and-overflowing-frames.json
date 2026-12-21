@@ -1,0 +1,36 @@
+{
+  "documents": [
+    [
+      {"role":"document","name":"","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":-1},
+      {"role":"iframe","name":"Outer","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":"box","parent":0,"frameSelector":"body:nth-child(2) > iframe:nth-child(1)","frameInset":"box"},
+      {"role":"iframe","name":"Elsewhere","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":"box","parent":0,"frameSelector":"body:nth-child(2) > iframe:nth-child(3)","frameInset":"box"},
+      {"role":"iframe","name":"Overflowing","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":"box","parent":0,"frameSelector":"body:nth-child(2) > iframe:nth-child(4)","frameInset":"box"}
+    ],
+    [
+      {"role":"document","name":"","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":-1},
+      {"role":null,"name":null,"labels":null,"text":"Outer text","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":"iframe","name":"Inner","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":"box","parent":0,"frameSelector":"body:nth-child(2) > iframe:nth-child(2)","frameInset":"box"}
+    ],
+    [
+      {"role":"document","name":"","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":-1},
+      {"role":"button","name":"Deep","labels":null,"text":"Deep","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":"box","parent":0}
+    ],
+    [
+      {"role":"document","name":"","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":-1},
+      {"role":"button","name":"Wide","labels":null,"text":"Wide","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":"box","parent":0}
+    ]
+  ],
+  "tree": [
+    {"depth":0,"role":"document","name":"","text":"","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":1,"role":"iframe","name":"Outer","text":"","inputPurpose":"none","states":{},"attributes":{},"rect":"box","origin":"box"},
+    {"depth":2,"role":"document","name":"","text":"","inputPurpose":"none","states":{},"attributes":{},"framePath":["body:nth-child(2) > iframe:nth-child(1)"],"rect":"box"},
+    {"depth":3,"text":"Outer text","inputPurpose":"none","states":{},"attributes":{},"framePath":["body:nth-child(2) > iframe:nth-child(1)"],"rect":"box"},
+    {"depth":3,"role":"iframe","name":"Inner","text":"","inputPurpose":"none","states":{},"attributes":{},"framePath":["body:nth-child(2) > iframe:nth-child(1)"],"rect":"box","origin":"box"},
+    {"depth":4,"role":"document","name":"","text":"","inputPurpose":"none","states":{},"attributes":{},"framePath":["body:nth-child(2) > iframe:nth-child(1)","body:nth-child(2) > iframe:nth-child(2)"],"rect":"box"},
+    {"depth":5,"role":"button","name":"Deep","text":"Deep","inputPurpose":"none","states":{},"attributes":{},"framePath":["body:nth-child(2) > iframe:nth-child(1)","body:nth-child(2) > iframe:nth-child(2)"],"rect":"box","origin":"box"},
+    {"depth":1,"role":"iframe","name":"Elsewhere","text":"","inputPurpose":"none","states":{},"attributes":{},"rect":"box","origin":"box"},
+    {"depth":1,"role":"iframe","name":"Overflowing","text":"","inputPurpose":"none","states":{},"attributes":{},"rect":"box","origin":"box"},
+    {"depth":2,"role":"document","name":"","text":"","inputPurpose":"none","states":{},"attributes":{},"framePath":["body:nth-child(2) > iframe:nth-child(4)"],"rect":"box"},
+    {"depth":3,"role":"button","name":"Wide","text":"Wide","inputPurpose":"none","states":{},"attributes":{},"framePath":["body:nth-child(2) > iframe:nth-child(4)"],"rect":"box","origin":"box"}
+  ]
+}

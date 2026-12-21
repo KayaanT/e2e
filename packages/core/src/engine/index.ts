@@ -1,70 +1,26 @@
-/**
- * The engine contract: the typed, model-free body of one target.
- *
- * An engine never talks to a model. It declares capabilities - observation,
- * actions, location, state, artifacts, contributed fixtures - and the harness
- * grades what a target can do from what its engine declares: observation
- * unlocks the judgment tier and prompt snapshots, `perform` unlocks the
- * harness-routed node actions (the agent's grammar verbs and the `screen`
- * tier's actions alike), location unlocks `screen`/`expect`. Every piece of
- * model-facing vocabulary is an agent-side `defineTool`; a target with no
- * engine at all is valid and simply runs everything opaque.
- *
- * Core knows this contract and never an engine's internals. The one platform
- * noun here is `platform`, the label an engine declares it drives and its
- * target inherits; no member's shape depends on it. A document engine, a
- * simulator engine, and a desktop engine fill in the same members with
- * different bodies.
- *
- * `defineEngine` is the loud manifest: capability detection happens here,
- * synchronously, at config load - a malformed engine fails the run instead
- * of silently demoting itself to a lower tier.
- */
-
-import { engineBrand, engineFixtures } from '../internal/brands.ts';
-import type { ComputedStyleProperty, ComputedStyleValues } from './computed-style.ts';
-import type { EngineFinishInfo, EnginePrepareInfo, EnginePrepareResult } from './lifecycle.ts';
-
-export { COMPUTED_STYLE_PROPERTIES, validateComputedStyleProperties } from './computed-style.ts';
-export type { ComputedStyleProperty, ComputedStyleValues } from './computed-style.ts';
-export type { EngineFinishInfo, EnginePrepareInfo, EnginePrepareResult } from './lifecycle.ts';
-
-// Semantics the spec requires every engine and contributed fixture to
-// reproduce exactly, exported so an engine never carries its own copy: the
-// runner error taxonomy, text-pattern matching, locator resolution over a
-// semantic tree, URL matching, assertion polling, option-bag validation, the
-// JSON-value rules for data a fixture returns, and the unknown-key check
-// config options get.
-export { ConfigurationError, InfrastructureError, TestError } from '../internal/errors.ts';
-export { rejectUnknownKeys, rejectUnknownOptions } from '../internal/options.ts';
-export { appleUserDefaults, checkLaunchArguments } from '../internal/launch-arguments.ts';
+import type { engineSurfaceTypes } from '../internal/brands.ts';
+export { ConfigurationError, InfrastructureError, isE2EError, TestError } from '../internal/errors.ts';
+export { rejectUnknownKeys, rejectUnknownOptions, timeoutOption } from '../internal/options.ts';
 export { validateJsonValue, type JsonValueRules } from '../internal/json-value.ts';
 export { describePattern, matchesText, toTextPattern } from '../internal/text.ts';
-export { expressionSelectors, resolveExpression, shownText, type ResolveExpressionOptions } from './resolve.ts';
+export { resolveExpression, type ResolveExpressionOptions } from './resolve.ts';
+import type { ContextBase, WindowScreens } from '../types/context.ts';
+export type { ContextBase, WindowScreens } from '../types/context.ts';
 export type { TextMatch } from '../types.ts';
-export { raceAbort } from './timing.ts';
-export { isProviderRecording, stopProviderRecording } from './recording.ts';
-export type {
-  ProviderRecordContext,
-  ProviderRecording,
-  ProviderRecordingResult,
-  ProviderRecordingStopContext,
-  ProviderRecordingTarget,
-} from './recording.ts';
-export { Deadline, pollCondition, sleep, stepTimeout, withTimeout, withinCleanupBudget, type PollConditionOptions } from '../internal/time.ts';
-export { readPngSize } from './png.ts';
-export { isRefusedLinkScheme, sameSite, siteOf, urlMatches } from '../internal/urls.ts';
-export { obj, type WithoutUndefined } from '../internal/objects.ts';
-import type { AppPermissionState, Expectable, LaunchArgumentValues, Locator, Screen, Secret } from '../types.ts';
+export { callAborted, CallBudget, raceAbort, translateCallFailure, waitDeadline, type CallFailureTranslation } from './timing.ts';
+export { Deadline, pollCondition, sleep, withTimeout, withinCleanupBudget, type PollConditionOptions } from '../internal/time.ts';
+export { navigationLabel, resolveNavigationUrl, sameSite, urlMatches, type NormalizedBaseUrl } from '../internal/urls.ts';
+export { customLocator, scopeScreen, type CustomLocatorOptions } from './extend.ts';
+import type { NormalizedBaseUrl } from '../internal/urls.ts';
+import type { ActionOptions, AgentTool, App, Keyboard, LogLevel, LogLocation, Screen, ScreenScope, ScreenshotScale, Secret, WindowScreen } from '../types.ts';
 import type {
-  EngineHostIdentity,
-  EngineSpiVersion,
+  EngineCall,
+  KeyModifier,
   LocatorAction,
   LocatorActionKind,
   LocatorExpression,
   NodeRef,
   ObservationPixels,
-  OperationContext,
   PointerAction,
   PointerActionKind,
   SemanticNode,
@@ -73,376 +29,323 @@ import type {
   ViewportSize,
 } from './contract.ts';
 
-export type * from './contract.ts';
+export type {
+  CustomLocatorExpression,
+  EngineCall,
+  EngineErrorCode,
+  Key,
+  KeyModifier,
+  KeyName,
+  LocatorAction,
+  LocatorActionKind,
+  LocatorExpression,
+  NodeRef,
+  ObservationPixels,
+  ParsedKey,
+  PointerAction,
+  PointerActionKind,
+  QueryKind,
+  ScrollDirection,
+  ScrollEdge,
+  SelectOption,
+  SemanticNode,
+  SemanticQuery,
+  SwipeAction,
+  TextPattern,
+  ViewportIntersection,
+  ViewportPoint,
+  ViewportSize,
+} from './contract.ts';
 export {
-  ENGINE_ERROR_CODES,
-  ENGINE_SPI_VERSION,
+  FIRST_SCREEN,
   EngineError,
-  KEY_MODIFIERS,
   KEY_NAMES,
-  KNOWN_LOCATOR_ACTION_KINDS,
   LOCATOR_ACTION_KINDS,
   OBSERVED_NAME_LIMIT,
   OBSERVED_TEXT_LIMIT,
   POINTER_ACTION_KINDS,
-  RETRYABLE_ENGINE_ERROR_CODES,
+  SCROLL_STEP,
+  isTimeoutReason,
   parseKey,
 } from './contract.ts';
-export type { AppPermissionState, Expectable, JsonValue, LaunchArgumentValue, LaunchArgumentValues, LaunchArguments, Locator, ResolvedLaunchArguments, Screen, Secret, WebResponse } from '../types.ts';
+export type { AppPermissionState, JsonValue, Locator, LogLevel, LogLocation, Screen, ScreenQueries, ScreenScope, ScreenshotScale, Secret, WebResponse } from '../types.ts';
 export { isSecret } from '../secrets.ts';
+export { guardKeyboard, keyLabel } from '../internal/keys.ts';
 
 /**
- * Capability names: the closed harness capabilities plus one name per
- * contributed fixture. `actions` is `perform`; `location` is `locate`; both
- * require observation, because their refs live in the observation's id space.
- * `pointer` is `performAt`, an action addressed by a viewport point rather
- * than a node, and requires observation because the point is read off its
- * pixels.
+ * The body of one target: static facts, run setup, and an optional `start`. What a
+ * target can do is graded from the handle `runtime.launch()` returns, so one
+ * engine may launch handles that differ (a second device without a camera).
+ * `Extension` describes the members its handles return from `extend`.
  */
-export type EngineCapability =
-  | 'observation'
-  | 'computed-style'
-  | 'viewport-intersection'
-  | 'actions'
-  | 'location'
-  | 'pointer'
-  | 'keyboard'
-  | 'state'
-  | 'artifacts'
-  | (string & {});
+export type Engine<Resource = unknown, Platform extends string = string, Extension extends EngineExtension = EngineExtension, Options extends object = object> =
+  Definition<Resource, Platform, Options, EngineRuntime<Extension, Options>>;
 
-/**
- * capability: keyboard - requires observation. Input to whatever holds focus,
- * with no node behind it: the agent's `type` and `press` without a target, and
- * the fallback of its point-addressed `type_at` and `press_at` when the point
- * lands on nothing the tree lists (a field drawn on a canvas, an input a
- * platform flattens out of its accessibility tree). Focus is the app's: the
- * harness tapped first, or the model said the field already has it.
- */
-export interface EngineKeyboard {
-  /**
-   * Types `text` into the focused field as a person typing would, through
-   * the platform's keyboard path: a browser dispatches the key events of each
-   * character, a device sends the text through its keyboard. Where the
-   * platform has key events the app must receive them; setting the value
-   * without keystrokes is not a compliant implementation, since
-   * `locator.pressSequentially` and the agent's `type` rely on the app
-   * reacting as it does to a user. With `replace`, clears the field first
-   * (select-all and delete on a keyboard surface; the platform's clear on a
-   * device). Throw `NOT_ACTIONABLE` when nothing that accepts text has focus,
-   * so the keystrokes are never silently discarded into the document body.
-   */
-  type(text: string, options: { readonly replace: boolean }, context: OperationContext): Promise<void>;
-  /**
-   * Sends one key of the contract grammar (`Enter`, `Escape`, `Tab`,
-   * `Shift+Tab`, a character) to whatever holds focus. The harness has
-   * already validated the key's shape; refuse with `UNSUPPORTED_CAPABILITY`
-   * a key the surface cannot deliver.
-   */
-  press(key: string, context: OperationContext): Promise<void>;
-  /** Hides an on-screen keyboard. Platforms without one leave it undefined. */
-  dismiss?(context: OperationContext): Promise<void>;
-}
+type Definition<R, P extends string, O extends object, Started extends EngineRuntime> =
+  EngineDefinition<R, P, O, Started>
+  & (EngineDisposable extends Awaited<ReturnType<Started['launch']>> ? {} : Required<Pick<EngineDefinition<R, P, O, Started>, 'start'>>);
 
-/** Handed to `Engine.validateApp` beside the declaration. */
-export interface EngineAppCheckInfo {
-  /** The target declaring the app, for the message of a refusal. */
-  readonly targetName: string;
+export interface EngineDefinition<Resource, Platform extends string, Options extends object, Started> {
+
+  /** Engine name, for diagnostics. */
+  readonly name: string;
   /**
-   * The app's `url` names a file on the runner's disk, as the harness reads
-   * the URL. Only an engine that declares `fileApps` is handed one. Refuse
-   * here what cannot read that disk, such as a browser on another machine.
+   * Implementation version, recorded as provenance and part of the trace
+   * cache identity: an engine that resolves nodes differently must not replay
+   * another version's traces, so an unversioned engine is not accepted.
    */
-  readonly fileApp?: boolean;
+  readonly version: string;
+  /**
+   * Platform label this engine drives (`web`, `ios`, `android`, or a label of
+   * the engine's own). Tests filter on it through `platforms` and tool packs
+   * are scoped by it; the harness attaches no meaning to any value.
+   */
+  readonly platform: Platform;
+  /**
+   * Checks the app a target declares, at config load, synchronously. Throw
+   * `INVALID_CONFIG` for a field the platform needs and the target left out,
+   * or one it cannot drive; core prefixes the target's name. Core checks
+   * `url`, `basicAuth`, `identity`, and `environment` and passes every other
+   * field through as written (`linkBase` among them), so this is the only
+   * check they get. `basicAuth.password` arrives as a placeholder: the password itself
+   * reaches `launch`. May return a stable, non-secret `appIdentity` (a bundle
+   * id, a resolved build path) that binds saved sessions when the app has no
+   * `url`, and names the pinned app `app.open()` launches.
+   */
+  validate?(app: EngineAppDeclaration, options: EngineValidateOptions): EngineValidateResult | void;
+  /**
+   * Read-only checks of this machine for `e2e doctor`: never install,
+   * launch, lease, or start anything a check could instead look up. A check
+   * that cannot tell reports nothing rather than guess. A throw is reported
+   * as one failed check of the target.
+   */
+  doctor?(options: EngineDoctorOptions): Promise<readonly EngineDoctorCheck[]>;
+
+  /** Effective non-secret settings that distinguish replays, including factory defaults. Omit for the default profile. */
+  replayProfile?(overrides?: Options): object | undefined;
+  /** Optional installation, resource reservation, or runtime limit outside the startup budget. */
+  provision?(options: EngineProvisionOptions): Promise<EngineProvisionResult<Resource>>;
+  /** Prepare one runtime. Its owner closes it after the last launched handle closes. */
+  start?(options: EngineStartOptions<Resource>): Promise<Started>;
 }
 
 /**
- * The app the harness resolved from the target's declaration, handed to
- * `prepare` and `init`: the origin and site policy for the decisions only a
- * surface can make (which requests carry injected credentials, which nested
- * documents enter an observation), and what a device launches. Navigation
- * stays with the harness: a surface opens what `session.open` is given.
+ * One isolated handle `runtime.launch()` returns, and every operation on it.
+ * What it declares is what the target can do while it is open: a member it
+ * leaves out fails with `UNSUPPORTED_CAPABILITY` when a test reaches for it.
+ * Every operation takes its `EngineCall` last.
  */
-export interface EngineAppInfo {
+export type EngineSessionHandle<Extension extends EngineExtension = EngineExtension> = HandleOperations<Extension>
+  & WindowOperations<Extension>
+  & ({} extends Extension ? {} : Required<Pick<HandleOperations<Extension>, 'extend'>>);
+
+type ScreenMethods<C> =
+  | (C extends { newScreen: unknown } ? 'open' : never)
+  | (C extends { screen: { url(): Promise<string> } } ? 'url' : never);
+
+type WindowOperations<X> = X extends { readonly [engineSurfaceTypes]?: { context: infer C } }
+  ? C extends { newScreen: unknown } | WindowScreens<WindowScreen> | { screen: WindowScreen }
+    ? Required<Pick<HandleOperations<EngineExtension>, 'observe'>>
+      & { screens: EngineScreens & Required<Pick<EngineScreens, ScreenMethods<C>>> }
+    : {}
+  : {};
+
+interface HandleOperations<Extension extends EngineExtension> extends EngineDisposable {
+  /** One fresh semantic snapshot of the surface. */
+  observe?(options: EngineObserveOptions, call: EngineCall): Promise<EngineSnapshot>;
   /**
-   * The origin of the app's `url` on the run's port (`scheme://host:port`, as
-   * `URL.origin` serializes it): where credentials an engine injects into
-   * requests (headers, basic auth) go by default. Absent for an app without
-   * a URL, for one whose URL is a file, and for a free port the run has not
+   * Requires `observe`. Resolves one expression to the nodes it currently
+   * matches, once, immediately: the harness owns polling, strictness, and
+   * staleness.
+   */
+  locate?(expression: LocatorExpression, call: EngineCall): Promise<readonly SemanticNode[]>;
+  /**
+   * Requires `observe`. One action on a ref this engine minted, from the
+   * newest observation or from `locate`, with the platform's actionability
+   * checks. A `swipe` on the observation root is the viewport swipe. Throw a
+   * retryable `NODE_STALE` when the ref no longer binds and
+   * `ACTION_MAY_HAVE_COMMITTED` when input may have reached the app: the
+   * harness never blindly repeats an uncertain mutation.
+   */
+  perform?(ref: NodeRef, action: LocatorAction, call: EngineCall): Promise<void>;
+  /** What `perform` honors. Required with it. */
+  readonly actions?: EngineActions;
+  /**
+   * Requires `observe`. One pointer action at a viewport point, in the CSS
+   * pixels of `SemanticNode.rect`, with no node behind it. Throw
+   * `UNSUPPORTED_CAPABILITY` for a declared kind the surface cannot deliver
+   * at this particular point.
+   */
+  performAt?(point: ViewportPoint, action: PointerAction, call: EngineCall): Promise<void>;
+  /** What `performAt` honors. Required with it. */
+  readonly pointerActions?: EnginePointerActions;
+  /**
+   * Requires `locate`. How much of a node `locate` returned is inside the
+   * viewport, for `toBeInViewport`, without scrolling. Throw `NODE_STALE` if
+   * the node no longer binds, and `UNSUPPORTED_CAPABILITY` for a node whose
+   * geometry the platform does not report.
+   */
+  measureViewportIntersection?(ref: NodeRef, call: EngineCall): Promise<ViewportIntersection>;
+  /**
+   * Facts about what the handle runs on, for the trace page:
+   * `{ browser: 'chromium 141' }`, `{ device: 'iPhone 16' }`. Read once
+   * the handle opens and again as each attempt settles, a later value
+   * replacing an earlier one; each read has 5 seconds. The harness redacts
+   * and clips them and keeps a handful.
+   */
+  info?(call: EngineCall): Promise<Readonly<Record<string, string>>>;
+
+  /**
+   * Opens `url` as the test or the agent wrote it: a path, an absolute URL,
+   * or a link into the app under test. The engine resolves it against the
+   * app it drives and enforces its own scheme policy: a browser engine
+   * through `resolveNavigationUrl`, a device engine against its link base.
+   * A path with nothing to resolve against is `APP_URL_REQUIRED`, a refused
+   * scheme `POLICY_DENIED`.
+   */
+  navigate?(options: EngineNavigateOptions, call: EngineCall): Promise<void>;
+  /** Navigates back once in the surface's history. */
+  back?(call: EngineCall): Promise<void>;
+  /** Sets the viewport in CSS pixels, for this screen and every one opened after it. */
+  resize?(size: ViewportSize, call: EngineCall): Promise<void>;
+  /** Launches or foregrounds the app. Check engine-specific options and relaunch on `{ restart: true }`, keeping storage. */
+  openApp?(options: unknown, call: EngineCall): Promise<void>;
+  /** Closes the app and keeps storage and the handle. Screen operations without an app throw `INVALID_STATE`. */
+  closeApp?(call: EngineCall): Promise<void>;
+  /** Clears persisted storage and leaves the app closed. Refuse an unsupported reset before closing the app. */
+  reset?(call: EngineCall): Promise<void>;
+  /**
+   * Waits for in-flight background handlers (a route or dialog callback)
+   * before the harness captures failure evidence and fixes the verdict.
+   * Failures go to `onEvent` as `error` events, never out of this call.
+   * Not called while a reported failure waits: it is the verdict already.
+   */
+  flush?(call: EngineCall): Promise<void>;
+
+
+  /** Requires `observe`. Input to whatever holds focus. */
+  readonly keyboard?: EngineKeyboard;
+  /** Requires `observe`. The handle's tabs or windows, each addressable. */
+  readonly screens?: EngineScreens;
+  /** Reads and replaces persisted app or browser storage. */
+  readonly storage?: EngineStorage;
+  /** Located nodes expose the DOM class attribute, including the distinction between absent and empty. */
+  readonly domClasses?: boolean;
+
+  /** Screenshots and videos. */
+  readonly artifacts?: EngineArtifacts;
+
+  /**
+   * The handle reports what the app writes to its console as `console`
+   * events, each with its `screenId` (and `firstScreen`) where the handle
+   * has screens, for `app.logs` and `screen.logs`. Without it those fail
+   * with `UNSUPPORTED_CAPABILITY`.
+   */
+  readonly logs?: boolean;
+  /**
+   * The handle reports each error the app did not catch as a `pageError`
+   * event with its `error` parts, for `app.errors` and `screen.errors`.
+   * Without it those fail with `UNSUPPORTED_CAPABILITY`.
+   */
+  readonly errors?: boolean;
+
+  /**
+   * Platform APIs and agent tools built for a client. Core can call this
+   * more than once. Keep persistent state on the handle. `step` is bound to that call's
+   * step recorder and budgets. `screen` is the focused screen, whichever it
+   * is when a call runs, as the context's members act on: build a locator
+   * over it with `customLocator`.
+   */
+  extend?(step: EngineStepFactory, screen: ScreenScope): Extension;
+}
+
+/** The app as the harness resolved it from the target's declaration. */
+export interface EngineApp {
+  /**
+   * The origin of the app's `url` on the run's port (`scheme://host:port`):
+   * where credentials an engine injects into requests go by default. Absent
+   * for an app without a URL, a file URL, and a free port the run has not
    * assigned (`e2e doctor`).
    */
   readonly origin?: string;
   /**
-   * The site of the app's `url`, its registrable domain as `siteOf` reads it:
-   * whose child frames an observation reads; `sameSite` applies it. Absent
-   * for an app without a URL or with a file for one, which is no policy at
-   * all.
+   * The app's `url`, normalized, on the run's port: what a relative URL a
+   * test writes resolves against, through `resolveNavigationUrl`. A file app
+   * has one too. Absent where `origin` is, but for a file app.
+   */
+  readonly base?: NormalizedBaseUrl;
+  /**
+   * The registrable domain of the app's `url`, as `siteOf` reads it: whose
+   * child frames an observation reads. Absent for an app without a URL or
+   * with a file for one.
    */
   readonly site?: string;
-  /** The installed app to launch, as the target declared it. */
-  readonly bundleId?: string;
-  /** The build to install, as the target declared it; relative to `projectRoot`. */
-  readonly appPath?: string;
-  /** Arguments every fresh launch passes the app, when the target declared them as a list of strings. */
-  readonly launchArguments?: readonly string[];
   /**
-   * Arguments every fresh launch passes the app, when the target declared
-   * them as an object of argument name to value; the engine spells them for
-   * its launch command. Only an engine that declares `launchArgumentValues`
-   * receives one: for any other engine the object is `INVALID_CONFIG` at
-   * config load.
+   * The declaration `validate` accepted, with every relative path as
+   * written. `validate` sees `basicAuth` with its password withheld;
+   * `provision`, `start`, and `doctor` never see it: `launch()` gets the
+   * resolved credentials.
    */
-  readonly launchArgumentValues?: LaunchArgumentValues;
-  /** Permissions the app holds, by name; what each state means is the engine's (a device sets them before every fresh launch). */
-  readonly permissions?: Readonly<Record<string, AppPermissionState>>;
-  /**
-   * `app.permissions: 'all'`: grant every permission the engine can grant,
-   * in place of `permissions`. Only an engine that declares
-   * `grantsAllPermissions` receives it; for any other, the config is refused.
-   */
-  readonly allPermissions?: true;
+  readonly declared: EngineAppDeclaration & { readonly basicAuth?: undefined };
+}
+
+/** HTTP Basic credentials for the app's origin, as a target declares them. */
+export interface EngineBasicAuth {
+  readonly username: string;
+  readonly password: string | Secret;
 }
 
 /**
- * The app a target declares, as its engine reads it at config load: what it
- * is and where it is served. The app is the target's alone
- * (`targets: [{ engine, app }]`); an engine only drives it. The harness has
- * checked the shape of every field before `Engine.validateApp` sees it, so
- * an engine can require what its platform needs (a URL, a bundle id) and
- * refuse what it cannot drive, naming the target.
+ * The app a target declares, as written, without the app process core runs
+ * (`command`, `readyUrl`). Core checks `url`, `basicAuth`, `identity`, and
+ * `environment`; every other field (a bundle id, a build path, a link base,
+ * launch arguments, permissions) passes through unchecked, the engine's to
+ * check in `validate` and read in `provision` and `start`.
  */
-export type EngineAppDeclaration = EngineAppInfo & {
-  /** Base URL the target opens, as declared; see `TargetApp.url`. */
+export interface EngineAppDeclaration {
+  /** Base URL the target opens, as declared. */
   readonly url?: string;
-};
-
-/** Explicit recording policy for one async fixture method. Arguments enter reports only through label. */
-export interface FixtureOperation<Args extends unknown[] = unknown[]> {
-  readonly kind: 'resource' | 'assertion';
-  readonly label?: (...args: Args) => string;
-  /** Action timeout by default, none of its own for 0; false when the method owns its assertion/navigation deadline. */
-  readonly timeout?: number | false | ((...args: Args) => number | undefined);
-  /** Assertions verify by default; waits may opt in as well. */
-  readonly verifies?: boolean;
+  /** HTTP Basic credentials for the app's origin. */
+  readonly basicAuth?: EngineBasicAuth;
+  readonly [field: string]: unknown;
 }
 
-/** Only declared async methods are recorded. Sync accessors pass through unchanged. */
-export type FixtureOperations<T extends object> = {
-  readonly [Key in keyof T]?: T[Key] extends (...args: infer Args) => Promise<unknown>
-    ? FixtureOperation<Args>
-    : T[Key] extends object ? FixtureOperations<T[Key]> : never;
-};
 
-/** Context handed to a contributed fixture factory, once per attempt. */
-export interface EngineFixtureContext {
-  /** The target the fixture serves. */
-  readonly targetName: string;
-  /** Records the declared operations before invoking them; undeclared accessors retain their identity. */
-  fixture<T extends object>(name: string, surface: T, operations: FixtureOperations<T>): T;
-  readonly app: EngineAppInfo & {
-    /**
-     * Resolves a navigation target against the base URL. Throws
-     * `APP_URL_REQUIRED` when the target declares no URL and `POLICY_DENIED`
-     * for any scheme but `http:` and `https:` (`about:blank` aside), so a
-     * fixture never re-implements the rule the harness owns.
-     */
-    resolveUrl(url: string): string;
-  };
-  /** Harness budgets, for fixtures that poll or navigate. */
-  readonly timeouts: {
-    readonly test: number;
-    readonly action: number;
-    readonly assertion: number;
-  };
+/** Handed to `validate` beside the declaration. */
+export interface EngineValidateOptions {
+  /** Check the first standalone client's input before a shared runtime acquires resources. */
+  readonly overrides?: object | undefined;
   /**
-   * The running phase's signal: the attempt's through `beforeEach` and the
-   * body, then a fresh one per `afterEach` hook so teardown can still drive
-   * the app after a body timeout. Read it per call; a fixture factory that
-   * captures it once keeps a signal that is dead by teardown.
+   * The `url` names a file on the runner's disk. Refuse it if this surface
+   * cannot read local files. The harness checks only `EngineSnapshot.location`,
+   * so `observe` must report the location of the top-level document it read,
+   * and leave out a child document unless both the document read and the
+   * browser's URL for it after the read are the app's. A URL taken before the
+   * read decides nothing.
    */
-  readonly signal: AbortSignal;
-  /** Per-call operation budget: the action timeout (or an explicit one) plus the attempt signal. */
-  operation(timeoutMs?: number): OperationContext;
-  /** Registers a file the current step produced under the attempt artifact directory. */
-  attachArtifact(
-    kind: 'screenshot' | 'video' | 'download' | 'log',
-    relativePath: string,
-  ): void;
-  /** Records the viewport the current step established. */
-  attachViewport(viewport: { width: number; height: number; scale: number }): void;
-  /** Mints a public locator from a raw expression (a platform selector, say). */
-  locator(expression: LocatorExpression): Locator;
-  /** Mints a screen scope whose every query is wrapped by `scope` (a nested document, say). */
-  screen(scope: (expression: LocatorExpression) => LocatorExpression): Screen;
-  /**
-   * Attaches an expectation surface to a fixture object so `expect(fixture)`
-   * returns it. The harness records every matcher call as an assertion step
-   * named `expect.<matcher>`; the factory only decides what the matchers mean.
-   */
-  expectable<T extends object, E extends object>(target: T, factory: () => E): T & Expectable<E>;
+  readonly fileApp?: boolean;
 }
 
-/**
- * A contributed fixture: any record of async methods, sync accessors, and
- * nested namespaces, declared through context.fixture so its metadata controls
- * labels, deadlines and verification. The factory must return the declared
- * surface; a plain one is rejected with INVALID_CONFIG.
- */
-export type EngineFixtureFactory = (context: EngineFixtureContext) => object;
-
-/**
- * An opaque, restorable snapshot of an engine's state. `data` is JSON the
- * harness never inspects - a document platform's storage state, a device's app state, a
- * desktop's window state all satisfy it identically. `format`/`version` let a
- * engine reject a snapshot it can no longer read.
- */
-export interface EngineState {
-  /** Engine-defined format name. */
-  readonly format: string;
-  /** Format version, for rejecting a snapshot the engine can no longer read. */
-  readonly version: number;
-  /** Opaque JSON the runner never inspects. */
-  readonly data: unknown;
-  /** Earliest moment the state is known to be invalid, if the engine knows one. */
-  readonly expiresAt?: string;
+/** What `validate` may return. */
+export interface EngineValidateResult {
+  /**
+   * Stable, non-secret identity of the app (a bundle id, a resolved build
+   * path) that binds saved sessions when the app has no `url`.
+   */
+  readonly appIdentity?: string;
 }
 
-/**
- * Platform-neutral state capture and restore. A setup test captures a
- * snapshot; an ordinary test restores it at launch.
- *
- * Snapshots are credentials: cookies, tokens, and storage that authenticate
- * the app under test. The duties split at the seam. The harness owns the
- * snapshot from the moment `capture` returns: it encrypts it at rest with a
- * per-run AES-256-GCM key that never touches disk, stores it under the run's
- * private session directory, binds it to the run, target, engine, and app
- * identity, and deletes it when the run ends; it never logs it, reports it,
- * digests it, or sends it to a model. An engine MUST NOT persist, cache, or
- * log a snapshot on its own, MUST NOT echo snapshot contents in an error
- * message, and MUST treat `restore` as a replacement of the surface's whole
- * persisted state, never a merge, so a restored session cannot leak into the
- * next attempt.
- */
-export interface EngineStateCapability {
-  /** Captures the surface's persisted state. */
-  capture(context: OperationContext): Promise<EngineState>;
-  /** Replaces the surface's persisted state with `state`. */
-  restore(state: EngineState, context: OperationContext): Promise<void>;
-}
-
-/**
- * Evidence capture. Paths are relative to the attempt artifact directory the
- * engine received in `startAttempt`.
- */
-export interface EngineArtifacts {
-  /** Captures a redacted screenshot; secure fields are masked at the source. */
-  screenshot(label: string | undefined, context: OperationContext): Promise<string>;
-  /**
-   * Starts recording the surface. Declared together with `stopVideo`. An
-   * attempt may start and stop more than once, never overlapping. A surface that has nothing to show yet (no page open) may
-   * defer the actual capture to the moment it does; the segments returned by
-   * `stopVideo` say when each one began.
-   */
-  startVideo?(context: OperationContext): Promise<void>;
-  /**
-   * Stops recording and returns every segment written, in order. One segment
-   * is the common case; a surface whose recording is bound to a page returns
-   * one per page the attempt showed (a restart or a state reset opens a new
-   * one). An attempt that never showed anything returns none.
-   */
-  stopVideo?(context: OperationContext): Promise<readonly VideoSegment[]>;
-}
-
-/**
- * One recorded video of an attempt: a file the engine wrote into the attempt
- * artifact directory, or a recording a hosted service keeps and links to.
- */
-export type VideoSegment = VideoFile | VideoLink;
-
-/** A video file in the attempt artifact directory. */
-export interface VideoFile {
-  /** Path relative to the attempt artifact directory. */
-  readonly path: string;
-  /** When the segment started recording, as an ISO timestamp; its first frame is at or just after it. */
-  readonly startedAt: string;
-}
-
-/** A recording a hosted service keeps, by URL: the report links to it and the runner never downloads it. */
-export interface VideoLink {
-  /** `http(s)` URL of the recording. */
-  readonly url: string;
-  /** Media type of what the URL serves: `video/mp4`, or `text/html` for a player page. */
-  readonly mediaType: string;
-  /** When the recording started, as an ISO timestamp; its first frame is at or just after it. */
-  readonly startedAt: string;
-}
-
-/**
- * Steering hooks behind the universal `app` fixture and the agent's
- * `navigate` verb. The app itself is the target's `app`, handed over as data;
- * node actions never live here, they are `perform`.
- *
- * `restart` and `reset` open nothing on an addressable surface: they end at
- * a fresh surface with no location shown, and the harness reopens the app
- * through `open` when the target has an address. A surface therefore never
- * needs to know the app's URL, and an unreachable app after a restart is
- * reported the same way as on first open. A surface without `open` (a
- * device with a pinned app) relaunches the app inside `restart` and `reset`
- * itself, since nothing else will.
- */
-export interface EngineSession {
-  /**
-   * Opens one URL the harness already resolved against the base URL and the
-   * origin policy. Absent on a surface without addressable locations.
-   */
-  open?(url: string, context: OperationContext): Promise<void>;
-  /**
-   * Opens a link in the app under test, as a deep link or a universal link
-   * would: `app.open(path)` on a target that declares `app.linkBase` lands
-   * here with the link joined and its scheme checked. A device engine's hook;
-   * a target whose engine lacks it cannot declare `linkBase`.
-   */
-  openLink?(url: string, context: OperationContext): Promise<void>;
-  /** Navigates back once in the surface's history. */
-  back?(context: OperationContext): Promise<void>;
-  /** Sets the viewport to `size` in CSS pixels, for this page and every page the attempt opens after it. */
-  resize?(size: ViewportSize, context: OperationContext): Promise<void>;
-  /**
-   * Shows the open tab at `index`, zero-based in the order the tabs opened,
-   * as `EngineSnapshot.tabs` counts them: every observation and action after
-   * it reads and acts on that tab. An index with no open tab is an
-   * `ACTION_FAILED` the model reads. Declare it with `tabs` in snapshots.
-   */
-  switchTab?(index: number, context: OperationContext): Promise<void>;
-  /**
-   * Closes the open tab at `index`, counted as `switchTab` counts them. When
-   * it was the tab shown, the engine shows another, such as the tab that
-   * opened it. An index with no open tab, or the last open tab, is an
-   * `ACTION_FAILED` the model reads.
-   */
-  closeTab?(index: number, context: OperationContext): Promise<void>;
-  /** Recreates the execution context, keeping persisted state. */
-  restart?(context: OperationContext): Promise<void>;
-  /** Clears persisted client state and recreates the execution context. */
-  reset?(context: OperationContext): Promise<void>;
-}
-
-/** Facts handed to `doctor`, once per target in the process `e2e doctor` runs in. */
-export interface EngineDoctorInfo {
-  /** The target being checked. */
-  readonly targetName: string;
-  /** Directory relative paths in the config resolve against; see `EngineInitInfo.projectRoot`. */
+/** Handed to `doctor`, once per target in the process `e2e doctor` runs in. */
+export interface EngineDoctorOptions {
+  readonly app: EngineApp;
+  /** Directory relative paths in options and `app` resolve against. */
   readonly projectRoot: string;
-  /** The app the target declares, as `prepare` receives it. */
-  readonly app: EngineAppInfo;
-  /** The environment a run would start with. */
-  readonly env: Readonly<Record<string, string | undefined>>;
-  /** Whether the run would show the surface (`--headed`), as `prepare` receives it. */
+  /** Whether `--headed` was passed. */
   readonly headed: boolean;
-  /** Aborts 30 seconds in, when the checks fail as timed out, or when `e2e doctor` is interrupted; return within 5 seconds of it, when the connection closes. */
+  /** Aborts 30 seconds in or on interrupt; return within 5 seconds of it. */
   readonly signal: AbortSignal;
-  /** Reports one line of progress; `e2e doctor` prints it to stderr. */
-  readonly log: (line: string) => void;
+  /** One `notice`: a line of progress, streamed to the CLI. */
+  readonly onEvent: (event: EngineNoticeEvent) => void;
 }
 
 /** One finding of `doctor`. */
@@ -459,545 +362,603 @@ export interface EngineDoctorCheck {
   readonly message?: string;
 }
 
-/** Run identity and harness-resolved facts handed to `init`, once per worker before the first step. */
-export interface EngineInitInfo extends EngineHostIdentity {
-  /** The run id. */
-  readonly runId: string;
-  /** The target this worker serves. */
-  readonly targetName: string;
-  /**
-   * Directory relative paths in the config resolve against: the config file's
-   * directory, or the run's `cwd` for a programmatic config. An engine option
-   * naming a file (a build to install) resolves here, never against
-   * `process.cwd()`, which an in-process run does not change.
-   */
-  readonly projectRoot: string;
-  /** The app the target declares: the origin and site policy of its URL, and what a device launches. */
-  readonly app: EngineAppInfo;
-  /**
-   * This worker's environment: the run's, plus what this target's `prepare`
-   * returned in its result's `env`. Read what `prepare` provisioned from
-   * here, never from `process.env`: an in-process worker shares its process
-   * with the runner and every other target.
-   */
-  readonly env: Readonly<Record<string, string | undefined>>;
-  /** Whether the run asked for a visible surface (`--headed`). */
-  readonly headed: boolean;
-  /**
-   * This worker's 0-based slot among the target's workers: the lowest slot
-   * free when the worker was spawned, so a replacement worker takes over the
-   * slot of the one that exited. An engine with several devices hands each
-   * slot its own; `config.workers` bounds the slots a target can reach.
-   */
-  readonly workerSlot: number;
-  /** Aborts on interrupt and when init exceeds the launch timeout; init must stop promptly. */
+
+/** Handed to every `dispose`. */
+export interface EngineDisposeOptions {
+  /** Aborts on cleanup timeout or a second Ctrl+C. */
   readonly signal: AbortSignal;
   /**
-   * Reports one line of progress. The runner streams it as a `notice` run
-   * event, prefixed with the target and worker slot, so it reaches the
-   * reporter and every host sink instead of being written to a worker's
-   * stderr underneath the live status block. This is where a fact that only
-   * exists once the worker is up belongs: the URL a hosted browser or device
-   * can be watched at, which simulator a slot got, a version it detected.
-   * Meant for `init` itself; a line logged later is still delivered while
-   * the worker lives and dropped once it has exited. The line is shown as is
-   * in reporters and host sinks, so keep tokens and other secrets out of it
-   * (a viewer URL without its credential).
+   * The cleanup budget left when disposal starts, in milliseconds: when
+   * `signal` aborts at the latest, short of a second Ctrl+C. Core always
+   * gives it; a caller with no budget of its own may leave it out.
    */
-  readonly log: (line: string) => void;
-}
-
-/**
- * Per-attempt isolation context. An engine that must give each test a fresh
- * surface (a fresh isolated context per test, a reset device) sets it up in
- * `startAttempt` and tears it down in `endAttempt`.
- */
-export interface EngineAttemptContext {
-  /** The attempt id. */
-  readonly attemptId: string;
-  /** Absolute directory every artifact of this attempt is written under. */
-  readonly artifactsDir: string;
+  readonly timeoutMs?: number;
   /**
-   * The plaintext of a secret the engine declared in `secrets`, for an
-   * option the engine hands the app itself (basic-auth credentials). A
-   * provider runs again on every call. The value, and every value
-   * `options.derived` computes from it, join the attempt's redaction before
-   * this resolves, so reports, logs, and every observation redact them, and
-   * the attempt's text downloads are rewritten. The protection is
-   * text only: a page that shows the value outside a secure field is not
-   * masked in screenshots.
-   * A secret the engine did not declare is `SECRET_UNAVAILABLE`.
-   */
-  readonly resolveSecret: (secret: Secret, options?: ResolveSecretOptions) => Promise<string>;
-  /**
-   * Aborts with the attempt, and the moment `startAttempt` fails or exceeds
-   * the launch timeout: a hook still running then must stop, because the
-   * harness ends the attempt's isolation right behind it and may retry.
-   */
-  readonly signal: AbortSignal;
-  /**
-   * Reports something the app did on its own while the attempt ran: a
-   * console line, an uncaught exception, a request that failed. The harness
-   * redacts the text, keeps it with the step that was running (from an event
-   * callback outside any step, the step that started last; before the first
-   * step, with none), and shows it on the trace page. Call it from the moment `startAttempt` begins until
-   * `endAttempt`; entries past a per-attempt cap are dropped.
-   */
-  readonly appLog: (entry: AppLogEntry) => void;
-  /**
-   * Reports where the app went on its own, as one line (`navigated to
-   * /login`, `the app opened a new tab at /help`, `frame "pay" loaded
-   * /embed`): a navigation the engine did not start, a tab, a frame. The
-   * harness redacts it and shows it under the step that was running.
-   */
-  readonly navigation: (line: string) => void;
-  /**
-   * Hands the harness a screen for the trace: the capture a `locate`
-   * matched against, or one read right after an action. The harness redacts
-   * it and keeps, for each step, how the screen changed since the step
-   * before, which the trace page shows. It never becomes an observation:
-   * refs it holds are not valid for `perform`. An engine that reads one after
-   * an action does so on the action's path, so it bounds the read (the web
-   * engine allows one second and gives up silently) and skips it where a
-   * read is expensive; an action never fails because of it. Absent when the
-   * attempt keeps no trace; the engine then reads nothing for it.
-   */
-  readonly screen?: (snapshot: EngineSnapshot) => void;
-  /**
-   * What the attempt runs on, such as `{ browser: 'chromium 141.0.7390.37' }`
-   * or `{ device: 'iPhone 16', os: 'iOS 26.0' }`, for the trace page. A
-   * later call adds to and overwrites earlier facts; the harness redacts and
-   * clips them and keeps a handful.
-   */
-  readonly environment: (facts: Readonly<Record<string, string>>) => void;
-}
-
-/** Where an app log entry came from. */
-export type AppLogSource = 'console' | 'error' | 'network' | 'system';
-
-/** One line of what the app did during an attempt, as `EngineAttemptContext.appLog` takes it. */
-export interface AppLogEntry {
-  /**
-   * Where it came from: the app's `console`, an `error` nothing caught, the
-   * `network`, or the `system` the app runs on (a crash, an OS log).
-   */
-  readonly source: AppLogSource;
-  readonly level: 'error' | 'warning' | 'info';
-  /** One line, such as `GET /api/todos 500` or `TypeError: x is undefined`; the harness clips it. */
-  readonly text: string;
-}
-
-/** How `EngineAttemptContext.resolveSecret` treats what the engine makes of the value. */
-export interface ResolveSecretOptions {
-  /**
-   * The forms of the value the app sees instead of the value itself, for the
-   * same redaction under the secret's name: the base64 `user:password` an
-   * `Authorization: Basic` header carries, which a page echoing its request
-   * headers would otherwise show.
-   */
-  readonly derived?: (plaintext: string) => readonly string[] | Promise<readonly string[]>;
-}
-
-/**
- * Budget of one cleanup hook (`settleAttempt`, `endAttempt`, `dispose`). `signal` aborts when
- * the budget is exhausted, so a hook that cannot finish in time stops instead
- * of running on into the next attempt's setup.
- */
-export interface EngineCleanupContext {
-  /** Aborts when the cleanup budget is spent. */
-  readonly signal: AbortSignal;
-  /** Remaining cleanup budget when the call starts. */
-  readonly timeoutMs: number;
-}
-
-/** Cleanup of one worker, with optional permission to leave run-owned resources for a replacement. */
-export interface EngineDisposeContext extends EngineCleanupContext {
-  /**
-   * A live signal permits reusable resources owned by `prepare` and `finish`
-   * to survive this worker. Missing or aborted permission requires final
-   * cleanup. Observe revocation until disposal settles. This signal does
-   * not cancel cleanup, which remains bounded by `signal` and `timeoutMs`.
+   * Supplied when a replacement runtime can resume the same resource.
+   * While this signal is live, close local
+   * connections and keep what the replacement resumes; missing or aborted,
+   * clean up for good. It aborts when the permission is revoked (the run
+   * ends, a second Ctrl+C, the parent process disconnects), so watch it
+   * until disposal settles. It never cancels the cleanup itself, which
+   * `signal` bounds.
    */
   readonly reuseSignal?: AbortSignal;
 }
 
-export interface EngineObserveOptions {
-  /** Requests masked viewport pixels for the same revision as the tree. */
-  readonly pixels?: boolean;
-  /** Allows independently masked pixels to replace a failed semantic capture. */
-  readonly pixelFallback?: boolean;
-  /**
-   * The pixels are compared against a stored screenshot (`toHaveScreenshot`).
-   * Where the platform can, render what changes on its own outside the app
-   * in a fixed state: a status bar's clock, battery, and signal.
-   */
-  readonly comparable?: boolean;
+/** Teardown of a `provision` result, a runtime, or a launched handle. */
+export interface EngineDisposable {
+  /** Releases what it holds. `options.signal` aborts on cleanup timeout or a second Ctrl+C. */
+  dispose(options: EngineDisposeOptions): Promise<void>;
 }
 
-/** The tabs a surface has open, as `EngineSnapshot.tabs` reports them. */
-export interface EngineTabs {
-  /** How many tabs are open: 2 or more. */
-  readonly count: number;
-  /** The zero-based position, in the order the tabs opened, of the tab `root` reads. */
-  readonly active: number;
+/** Handed to `provision` for a scheduled target or a dedicated runtime. */
+export interface EngineProvisionOptions {
+  /** Resource IDs reserved for this engine across the run. */
+  readonly reservedResources?: readonly string[] | undefined;
+  /** Client overrides when provisioning for a dedicated launch. */
+  readonly overrides?: object | undefined;
+  /** Opaque run id, for a cloud provider's build names and sweep ledgers. */
+  readonly runId: string;
+  /** The target being provisioned, for a cloud provider's tags and logs. */
+  readonly targetName: string;
+  readonly app: EngineApp;
+  /** Directory relative paths in options and `app` resolve against. */
+  readonly projectRoot: string;
+  /** The run asked for a visible surface (`--headed`). */
+  readonly headed: boolean;
+  /** Maximum number of runtimes requested. Zero means preflight only. */
+  readonly demand: number;
+  /** Aborts on interruption or cancellation of a dedicated client. */
+  readonly signal: AbortSignal;
+  /** One `notice`: a line of progress, streamed to the reporter. */
+  readonly onEvent: (event: EngineNoticeEvent) => void;
+}
+
+/** Optional resources reserved before any runtime is prepared. */
+export interface EngineProvisionResult<Resource> extends Partial<EngineDisposable> {
+  /** Resource IDs reserved for this engine across the run. */
+  readonly reservedResources?: readonly string[] | undefined;
+  /** Omit for unreserved engines. Each entry is passed unchanged to one runtime at a time. */
+  readonly resources?: readonly Resource[];
+  /** Most runtimes this target can run at once, a non-negative integer. The engine still enforces exclusivity on acquisition. */
+  readonly limit?: number;
+}
+
+/** Handed to `start` once per runtime. */
+export interface EngineStartOptions<Resource> {
+  /** Only for a dedicated runtime. Shared runtimes keep the factory defaults. */
+  readonly overrides?: object | undefined;
+  /** Read current reservations before acquiring an extra resource. Dedicated clients can come and go. */
+  readonly getReservedResources?: (signal: AbortSignal) => Promise<readonly string[]>;
+  readonly app: EngineApp;
+  readonly projectRoot: string;
+  /** A reservation from `provision`, if this engine needs one. */
+  readonly resource?: Resource;
+  /** The run asked for a visible surface (`--headed`). */
+  readonly headed: boolean;
+  /** Aborts on interrupt and when preparing exceeds the launch timeout. */
+  readonly signal: AbortSignal;
+  /** One `notice`: a line of progress, streamed to the reporter. Keep secrets out of it. */
+  readonly onEvent: (event: EngineNoticeEvent) => void;
+}
+
+/** Resources shared by the clients of one prepared engine. */
+export type EngineRuntime<Extension extends EngineExtension = EngineExtension, Options extends object = object> =
+  Runtime<EngineSessionHandle<Extension>, Options>;
+
+interface Runtime<Handle, Options extends object> extends EngineDisposable {
+  /**
+   * Launches one isolated client handle (a browser context, an app instance)
+   * with cookies, storage, and app data of its own, running beside any other
+   * this runtime has launched. Throw `UNSUPPORTED_CAPABILITY` when there is no
+   * room for another.
+   */
+  launch(options: EngineLaunchOptions<Options>): Promise<Handle>;
+}
+
+
+/** Handed to `EngineRuntime.launch`. */
+export interface EngineLaunchOptions<Options extends object = object> {
+  /** Settings for this client alone, as supplied to launch(). */
+  readonly overrides?: Options;
+  /** Opaque client identifier for external leases and recordings. */
+  readonly id?: string;
+  /**
+   * Resolved HTTP Basic credentials for `app.origin`, when the target's app
+   * declares `basicAuth`. The harness has already registered the password
+   * and the base64 forms of `username:password` for redaction.
+   */
+  readonly basicAuth?: { readonly username: string; readonly password: string };
+  /** The handle keeps a trace: the engine may emit `snapshot` events. */
+  readonly traced?: boolean;
+  /** Present with --debug. Use fixed phase names only, never commands, arguments or app content. */
+  readonly onTiming?: (phase: string, durationMs: number) => void;
+  /** Unprompted events on this handle: what the app did, where it went, what failed. */
+  readonly onEvent?: (event: EngineEvent) => void;
+  /** Aborts with the client, and when `launch` exceeds the launch timeout. */
+  readonly signal: AbortSignal;
+}
+
+/** One line of progress, the one event `doctor`, `provision`, and `start` report. */
+export interface EngineNoticeEvent {
+  readonly type: 'notice';
+  /** One line. Keep secrets out of it. */
+  readonly message: string;
+}
+
+/** One thing the app or the engine did on its own, reported through `EngineLaunchOptions.onEvent`. */
+export type EngineEvent =
+  | EngineNoticeEvent
+  | ({
+      /**
+       * A line of the app's console. It is what `app.logs` and `screen.logs`
+       * read on a handle that declares `logs`, unless it is `traceOnly`.
+       */
+      readonly type: 'console';
+      /** `debug` reaches `app.logs` only: the trace page leaves it out. */
+      readonly level: LogLevel;
+      /** The whole line, such as `TypeError: x is undefined`. The trace clips it; `app.logs` cuts it past 65,536 characters. */
+      readonly text: string;
+      /** Where in the app's code it came from. */
+      readonly location?: LogLocation;
+    } & EngineLogOrigin)
+  | ({
+      /**
+       * An error nothing in the app caught. It is what `app.errors` and
+       * `screen.errors` read on a handle that declares `errors`, unless it
+       * is `traceOnly`.
+       */
+      readonly type: 'pageError';
+      /**
+       * One line for the trace. With `error`, it may be left out: the trace
+       * then shows the error's `name: message` and the top frame of its stack.
+       */
+      readonly text?: string;
+      /** The error's parts, which `app.errors` returns; without them its message is `text`, and its name and stack are empty. */
+      readonly error?: { readonly name: string; readonly message: string; readonly stack: string };
+    } & EngineLogOrigin)
+  | {
+      /** A request: failed, or answered with an error status. */
+      readonly type: 'network';
+      readonly method: string;
+      readonly url: string;
+      readonly status?: number;
+      readonly statusText?: string;
+      readonly error?: string;
+    }
+  | {
+      /** The system the app runs on: a crash, an OS log. */
+      readonly type: 'system';
+      readonly level: 'error' | 'warning' | 'info';
+      readonly text: string;
+    }
+  | {
+      readonly type: 'navigation';
+      /** Where the app went on its own, as one line: `navigated to /login`, `the app opened a new tab at /help`. */
+      readonly line: string;
+    }
+  | {
+      readonly type: 'download';
+      /**
+       * The downloaded file. Core writes it into the attempt's folder, a text
+       * file redacted first. A file on disk can be handed over with
+       * `openAsBlob` from `node:fs` without reading it into memory; keep such
+       * a file until the handle is closed.
+       */
+      readonly data: Blob;
+      /** The name the app suggested; core keeps only its extension, and only a known one. */
+      readonly suggestedFilename?: string;
+    }
+  | {
+      readonly type: 'snapshot';
+      /**
+       * A screen for the trace: what a `locate` matched against, or one read
+       * right after an action. Never an observation: its refs are not valid
+       * for `perform`. Only emitted when `traced` was set on `launch`.
+       */
+      readonly snapshot: EngineSnapshot;
+    }
+  | {
+      /**
+       * A failure on a path no step awaited (a throwing route or dialog
+       * handler, an unhandled native dialog), reported as it happens. The
+       * next step that enters the handle fails with it, or the settle when
+       * none does; an error already classified keeps its code.
+       */
+      readonly type: 'error';
+      readonly error: unknown;
+    };
+
+/** Where a `console` or `pageError` event came from, and who reads it. A malformed event is dropped whole. */
+export interface EngineLogOrigin {
+  /**
+   * The id of the screen it came from (`EngineScreen.id`), for
+   * `screen.logs` and `screen.errors`. Without it, only `app.logs` and
+   * `app.errors` hold it. An event that uses `FIRST_SCREEN` here is dropped.
+   */
+  readonly screenId?: string;
+  /**
+   * It came from the screen `FIRST_SCREEN` names, for the test's own
+   * `screen`. Set it beside `screenId` on every event of that screen, from
+   * the moment the handle opens and after the screen closes: core matches
+   * `FIRST_SCREEN` by this flag alone, never by a listing, so a screen that
+   * sends no flag has nothing in its `screen.logs`. Provisional: it may
+   * change in a later release. Without `screenId`, the event is dropped.
+   */
+  readonly firstScreen?: boolean;
+  /**
+   * It is for the trace page alone, such as a notice of the engine's own
+   * or a line of the browser's: `app.logs` and `app.errors` never hold it.
+   */
+  readonly traceOnly?: boolean;
+}
+
+export interface EngineNavigateOptions {
+  readonly url: string;
+  /** Engine-specific options passed to `screen.navigate(url, options)` after core strips `timeout`. */
+  readonly options?: unknown;
+}
+
+/** What `perform` honors. */
+export interface EngineActions {
+  /** The action kinds `perform` honors. Core offers the agent and `screen` exactly these. */
+  readonly kinds: readonly LocatorActionKind[];
+  /** The tap kinds (`tap`, `doubleTap`, `multiTap`, `secondaryTap`) honor `modifiers`. */
+  readonly modifiers?: boolean;
+}
+
+/** What `performAt` honors. */
+export interface EnginePointerActions {
+  /** The pointer action kinds `performAt` honors. */
+  readonly kinds: readonly PointerActionKind[];
+}
+
+export interface EngineObserveOptions {
+  /** Masked pixels of the viewport, or of the whole page with `fullPage`, for the same revision as the tree. */
+  readonly pixels?: boolean;
+  /** Independently masked pixels may replace a failed semantic capture. */
+  readonly pixelFallback?: boolean;
+  /**
+   * The pixels are compared against a stored screenshot: render what
+   * changes on its own outside the app in a fixed state (a status bar's
+   * clock, battery, and signal).
+   */
+  readonly comparable?: boolean;
+  /**
+   * With `pixels`, the whole scrollable page, with `ObservationPixels.scroll`
+   * set. Mask every secure field on the page and count them all in
+   * `maskedRegionCount`. Throw `UNSUPPORTED_CAPABILITY` when the surface
+   * cannot capture beyond the viewport.
+   */
+  readonly fullPage?: boolean;
+  /**
+   * With `pixels`, the preferred pixel density to capture at: `'css'` (default)
+   * for one image pixel per logical pixel, or `'device'` for native device
+   * pixels. Engines that always capture at native density (such as mobile or
+   * desktop) may ignore this preference and report the actual ratio via
+   * `ObservationPixels.scale` or `ObservationPixels.logicalWidth`; the harness
+   * still normalizes `toHaveScreenshot` to CSS pixels when `'css'` is requested.
+   */
+  readonly scale?: ScreenshotScale;
 }
 
 /**
- * One fresh semantic snapshot of the surface under test. The harness owns
- * everything downstream: revision minting, secret redaction, and the
- * observation byte budget apply to every engine equally.
+ * One fresh semantic snapshot of the surface. The harness owns everything
+ * downstream: revision minting, secret redaction, and the observation byte
+ * budget apply to every engine equally.
  */
 export interface EngineSnapshot {
   /**
    * Where the surface is, as an opaque address the platform understands: a
-   * URL on a document platform, the foreground screen or activity on a
-   * device, the front window on a desktop. The harness shows it to the model
-   * and to the report, anchors trace replay on it, and applies the origin
-   * policy to it only when it parses as a URL. Omit when the platform has no
-   * notion of a current location.
+   * URL, the foreground screen or activity, the front window. Omit when the
+   * platform has no notion of a current location.
    */
   readonly location?: string;
   /**
-   * The observation tree under one root the engine minted. The root's id MUST
-   * be stable for the surface across observations: `perform(root, swipe)` is
-   * the viewport swipe, and the harness addresses it from an earlier
-   * observation, possibly one taken before a `restart` or `reset`, so the
-   * root swipe MUST NOT depend on a live handle from that observation. A
-   * platform with several top-level elements (a device's windows) wraps them
-   * in a root of its own.
+   * The tree under one root whose id is stable across observations, before
+   * and after a restart or `reset`: `perform(root, swipe)` is the viewport
+   * swipe.
    */
   readonly root: SemanticNode;
   /** The viewport `SemanticNode.rect` and `ViewportPoint` are measured in. */
   readonly viewport: ViewportSize;
-  /**
-   * True when `root` leaves out nodes that are on the surface: the engine
-   * stopped reading at a node cap or a depth limit, or could not enter a
-   * child document. The harness tells the model the listing is incomplete
-   * and never calls such a screen unchanged. Omit or set false for a tree
-   * read whole.
-   */
+  /** `root` leaves out nodes that are on the surface (a node cap, a child document it could not enter). */
   readonly truncated?: boolean;
-  /**
-   * Whether an on-screen keyboard is showing, as the engine measured it apart
-   * from `root`: a platform can raise a keyboard the tree lists only in part,
-   * or not at all. Set `false` when it measured none, and omit it only when
-   * the engine did not measure it; consumers then fall back to the tree.
-   */
+  /** Whether an on-screen keyboard is showing, measured apart from `root`; omit only when not measured. */
   readonly keyboardVisible?: boolean;
   /**
-   * The tabs the surface has open, when it has more than one, such as a
-   * browser with a tab the app opened. The harness tells the model which
-   * tab it reads and how many there are, and the agent switches between them
-   * through `session.switchTab` and closes them through `session.closeTab`.
-   * Omit with one tab.
+   * The open screens when two or more are open: `count`, and `active`, the
+   * zero-based place of the screen `root` reads in the order `screens.list`
+   * gives them. Omit it with one screen open, and on a single-screen engine.
    */
-  readonly tabs?: EngineTabs;
+  readonly screens?: { readonly count: number; readonly active: number };
   /**
-   * Semantic capture timed out. Return only the stable root reference, with no other fields,
-   * and fresh pixels whose masking was proven independently of the failed
-   * capture. Requires `pixelFallback`; callers must use the pixels as evidence
-   * and must not replay or record a trace from this observation.
+   * Semantic capture timed out: only the stable root ref, and fresh pixels
+   * whose masking was proven independently. Requires `pixelFallback`.
    */
   readonly treeUnavailable?: true;
-  /** Masked pixels, when requested and producible; omitted otherwise. */
+  /** Masked pixels, when requested and producible. */
   readonly pixels?: ObservationPixels;
   /**
-   * Regions masked in the screenshot; the harness checks it covers every secure
-   * node. An engine asked for pixels (`pixels: true`) that cannot mask every
-   * secure node on screen omits `pixels` and still reports the regions it
-   * could mask. A count with no `pixels` always reads as withheld, even when
-   * the tree holds no secure node, since a tree read only in part can leave
-   * one out: `toHaveScreenshot` fails with `POLICY_DENIED` and the agent reads
-   * `MASKING_UNPROVEN`, not a missing screenshot.
+   * Regions masked in the screenshot; the harness checks it covers every
+   * secure node. A count with no `pixels` always reads as withheld.
    */
   readonly maskedRegionCount?: number;
 }
 
-/** The body of one target: typed, model-free, capability-graded. */
-export interface Engine {
-  /** Engine name, for diagnostics. */
+
+export interface EngineTypeOptions {
+  readonly text: string;
+  /** Clears the field first. */
+  readonly replace?: boolean;
+}
+
+export interface EnginePressOptions {
+  /** One key of the contract grammar: `Enter`, `Tab`, `a`. */
+  readonly key: string;
+  /** Modifiers held for the key. */
+  readonly modifiers?: readonly KeyModifier[];
+}
+
+/**
+ * Requires `observe`. Input to whatever holds focus, with no node behind it.
+ */
+export interface EngineKeyboard {
+  /**
+   * Types into whatever holds focus (or the key window when no control reports
+   * focus, on engines that support it) through the platform's keyboard path, so
+   * the app receives the key events a person's typing makes. Throw
+   * `NOT_ACTIONABLE` when nothing that accepts the keys has focus (`replace:
+   * true` always requires an editable field).
+   */
+  type(options: EngineTypeOptions, call: EngineCall): Promise<void>;
+  /** Sends one key, with optional held modifiers, to whatever holds focus. */
+  press(options: EnginePressOptions, call: EngineCall): Promise<void>;
+  /** Hides an on-screen keyboard. Platforms without one leave it out. */
+  dismiss?(call: EngineCall): Promise<void>;
+}
+
+/** One open screen of a handle: a tab, or a window. */
+export interface EngineScreen {
+  /** Never reused within a handle, and never `FIRST_SCREEN`. */
+  readonly id: string;
+  /** Its title as a user reads it; empty when it has none. */
+  readonly title: string;
+  /** Where it is, as `EngineSnapshot.location` would say. */
+  readonly location?: string;
+}
+
+/** Window roles belong to the listing. Closing the primary can leave other windows open. */
+export interface EngineScreenList {
+  readonly screens: readonly EngineScreen[];
+  readonly primaryId?: string | undefined;
+  readonly activeId?: string | undefined;
+}
+
+/** Names one screen. */
+export interface EngineScreenTarget {
+  readonly id: string;
+}
+
+/**
+ * Requires `observe`. The screens of a handle, each addressable: an engine
+ * that declares it honors `EngineCall.screenId` on every call that reads or
+ * acts on a screen. Every `id` takes `FIRST_SCREEN` too; an id that names no
+ * open screen is `ACTION_FAILED`.
+ */
+export interface EngineScreens {
+  /** The open screens, in the order they opened. */
+  list(call: EngineCall): Promise<EngineScreenList>;
+  /** Makes a screen the focused one and brings it to the front. */
+  focus(options: EngineScreenTarget, call: EngineCall): Promise<void>;
+  /** Closes a screen; the engine focuses another when it was focused. */
+  close(options: EngineScreenTarget, call: EngineCall): Promise<void>;
+  /** Opens a blank screen, neither focused nor first. Absent where only the app opens screens. */
+  open?(call: EngineCall): Promise<EngineScreen>;
+  /** Current URL of the selected screen. Supplying it adds screen.url(). */
+  url?(call: EngineCall): Promise<string>;
+  /** Read only the selected screen's title. Defaults to its title in list(). */
+  title?(call: EngineCall): Promise<string>;
+}
+
+/** Persisted storage, as `storage.get` reads it and `storage.set` replaces it. */
+export interface EngineStorageData {
+  /**
+   * Opaque bytes the harness encrypts. The run's session store binds them to
+   * the engine, its version, the platform, and the app. `context.storage.get()`
+   * hands them to a program as they are, and `storage.set()` and
+   * `launch({ storage })` give them back to the engine.
+   */
+  readonly data: Blob;
+  /** ISO-8601 time from which the storage is known to be invalid; the session store refuses it after. */
+  readonly expiresAt?: string;
+}
+
+/**
+ * Persisted app or browser storage (cookies, local
+ * storage, an app container). It is a credential: the harness encrypts it
+ * at rest with a per-run key and never logs, reports, digests, or sends it
+ * to a model. An engine must not persist, cache, or log it, or echo it in an
+ * error.
+ */
+export interface EngineStorage {
+  /** Reads the handle's persisted storage. */
+  get(call: EngineCall): Promise<EngineStorageData>;
+  /** Replaces the handle's whole persisted storage with what `get` returned and leaves the app closed. */
+  set(storage: EngineStorageData, call: EngineCall): Promise<void>;
+}
+
+/** Screenshots and videos. */
+export interface EngineArtifacts {
+  /**
+   * A PNG screenshot with secure fields masked at the source, as a `Blob`
+   * of type `image/png`: the harness names and writes the file. Throw
+   * `UNSUPPORTED_CAPABILITY` when the surface cannot capture
+   * `options.fullPage`.
+   */
+  screenshot(options: EngineScreenshotOptions, call: EngineCall): Promise<Blob>;
+  /**
+   * Starts recording the surface. Declared with `stopVideo`. A handle may
+   * start and stop more than once, never overlapping.
+   */
+  startVideo?(call: EngineCall): Promise<void>;
+  /** Stops recording and returns every segment written, in order. */
+  stopVideo?(call: EngineCall): Promise<readonly VideoSegment[]>;
+}
+
+/** What `artifacts.screenshot` captures when it is not the viewport. */
+export interface EngineScreenshotOptions {
+  /** The whole scrollable page, every secure field on it masked. */
+  readonly fullPage?: boolean;
+  /**
+   * The part of the page to keep, in CSS pixels from the page's top-left
+   * corner, finite and non-empty as the harness checked. Throw
+   * `TestError('INVALID_ARGUMENT')` when none of it is on the page.
+   */
+  readonly clip?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+}
+
+/**
+ * One recorded video: the recording itself, which the harness writes into
+ * the attempt's folder, or a recording a hosted service keeps, by URL.
+ */
+export type VideoSegment = VideoFile | VideoLink;
+
+/** A recorded video the harness keeps. */
+export interface VideoFile {
+  /**
+   * The video, typed `video/webm` or `video/mp4`, which names the file's
+   * extension. A file on disk can be handed over with
+   * `openAsBlob(file, { type: 'video/webm' })` from `node:fs`, which the
+   * harness streams to the attempt's folder without reading it into memory;
+   * keep such a file until the handle is closed.
+   */
+  readonly data: Blob;
+  /** When the segment started recording, as an ISO timestamp. */
+  readonly startedAt: string;
+}
+
+/** A recording a hosted service keeps: the report links to it and the runner never downloads it. */
+export interface VideoLink {
+  /** `http(s)` URL of the recording. */
+  readonly url: string;
+  /** Media type of what the URL serves: `video/mp4`, or `text/html` for a player page. */
+  readonly mediaType: string;
+  /** When the recording started, as an ISO timestamp. */
+  readonly startedAt: string;
+}
+
+
+type ScreenHook<Members = Record<string, unknown>> = (screen: Screen, step: EngineStepFactory) => Members;
+type KeyboardHook<K extends Keyboard = Keyboard> = (
+  core: Keyboard & { dismiss?(options?: ActionOptions): Promise<void> },
+  step: EngineStepFactory,
+) => K;
+
+/** Platform operations bound to one open handle. */
+export interface EngineExtension {
+  readonly app?: object;
+  /**
+   * Members copied onto the test's `context`, flat: `context.cookies()`,
+   * `context.setLocale()`. A member may not shadow a core one (`INVALID_CONFIG`).
+   */
+  readonly context?: object;
+  /**
+   * What `context.metadata` reads: facts about what the context runs on,
+   * such as `{ browser: 'chromium', version: '141.0' }`. Getters are read
+   * on each access, so a fact the engine learns late is current.
+   */
+  readonly metadata?: object;
+  /**
+   * Members copied onto each screen of the handle, built once per screen.
+   * `step` there is bound to that screen's `screenId`. Members cannot
+   * shadow core ones (`INVALID_CONFIG`). Use the handle's `navigate` and `back`
+   * operations for navigation and the `keyboard` hook for custom keys.
+   */
+  readonly screen?: ScreenHook;
+  /**
+   * Each screen's `keyboard`, built once per screen from core's (`core`),
+   * as `screen` is: core's with keys of the engine's own beside it, or a
+   * keyboard of the engine's own, as a browser's takes every key name.
+   * Left out, a screen has core's.
+   */
+  readonly keyboard?: KeyboardHook;
+  /**
+   * Platform-specific tools offered to the agent beside the built-in grammar,
+   * by the name the model calls each one: `defineTool` values, as an agent's
+   * `tools` are. A name a configured agent tool holds too is `INVALID_CONFIG`.
+   */
+  readonly agentTools?: Readonly<Record<string, AgentTool>>;
+}
+
+/** Even metadata with only optional fields needs a hook. Only screens build their members per instance. */
+type RequiredHooks<T> = {
+  readonly [K in keyof T as keyof T[K] extends never ? never : K]:
+    K extends 'screen' ? ScreenHook<T[K]> : T[K];
+};
+
+/** Derive the handle contract from the context that callers receive. */
+export type EngineExtensionOf<C extends ContextBase, MultiContext extends boolean = true> =
+  EngineExtension
+  & RequiredHooks<{
+    app: Omit<C['app'], keyof App>;
+    context: Omit<C, keyof ContextBase | keyof WindowScreens<WindowScreen> | 'newScreen'>;
+    metadata: C['metadata'];
+    screen: Omit<C['screen'], C['screen'] extends WindowScreen ? keyof WindowScreen | Extract<ScreenMethods<C>, 'url'> : keyof Screen>;
+  }>
+  & (Keyboard extends C['screen']['keyboard'] ? {} : { readonly keyboard: KeyboardHook<C['screen']['keyboard']> })
+  & { readonly [engineSurfaceTypes]?: { readonly context: C; readonly multiContext: MultiContext } };
+
+/**
+ * The step builder `extend` and `EngineExtension.screen` receive, bound to
+ * one handle (and screen). The function it returns records one step per
+ * call, resolves its budget, and passes `run` the `EngineCall` first.
+ */
+export type EngineStepFactory = <Args extends unknown[], Result>(
+  options: EngineStepOptions<Args>,
+  run: (call: EngineCall, ...args: Args) => Promise<Result>,
+) => (...args: Args) => Promise<Result>;
+
+/**
+ * A step's budget: the harness's action, assertion, or test timeout, the
+ * lifecycle timeout (`launch({ timeout })` or the config's `timeout`), or the
+ * navigation timeout (defaults to lifecycle). Both are capped by the test.
+ * A number sets milliseconds and `false` lets the step own its deadline.
+ */
+export type EngineStepBudget = 'action' | 'assertion' | 'lifecycle' | 'navigation' | 'test' | number | false;
+
+/** How one step `EngineStepFactory` builds is recorded and budgeted. */
+export interface EngineStepOptions<Args extends unknown[]> {
+  /** The step's API name in reports and traces, such as `screen.navigate`. */
   readonly name: string;
+  /** Step kind in reports and traces; `resource` by default. */
+  readonly kind?: 'resource' | 'assertion';
+  /** The step's label in reports and traces. */
+  readonly label?: (...args: Args) => string;
+  /** Read at invocation. A successful step records positive integer dimensions and a finite positive scale. */
+  readonly viewport?: (...args: Args) => { readonly width: number; readonly height: number; readonly scale: number } | undefined;
   /**
-   * Implementation version, recorded as provenance and part of the trace
-   * cache identity: an engine that resolves nodes differently must not replay
-   * another version's traces, so an unversioned engine is not accepted.
+   * The step's budget: one of the harness's (`action` by default), a number
+   * of milliseconds, `false` when the step owns its deadline, or a function
+   * of the arguments returning one of those (undefined: the action timeout),
+   * such as `(url, options) => options?.timeout ?? 'navigation'`. A step whose
+   * arguments ask for time on top of the action (a paced `keyboard.type`)
+   * returns `'test'` for them. `'test'` is the time left in the test, or the
+   * action timeout in a session with no deadline, such as one from `launch()`.
    */
-  readonly version: string;
-  /**
-   * Contract version literal. Additive optional members never bump it;
-   * changed required semantics do.
-   */
-  readonly spiVersion: EngineSpiVersion;
-  /**
-   * Platform label this engine drives (`web`, `ios`, `android`, or a label of
-   * the engine's own). Tests filter on it through `platforms` and tool packs
-   * are scoped by it; the harness attaches no meaning to any value. A target
-   * inherits it; a target that names a platform of its own must agree with it.
-   */
-  readonly platform?: string;
-  /**
-   * The most workers this engine can serve at once for one target: one per
-   * surface it drives concurrently (a device pool's size; 1 for a single
-   * simulator). The scheduler never runs more workers for the target, whatever
-   * `config.workers` allows, so a device target shares a run with browser
-   * targets without being over-subscribed. Omit when there is no such bound.
-   */
-  readonly workers?: number;
-  /**
-   * The `secrets.get()` handles the engine's options hold, such as a
-   * basic-auth password. The config load checks each names a configured
-   * secret (`INVALID_CONFIG` otherwise), and only these resolve through
-   * `EngineAttemptContext.resolveSecret`. The handles carry names only, so
-   * no value reaches the config digest.
-   */
-  readonly secrets?: readonly Secret[];
-  /** capability: observation. */
-  observe?(context: OperationContext, options?: EngineObserveOptions): Promise<EngineSnapshot>;
-  /**
-   * capability: computed-style - requires observation. Reads only requested, allow-listed
-   * rendered properties of a node this engine minted, without changing app
-   * state. Throw NODE_STALE if the node no longer binds. Values cross the
-   * protocol as JSON and are redacted by the harness before a tool sees them.
-   */
-  readStyle?(ref: NodeRef, properties: readonly ComputedStyleProperty[], context: OperationContext): Promise<ComputedStyleValues>;
-  /**
-   * capability: viewport-intersection - requires location. Measures how much
-   * of a node `locate` returned is inside the viewport, for `toBeInViewport`,
-   * without scrolling or changing app state. Throw NODE_STALE if the node no
-   * longer binds, and `UNSUPPORTED_CAPABILITY` for a node whose geometry the
-   * platform does not report.
-   */
-  viewportIntersection?(ref: NodeRef, context: OperationContext): Promise<ViewportIntersection>;
-  /**
-   * capability: actions - requires observation. Performs exactly one action
-   * on a ref this engine minted, from the newest observation or from
-   * `locate` (both live in one id space), with the platform's actionability
-   * checks. The agent's grammar verbs (tap, type, press, select, scroll) and
-   * the `screen` tier's actions both bottom out here, so a surface
-   * implements each action once. A `swipe` on the observation root is the
-   * viewport swipe.
-   *
-   * Error contract (load-bearing for trace replay): throw a retryable
-   * `NODE_STALE`-coded error when a ref no longer binds, and an
-   * `ACTION_MAY_HAVE_COMMITTED`-coded error when input may have reached the
-   * app - the harness never blindly repeats an uncertain mutation.
-   */
-  perform?(ref: NodeRef, action: LocatorAction, context: OperationContext): Promise<void>;
-  /**
-   * The action kinds `perform` honors, required with it. The harness offers
-   * the agent and the `screen` tier exactly these: a kind left out is never
-   * presented as a tool that can only decline, and `screen`/`Locator` methods
-   * for it fail with `UNSUPPORTED_CAPABILITY` before reaching the engine.
-   * `perform` still throws `UNSUPPORTED_CAPABILITY` for a declared kind one
-   * particular node cannot take (a `check` on a toggle whose state is unknown).
-   */
-  readonly actions?: readonly LocatorActionKind[];
-  /**
-   * capability: location - requires observation. Deterministic locator
-   * resolution for the `screen`/`expect` tier: resolve one expression to the
-   * nodes it currently matches. The harness owns polling, strictness, and
-   * staleness; an engine resolves once, immediately.
-   */
-  locate?(
-    expression: LocatorExpression,
-    context: OperationContext,
-  ): Promise<readonly SemanticNode[]>;
-  /**
-   * capability: pointer - requires observation. Performs one pointer action
-   * at a viewport point, in the CSS pixels of `SemanticNode.rect`, with no
-   * node behind it: the agent's `tap_at`, `hover_at`, and `drag_at` verbs land
-   * here with the point the model named in a screenshot (a shape on a canvas, a pin on
-   * a map, a control in a system sheet or one the tree lists), and so do a test's
-   * `screen.tapAt`, `screen.swipe({ from, to })`, and `tap({ position })`.
-   * Dispatch the pointer at the point as given; the harness has clamped an
-   * agent's point to the viewport and validated a test's. Throw
-   * `UNSUPPORTED_CAPABILITY` for a declared kind the surface cannot deliver
-   * at this particular point.
-   */
-  performAt?(point: ViewportPoint, action: PointerAction, context: OperationContext): Promise<void>;
-  /**
-   * The pointer action kinds `performAt` honors, required with it. The
-   * harness routes a point-addressed action to the engine only for a kind
-   * listed here; an undeclared kind fails with `UNSUPPORTED_CAPABILITY`
-   * before reaching the engine.
-   */
-  readonly pointerActions?: readonly PointerActionKind[];
-  /**
-   * The surface honors `modifiers` on the `tap`, `doubleTap`, `multiTap`,
-   * and `secondaryTap` actions `perform` receives, holding each key for the
-   * click. Without it the harness fails an action that carries modifiers
-   * with `UNSUPPORTED_CAPABILITY` before it reaches the engine, so an engine
-   * that predates the field never drops one silently.
-   */
-  readonly tapModifiers?: boolean;
-  /**
-   * `prepare` binds the target to the device `EnginePrepareInfo.device`
-   * names, for `e2e run --device`, over the device the engine was configured
-   * with. Without it the runner refuses the flag for the target before
-   * anything is prepared.
-   */
-  readonly selectsDevice?: boolean;
-  /**
-   * The engine grants `app.permissions: 'all'`, which reaches it as
-   * `EngineAppInfo.allPermissions`. Without it the harness refuses `'all'` at
-   * config load, so an engine that predates the value never receives it.
-   */
-  readonly grantsAllPermissions?: boolean;
-  /**
-   * The engine reads the object form of `app.launchArguments` from
-   * `EngineAppInfo.launchArgumentValues`. Without it the harness refuses an
-   * object at config load, so an engine that predates the object form only
-   * ever receives a list in `EngineAppInfo.launchArguments`.
-   */
-  readonly launchArgumentValues?: boolean;
-  /**
-   * The engine opens an app whose `url` is a `file:` URL, reading the file
-   * from the disk of the machine the harness runs on. The harness checks
-   * every file navigation against that disk, so an engine whose surface
-   * may read another one must not declare this, or must refuse such a
-   * target in `validateApp` (`EngineAppCheckInfo.fileApp`). Without it the
-   * harness refuses a file `app.url` at config load.
-   */
-  readonly fileApps?: boolean;
-  /** capability: keyboard - requires observation. Input to whatever holds focus; see `EngineKeyboard`. */
-  readonly keyboard?: EngineKeyboard;
-  /**
-   * Named deterministic surfaces this engine contributes to TestFixtures
-   * (a device fixture, a document fixture - anything). Keys become fixture and
-   * capability names.
-   */
-  readonly fixtures?: Readonly<Record<string, EngineFixtureFactory>>;
-  /**
-   * How long the state behind this engine's `fixtures`, `app`, and `screen`
-   * lives; see `EngineIsolation`. Defaults to `attempt`.
-   */
-  readonly isolation?: EngineIsolation;
-  /** capability: state - opaque snapshot capture/restore for session reuse. */
-  readonly state?: EngineStateCapability;
-  /** capability: artifacts - screenshots under the attempt directory, and videos there or at a provider. */
-  readonly artifacts?: EngineArtifacts;
-  /**
-   * Checks the app a target declares against what this engine can drive, at
-   * config load, synchronously: throw `INVALID_CONFIG` naming
-   * `info.targetName` for a field the platform needs and the target left out
-   * (a URL, a bundle id) or one it cannot drive. The harness has already
-   * checked every field's shape.
-   */
-  validateApp?(app: EngineAppDeclaration, info: EngineAppCheckInfo): void;
-  /** Steering hooks: open, openLink, back, resize, switchTab, closeTab, restart, reset. */
-  readonly session?: EngineSession;
-  /**
-   * Once per run and target, in the runner process, before any worker starts
-   * and outside every launch budget. Provision what the engine needs on this
-   * machine here (a first-run browser download, a toolchain fetch), so it
-   * happens once instead of per worker and its progress reaches the reporter
-   * through `info.log`. It runs after collection and before the run's clock
-   * starts: `collected` is emitted, the report's `startedAt` taken, and the app
-   * started only once every target is prepared, so a download is never part
-   * of a run's duration. A run with nothing to run (the test filters left
-   * nothing, or `--pass-with-no-tests` on an empty selection) prepares no
-   * target, and so calls no `finish`. Failure is infrastructure and ends the
-   * run before any test executes. The result may lower the target's worker
-   * cap for this run, for an engine that only learns its capacity here (a
-   * device pool discovered from the booted devices).
-   */
-  prepare?(info: EnginePrepareInfo): Promise<void | EnginePrepareResult>;
-  /**
-   * Once per run and target, in the runner process, after every worker of
-   * the target has been disposed and on every exit path: a passing run, a
-   * failure, an interrupt, or a `prepare` that threw part-way. Release what
-   * `prepare` acquired for the run here (a leased cloud device, a remote
-   * session billed by the minute); per-worker resources belong in
-   * `dispose`. Runs only when `prepare` was called, within the cleanup
-   * budget and never cancelled by an interrupt: an interrupted run is exactly
-   * when a leased device must still be released. A failure is a
-   * cleanup-phase run error, never a crash.
-   */
-  finish?(info: EngineFinishInfo): Promise<void>;
-  /**
-   * Checks this machine for what a run on the target needs, for
-   * `e2e doctor`. Read-only and quick: never install, launch, lease, or
-   * start anything a check could instead look up, and never call `prepare`.
-   * A check that cannot tell reports nothing rather than guess. A throw is
-   * reported as one failed check of the target.
-   */
-  doctor?(info: EngineDoctorInfo): Promise<readonly EngineDoctorCheck[]>;
-  /**
-   * Once per worker, before the first step; boot devices here, not in a step
-   * budget. The same handle can be booted again after `dispose`: a config-held
-   * handle outlives an in-process worker, so init MUST work on a disposed
-   * engine as it does on a fresh one.
-   */
-  init?(info: EngineInitInfo): Promise<void>;
-  /** Before each attempt: set up per-test isolation. */
-  startAttempt?(context: EngineAttemptContext): Promise<void>;
-  /**
-   * After the body has settled, and again after teardown, before the verdict,
-   * within the cleanup budget: report a failure that landed on a path no step
-   * awaited (a callback the surface ran for the test: a request interceptor,
-   * a native dialog handler). Wait for one still running, then throw its
-   * error; the attempt fails with it the way a step would, an error already
-   * classified keeping its code. MUST report each failure once.
-   */
-  settleAttempt?(context: EngineCleanupContext): Promise<void>;
-  /**
-   * After each attempt, within the cleanup budget: tear that isolation down.
-   * MUST be idempotent, and safe to call after a failed `startAttempt`.
-   */
-  endAttempt?(context: EngineCleanupContext): Promise<void>;
-  /**
-   * Worker shutdown, within the cleanup budget; failure is a run error. Runs
-   * once `init` was called, even when it failed, so it MUST tolerate a
-   * partly initialized engine. A live
-   * `reuseSignal` permits preserving run-owned resources for a replacement,
-   * until that permission is revoked or this hook settles.
-   */
-  dispose?(context: EngineDisposeContext): Promise<void>;
+  readonly timeout?: EngineStepBudget | ((...args: Args) => EngineStepBudget | undefined);
+  /** The step verifies something; assertions do by default. */
+  readonly verifies?: boolean;
 }
 
-/**
- * What one attempt on an engine leaves for the next. `attempt`: nothing,
- * `startAttempt` gives each attempt a fresh surface (a browser context), so
- * the engine's fixtures, `app`, and `screen` are test fixtures, and a suite
- * hook cannot use them. `worker`: what an attempt does stays (a device keeps
- * permissions, keychain, and installed apps), so they are worker fixtures,
- * which `beforeAll`, `afterAll`, and worker-scoped `test.extend()` fixtures
- * see; a suite hook runs in a short attempt of its own for them.
- */
-export type EngineIsolation = 'attempt' | 'worker';
-
-/**
- * A validated engine: branded, frozen, capabilities computed. `Fixtures` names
- * what its `fixtures` contribute (`{ browser: Browser }`), so `launch` from
- * `@e2e-dev/core` types a session without a hand-written argument. It is a type
- * only: no handle carries a value under `engineFixtures`.
- */
-export interface EngineHandle<
-  Fixtures extends object = {},
-  Platform extends string = string,
-  Isolation extends EngineIsolation = EngineIsolation,
-> extends Engine {
-  readonly [engineBrand]: true;
-  readonly capabilities: ReadonlySet<EngineCapability>;
-  readonly [engineFixtures]?: Fixtures;
-  readonly platform?: Platform;
-  readonly isolation?: Isolation;
+export function defineEngine<
+  Resource = undefined, Platform extends string = string, Extension extends EngineExtension = EngineExtension,
+  Options extends object = object, Started extends EngineRuntime<Extension, Options> = EngineRuntime<Extension, Options>,
+>(
+  engine: Definition<Resource, Platform, Options, Started>,
+): Definition<Resource, Platform, Options, Started> {
+  return engine;
 }
 
-export { defineEngine, isEngineHandle } from './manifest.ts';
-
-export { connectEngine, type ConnectEngineOptions } from './protocol/client.ts';
-export { describeEngine } from './protocol/manifest.ts';
-export { serveEngine } from './protocol/server.ts';
-export {
-  loopbackTransport,
-  socketTransport,
-  spawnTransport,
-  type EngineTransport,
-  type SocketTransportOptions,
-  type SpawnTransportOptions,
-  type TransportConnection,
-  type TransportContext,
-} from './protocol/transport.ts';
-export { ENGINE_METHODS, ENGINE_PROTOCOL_VERSION, type EngineManifest, type EngineMethod } from './protocol/protocol.ts';
-export type { MessageStreams } from './protocol/connection.ts';
+export { OperationQueue } from '../internal/operation-queue.ts';
+export { revocableHandle, type RevocableHandle } from './revocable.ts';

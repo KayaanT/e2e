@@ -14,7 +14,7 @@ keywords: [browser, Chromium, Firefox, WebKit, Safari]
 
 ## Starting your app
 
-Set your app's URL in the target's `app`. `app.open('/path')` resolves
+Set your app's URL in the target's `app`. `screen.navigate('/path')` resolves
 against it:
 
 ```ts title="Target fragment"
@@ -55,21 +55,17 @@ export default {
  ✓ target "web" command at http://localhost:3000/ ready 1.20s
 ```
 
-The command runs directly without a shell (`executable` is resolved from
-`PATH`, and `args` pass as-is). The child process only receives `PATH`,
-`HOME`, temp-directory variables, `inheritEnv`, and `env`.
-
 | Option | Purpose |
 | --- | --- |
-| `reuseExisting: true` | Reuse a server that's already running (for example, one started by an [MCP session](/reference/mcp#running-tests-beside-a-session)). Ignored in CI, where an already-running server fails the run. |
-| `log` | Save the app's stdout and stderr to a project-relative file. If the server fails to start or crashes mid-run, e2e prints the relevant lines from this log (`env` and `inheritEnv` values of 4+ characters are redacted in the quote). The log file itself isn't redacted. |
-| `env` | Environment variables for the app, or a function that returns them from the config's [services](/services). |
-| `inheritEnv` | Host variables to pass through when set, by name or prefix: `['DATABASE_URL', 'STRIPE_*']`. `env` wins over them. |
-| `startupTimeout` | How long to wait for the app to respond. Default 60 seconds. |
-| `readyUrl` | Set beside `command` (not inside it) to probe a health endpoint instead of `app.url`. |
+| `reuseExisting: true` | Reuse a server on a fixed port, such as one started by an [MCP session](/reference/mcp#running-tests-beside-a-session). In CI, e2e ignores this option and fails if the readiness URL already answers. For multiple checkouts, [let the runner pick the port](#let-the-runner-pick-the-port). |
+| `log` | Save stdout and stderr to a project-relative file. On a startup timeout or unexpected exit, e2e quotes recent output with limited redaction. The saved file is unredacted. |
+| `env` | Pass variables to the app, or return them from a function that reads your [services](/services). |
+| `inheritEnv` | e2e doesn't pass the full host environment. Copy set variables by name or prefix: `['DATABASE_URL', 'STRIPE_*']`. `env` wins. |
+| `startupTimeout` | Increase how long e2e waits for a slow app to respond. |
+| `app.readyUrl` | Set beside `command` to probe a health endpoint instead of `app.url`. |
 
-See the [command reference](/reference/config#command) for all options and
-log truncation details.
+See the [command reference](/reference/config#command) for execution rules,
+the default environment and timeouts, and what log excerpts include and redact.
 
 <Note>
 To start a database, an API mock, or another dependency before the app, add
@@ -129,7 +125,7 @@ Setting `headers` disables the browser's HTTP cache and blocks service
 workers.
 </Note>
 
-For HTTP basic auth, use `basicAuth`. It answers a `401` from `app.url` and
+For HTTP basic auth, set `app.basicAuth`. It answers a `401` from `app.url` and
 any origin in `credentialOrigins` (on WebKit, from any origin if one of them
 uses a default port or an IPv6 host). Declare the password under `secrets`
 and pass `secrets.get(name)` so e2e keeps it out of reports, logs, and model
@@ -143,23 +139,23 @@ import { web } from '@e2e-dev/web';
 export default {
   targets: [
     {
-      engine: web({
+      engine: web(),
+      app: {
+        url: 'https://staging.example.com',
         basicAuth: { username: 'preview', password: secrets.get('previewPassword') },
-      }),
-      app: { url: 'https://staging.example.com' },
+      },
     },
   ],
   secrets: { previewPassword: () => process.env.PREVIEW_PASSWORD ?? '' },
 } satisfies E2EConfig;
 ```
 
-Plain string passwords also work, though only `secrets.get()` passwords are
-redacted.
+A plain string password works too, and is redacted the same way.
 
 ## Viewports
 
 Set a viewport on the target to run a suite at that size, or call
-`browser.setViewport()` during a test. The agent resizes with its
+`context.setViewport()` during a test. The agent resizes with its
 [`resize_viewport`](/reference/agent#action-tools) tool.
 
 ### One size per target
@@ -182,7 +178,8 @@ export default {
 } satisfies E2EConfig;
 ```
 
-Every test runs on every target, with a separate result per target name.
+Every test runs on every target, with a separate result per target name,
+unless its [`targets`](#scoping-a-test-to-one-size) option names some.
 Every retry starts at the target's size.
 
 - Run one size with `npx e2e run --target phone`. List the test-target
@@ -216,31 +213,31 @@ corner:
 ```
 
 A local headed launch opens a small window. A hosted browser uses the
-window size you requested from the service. `browser.setViewport` still
+window size you requested from the service. `context.setViewport` still
 works.
 
 ### Resize inside a test
 
-`browser.setViewport` resizes the page for the rest of the attempt, also
-after `app.restart()` and `app.clearState()`. Use it when one test checks a
-layout before and after a resize:
+`context.setViewport` resizes the page for the rest of the attempt, also
+after `app.open({ restart: true })` and `context.storage.clear()`. Use it when one
+test checks a layout before and after a resize:
 
 ```ts
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
-test('the menu collapses on a narrow screen', async ({ app, screen, browser }) => {
-  await app.open('/');
+test('the menu collapses on a narrow screen', async ({ screen, context }) => {
+  await screen.navigate('/');
   await expect(screen.getByRole('navigation')).toBeVisible();
 
-  await browser.setViewport({ width: 390, height: 844 });
+  await context.setViewport({ width: 390, height: 844 });
   await expect(screen.getByRole('button', 'Menu')).toBeVisible();
   await expect(screen.getByRole('navigation')).toBeHidden();
 });
 ```
 
-Call it before `app.open` to load the first page at that size, with no
-desktop render first.
+Call it before `screen.navigate` to load the first page at that size, with
+no desktop render first.
 
 ### What the agent sees
 
@@ -258,26 +255,23 @@ those with `toBeChecked()` instead of `toBeVisible()`.
 ### Scoping a test to one size
 
 `platforms` can't select a viewport, because every browser target has
-platform `web`. To skip a test at some sizes, read the width in
-the test:
+platform `web`. Name the targets in
+[`targets`](/reference/test#targets) instead, on a test or a `describe`:
 
 ```ts
-test('the sidebar stays open', async ({ app, screen, browser }) => {
-  await app.open('/');
-  test.skip((await browser.evaluate(() => window.innerWidth)) < 768, 'desktop layout only');
+test('the sidebar stays open', { targets: ['desktop'] }, async ({ screen }) => {
+  await screen.navigate('/');
   await expect(screen.getByRole('complementary')).toBeVisible();
 });
 ```
-
-To keep a group of size-specific tests apart, give them their own config
-and run it with `--config`.
 
 ### Limits
 
 A narrow viewport tests responsive layout only. The browser is still a
 desktop browser: scale factor 1, desktop pointer, and its usual user agent.
-It doesn't emulate touch. To test on a simulator or emulator, use the
-[mobile engine](/mobile). For dark mode and reduced motion, see
+Use [`web({ touchscreen: true })`](/reference/web#touchscreen) on Chromium to
+emulate a touchscreen, or the [mobile engine](/mobile) to test on a simulator
+or emulator. For dark mode and reduced motion, see
 [media emulation](/reference/web#media-emulation).
 
 A video keeps the size the page had when recording started. Set
@@ -308,6 +302,37 @@ the app use the clipboard, grant it on the target:
   [`permissions`](/reference/config#permissions).
 - `permissions: 'all'` grants every permission that the target browser
   supports.
+
+## Work with a popup or new tab
+
+`screen` is the first tab for the whole test. A tab the app opens is a
+screen of its own: `context.waitForScreen()` runs the step that opens it
+and returns it.
+
+```ts title="tests/checkout.e2e.ts"
+import { test } from '@e2e-dev/web';
+import { expect } from 'e2e';
+
+test('pays in the checkout popup', async ({ screen, context }) => {
+  await screen.navigate('/cart');
+  const checkout = await context.waitForScreen(() => screen.getByRole('button', 'Pay').tap());
+  await checkout.getByLabel('Card number').fill('4242 4242 4242 4242');
+  await checkout.getByRole('button', 'Confirm').tap();
+
+  // `screen` is still the tab that opened the popup.
+  await expect(screen.getByRole('status')).toHaveText('Paid');
+});
+```
+
+The popup has everything `screen` has, such as `navigate()`, `keyboard`,
+and `evaluate()`, and `title()`, `url()`, and `close()`. It runs in the
+background: nothing switches tabs. `context.screens()` lists the open tabs,
+and `context.newScreen(url)` opens one, blank without a URL.
+
+The agent acts on the active tab.
+Here that's still the first tab.
+Call `checkout.activate()` before an `agent.act` that should work in the
+popup. See the [`context` reference](/reference/context).
 
 ## Next
 

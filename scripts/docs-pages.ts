@@ -1,17 +1,21 @@
-/** The docs page walker every `check-docs-*` script shares, so the checks cannot drift apart on what a page is. */
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, relative, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-import { readdirSync } from 'node:fs';
-import { join } from 'node:path';
+const DOCS = fileURLToPath(new URL('../docs', import.meta.url));
 
-/**
- * Every `.mdx` page under `dir`, nested folders included, `node_modules`
- * skipped: the file set the docs checks read. The order is the directory
- * order.
- */
 export function pages(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const path = join(dir, entry.name);
     if (entry.isDirectory()) return entry.name === 'node_modules' ? [] : pages(path);
     return entry.name.endsWith('.mdx') ? [path] : [];
   });
+}
+
+export function docsPath(path: string): string {
+  return relative(DOCS, path).split(sep).join('/');
+}
+
+export function read(path: string): string {
+  return readFileSync(path, 'utf8').replaceAll('\r\n', '\n');
 }

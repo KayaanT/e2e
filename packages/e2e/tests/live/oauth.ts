@@ -1,12 +1,3 @@
-/**
- * Live check of a stored login: one forced tool call over a small red image,
- * the shape the e2e act loop sends. Run by hand after `e2e login <provider>`:
- *   npx tsx tests/live/oauth.ts copilot claude-sonnet-5
- *   npx tsx tests/live/oauth.ts chatgpt gpt-6-luna
- *   npx tsx tests/live/oauth.ts grok grok-4
- *   npx tsx tests/live/oauth.ts opencode-console deepseek-v4.1-flash
- *   npx tsx tests/live/oauth.ts opencode-console go/deepseek-v4.1-flash
- */
 import { generateText, tool } from 'ai';
 import { z } from 'zod';
 import type { LanguageModelV4 } from '@ai-sdk/provider';
@@ -23,7 +14,6 @@ const construct = constructors[kind];
 if (construct === undefined) throw new Error(`unknown kind ${kind}; one of ${Object.keys(constructors).join(', ')}`);
 const model = await construct(modelId ?? defaults[kind]!);
 
-// An 8x8 red PNG.
 const png = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGM4ISeHFTEMLQkAkL9BAbKfPiIAAAAASUVORK5CYII=',
   'base64',

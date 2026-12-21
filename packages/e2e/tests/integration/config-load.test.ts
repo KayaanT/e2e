@@ -1,11 +1,8 @@
-/** Loading a config module: a config error it raises while it evaluates keeps its code, any other throw is CONFIG_LOAD_FAILED with the original message, and a symlinked config loads. */
-
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-// The built loader and SDK, as a project's config imports the installed package.
 const loaderModule = '../../dist/config/load.js';
 const { loadConfigModule } = (await import(loaderModule)) as typeof import('../../src/config/load.ts');
 const SDK = new URL('../../dist/index.js', import.meta.url).href;
@@ -25,11 +22,11 @@ describe('loadConfigModule', () => {
   it('keeps a refusal from a factory the config calls as INVALID_CONFIG in its own words', async () => {
     writeFileSync(
       path.join(dir, 'e2e.config.ts'),
-      `import { defineEngine } from '${ENGINE}';\nexport default { targets: [{ name: 'local', platform: 'test', engine: defineEngine({ name: 'toy', version: '1.0.0', spiVersion: 1, app: { url: 'http://localhost:3000' } } as never) }] };\n`,
+      `import { ConfigurationError } from '${ENGINE}';\nconst badFactory = () => { throw new ConfigurationError('INVALID_CONFIG', 'unknown option "foo"'); };\nexport default { targets: [{ name: 'local', engine: badFactory() }] };\n`,
     );
     await expect(loadConfigModule(path.join(dir, 'e2e.config.ts'))).rejects.toMatchObject({
       code: 'INVALID_CONFIG',
-      message: expect.stringContaining('unknown key "app"'),
+      message: expect.stringContaining('unknown option "foo"'),
     });
   });
 
@@ -48,7 +45,7 @@ describe('loadConfigModule', () => {
   it('keeps INVALID_CONFIG for a secrets.get() reference turned into a string while the config evaluates', async () => {
     writeFileSync(
       path.join(dir, 'e2e.config.ts'),
-      `import { secrets } from '${SDK}';\nconst args = [\`--password=\${secrets.get('dbPassword')}\`];\nexport default { targets: [{ name: 'local', platform: 'test', app: { url: 'http://localhost:3000', command: { executable: 'db', args } } }] };\n`,
+      `import { secrets } from '${SDK}';\nimport { defineEngine } from '${ENGINE}';\nconst args = [\`--password=\${secrets.get('dbPassword')}\`];\nexport default { targets: [{ name: 'local', engine: defineEngine({ name: 'local', version: '1.0.0', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }), platform: 'test' }), app: { url: 'http://localhost:3000', command: { executable: 'db', args } } }] };\n`,
     );
     await expect(loadConfigModule(path.join(dir, 'e2e.config.ts'))).rejects.toMatchObject({
       code: 'INVALID_CONFIG',
@@ -97,11 +94,11 @@ describe('loadConfigModule', () => {
     const sourceDir = path.join(dir, 'source');
     mkdirSync(sourceDir);
     const source = path.join(sourceDir, 'e2e.config.ts');
-    writeFileSync(source, "export default { targets: [{ name: 'local', platform: 'test' }] };\n");
+    writeFileSync(source, `import { defineEngine } from '${ENGINE}';\nexport default { targets: [{ name: 'local', engine: defineEngine({ name: 'local', version: '1.0.0', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }), platform: 'test' }) }] };\n`);
     const linked = path.join(dir, 'e2e.config.ts');
     symlinkSync(source, linked, 'file');
     await expect(loadConfigModule(linked)).resolves.toMatchObject({
-      targets: [{ name: 'local', platform: 'test' }],
+      targets: [{ name: 'local', engine: { platform: 'test' } }],
     });
   });
 });

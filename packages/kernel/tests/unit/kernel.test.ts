@@ -1,14 +1,7 @@
-/**
- * `kernel()` against a mocked `@onkernel/sdk`: the create body and its tags,
- * the live view line, delete on release and after a cancelled request, a
- * browser Kernel no longer knows, one SDK client per API key, and replays.
- */
-
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { BrowserLease, BrowserReleaseContext, BrowserRequest } from '@e2e-dev/web';
-import type { ProviderRecordContext } from 'e2e/engine';
+import type { BrowserLease, BrowserReleaseContext, BrowserRequest, ProviderRecordContext } from '@e2e-dev/web';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { kernel } from '../../src/index.ts';
 
@@ -34,6 +27,9 @@ const sdk = vi.hoisted(() => {
   class Kernel {
     constructor({ apiKey }: { apiKey: string }) {
       state.apiKeys.push(apiKey);
+    }
+    withOptions() {
+      return this;
     }
     browsers = {
       create: async (body: unknown, options?: { signal?: AbortSignal }) => {
@@ -117,9 +113,8 @@ describe('kernel()', () => {
     const lease = await kernel({ stealth: true, tags: { team: 'qa' } }).acquire(req);
     expect(lease).toEqual({ id: 'b1', cdpEndpoint: 'wss://kernel/b1' });
     expect(sdk.state.created).toEqual([
-      { body: { stealth: true, timeout_seconds: 600, tags: { team: 'qa', e2e_run: 'run-1', e2e_target: 'web', e2e_slot: '1' } }, signal: req.signal },
+      { body: { stealth: true, timeout_seconds: 600, tags: { team: 'qa', e2e_run: 'run-1', e2e_target: 'web', e2e_slot: '1' } }, signal: expect.any(AbortSignal) },
     ]);
-    // The live view URL carries tokens that act on the session, so it never enters the run's log.
     expect(req.lines).toEqual(['browser b1']);
   });
 
@@ -158,10 +153,13 @@ describe('kernel()', () => {
     const controller = new AbortController();
     sdk.state.create = async (body) => {
       controller.abort();
+      sdk.state.created.at(-1)?.signal?.throwIfAborted();
       return defaultCreate(body);
     };
     await expect(kernel().acquire(request({ signal: controller.signal }))).rejects.toThrow('browser b1 arrived after the request was cancelled; deleted');
     expect(sdk.state.deleted).toEqual(['b1']);
+    await expect(kernel().acquire(request({ signal: controller.signal }))).rejects.toThrow();
+    expect(sdk.state.created).toHaveLength(1);
   });
 
   it('says so when a browser that arrived after cancellation could not be deleted', async () => {
@@ -235,14 +233,12 @@ describe('kernel()', () => {
     it('records a Kernel replay of the browser and saves it as replay.mp4 in the directory it is given', async () => {
       const before = Date.now();
       const recording = await kernel().record!(lease, recordContext());
-      expect(recording).toBeDefined();
-      expect(Date.parse(recording!.startedAt)).toBeGreaterThanOrEqual(before - 1);
+      expect(Date.parse(recording.startedAt)).toBeGreaterThanOrEqual(before - 1);
       const dir = mkdtempSync(path.join(tmpdir(), 'e2e-kernel-replay-'));
       const stopSignal = new AbortController().signal;
-      await expect(recording!.stop({ dir, signal: stopSignal })).resolves.toEqual({ file: 'replay.mp4' });
+      await expect(recording.stop({ dir, signal: stopSignal })).resolves.toEqual({ file: 'replay.mp4' });
       expect(readFileSync(path.join(dir, 'replay.mp4'), 'utf8')).toBe('mp4 bytes');
       expect(sdk.state.replays).toEqual(['start b1 {}', 'stop r1 b1', 'download r1 b1']);
-      // Every Kernel call carries the signal of the step it serves.
       expect(sdk.state.replaySignals.map((signal) => signal instanceof AbortSignal)).toEqual([true, true, true]);
       expect(sdk.state.replaySignals[1]).toBe(stopSignal);
       rmSync(dir, { recursive: true, force: true });
@@ -270,7 +266,6 @@ describe('kernel()', () => {
       expect(sdk.state.created[0]?.body).not.toHaveProperty('replay');
       await provider.record!(lease, recordContext());
       expect(sdk.state.replays).toEqual(['start b1 {"framerate":20,"max_duration_in_seconds":300}']);
-      expect(sdk.state.created).toHaveLength(1);
     });
   });
 });

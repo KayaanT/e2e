@@ -1,0 +1,14 @@
+{
+  "documents": [
+    [
+      {"role":"document","name":"","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":-1},
+      {"role":"dialog","name":"Discard changes","labels":["Discard changes"],"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{"aria-label":"Discard changes"},"testId":null,"rect":"box","origin":"box","parent":0},
+      {"role":"button","name":"Discard","labels":null,"text":"Discard","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":true,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":"box","parent":1}
+    ]
+  ],
+  "tree": [
+    {"depth":0,"role":"document","name":"","text":"","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":1,"role":"dialog","name":"Discard changes","text":"","inputPurpose":"none","states":{},"attributes":{"aria-label":"Discard changes"},"rect":"box","origin":"box"},
+    {"depth":2,"role":"button","name":"Discard","text":"Discard","inputPurpose":"none","states":{"focused":true},"attributes":{},"rect":"box","origin":"box"}
+  ]
+}

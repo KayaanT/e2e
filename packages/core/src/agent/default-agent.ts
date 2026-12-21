@@ -1,26 +1,19 @@
-/**
- * The built-in agent: the tool-loop chassis plus the grammar toolset, kept
- * deliberately small, built from an agents entry's options. Every mutating
- * tool returns what changed on screen; verdicts, budgets, hard stops, loop
- * guards, wind-down, and the transcript come from the chassis
- * (`tool-loop.ts`) unchanged. `createToolLoopExecutor` is the same loop with
- * a caller's own prompt and vocabulary.
- */
-
 import { redactToolResult } from './redaction.ts';
 import type { ModelMessage, Tool, ToolExecutionOptions, ToolSet } from 'ai';
 
-import { BUILT_IN_AGENT } from './agent-brand.ts';
+import { BUILT_IN_AGENT, BUILT_IN_CAPABILITIES } from './agent-brand.ts';
 import { AgentError } from './error.ts';
-import type { ExecutorObservation, ExecutorObserveOptions, ReplayedPrefix, StepExecutor, StepExecutorContext } from './executor.ts';
+import type { ActionContext, ExecutorObservation, ExecutorObserveOptions, ReplayedPrefix, StepExecutor, StepExecutorContext } from './executor.ts';
 import { interactiveNodeCount } from './observation.ts';
 import { testTitleLine } from './prompts.ts';
 import { grammarTools } from './primitives.ts';
 import { ScreenPresenter } from './screen-update.ts';
 import { compactScreenHistory, compactScreenshotHistory } from './transcript-compaction.ts';
 import { createToolLoopExecutor, type ToolLoopHelpers } from './tool-loop.ts';
-import { toolAppliesTo, withToolContext } from './tool.ts';
-import { boundToolOutput } from './tool-output.ts';
+import { executeProjectTool, replayCheck, toolAppliesTo } from './tool.ts';
+import { runProjectTool } from './step-execution.ts';
+import { RECORDED_BY_HARNESS } from './action-names.ts';
+import { boundToolResult } from './tool-output.ts';
 import type { AgentTool } from '../types.ts';
 
 /**
@@ -38,14 +31,13 @@ Rules:
 - You may issue several actions in one turn when each targets a node already on screen and no earlier action in the turn changes what a later one targets: fill several fields, then press the submit button as the last action. Actions run in order; each result reports its own changes. Anything that changes the page (a tap on a link or button, a navigation, a submit) should be the last action of its turn.
 - If the target is not on screen, bring it on screen with the tools you have (scroll_to for a node the screen lists, scroll, navigate) or conclude. Scrolling may repeat (times) or be issued several times in one turn to move far; each result reports what came into the tree.
 - tap is the default gesture for a listed control. The other verbs are offered only when this app's engine can perform them, and each one's description says what it is for; none of them makes a tap stronger.
-- Pixel tools, when offered: screenshot attaches the viewport's pixels when the tree lacks what you need (a shape on a canvas, a pin on a map, a region of an image, a control inside a system sheet) or contradicts what you expect; once you have one, every action result carries a fresh screenshot so you can see what the action did. tap_at, hover_at, drag_at, type_at, press_at, and select_at act at a point in the latest screenshot's pixel coordinates. tap_at, hover_at, and drag_at act on the bare points where the engine can, and on the listed controls under them by id where it cannot; type_at, press_at, and select_at act on a listed control under the point by its id. Prefer ids: tap, hover, drag, type, press, and select by id whenever the screen lists the target, use the point tools only for a target the screen does not list, and take a screenshot before guessing a point rather than aiming from memory or from what you expect to be drawn.
+- Pixel tools, when offered: screenshot attaches the viewport's pixels when the tree lacks what you need (a shape on a canvas, a pin on a map, a region of an image, a control inside a system sheet) or contradicts what you expect; once you have one, every action result carries a fresh screenshot so you can see what the action did. tap_at, hover_at, drag_at, swipe_at, type_at, press_at, and select_at act at a point in the latest screenshot's pixel coordinates. tap_at, hover_at, and drag_at act on the bare points where the engine can, and on the listed controls under them by id where it cannot; swipe_at moves a finger between two bare points; type_at, press_at, and select_at act on a listed control under the point by its id. Prefer ids: tap, hover, drag, type, press, and select by id whenever the screen lists the target, use the point tools only for a target the screen does not list, and take a screenshot before guessing a point rather than aiming from memory or from what you expect to be drawn.
 - When type and press accept no target: a field the screen does not list still takes text. tap_at it to give it focus, then type without a target (and press Enter without a target to submit). A field the screen lists is typed by id, and a listed node that is not an input (a canvas, a widget with its own key handling) is focused and typed into through the keyboard by the same call: never spell a value out with one press per character. dismiss_keyboard, when offered, hides an on-screen keyboard covering the target.
 - On a touch screen, a tap made while the keyboard is up may only close the keyboard; the result says so when the keyboard went away. Then act on the control again rather than concluding.
 - Conclude "passed" only when the latest result shows the outcome the step asked for. Never describe an unchanged screen as the outcome. A result that reports only the keyboard closing means the tap was spent closing the keyboard: act on the control again. A result that says only that no listed node changed has not ruled out a drawn change: take a screenshot, when offered, before deciding.
 - A control that commits something (save, submit, update, create, delete, send, pay, confirm) can commit even when its result shows no change, or shows the commit still in progress (a "Saving" label, a disabled button, a spinner): the app can finish after the wait. Never repeat a commit, by any route (the same control, Enter in a field, another submit button), before you check whether the first press committed. Check on the screen the step is on: observe, or take a screenshot, and look for a confirmation message, an error, a new location, or the changed record or list; while the check still shows the commit in progress, observe again instead of pressing. Press it again only when the check shows that the first press did not commit, such as an error you corrected, or when the result reports only the keyboard closing: then the tap was spent closing the keyboard, so press again without that check. When the check shows neither and nothing in progress, do not press it again: do any check the step itself asks for, then conclude. A step that asks for several commits (add two items, send two messages) presses once for each. Do not leave the screen (navigate, go back, open another page) to confirm a commit unless the step asks for that.
 - Any other action whose result reports no change did not land: act again, try another way, or conclude "failed".`;
 
-/** Assertion-specific rules allow evidence gathered across several viewports. */
 const ASSERT_RULES = `You are judging exactly one assertion against the current application screen.
 - Use only the observation, scrolling, and read-only project tools offered to you. Do not tap, type, navigate, or change application state.
 - Combine evidence from every observation in this step. Items need not fit in one viewport. Scroll only to inspect the assertion's subject, and stop when you have enough evidence.
@@ -53,7 +45,6 @@ const ASSERT_RULES = `You are judging exactly one assertion against the current 
 - Each scroll result contains a fresh observation. When screenshots are shown, each result includes fresh pixels too.
 - Conclude passed when the collected evidence establishes the assertion, failed with ASSERTION_FAILED when it contradicts the assertion, and failed with ASSERTION_INCONCLUSIVE when the available evidence or remaining budget cannot establish an answer.`;
 
-/** One presenter per dispatched step, shared by the opening prompt and the tools that follow it. */
 const presenters = new WeakMap<StepExecutorContext, ScreenPresenter>();
 
 function presenterFor(context: StepExecutorContext): ScreenPresenter {
@@ -79,12 +70,11 @@ export function createBuiltInAgent(options: BuiltInAgentOptions = {}): StepExecu
   const assertion = createAssertionLoop(options);
   return {
     ...act,
-    vision: true,
+    ...BUILT_IN_CAPABILITIES,
     runStep: (context) => (context.step.kind === 'assert' ? assertion : act).runStep(context),
   };
 }
 
-/** The act loop: the whole grammar, the prior-step ledger, and a compacted history. */
 function createActLoop(options: BuiltInAgentOptions): StepExecutor {
   return createToolLoopExecutor({
     ...BUILT_IN_AGENT,
@@ -92,11 +82,6 @@ function createActLoop(options: BuiltInAgentOptions): StepExecutor {
     prepareMessages: (messages) => compactScreenshotHistory(compactScreenHistory(messages)),
     tools: (context, helpers) => loopTools(context, helpers, options.tools),
     buildPrompt: async (context) => {
-      // The opening look is tree-only, unless no listed interactive node
-      // exists at all: then the opening prompt carries a screenshot, because the tree describes a canvas, a game,
-      // or a semantics-free native screen too poorly to act on, and the model
-      // would only spend a turn asking for one. One listed control is enough
-      // to leave the decision to the model; a small page is not a blind one.
       let observation = await context.observe();
       if (observation.pixels === undefined && interactiveNodeCount(observation) === 0) {
         observation = await context.observe({ pixels: true });
@@ -111,11 +96,6 @@ function createActLoop(options: BuiltInAgentOptions): StepExecutor {
   });
 }
 
-/**
- * The exploring assertion loop: the read-only grammar, its own rules, no
- * prior-step ledger, and the whole history kept, since an earlier viewport is
- * still evidence after a scroll. Every look follows the call's `vision`.
- */
 function createAssertionLoop(options: BuiltInAgentOptions): StepExecutor {
   const loop = createToolLoopExecutor({
     ...BUILT_IN_AGENT,
@@ -128,11 +108,6 @@ function createAssertionLoop(options: BuiltInAgentOptions): StepExecutor {
   return { ...loop, runStep: (context) => loop.runStep(withVision(context)) };
 }
 
-/**
- * The step's context with every observation following `step.vision`: pixels
- * unless it is `false`, and with `'only'` the pixels without the tree, which
- * fails with `POLICY_DENIED` when no pixels are available.
- */
 function withVision(context: StepExecutorContext): StepExecutorContext {
   const vision = context.step.vision;
   const observe = async (options?: ExecutorObserveOptions): Promise<ExecutorObservation> => {
@@ -142,38 +117,29 @@ function withVision(context: StepExecutorContext): StepExecutorContext {
     const { tree: _tree, ...rest } = observation;
     return { ...rest, text: 'Judge from the screenshots only.', treeUnavailable: true };
   };
-  // Object.create keeps the context's lazy `model` getter unread until the loop needs it.
   return Object.create(context, { observe: { value: observe } }) as StepExecutorContext;
 }
 
-/** A loop's rules, then the agents entry's `system` when it has one. */
 function rules(base: string, system: string | undefined): string {
   return system === undefined || system.trim() === '' ? base : `${base}\n\n${system}`;
 }
 
-/** The grammar for the step's kind beside the project tools that apply to it, each under the loop's guard. */
 function loopTools(
   context: StepExecutorContext,
   helpers: ToolLoopHelpers,
   tools: Readonly<Record<string, AgentTool>> = {},
 ): ToolSet {
   return {
-    ...guardedTools(helpers, createProjectTools(context, tools)),
+    ...guardedTools(helpers, createProjectTools(context, { ...tools, ...context.step.tools })),
     ...grammarTools(context, { guard: helpers.guard, screen: presenterFor(context), secretsListedByCaller: true }),
   };
 }
 
-/**
- * The step's declared secrets, which `type_secret` fills, when the surface can
- * fill one. They are listed here rather than in the tool's description, so
- * the tools stay the same across steps and a provider's prompt cache serves them.
- */
 function secretsLine(context: StepExecutorContext): string | undefined {
   if (!context.target.verbs.has('typeSecret') || context.step.secrets.length === 0) return undefined;
   return `Secrets to fill with type_secret, by name: ${context.step.secrets.map((secret) => `"${secret.name}" (${secret.purpose})`).join(', ')}.`;
 }
 
-/** The opening message: the test title, the step's lead line and params, what else the loop adds, then the first screen. */
 function openingPrompt(
   context: StepExecutorContext,
   lead: string,
@@ -200,16 +166,10 @@ function openingPrompt(
   ];
 }
 
-/**
- * The mid-step hand-off notice: prose summaries and a reason
- * token, replacing any ordinary prior-run hint. The agent continues from live
- * state; redoing a replayed action would double-commit a mutation.
- */
 function formatReplayedPrefix(prefix: ReplayedPrefix): string {
   const lines = prefix.replayedActions.map((summary, index) => `${index + 1}. ${summary}`);
   return [
-    'Cached replay already performed these recorded actions for this step:',
-    ...lines,
+    ...(lines.length === 0 ? [] : ['Cached replay already performed these recorded actions for this step:', ...lines]),
     `Replay stopped (${prefix.stopReason}) after ${prefix.replayedActions.length} of ${prefix.totalActions} recorded actions.`,
     ...(prefix.stopReason === 'end-mismatch'
       ? [
@@ -223,7 +183,9 @@ function formatReplayedPrefix(prefix: ReplayedPrefix): string {
           `WARNING: the next action (${prefix.uncertainAction}) failed with an UNKNOWN commit state — ` +
             'its input may have reached the app. Verify the current state before doing anything like it again.',
         ]),
-    'Continue the step from the CURRENT screen state shown below — do NOT redo the actions above.',
+    lines.length === 0
+      ? 'Continue the step from the CURRENT screen state shown below.'
+      : 'Continue the step from the CURRENT screen state shown below — do NOT redo the actions above.',
   ].join('\n');
 }
 
@@ -232,61 +194,43 @@ function formatReplayedPrefix(prefix: ReplayedPrefix): string {
  * accounting pipeline as the grammar: every call is recorded, a mutating tool
  * consumes an action-budget slot (refused before it runs once the ceiling is
  * reached, consumed whether it succeeds or fails, exactly like a grammar
- * action), and a text result is bounded like everything else the model reads.
+ * action), and a result is bounded like everything else the model reads.
  * Failures propagate: the model loop turns them into text through its guard,
  * and a host outside the loop reports them its own way.
  */
 export function createProjectTools(
-  context: StepExecutorContext,
+  context: ActionContext,
   tools: Readonly<Record<string, AgentTool>>,
 ): ToolSet {
   const wrapped: Record<string, ToolSet[string]> = {};
   for (const [name, defined] of Object.entries(tools)) {
-    // A tool scoped to other platforms is not offered, so the model never
-    // learns a verb the surface cannot honor.
     if (!toolAppliesTo(defined, context.target.platform)) continue;
-    // Config resolution admitted only defineTool values with an execute function.
     const tool = defined.tool as Tool;
-    const execute = tool.execute!.bind(tool);
     const mutates = defined.annotations.mutates;
     if (context.step.kind === 'assert' && mutates) continue;
-    wrapped[name] = {
-      ...tool,
-      execute: async (input: never, executionOptions: ToolExecutionOptions<unknown>) => {
-        const result: unknown = await context.budgets.runTool({ name, mutates }, async () =>
-          execute(input, withToolContext(executionOptions, {
-            observe: (options) => {
-              if (mutates) {
-                throw new AgentError('POLICY_DENIED', 'only read-only tools may request observations; observe in a separate tool call');
-              }
-              return context.observe(options);
-            },
-            attachScreenshot: (pixels, label) => context.attachScreenshot(pixels, label),
-            read: (target, options) => {
-              if (mutates) throw new AgentError('POLICY_DENIED', 'only read-only tools may read node properties');
-              return context.read(target, options);
-            },
-          })),
-        );
-        // Redact before cutting text so the cut cannot retain a secret prefix.
-        const redacted = redactToolResult(context, result);
-        return typeof redacted === 'string' ? boundToolOutput(redacted).text : redacted;
-      },
-    } as ToolSet[string];
+    const check = replayCheck(defined);
+    const execute = async (input: unknown, executionOptions: ToolExecutionOptions<unknown>) => {
+      const run = async () => executeProjectTool(defined, input, executionOptions, context);
+      const replay = check === undefined ? undefined : { input, replayable: check };
+      const result = await runProjectTool(context.budgets, { name, mutates, ...(replay === undefined ? {} : { replay }) }, run);
+      const json = tool.toModelOutput !== undefined || typeof result === 'string' ? undefined : JSON.stringify(result);
+      const serialized = json === undefined ? result : (JSON.parse(json) as unknown);
+      const redacted = redactToolResult(context, serialized, { numbers: tool.toModelOutput === undefined });
+      if (typeof redacted !== 'string' && tool.toModelOutput !== undefined) return redacted;
+      return boundToolResult(redacted);
+    };
+    wrapped[name] = Object.assign({ ...tool, execute } as ToolSet[string], { [RECORDED_BY_HARNESS]: execute });
   }
   return wrapped;
 }
 
-/** Runs each tool under the loop's guard: nothing after the verdict, hard stops end the loop, other failures become text. */
 function guardedTools(helpers: ToolLoopHelpers, tools: ToolSet): ToolSet {
   const guarded: Record<string, ToolSet[string]> = {};
   for (const [name, tool] of Object.entries(tools)) {
-    const execute = tool.execute!.bind(tool);
-    guarded[name] = {
-      ...tool,
-      execute: (input: never, options: ToolExecutionOptions<unknown>) =>
-        helpers.guard(async () => execute(input, options), `Tool "${name}"`),
-    } as ToolSet[string];
+    const run = tool.execute!.bind(tool);
+    const execute = (input: never, options: ToolExecutionOptions<unknown>) => helpers.guard(async (): Promise<unknown> => run(input, options), `Tool "${name}"`);
+    const records = (tool as { readonly [RECORDED_BY_HARNESS]?: unknown })[RECORDED_BY_HARNESS] === tool.execute;
+    guarded[name] = { ...tool, execute, ...(records ? { [RECORDED_BY_HARNESS]: execute } : {}) } as ToolSet[string];
   }
   return guarded;
 }

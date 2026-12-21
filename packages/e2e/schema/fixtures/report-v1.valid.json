@@ -17,15 +17,38 @@
       "configDigest": "0000000000000000000000000000000000000000000000000000000000000000"
     },
     "environment": {
-      "ci": false,
       "trustNoticeShown": true,
       "os": "darwin",
       "arch": "arm64",
       "runtime": "node-26.4.0"
     },
+    "git": {
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "branch": "main",
+      "dirty": false
+    },
+    "ci": {
+      "provider": "github-actions",
+      "runId": "12345678901",
+      "attempt": 2,
+      "job": "e2e",
+      "url": "https://github.com/acme/shop/actions/runs/12345678901",
+      "pullRequest": 42
+    },
     "shard": {
       "index": 2,
       "total": 3
+    },
+    "systemLoad": {
+      "workers": 4,
+      "cpus": 2,
+      "samples": 12,
+      "saturatedPercent": 75,
+      "peakCpuPercent": 100,
+      "peakEventLoopDelayMs": 640,
+      "peakMemoryPercent": 91,
+      "peakCgroupThrottledPercent": 38,
+      "warning": "runner ran near capacity (CPU 100%, memory 91%, event-loop lag 640ms, cgroup CPU throttled 38%; saturated 75% of run), which can cause timeouts and flakes; try lowering workers (currently 4) or sharding"
     },
     "merge": {
       "shardDurationMs": 1800,
@@ -53,7 +76,15 @@
           "id": "018f0f5c-7b2a-7abc-8abc-0123456789a2",
           "status": "failed",
           "exitCode": 1,
-          "configDigest": "0000000000000000000000000000000000000000000000000000000000000000"
+          "configDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+          "systemLoad": {
+            "workers": 2,
+            "cpus": 4,
+            "samples": 3,
+            "saturatedPercent": 0,
+            "peakCpuPercent": 41,
+            "peakEventLoopDelayMs": 12
+          }
         }
       ]
     },
@@ -66,22 +97,8 @@
         "environment": "test",
         "engine": {
           "name": "playwright",
-          "version": "1.0.0",
-          "spiVersion": 1
-        },
-        "capabilities": [
-          "actions",
-          "artifacts",
-          "location",
-          "observation",
-          "state",
-          "web"
-        ],
-        "artifactCapabilities": [
-          "screenshot",
-          "video"
-        ],
-        "stateCapability": true
+          "version": "1.0.0"
+        }
       }
     ],
     "serialGroups": [
@@ -655,6 +672,33 @@
           "cause": "todo",
           "reason": "todo"
         }
+      },
+      {
+        "id": "abababababababababababababababababababababababababababababababab",
+        "testId": "tests/example.e2e.ts::opens%20the%20developer%20tools",
+        "kind": "test",
+        "tags": [],
+        "declarationIndex": 6,
+        "titlePath": [
+          "opens the developer tools"
+        ],
+        "file": "tests/example.e2e.ts",
+        "source": {
+          "file": "tests/example.e2e.ts",
+          "line": 30,
+          "column": 1
+        },
+        "targetId": "web",
+        "platform": "web",
+        "agent": "default",
+        "repeat": 0,
+        "selected": false,
+        "status": "skipped",
+        "attempts": [],
+        "skip": {
+          "cause": "target-unavailable",
+          "reason": "test declares targets [devtools]"
+        }
       }
     ],
     "errors": [
@@ -673,7 +717,7 @@
       }
     ],
     "summary": {
-      "discovered": 6,
+      "discovered": 7,
       "selected": 4,
       "executed": 3,
       "passed": 1,

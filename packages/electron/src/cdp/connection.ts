@@ -1,16 +1,9 @@
-/**
- * The DevTools protocol on the wire: one connection to a browser or a Node
- * inspector, and the flat sessions of the targets attached over it. Commands
- * and events are typed by `devtools-protocol`.
- */
-
 import type { Readable, Writable } from 'node:stream';
 import type { ProtocolMapping } from 'devtools-protocol/types/protocol-mapping.js';
 
 type Commands = ProtocolMapping.Commands;
 type Events = ProtocolMapping.Events;
 
-/** A protocol command's failure: the method that failed and the protocol's own error code. */
 export class ProtocolError extends Error {
   readonly method: string;
   readonly code: number | undefined;
@@ -23,7 +16,6 @@ export class ProtocolError extends Error {
   }
 }
 
-/** Carries whole protocol messages in both directions. */
 export interface Transport {
   send(message: string): void;
   onMessage(handler: (message: string) => void): void;
@@ -47,7 +39,6 @@ interface Pending {
   readonly sessionId: string;
 }
 
-/** One message off the wire, or undefined for one that is not a protocol message. */
 function readMessage(raw: string): Message | undefined {
   const parsed: unknown = JSON.parse(raw);
   if (typeof parsed !== 'object' || parsed === null) return undefined;
@@ -63,11 +54,6 @@ function readMessage(raw: string): Message | undefined {
   };
 }
 
-/**
- * The pipe a browser started with `--remote-debugging-pipe` reads commands
- * from (its fd 3) and writes to (its fd 4): JSON messages, each ended by a
- * NUL byte. No port is opened, so no other process can connect.
- */
 export function pipeTransport(write: Writable, read: Readable): Transport {
   const messageHandlers: ((message: string) => void)[] = [];
   const closeHandlers: (() => void)[] = [];
@@ -77,7 +63,7 @@ export function pipeTransport(write: Writable, read: Readable): Transport {
     let end = chunk.indexOf(0);
     while (end !== -1) {
       buffered.push(chunk.subarray(start, end));
-      const message = Buffer.concat(buffered).toString('utf8');
+      const message = (buffered.length === 1 ? buffered[0]! : Buffer.concat(buffered)).toString('utf8');
       buffered = [];
       for (const handler of messageHandlers) handler(message);
       start = end + 1;
@@ -85,7 +71,6 @@ export function pipeTransport(write: Writable, read: Readable): Transport {
     }
     if (start < chunk.length) buffered.push(chunk.subarray(start));
   });
-  // Either half ending or failing ends the connection: a command the browser can no longer read has no answer coming.
   const closed = (): void => {
     for (const handler of closeHandlers) handler();
   };
@@ -106,7 +91,6 @@ export function pipeTransport(write: Writable, read: Readable): Transport {
   };
 }
 
-/** A WebSocket endpoint, such as the one a Node inspector listens on; rejects when it cannot be reached within `timeoutMs`. */
 export async function webSocketTransport(url: string, timeoutMs: number): Promise<Transport> {
   const socket = new WebSocket(url);
   await new Promise<void>((resolve, reject) => {
@@ -131,13 +115,7 @@ export async function webSocketTransport(url: string, timeoutMs: number): Promis
   };
 }
 
-/**
- * One connection. Sessions are flat (`Target.attachToTarget` with
- * `flatten: true`): every target's traffic shares the transport and is
- * routed by its session id.
- */
 export class Connection {
-  /** The session of the endpoint itself: the browser, or a Node process. */
   readonly root: Session;
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
@@ -151,7 +129,6 @@ export class Connection {
       try {
         message = readMessage(raw);
       } catch {
-        // A frame that is not JSON means the stream is out of step, and no later answer can be trusted.
         this.close();
         return;
       }
@@ -160,7 +137,6 @@ export class Connection {
     transport.onClose(() => this.handleClose());
   }
 
-  /** The session of an attached target, by the id `Target.attachToTarget` answered with. */
   session(sessionId: string): Session {
     let session = this.sessions.get(sessionId);
     if (session === undefined) {
@@ -179,7 +155,6 @@ export class Connection {
     });
   }
 
-  /** Closes the transport; every pending command fails. */
   close(): void {
     this.transport.close();
     this.handleClose();
@@ -200,7 +175,6 @@ export class Connection {
     session?.emit(message.method, message.params ?? {});
   }
 
-  /** Drops a detached session. The browser never answers its pending commands, so they fail here rather than hang. */
   private forget(sessionId: string): void {
     const session = this.sessions.get(sessionId);
     this.sessions.delete(sessionId);
@@ -222,7 +196,6 @@ export class Connection {
   }
 }
 
-/** One flat protocol session: the endpoint itself (an empty id) or an attached target. */
 export class Session {
   private detached = false;
   private readonly listeners = new Map<string, Set<(params: never) => void>>();
@@ -237,7 +210,6 @@ export class Session {
     return this.connection.send(method, params[0], this.id) as Promise<Commands[M]['returnType']>;
   }
 
-  /** Listens for a protocol event of this session; returns the unsubscribe. */
   on<E extends keyof Events>(event: E, handler: (params: Events[E][0]) => void): () => void {
     let handlers = this.listeners.get(event);
     if (handlers === undefined) {
@@ -250,6 +222,10 @@ export class Session {
 
   emit(event: string, params: unknown): void {
     for (const handler of this.listeners.get(event) ?? []) (handler as (params: unknown) => void)(params);
+  }
+
+  isDetached(): boolean {
+    return this.detached;
   }
 
   markDetached(): void {

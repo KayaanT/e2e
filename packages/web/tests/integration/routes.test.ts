@@ -1,28 +1,13 @@
-/**
- * Route decisions against a server that counts what reaches it: `continue`
- * goes to the network past every other route and carries the configured
- * headers itself (to the app's origin and the one `credentialOrigins` lists,
- * not another port on the same host), `fallback` hands the request to the
- * route before it, the overrides each decision implements reach the wire,
- * and an option it does not implement fails the next step instead of being
- * dropped. Method-narrowed patterns (`{ method, url }`) match one method and
- * step aside for older routes otherwise, on `route` and `waitForResponse`.
- * Also the one call beside routing that takes a URL the same way: a relative
- * cookie URL.
- */
-
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { EventEmitter } from 'node:events';
-import type { Download, Page } from 'playwright-core';
-import { TestError, type EngineFixtureContext } from '@e2e-dev/core/engine';
-import { PlaywrightSurface } from '../../src/surface.ts';
-import { createBrowserFixture, type Browser, type WebRoute } from '../../src/browser.ts';
-import { ignoreTrace, noSecrets } from '../helpers/secrets.ts';
+import { EngineError, TestError, type EngineStepFactory } from '@e2e-dev/core/engine';
+import type { WebRoute } from '../../src/browser.ts';
+import { urlResolver } from '../../src/page-members.ts';
+import { drive, appAt, driverOf, call, openHandle, chromiumOf, startWorker, testPage, testStep, type OpenedHandle, type RecordedStep, type Driver, type AnySurface, type AnyWorker, type TestPage } from '../helpers/harness.ts';
 
 interface Echo {
   readonly path: string;
@@ -31,13 +16,8 @@ interface Echo {
   readonly body: string;
 }
 
-/** Every byte value once, which no text decoding keeps intact. */
 const ALL_BYTES = Uint8Array.from({ length: 256 }, (_, index) => index);
 
-/**
- * `/echo` answers with what it received; `/api/*` answers `network:<path>`;
- * `/binary` answers `ALL_BYTES`. Every request is counted by path.
- */
 function startCountingServer(hits: Map<string, number>): Promise<{ server: Server; port: number }> {
   const server = createServer((request, response) => {
     const pathname = new URL(request.url ?? '/', 'http://host').pathname;
@@ -59,6 +39,10 @@ function startCountingServer(hits: Map<string, number>): Promise<{ server: Serve
         'content-length': '4096',
       });
       response.write(Buffer.alloc(1024, 'x'));
+      return;
+    }
+    if (pathname === '/stalled-nav') {
+      response.writeHead(200, { 'content-type': 'text/html' });
       return;
     }
     if (pathname === '/echo') {
@@ -84,111 +68,85 @@ function startCountingServer(hits: Map<string, number>): Promise<{ server: Serve
 }
 
 describe('browser route and waitForResponse decisions', () => {
-  let surface: PlaywrightSurface;
+  let surface: AnySurface;
+  let worker: AnyWorker;
+  let opened: OpenedHandle;
   const projectRoot = mkdtempSync(path.join(tmpdir(), 'e2e-routes-'));
-  const signal = new AbortController().signal;
   const hits = new Map<string, number>();
-  const attached: string[] = [];
-  /** The fixture operations the browser was built with, for step-label checks. */
-  const operations = new Map<string, unknown>();
-  /** The app's server, then the unlisted and listed ports. */
+  const steps: RecordedStep[] = [];
   let server: Server;
   let servers: Server[];
   let origin: string;
   let otherOrigin: string;
-  /** Another port on the app's host: the same site, another origin, not listed. */
   let unlistedOrigin: string;
-  /** A third port on the app's host, in `credentialOrigins`. */
   let listedOrigin: string;
-  let page: Page;
-  let browser: Browser;
-
-  /** The harness's navigation rule: relative to the base, only http(s) and the exact `about:blank` admitted. */
-  const resolveUrl = (url: string): string => {
-    const resolved = new URL(url, `${origin}/`);
-    if (!['http:', 'https:'].includes(resolved.protocol) && resolved.href !== 'about:blank') {
-      throw new TestError('POLICY_DENIED', `forbidden URL scheme: ${resolved.protocol}`);
-    }
-    return resolved.href;
-  };
+  let page: TestPage;
+  const root = () => chromiumOf(surface).cookieJar().root;
+  let browser: Driver;
 
   beforeAll(async () => {
     const [started, unlisted, listed] = await Promise.all([startCountingServer(hits), startCountingServer(hits), startCountingServer(hits)]);
     server = started.server;
     servers = [server, unlisted.server, listed.server];
     origin = `http://127.0.0.1:${started.port}`;
-    // The same server under another host name: another origin.
     otherOrigin = `http://localhost:${started.port}`;
     unlistedOrigin = `http://127.0.0.1:${unlisted.port}`;
     listedOrigin = `http://127.0.0.1:${listed.port}`;
-    surface = new PlaywrightSurface({ headers: { 'X-Gate': 'open-sesame' }, credentialOrigins: [listedOrigin] });
     writeFileSync(path.join(projectRoot, 'quote.json'), '{"cents":4200}\n');
-    await surface.init({ runId: 'routes', targetName: 'web', projectRoot, app: { origin, site: '127.0.0.1' },
-      env: {}, headed: false, workerSlot: 0, signal, log: () => undefined });
+    ({ worker } = await startWorker({ headers: { 'X-Gate': 'open-sesame' }, credentialOrigins: [listedOrigin] }, { projectRoot, app: appAt(`${origin}/`) }));
   });
 
   beforeEach(async () => {
     hits.clear();
-    attached.length = 0;
-    operations.clear();
-    await surface.startAttempt({ attemptId: 'routes', artifactsDir: projectRoot, signal, resolveSecret: noSecrets, ...ignoreTrace });
-    page = await surface.ensurePage();
+    steps.length = 0;
+    opened = await openHandle(worker);
+    surface = opened.handle;
+    page = await testPage(surface);
     await page.goto(`${origin}/`);
-    browser = createBrowserFixture(surface, {
-      app: { origin, site: '127.0.0.1', resolveUrl },
-      operation: (timeoutMs = 5_000) => ({ signal, timeoutMs, runId: 'routes', attemptId: 'routes', origin: 'test' }),
-      timeouts: { test: 5_000, assertion: 5_000 },
-      expectable: (target: object) => target,
-      fixture: (name: string, target: object, definitions: unknown) => {
-        operations.set(name, definitions);
-        return target;
-      },
-      attachArtifact: (_kind: string, relative: string) => attached.push(relative),
-    } as unknown as EngineFixtureContext);
+    browser = driverOf(surface, steps);
   });
 
   afterEach(async () => {
-    await surface.endAttempt({ signal, timeoutMs: 5_000 });
+    await opened.close();
   });
 
   afterAll(async () => {
-    await surface.dispose({ signal, timeoutMs: 5_000 });
+    await worker.dispose({ signal: AbortSignal.timeout(5_000) });
     await Promise.all(servers.map((each) => new Promise<void>((resolve) => each.close(() => resolve()))));
     rmSync(projectRoot, { recursive: true, force: true });
   });
 
-  /** Fetches `url` from the page; a failed fetch reads as `failed`. */
   const fetchText = (url: string): Promise<string> =>
     page.evaluate((target) => fetch(target).then((reply) => reply.text(), () => 'failed'), url);
 
-  /** Fetches `url` from the page and returns its response headers and body. */
   const fetchReply = (url: string): Promise<{ contentType: string | null; body: string }> =>
     page.evaluate(async (target) => {
       const reply = await fetch(target);
       return { contentType: reply.headers.get('content-type'), body: await reply.text() };
     }, url);
 
-  /** Fetches `url` from the page and returns its body bytes. */
   const fetchBytes = async (url: string): Promise<number[]> =>
     page.evaluate((target) => fetch(target).then(async (reply) => [...new Uint8Array(await reply.arrayBuffer())]), url);
 
-  /** Fetches `url` from the page and parses what `/echo` received. */
   const fetchEcho = async (url: string, init?: { method: string; body: string }): Promise<Echo> =>
     JSON.parse(
       await page.evaluate(([target, options]) => fetch(target!, options).then((reply) => reply.text()), [url, init] as const),
     ) as Echo;
 
-  /** Calls a decision the way a JavaScript caller can: any argument, typed or not. */
   const untyped = <T,>(decide: (...args: never[]) => Promise<T>, ...args: unknown[]): Promise<T> =>
     (decide as (...rest: unknown[]) => Promise<T>)(...args);
 
-  /** Waits for the latched route failure the next step reports. */
-  const nextStepFailure = (): Promise<unknown> => browser.url().then(() => undefined, (error: unknown) => error);
+  const reportedFailure = async (): Promise<unknown> => {
+    await surface.flush(call());
+    expect(opened.errors).toHaveLength(1);
+    return opened.errors[0];
+  };
 
   it('fetches upstream once, keeps configured headers, then fulfills an amended response', async () => {
     await browser.route('**/echo', async route => {
       const upstream = await route.fetch();
       expect(upstream.status).toBe(200);
+      expect([upstream.ok, upstream.statusText]).toEqual([true, 'OK']);
       expect(upstream.url).toBe(`${origin}/echo`);
       expect(upstream.headers['content-type']).toContain('application/json');
       const echo = await upstream.json<Echo>();
@@ -201,17 +159,12 @@ describe('browser route and waitForResponse decisions', () => {
   });
 
   it('keeps upstream metadata when the native API response body is unavailable', async () => {
-    const context = page.context();
-    const register = context.route.bind(context);
-    const spy = vi.spyOn(context, 'route').mockImplementation((url, handler, options) => register(url, async (route, request) => {
-      const fetch = route.fetch.bind(route);
-      route.fetch = async (...args) => {
-        const response = await fetch(...args);
-        await response.dispose();
-        return response;
-      };
-      await handler(route, request);
-    }, options));
+    const fetch = globalThis.fetch;
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (...args) => {
+      const response = await fetch(...args);
+      await response.body?.cancel();
+      return response;
+    });
     try {
       await browser.route('**/echo', async route => {
         const upstream = await route.fetch();
@@ -233,6 +186,7 @@ describe('browser route and waitForResponse decisions', () => {
     await browser.route('**/redirect', async route => {
       const upstream = await route.fetch();
       expect(upstream.status).toBe(302);
+      expect([upstream.ok, upstream.statusText]).toEqual([false, 'Found']);
       expect(upstream.headers['location']).toBe('/echo');
       await route.fulfill({ body: 'inspected redirect' });
     });
@@ -242,27 +196,17 @@ describe('browser route and waitForResponse decisions', () => {
   });
 
   it('hands timeout 0 to the operation as a budget only the test deadline caps, and refuses a negative one', async () => {
-    const asked: (number | undefined)[] = [];
-    const recording = createBrowserFixture(surface, {
-      app: { site: '127.0.0.1', resolveUrl },
-      operation: (timeoutMs?: number) => {
-        asked.push(timeoutMs);
-        return { signal, timeoutMs: Math.min(timeoutMs ?? 5_000, 5_000), runId: 'routes', attemptId: 'routes', origin: 'test' };
-      },
-      timeouts: { test: 5_000, action: 5_000, assertion: 5_000 },
-      expectable: (target: object) => target,
-      fixture: (_name: string, target: object) => target,
-      attachArtifact: () => undefined,
-    } as unknown as EngineFixtureContext);
-    await recording.goto(`${origin}/`, { timeout: 0 });
-    await recording.waitForURL(`${origin}/`, { timeout: 0 });
-    expect(asked.slice(0, 2)).toEqual([Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY]);
-    for (const call of [
-      async () => recording.goto(`${origin}/`, { timeout: -1 }),
-      async () => recording.waitForURL(`${origin}/`, { timeout: Number.NaN }),
+    const asked: RecordedStep[] = [];
+    const recording = drive(surface, testStep(asked), urlResolver(surface.worker.app));
+    await recording.shown.navigate(`${origin}/`, { timeout: 0 });
+    await recording.shown.waitForURL(`${origin}/`, { timeout: 0 });
+    expect(asked.slice(0, 2).map((step) => step.timeoutMs)).toEqual([Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY]);
+    for (const attempt of [
+      async () => recording.shown.navigate(`${origin}/`, { timeout: -1 }),
+      async () => recording.shown.waitForURL(`${origin}/`, { timeout: Number.NaN }),
       async () => recording.waitForDownload(async () => undefined, { timeout: Number.POSITIVE_INFINITY }),
     ]) {
-      await expect(call()).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+      await expect(attempt()).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     }
   });
 
@@ -273,11 +217,24 @@ describe('browser route and waitForResponse decisions', () => {
   });
 
   it('removes a multi-download listener after an incomplete trigger times out', async () => {
-    const listeners = (page as unknown as EventEmitter).listenerCount('download');
+    using off = vi.spyOn(root(), 'off');
     await expect(browser.waitForDownloads(async () => undefined, { count: 2, timeout: 30 })).rejects.toMatchObject({
       code: 'ACTION_FAILED', message: expect.stringContaining('0 of 2 downloads'),
     });
-    expect((page as unknown as EventEmitter).listenerCount('download')).toBe(listeners);
+    expect(off).toHaveBeenCalledWith('Browser.downloadWillBegin', expect.any(Function));
+  });
+
+  it('reports the downloads it waited for when the call budget runs out before the wait does', async () => {
+    const budget = new AbortController();
+    const step: EngineStepFactory = (_options, run) => (...args) =>
+      run({ signal: budget.signal, timeoutMs: 5_000, origin: 'test' }, ...args);
+    const timing = drive(surface, step, urlResolver(surface.worker.app));
+    const trigger = async (): Promise<void> => {
+      budget.abort(new EngineError('OPERATION_TIMEOUT', 'the operation exceeded its 5000ms budget', { retryable: false }));
+    };
+    await expect(timing.waitForDownloads(trigger, { count: 2 })).rejects.toMatchObject({
+      code: 'ACTION_FAILED', message: expect.stringContaining('0 of 2 downloads'),
+    });
   });
 
   it.each(['waitForDownload', 'waitForDownloads'] as const)('%s bounds saving a download whose HTTP body never finishes', async (method) => {
@@ -287,9 +244,10 @@ describe('browser route and waitForResponse decisions', () => {
       link.textContent = 'Stream';
       document.body.append(link);
     });
-    const baseline = (page as unknown as EventEmitter).listenerCount('download');
-    let download: Download | undefined;
-    page.once('download', (value) => { download = value; });
+    using off = vi.spyOn(root(), 'off');
+    let guid: string | undefined;
+    const unsubscribe = root().on('Browser.downloadWillBegin', (value) => { guid = value.guid; });
+    using sent = vi.spyOn(root(), 'send');
     const trigger = () => page.evaluate(() => document.querySelector<HTMLAnchorElement>('a')!.click());
     const work = method === 'waitForDownload'
       ? browser.waitForDownload(trigger, { timeout: 500 })
@@ -300,13 +258,14 @@ describe('browser route and waitForResponse decisions', () => {
         work.then(() => 'completed', (cause: unknown) => cause),
         new Promise((resolve) => { timer = setTimeout(() => resolve('still pending'), 1500); }),
       ]);
-      expect(download).toBeDefined();
+      expect(guid).toBeDefined();
+      expect(sent).toHaveBeenCalledWith('Browser.cancelDownload', expect.objectContaining({ guid }));
       expect(result).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('did not finish') });
-      expect((page as unknown as EventEmitter).listenerCount('download')).toBe(baseline);
+      expect(off).toHaveBeenCalledWith('Browser.downloadWillBegin', expect.any(Function));
     } finally {
       clearTimeout(timer);
       server.closeAllConnections();
-      await download?.cancel();
+      unsubscribe();
       await work.catch(() => undefined);
     }
   });
@@ -318,9 +277,10 @@ describe('browser route and waitForResponse decisions', () => {
       link.textContent = 'Pending';
       document.body.append(link);
     });
-    const listeners = (page as unknown as EventEmitter).listenerCount('download');
-    let download: Download | undefined;
-    page.once('download', (value) => { download = value; });
+    using off = vi.spyOn(root(), 'off');
+    let guid: string | undefined;
+    const unsubscribe = root().on('Browser.downloadWillBegin', (value) => { guid = value.guid; });
+    using sent = vi.spyOn(root(), 'send');
     let release!: () => void;
     const pending = new Promise<void>((resolve) => { release = resolve; });
     const trigger = async (): Promise<void> => {
@@ -337,26 +297,118 @@ describe('browser route and waitForResponse decisions', () => {
         new Promise((resolve) => { timer = setTimeout(() => resolve('still pending'), 1500); }),
       ]);
       expect(result).toMatchObject({ code: 'ACTION_FAILED' });
-      expect(download).toBeDefined();
-      expect((page as unknown as EventEmitter).listenerCount('download')).toBe(listeners);
-      expect(await download!.failure()).toMatch(/cancel/);
+      expect(guid).toBeDefined();
+      expect(sent).toHaveBeenCalledWith('Browser.cancelDownload', expect.objectContaining({ guid }));
+      expect(off).toHaveBeenCalledWith('Browser.downloadWillBegin', expect.any(Function));
       release();
       await work.catch(() => undefined);
-      expect(attached).toEqual([]);
+      expect(opened.events.filter((event) => event.type === 'download')).toEqual([]);
     } finally {
       clearTimeout(timer);
       release();
       server.closeAllConnections();
-      await download?.cancel();
+      unsubscribe();
       await work.catch(() => undefined);
     }
   });
 
+  it('waitForDownload rejects an unfinished action navigation on timeout without running later trigger steps', async () => {
+    await browser.shown.navigate('/');
+    await page.evaluate(() => {
+      const link = document.createElement('a');
+      link.href = '/stalled-nav';
+      link.textContent = 'Stalled navigation';
+      document.body.append(link);
+    });
+    const [link] = await surface.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'link', exact: true }, name: { kind: 'string', value: 'Stalled navigation', exact: true } } }, call({ timeoutMs: 5_000 }));
+    let continued = false;
+    let innerError: unknown;
+    try {
+      await expect(browser.waitForDownload(async () => {
+        try {
+          await surface.perform(link!.ref, { kind: 'tap' }, call({ timeoutMs: 5_000 }));
+          continued = true;
+        } catch (cause) {
+          innerError = cause;
+          throw cause;
+        }
+      }, { timeout: 250 })).rejects.toMatchObject({
+        code: 'ACTION_FAILED',
+        message: expect.stringContaining('exceeded its timeout'),
+      });
+      expect(continued).toBe(false);
+      expect(innerError).toBeDefined();
+    } finally {
+      server.closeAllConnections();
+    }
+  });
+
+  it('waitForDownload aborts delayed trigger input so a timed-out trigger never clicks a late-mounted link', async () => {
+    await browser.shown.navigate('/');
+    await page.evaluate(() => {
+      (window as unknown as { lateClicked: boolean }).lateClicked = false;
+      setTimeout(() => {
+        const btn = document.createElement('button');
+        btn.textContent = 'Late download';
+        btn.addEventListener('click', () => { (window as unknown as { lateClicked: boolean }).lateClicked = true; });
+        document.body.append(btn);
+      }, 300);
+    });
+    await expect(browser.waitForDownload(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      const [btn] = await surface.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true }, name: { kind: 'string', value: 'Late download', exact: true } } }, call({ timeoutMs: 2_000 }));
+      if (btn !== undefined) await surface.perform(btn.ref, { kind: 'tap' }, call({ timeoutMs: 2_000 }));
+    }, { timeout: 150 })).rejects.toMatchObject({
+      code: 'ACTION_FAILED',
+      message: expect.stringContaining('exceeded its timeout'),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(await page.evaluate(() => (window as unknown as { lateClicked: boolean }).lateClicked)).toBe(false);
+  });
+
+  it('saves each server-chosen name as one plain, numbered file inside the handle\'s folder, and reports a copy', async () => {
+    const hostile = ['../../escape.txt', '..', '/etc/cron.d/job', 'C:\\Windows\\win.ini', 'report.pdf:hidden-stream'];
+    await page.evaluate((count) => {
+      for (let index = 0; index < count; index += 1) {
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(new Blob([`body ${index}`]));
+        link.download = `file-${index}.txt`;
+        link.id = `download-${index}`;
+        link.textContent = 'Download';
+        document.body.append(link);
+      }
+    }, hostile.length);
+    const reportRaw = root().on('Browser.downloadWillBegin', (download) => {
+      download.suggestedFilename = hostile[Number(/\d+/.exec(download.suggestedFilename)![0])]!;
+    });
+    try {
+      const files = await browser.waitForDownloads(async () => {
+        for (const index of hostile.keys()) await page.evaluate((id) => document.getElementById(id)!.click(), `download-${index}`);
+      }, { count: hostile.length });
+      expect(files.map((file) => file.suggestedFilename)).toEqual(hostile);
+      const folder = path.dirname(files[0]!.path);
+      expect(path.dirname(folder)).toBe(surface.dir);
+      for (const [index, file] of files.entries()) {
+        expect(path.dirname(file.path), file.suggestedFilename).toBe(folder);
+        expect(path.basename(file.path), file.suggestedFilename).toMatch(new RegExp(`^${index + 1}-[A-Za-z0-9._-]{1,64}$`));
+        expect(readFileSync(file.path, 'utf8')).toBe(`body ${index}`);
+      }
+      for (const file of files) rmSync(file.path);
+      const reported = opened.events.flatMap((event) => event.type === 'download' ? [event] : []);
+      expect(reported.map((event) => event.suggestedFilename)).toEqual(hostile);
+      for (const [index, event] of reported.entries()) {
+        expect(await event.data.text(), event.suggestedFilename).toBe(`body ${index}`);
+      }
+    } finally {
+      reportRaw();
+    }
+  });
+
   it('keeps a trigger error and removes the multi-download listener immediately', async () => {
-    const listeners = (page as unknown as EventEmitter).listenerCount('download');
+    using off = vi.spyOn(root(), 'off');
     const failure = new TestError('ASSERTION_FAILED', 'trigger assertion');
     await expect(browser.waitForDownloads(async () => { throw failure; }, { count: 2, timeout: 30 })).rejects.toBe(failure);
-    expect((page as unknown as EventEmitter).listenerCount('download')).toBe(listeners);
+    expect(off).toHaveBeenCalledWith('Browser.downloadWillBegin', expect.any(Function));
   });
 
   it('clears every test route, keeps configured headers, and can register again', async () => {
@@ -381,13 +433,251 @@ describe('browser route and waitForResponse decisions', () => {
       else if (dialog.type === 'confirm') await dialog.dismiss();
       else await dialog.accept();
     });
-    const answers = await browser.evaluate(() => {
+    const answers = await browser.shown.evaluate(() => {
       window.alert('same message');
       return { confirmed: window.confirm('same message'), prompt: window.prompt('same message') };
     });
     expect(kinds).toEqual(['alert', 'confirm', 'prompt']);
     expect(answers).toEqual({ confirmed: false, prompt: 'typed answer' });
     await off();
+  });
+
+  it('completes a click when a beforeunload dialog is dismissed', async () => {
+    await browser.route('/draft', (route) => route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html>
+        <title>Draft</title>
+        <input id="note" type="text">
+        <a id="leave" href="${origin}/other">Leave</a>
+        <script>
+          window.addEventListener('beforeunload', (event) => {
+            event.preventDefault();
+            event.returnValue = '';
+          });
+        </script>`,
+    }));
+    await browser.shown.navigate('/draft');
+    const seen: string[] = [];
+    const off = await browser.onDialog(async (dialog) => {
+      seen.push(dialog.type);
+      await dialog.dismiss();
+    });
+    try {
+      const [input] = await surface.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'textbox', exact: true } } }, call({ timeoutMs: 5_000 }));
+      await surface.perform(input!.ref, { kind: 'fill', value: 'unsaved', sensitive: false }, call({ timeoutMs: 5_000 }));
+      const [link] = await surface.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'link', exact: true } } }, call({ timeoutMs: 5_000 }));
+      await surface.perform(link!.ref, { kind: 'tap' }, call({ timeoutMs: 5_000 }));
+      expect(seen).toEqual(['beforeunload']);
+      expect(await browser.shown.url()).toBe(`${origin}/draft`);
+      expect(await browser.shown.title()).toBe('Draft');
+    } finally {
+      await off();
+    }
+  });
+
+  it('finishes an action when the page opens a dialog right after it and the handler answers later', async () => {
+    let answer = (): void => undefined;
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const seen: string[] = [];
+    const off = await browser.onDialog(async (dialog) => {
+      seen.push(dialog.message);
+      await answered;
+      await dialog.accept();
+    });
+    const tab = chromiumOf(surface).target(undefined).page;
+    let gateReached = (): void => undefined;
+    const gated = new Promise<void>((resolve) => {
+      gateReached = resolve;
+    });
+    using send = vi.spyOn(tab.session, 'send');
+    await browser.route('**/gate', async (route) => {
+      const sentBefore = send.mock.calls.length;
+      gateReached();
+      await expect.poll(() => send.mock.calls.slice(sentBefore).some(([method]) => method === 'Page.enable'), { timeout: 5_000 }).toBe(true);
+      await route.fulfill({ body: 'saved' });
+    });
+    try {
+      await tab.afterAction(async () => {
+        await page.evaluate(() => {
+          setTimeout(() => {
+            const request = new XMLHttpRequest();
+            request.open('GET', '/gate', false);
+            request.send();
+            alert(request.responseText);
+          }, 0);
+        });
+        await gated;
+      }, 2_000, new AbortController().signal);
+      expect(seen).toEqual(['saved']);
+      expect(tab.hasOpenDialog()).toBe(true);
+    } finally {
+      answer();
+      await off();
+    }
+    await expect.poll(() => tab.hasOpenDialog(), { timeout: 5_000 }).toBe(false);
+  });
+
+  it('finishes an action on the new page when the handler accepts a dialog at once and the page navigates', async () => {
+    const off = await browser.onDialog('accept');
+    const tab = chromiumOf(surface).target(undefined).page;
+    let gateReached = (): void => undefined;
+    const gated = new Promise<void>((resolve) => {
+      gateReached = resolve;
+    });
+    using send = vi.spyOn(tab.session, 'send');
+    await browser.route('**/gate', async (route) => {
+      const sentBefore = send.mock.calls.length;
+      gateReached();
+      await expect.poll(() => send.mock.calls.slice(sentBefore).some(([method]) => method === 'Page.enable'), { timeout: 5_000 }).toBe(true);
+      await route.fulfill({ body: 'go?' });
+    });
+    try {
+      await tab.afterAction(async () => {
+        await page.evaluate(() => {
+          setTimeout(() => {
+            const request = new XMLHttpRequest();
+            request.open('GET', '/gate', false);
+            request.send();
+            if (confirm(request.responseText)) location.href = '/next';
+          }, 0);
+        });
+        await gated;
+      }, 2_000, new AbortController().signal);
+      expect(tab.hasOpenDialog()).toBe(false);
+      expect(await browser.shown.url()).toBe(`${origin}/next`);
+    } finally {
+      await off();
+    }
+  });
+
+  it('reports ACTION_FAILED when navigate is cancelled by a dismissed beforeunload dialog', async () => {
+    await browser.route('/draft-nav', (route) => route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html>
+        <title>Draft Nav</title>
+        <input id="note" type="text">
+        <script>
+          window.addEventListener('beforeunload', (event) => {
+            event.preventDefault();
+            event.returnValue = '';
+          });
+        </script>`,
+    }));
+    await browser.shown.navigate('/draft-nav');
+    const seen: string[] = [];
+    const off = await browser.onDialog(async (dialog) => {
+      seen.push(dialog.type);
+      await dialog.dismiss();
+    });
+    try {
+      const [input] = await surface.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'textbox', exact: true } } }, call({ timeoutMs: 5_000 }));
+      await surface.perform(input!.ref, { kind: 'fill', value: 'unsaved', sensitive: false }, call({ timeoutMs: 5_000 }));
+      await expect(browser.shown.navigate('/other')).rejects.toMatchObject({
+        code: 'ACTION_FAILED',
+        message: expect.stringContaining('net::ERR_ABORTED'),
+      });
+      expect(seen).toEqual(['beforeunload']);
+      await expect(browser.shown.reload()).rejects.toMatchObject({
+        code: 'ACTION_FAILED',
+        message: expect.stringContaining('net::ERR_ABORTED'),
+      });
+      expect(seen.every((type) => type === 'beforeunload')).toBe(true);
+      expect(await browser.shown.url()).toBe(`${origin}/draft-nav`);
+    } finally {
+      await off();
+    }
+  });
+
+  it('reports ACTION_FAILED when back() is cancelled by a dismissed beforeunload dialog even if beforeunload calls replaceState', async () => {
+    await browser.route('/draft-back', (route) => route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html>
+        <title>Draft Back</title>
+        <input id="note" type="text">
+        <script>
+          window.addEventListener('beforeunload', (event) => {
+            history.replaceState(null, '', '/draft-back?dirty=1');
+            event.preventDefault();
+            event.returnValue = '';
+          });
+        </script>`,
+    }));
+    await browser.shown.navigate('/');
+    await browser.shown.navigate('/draft-back');
+    const seen: string[] = [];
+    const off = await browser.onDialog(async (dialog) => {
+      seen.push(dialog.type);
+      await dialog.dismiss();
+    });
+    try {
+      const [input] = await surface.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'textbox', exact: true } } }, call({ timeoutMs: 5_000 }));
+      await surface.perform(input!.ref, { kind: 'fill', value: 'unsaved', sensitive: false }, call({ timeoutMs: 5_000 }));
+      await expect(browser.shown.back()).rejects.toMatchObject({
+        code: 'ACTION_FAILED',
+        message: expect.stringContaining('net::ERR_ABORTED'),
+      });
+      expect(seen).toEqual(['beforeunload']);
+      expect(await browser.shown.url()).toContain('/draft-back');
+    } finally {
+      await off();
+    }
+  });
+
+  it('does not abort reload when a second navigation triggers a dismissed beforeunload after commit', async () => {
+    let releaseImage!: () => void;
+    const imageReady = new Promise<void>((resolve) => { releaseImage = resolve; });
+    await browser.route('/reload-commit-then-beforeunload', (route) => route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html>
+        <title>Reload Committed</title>
+        <input id="note" type="text">
+        <img src="/slow-reload-pixel.png">
+        <script>
+          window.addEventListener('beforeunload', (event) => {
+            event.preventDefault();
+            event.returnValue = '';
+          });
+        </script>`,
+    }));
+    let slowCount = 0;
+    await browser.route('**/slow-reload-pixel.png', async (route) => {
+      slowCount += 1;
+      if (slowCount === 2) await imageReady;
+      await route.fulfill({ status: 200, contentType: 'image/png', body: '' });
+    });
+    await browser.shown.navigate('/reload-commit-then-beforeunload');
+    const seen: string[] = [];
+    const off = await browser.onDialog(async (dialog) => {
+      seen.push(`${dialog.type}:${await browser.shown.title()}`);
+      await dialog.dismiss();
+    });
+    try {
+      const reloading = browser.shown.reload();
+      await vi.waitFor(() => expect(slowCount).toBe(2));
+      const [input] = await surface.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'textbox', exact: true } } }, call({ timeoutMs: 5_000 }));
+      await surface.perform(input!.ref, { kind: 'fill', value: 'dirty', sensitive: false }, call({ timeoutMs: 5_000 }));
+      await page.evaluate(() => { setTimeout(() => { location.href = '/other'; }, 0); });
+      await vi.waitFor(() => expect(seen).toEqual(['beforeunload:']));
+      releaseImage();
+      await reloading;
+      expect(await browser.shown.title()).toBe('Reload Committed');
+    } finally {
+      releaseImage();
+      await off();
+    }
+  });
+
+  it('succeeds on reload when a route aborts only a subresource', async () => {
+    await browser.route('/gallery', (route) => route.fulfill({
+      contentType: 'text/html',
+      body: '<!doctype html><title>Gallery</title><img src="/pixel.png">',
+    }));
+    await browser.route('**/pixel.png', (route) => route.abort());
+    await browser.shown.navigate('/gallery');
+    await browser.shown.reload();
+    expect(await browser.shown.title()).toBe('Gallery');
   });
 
   it('answers with the route registered last when two fulfill', async () => {
@@ -397,12 +687,6 @@ describe('browser route and waitForResponse decisions', () => {
     expect(hits.get('/api/quote')).toBeUndefined();
   });
 
-  /**
-   * One grammar: each row answers the same through `route` (a fetch from the
-   * page reaches the handler), `unroute` (the next fetch reaches the
-   * network), and `waitForURL`, `waitForRequest`, and `waitForResponse`,
-   * relative patterns resolved against the app's URL.
-   */
   const SHARED_PATTERNS: readonly (readonly [pattern: string, pathname: string, matches: boolean])[] = [
     ['**/api/quote', '/api/quote', true],
     ['/api/quote', '/api/quote', true],
@@ -412,6 +696,7 @@ describe('browser route and waitForResponse decisions', () => {
     ['**/api/{quote,flags}', '/api/flags', true],
     ['**/api/{quote,flags}', '/api/other', false],
     ['**/api/quote?id=*', '/api/quote?id=7', true],
+    ['/api/archive/..?page=*', '/api/?page=2', true],
     ['**/api/quote?id=?', '/api/quote?id=7', false],
     ['**/api/q?ote', '/api/quote', false],
     ['**/api/my file*', '/api/my%20file.txt', true],
@@ -420,15 +705,14 @@ describe('browser route and waitForResponse decisions', () => {
     ['/api/quote#a*/../flags', '/api/flags', false],
   ];
 
-  /** A miss is that call's timeout; any other rejection fails the row instead of reading as `false`. */
   const missed = (timeoutCode: string) => (error: { readonly code?: string }): false => {
     if (error.code !== timeoutCode) throw error;
     return false;
   };
 
   it.each(SHARED_PATTERNS)('reads %s against %s the same through route and URL, request, and response waits', async (pattern, pathname, expected) => {
-    await browser.goto(pathname);
-    const waited = await browser.waitForURL(pattern, { timeout: 200 }).then(() => true, missed('ASSERTION_FAILED'));
+    await browser.shown.navigate(pathname);
+    const waited = await browser.shown.waitForURL(pattern, { timeout: 200 }).then(() => true, missed('ASSERTION_FAILED'));
     expect(waited, 'waitForURL').toBe(expected);
     await browser.route(pattern, (route) => route.fulfill({ body: 'routed' }));
     expect((await fetchText(`${origin}${pathname}`)) === 'routed', 'route').toBe(expected);
@@ -443,15 +727,7 @@ describe('browser route and waitForResponse decisions', () => {
     expect(body, 'unroute').toBe(`network:${new URL(pathname, origin).pathname}`);
   });
 
-  /** The `browser` fixture on a target with no `app.url`, whose base URL throws as the harness's does. */
-  const noAppUrlBrowser = () => createBrowserFixture(surface, {
-    app: { site: '127.0.0.1', resolveUrl: () => { throw new TestError('APP_URL_REQUIRED', 'this target has no app.url'); } },
-    operation: (timeoutMs?: number) => ({ signal, timeoutMs: Math.min(timeoutMs ?? 5_000, 5_000), runId: 'routes', attemptId: 'routes-no-app' }),
-    timeouts: { test: 5_000, action: 5_000, assertion: 5_000 },
-    expectable: (target: object) => target,
-    fixture: (_fixture: string, target: object) => target,
-    attachArtifact: () => undefined,
-  } as unknown as EngineFixtureContext);
+  const noAppUrlBrowser = () => drive(surface, testStep(), urlResolver(appAt(undefined, { site: '127.0.0.1' })));
 
   it.each([
     ['an absolute URL', (): string | RegExp => `${origin}/api/quote`],
@@ -466,18 +742,18 @@ describe('browser route and waitForResponse decisions', () => {
     expect(response.url).toBe(`${origin}/api/quote`);
     await noAppUrl.unrouteAll();
     await page.goto(`${origin}/api/quote`);
-    await noAppUrl.waitForURL(pattern, { timeout: 1_000 });
+    await noAppUrl.shown.waitForURL(pattern, { timeout: 1_000 });
   });
 
   it('refuses a bad { that resolving would drop, and registers no route', async () => {
-    expect(() => browser.route('/{bad/../api/quote', (route) => route.fulfill({ body: 'routed' }))).toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
+    await expect(browser.route('/{bad/../api/quote', (route) => route.fulfill({ body: 'routed' }))).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(await fetchText(`${origin}/api/quote`)).toBe('network:/api/quote');
   });
 
   it('refuses a relative pattern on a target with no app URL', async () => {
     const noAppUrl = noAppUrlBrowser();
-    expect(() => noAppUrl.route('/api/quote', (route) => route.continue())).toThrow(expect.objectContaining({ code: 'APP_URL_REQUIRED' }));
-    await expect((async () => noAppUrl.waitForURL('/api/quote', { timeout: 200 }))()).rejects.toMatchObject({ code: 'APP_URL_REQUIRED' });
+    await expect(noAppUrl.route('/api/quote', (route) => route.continue())).rejects.toMatchObject({ code: 'APP_URL_REQUIRED' });
+    await expect((async () => noAppUrl.shown.waitForURL('/api/quote', { timeout: 200 }))()).rejects.toMatchObject({ code: 'APP_URL_REQUIRED' });
   });
 
   it('matches one method and lets another reach the network', async () => {
@@ -546,8 +822,8 @@ describe('browser route and waitForResponse decisions', () => {
 
   it('keeps a method-narrowed route across a restart', async () => {
     await browser.route({ method: 'POST', url: '**/api/orders' }, (route) => route.fulfill({ body: 'post' }));
-    await surface.restart({ signal, timeoutMs: 5_000, runId: 'routes', attemptId: 'routes', origin: 'test' });
-    page = await surface.ensurePage();
+    await surface.openApp({ restart: true }, call());
+    page = await testPage(surface);
     await page.goto(`${origin}/`);
     const posted = await page.evaluate(async (url) => (await fetch(url, { method: 'POST' })).text(), `${origin}/api/orders`);
     expect(posted).toBe('post');
@@ -583,30 +859,31 @@ describe('browser route and waitForResponse decisions', () => {
     await posted;
   });
 
-  it('labels a method-narrowed pattern with its method and URL', () => {
-    const definitions = operations.get('browser') as
-      | Record<string, { label?: (...args: unknown[]) => string }>
-      | undefined;
-    const label = definitions?.['route']?.label;
-    expect(label).toBeTypeOf('function');
-    expect(label?.({ method: 'post', url: '**/api/orders' })).toBe('POST "**/api/orders"');
-    expect(label?.({ method: 'POST', url: /orders$/ })).toBe('POST /orders$/');
-    expect(label?.({ method: 'POST', url: Object.create(null) })).toBe('POST an object');
+  it('labels a method-narrowed pattern with its method and URL', async () => {
     const cyclic: { method: string; url?: unknown } = { method: 'POST' };
     cyclic.url = cyclic;
-    expect(label?.(cyclic)).toBe('POST an object');
+    const patterns: unknown[] = [{ method: 'post', url: '**/api/orders' }, { method: 'POST', url: /orders$/ }, { method: 'POST', url: Object.create(null) }, cyclic];
+    for (const pattern of patterns) {
+      await Promise.resolve().then(() => untyped(browser.route, pattern, () => undefined)).catch(() => undefined);
+    }
+    expect(steps.filter((step) => step.name === 'context.route').map((step) => step.label)).toEqual([
+      'POST "**/api/orders"',
+      'POST /orders$/',
+      'POST an object',
+      'POST an object',
+    ]);
   });
 
   const members = [
-    ['browser.route', (pattern: unknown) => untyped(browser.route, pattern, () => undefined)],
-    ['browser.unroute', (pattern: unknown) => untyped(browser.unroute, pattern)],
-    ['browser.waitForResponse', (pattern: unknown) => untyped(browser.waitForResponse, pattern)],
-    ['browser.waitForRequest', (pattern: unknown) => untyped(browser.waitForRequest, pattern)],
+    ['context.route', (pattern: unknown) => untyped(browser.route, pattern, () => undefined)],
+    ['context.unroute', (pattern: unknown) => untyped(browser.unroute, pattern)],
+    ['context.waitForResponse', (pattern: unknown) => untyped(browser.waitForResponse, pattern)],
+    ['context.waitForRequest', (pattern: unknown) => untyped(browser.waitForRequest, pattern)],
   ] as const;
 
-  it.each(members)('%s rejects invalid method-narrowed patterns', (api, call) => {
+  it.each(members)('%s rejects invalid method-narrowed patterns', async (api, register) => {
     const cases = [
-      [{}, api.startsWith('browser.waitFor')
+      [{}, api.startsWith('context.waitFor')
         ? 'must be a string, RegExp, { method, url }, or a predicate function; got an object'
         : 'must be a string, RegExp, or { method, url }; got an object'],
       [{ method: 'POST' }, 'requires url'],
@@ -619,7 +896,7 @@ describe('browser route and waitForResponse decisions', () => {
     for (const [pattern, message] of cases) {
       let caught: unknown;
       try {
-        call(pattern);
+        await register(pattern);
       } catch (error) {
         caught = error;
       }
@@ -705,7 +982,6 @@ describe('browser route and waitForResponse decisions', () => {
       sent.set(new URL(route.request.url).origin, echo.headers['x-gate']);
       await route.fulfill({ body: '' });
     });
-    // Cross-origin from the page, so the fulfilled reply fails CORS; the route has already read the echo.
     for (const target of [unlistedOrigin, listedOrigin]) {
       await page.evaluate((url) => fetch(url).then(() => undefined, () => undefined), `${target}/echo`);
     }
@@ -725,11 +1001,11 @@ describe('browser route and waitForResponse decisions', () => {
     ['a wrapped scheme', 'view-source:file:///etc/hosts', 'POLICY_DENIED', 'forbidden URL scheme: view-source:'],
     ['about:blank', 'about:blank', 'INVALID_ARGUMENT', "route.continue url must keep the request's http: scheme; got about:"],
     ['another scheme', 'https://127.0.0.1/echo', 'INVALID_ARGUMENT', "route.continue url must keep the request's http: scheme; got https:"],
-  ])('continue to %s aborts the request and fails the next step', async (_name, url, code, message) => {
+  ])('continue to %s aborts the request and reports the failure', async (_name, url, code, message) => {
     await browser.route('**/api/quote', (route) => route.continue({ url }));
     expect(await fetchText(`${origin}/api/quote`)).toBe('failed');
     expect(hits.get('/api/quote')).toBeUndefined();
-    expect(await nextStepFailure()).toMatchObject({ code, message });
+    expect(await reportedFailure()).toMatchObject({ code, message });
   });
 
   it('fulfills a project file with its bytes and a type from its extension', async () => {
@@ -799,26 +1075,26 @@ describe('browser route and waitForResponse decisions', () => {
     await browser.route('**/api/quote', decide);
     expect(await fetchText(`${origin}/api/quote`)).toBe('failed');
     expect(hits.get('/api/quote')).toBeUndefined();
-    expect(await nextStepFailure()).toMatchObject({ code: 'INVALID_ARGUMENT', message });
+    expect(await reportedFailure()).toMatchObject({ code: 'INVALID_ARGUMENT', message });
   });
 
-  it('aborts the request when the handler returns without deciding, and fails the next step', async () => {
+  it('aborts the request when the handler returns without deciding, and reports the failure', async () => {
     await browser.route('**/api/quote', () => undefined);
     expect(await fetchText(`${origin}/api/quote`)).toBe('failed');
     expect(hits.get('/api/quote')).toBeUndefined();
-    expect(await nextStepFailure()).toMatchObject({
+    expect(await reportedFailure()).toMatchObject({
       code: 'ACTION_FAILED',
       message: 'route handler returned without calling fulfill, continue, fallback, or abort',
     });
   });
 
-  it('keeps the first decision when the handler decides twice, and fails the next step', async () => {
+  it('keeps the first decision when the handler decides twice, and reports the failure', async () => {
     await browser.route('**/api/quote', (route) => {
       void route.fulfill({ body: 'first' });
       return route.fulfill({ body: 'second' });
     });
     expect(await fetchText(`${origin}/api/quote`)).toBe('first');
-    expect(await nextStepFailure()).toMatchObject({
+    expect(await reportedFailure()).toMatchObject({
       code: 'ACTION_FAILED',
       message: 'route handler already decided; fulfill called twice',
     });
@@ -826,25 +1102,50 @@ describe('browser route and waitForResponse decisions', () => {
 
   it('fails a navigation its route aborted as an action failure, not an engine fault', async () => {
     await browser.route('**/aborted', (route) => route.abort());
-    await expect(browser.goto(`${origin}/aborted`)).rejects.toMatchObject({
+    await expect(browser.shown.navigate(`${origin}/aborted`)).rejects.toMatchObject({
       code: 'ACTION_FAILED',
       message: expect.stringContaining(`navigation failed: a route aborted the request for ${origin}/aborted`),
     });
   });
 
-  it('fails a navigation with the route error that aborted it', async () => {
+  it('fails a navigation its route refused, and reports the route error that aborted it', async () => {
     await browser.route('**/refused', (route) => route.fulfill({ headers: { 'bad name': 'x' } }));
-    await expect(browser.goto(`${origin}/refused`)).rejects.toMatchObject({
+    await expect(browser.shown.navigate(`${origin}/refused`)).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    expect(await reportedFailure()).toMatchObject({
       code: 'INVALID_ARGUMENT',
       message: expect.stringContaining('invalid header name: "bad name"'),
     });
-    await expect(browser.url()).resolves.toBe(`${origin}/`);
+    await expect(browser.shown.url()).resolves.toBe(`${origin}/`);
   });
 
   it('takes the decision the moment fulfill is called, awaited or not', async () => {
     await browser.route('**/api/quote', (route) => { void route.fulfill({ path: 'quote.json' }); });
     expect(await fetchText(`${origin}/api/quote`)).toBe('{"cents":4200}\n');
-    await expect(browser.url()).resolves.toBe(`${origin}/`);
+    await expect(browser.shown.url()).resolves.toBe(`${origin}/`);
+  });
+
+  it('reports nothing when the tab that sent a routed request closes before the handler decides', async () => {
+    let requested!: () => void;
+    const reached = new Promise<void>((resolve) => { requested = resolve; });
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    let decided!: (outcome: string) => void;
+    const outcome = new Promise<string>((resolve) => { decided = resolve; });
+    await browser.route('**/popup', (route) => route.fulfill({ contentType: 'text/html', body: '<script>fetch("/api/held")</script>' }));
+    await browser.route('**/api/held', async (route) => {
+      requested();
+      await released;
+      await route.fulfill({ body: 'late' }).then(() => decided('fulfilled'), (cause: unknown) => decided(String(cause)));
+    });
+    await page.evaluate(() => { window.open('/popup', '_blank'); });
+    await reached;
+    const popup = (await surface.screens.list(call())).screens[1];
+    expect(popup).toBeDefined();
+    await surface.screens.close({ id: popup!.id }, call());
+    release();
+    expect(await outcome).toBe('fulfilled');
+    await surface.flush(call());
+    expect(opened.errors).toEqual([]);
   });
 
   it('sets a cookie with a relative url on the base URL', async () => {

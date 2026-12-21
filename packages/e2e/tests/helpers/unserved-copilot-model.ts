@@ -1,5 +1,3 @@
-/** A Copilot-shaped failure and model the account cannot use, marked as `copilot()` marks a refusal; a worker-path config file imports it. */
-
 import { APICallError } from '@ai-sdk/provider';
 import { markUnservedModel } from '@e2e-dev/core/lib/internal/unserved-model';
 import { copilotRefusal } from '../../src/oauth/providers/github-copilot.ts';
@@ -8,10 +6,8 @@ import { createScriptedInstance } from './scripted-model.ts';
 
 const REFUSED_MODEL_ID = 'claude-haiku-4.5';
 
-/** The explanation `copilot()` attaches, as a run error quotes it. */
 export const REFUSAL_EXPLANATION = copilotRefusal(REFUSED_MODEL_ID);
 
-/** One refused call's failure as `copilot()` rethrows it: the AI SDK's error over Copilot's 400, carrying the mark. */
 export function refusedCopilotFailure(): APICallError {
   return markUnservedModel(
     new APICallError({
@@ -25,7 +21,6 @@ export function refusedCopilotFailure(): APICallError {
   );
 }
 
-/** Builds the refusing model; each call fails with `refusedCopilotFailure()`. */
 export function refusedCopilotModel(): ModelInstance {
   return createScriptedInstance('github-copilot.chat', REFUSED_MODEL_ID, async () => {
     throw refusedCopilotFailure();

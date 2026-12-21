@@ -1,10 +1,3 @@
-/**
- * What `getAttribute` reads on a device node: the attributes the projection
- * carries beside the tree's own fields, read from snapshots captured on a real
- * iOS simulator and Android emulator (`captured-snapshots.test.ts` holds the
- * trees, which leave these out).
- */
-
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -14,7 +7,6 @@ import { projectSnapshot } from '../../src/nodes.ts';
 
 const ROOT = path.join(import.meta.dirname, '../fixtures/snapshots');
 
-/** The attributes of the node with `testId` in a captured scenario. */
 function attributesOf(platform: 'ios' | 'android', scenario: string, testId: string): SemanticNode['attributes'] {
   const raw = JSON.parse(readFileSync(path.join(ROOT, platform, `${scenario}.json`), 'utf8')) as Pick<CaptureSnapshotResult, 'nodes' | 'viewport'>;
   let counter = 0;

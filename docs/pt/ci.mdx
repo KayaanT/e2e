@@ -1,7 +1,7 @@
 ---
 title: Integração contínua
 sidebarTitle: Configurar a CI
-description: Rode o e2e no GitHub Actions, em deploys da Vercel, no GitLab CI/CD, no Expo Workflows, no Bitrise, no Codemagic, no Norrix ou em qualquer serviço de CI que rode Node.
+description: "Rode testes do e2e em CI no GitHub Actions, na Vercel, no GitLab CI/CD, no Expo Workflows, no Bitrise, no Codemagic, no Norrix ou em qualquer serviço de CI que rode Node, com relatórios e sharding."
 "og:image": "https://e2e.com/docs/images/og/ci.png?v=01be716140"
 "twitter:image": "https://e2e.com/docs/images/og/ci.png?v=01be716140"
 ---
@@ -40,7 +40,7 @@ upload de `.e2e/`.
 Para outro serviço de CI, copie o workflow do
 [GitHub Actions](/ci/github-actions). Para reservar navegadores ou dispositivos
 de um serviço hospedado, veja
-[Navegadores e dispositivos hospedados](/integrations).
+[Integrações](/integrations).
 
 ## Faça upload dos relatórios
 
@@ -78,15 +78,12 @@ pull requests vindos de forks.
 
 O modo CI é ativado sempre que a variável de ambiente `CI` tem qualquer valor
 diferente de vazio, `0` ou `false`. Para testar o comportamento da CI
-localmente, rode `CI=1 npx e2e run`:
+localmente, rode `CI=1 npx e2e run`.
 
-| Configuração | Local | CI |
-| --- | --- | --- |
-| `retries` | `0` | `1` |
-| `workers` | metade dos seus núcleos | `1` |
-| `cache` quando não definido | `read-write` | `read-only` |
-| `.only` | permitido | faz a execução falhar |
-| `command.reuseExisting` | respeitado | ignorado |
+Por padrão, o e2e usa um worker, tenta novamente uma vez os testes que falharam
+e lê o cache sem escrever nele. A CI também recusa testes focados (`.only`) e
+ignora `command.reuseExisting`. Veja [padrões de CI](/reference/config#ci) para
+os detalhes.
 
 Para mudar os padrões de workers e de novas tentativas, use flags:
 
@@ -161,7 +158,7 @@ bunx e2e run --target android --reporter list,junit
 Os comandos supõem dois alvos chamados `ios` e `android`, cada um com uma
 engine `mobile()` e o `bundleId` do app. Veja
 [Aponte para o seu app](/mobile#point-at-your-app). Para deixar a suíte
-instalar o build, defina `app.appPath` e chame `device.installApp()`.
+instalar o build, defina `app.appPath` e chame `app.install()`.
 
 Estas regras valem em todo serviço:
 
@@ -196,8 +193,7 @@ Todo código de saída diferente de zero faz o job falhar, inclusive passos do
 agente que falharam. Torne o job do e2e uma verificação obrigatória para
 bloquear merges quando houver falhas; não dependa só da contagem de testes que
 falharam em um arquivo de relatório, já que ela não vê erros no nível da
-execução. Veja os códigos de saída em
-[Depurar uma execução](/debugging#read-the-failure).
+execução. Veja os códigos de saída em [Erros](/reference/errors#exit-codes).
 
 Para manter as verificações de PR rápidas e previsíveis:
 

@@ -1,0 +1,24 @@
+name: pr-pushed
+
+# Starts pr-triage through workflow_run when a pull request gets a new head.
+# pr-pushed-docs.yml starts docs preview. GitHub blocks pull_request_target
+# in public repositories by default. Its guidance is to keep pull request
+# events unprivileged and write from a workflow_run on the default branch
+# (https://docs.github.com/actions/reference/security/securely-using-pull_request_target).
+#
+# This run gets a read-only token and no secrets on a fork's pull request
+# and runs nothing. A fork's pull request runs its own copy of this file, so
+# the workflows it starts read nothing from it but the head GitHub records
+# for the run (scripts/workflow-run/pull-request.ts).
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  pushed:
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - run: 'true'

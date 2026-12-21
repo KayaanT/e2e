@@ -1,92 +1,40 @@
-/**
- * The request prefix a step sends, turn after turn, as Anthropic's API reads
- * it: Claude Opus 5.5, Sonnet 5.5, and Fable 5.1 bind each thinking block to
- * the system prompt and every message before it, and reject a replayed
- * block whose prefix changed. The real `@ai-sdk/anthropic` provider
- * runs here over a fake fetch that records every request body and answers
- * with canned replies carrying signed thinking blocks: no key, no network,
- * and the assertions are on the wire format, not on the SDK's messages.
- */
-
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { tool } from 'ai';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { createToolLoopExecutor } from '@e2e-dev/core/lib/agent/tool-loop';
-import { resolveConfig } from '../../src/config/resolve-run.ts';
-import { defineEngine, type EngineHandle } from '@e2e-dev/core/lib/engine/index';
-import { createEngineSession } from '@e2e-dev/core/lib/engine/session';
-import { Deadline } from '@e2e-dev/core/lib/internal/time';
-import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
-import { createFixtures } from '@e2e-dev/core/lib/run/fixtures';
-import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
-import { WorkerModels } from '@e2e-dev/core/lib/run/worker-models';
+import { defineEngine, type Engine } from '@e2e-dev/core/lib/engine/index';
 import type { ModelInstance } from '@e2e-dev/core/lib/types';
-import type { E2EConfig } from '../../src/run-types.ts';
+import { attemptFixtures } from '../helpers/attempt-fixtures.ts';
 import { runAgentStepsOnFakeTime } from '../helpers/agent-fake-time.ts';
 import { installFakeLoopModel, loopCalls } from '../helpers/fake-loop-model.ts';
 import { snapshot } from '../helpers/snapshot.ts';
+import { startWith } from '../helpers/fake-engine.ts';
 
 runAgentStepsOnFakeTime();
 
-/** A real fixture graph with an in-memory engine and no runner process. */
-function runtime(engine: EngineHandle, overrides: Partial<E2EConfig> = {}) {
-  const config = resolveConfig(
-    { targets: [{ name: 'fake', platform: 'custom', engine }], cache: 'off', ...overrides },
-    { projectRoot: process.cwd(), env: {} },
-  );
-  const signal = new AbortController().signal;
-  const steps = new StepRecorder('attempt');
-  const { fixtures } = createFixtures({
-    config,
-    target: config.targets[0]!,
-    session: createEngineSession({ engine, targetName: 'fake' }),
-    steps,
-    budget: new AttemptBudget(signal, new Deadline(10_000)),
-    runId: 'run',
-    attemptId: 'attempt',
-    attempt: { testId: 'test', attemptId: 'attempt', titlePath: [], index: 0, signal, memory: new Map() },
-    artifacts: { dir: '/tmp', register: () => 'artifact', link: () => 'artifact' },
-    priorSteps: () => steps.completed(),
-    agentContext: undefined,
-    saveSession: undefined,
-    models: new WorkerModels(() => {}),
-  });
-  return { fixtures, steps };
-}
-
-/**
- * A page of `rows` lines whose every line changes with the variant the
- * script sets, as a navigation changes a page: a look at a new variant goes
- * out as a whole new screen. Six hundred long rows make a screen of some
- * 50 KB, past the budget of superseded screens the transcript keeps; twenty
- * short ones never reach it. The first row is a button, so the opening
- * prompt looks once.
- */
-function changingScreen(rows: number, variant: () => number): EngineHandle {
+function changingScreen(rows: number, variant: () => number): Engine {
   return defineEngine({
     name: 'fake',
     version: '1',
-    spiVersion: 1,
-    observe: async () =>
+    platform: 'custom',
+    start: startWith({ observe: async () =>
       snapshot(
         Array.from({ length: rows }, (_, i) => ({
           ref: { id: `n${String(i)}`, revision: '' },
           role: i === 0 ? 'button' : 'text',
           name: `v${String(variant())} row ${String(i)} ${rows > 100 ? 'x'.repeat(90) : ''}`,
         })),
-      ),
+      ) }),
   });
 }
 
-/** One content block of a Messages API request, as far as the assertions read it. */
 interface Block {
   readonly type: string;
   readonly text?: string;
   readonly signature?: string;
 }
 
-/** A Messages API request body, as far as the assertions read it. */
 interface Body {
   readonly system?: unknown;
   readonly tools?: readonly { readonly name: string }[];
@@ -94,17 +42,11 @@ interface Body {
   readonly messages: readonly { readonly role: string; readonly content: string | readonly Block[] }[];
 }
 
-/** Every Messages API reply of a step: a signed thinking block, then one tool call. */
 type Reply = (accepted: number) => { readonly name: string; readonly input: Record<string, unknown> };
 
 const observe = { name: 'observe', input: {} };
 const conclude = { name: 'complete_step', input: { status: 'passed', summary: 'done' } };
 
-/**
- * The real Anthropic provider over a fetch that records each request body
- * and answers from the script. Every forced tool choice is accepted as sent,
- * so the test reads the same whether the provider sends it or downgrades it.
- */
 function capturingModel(reply: Reply): { model: ModelInstance; requests: Body[] } {
   const requests: Body[] = [];
   const fetchFake: typeof fetch = async (_url, init) => {
@@ -133,11 +75,6 @@ function capturingModel(reply: Reply): { model: ModelInstance; requests: Body[] 
   return { model, requests };
 }
 
-/**
- * What `@ai-sdk/anthropic` does for the models that reject forced tool use: a
- * forced choice goes out as `auto` with an `unsupported` call warning, which
- * the loop reads as the signal to continue the step in `auto`.
- */
 function downgradingForcedToolChoice(base: ModelInstance): ModelInstance {
   type Options = { readonly toolChoice?: { readonly type: string } };
   type Result = { readonly warnings?: readonly unknown[] };
@@ -163,7 +100,6 @@ function firstUserText(body: Body): string {
   return typeof content === 'string' ? content : content.map((block) => block.text ?? '').join('');
 }
 
-/** `messages.<i>.content.<j>=<signature>` for every thinking block the request replays. */
 function replayedThinking(body: Body): string[] {
   return body.messages.flatMap((message, i) =>
     typeof message.content === 'string'
@@ -186,32 +122,60 @@ describe('the request prefix of an agent step on Anthropic', () => {
       variant = n + 1;
       return n <= 3 ? observe : conclude;
     });
-    const { fixtures, steps } = runtime(changingScreen(20, () => variant), {
-      agents: { default: { model: downgradingForcedToolChoice(model) } },
+    const { fixtures, steps } = await attemptFixtures(changingScreen(20, () => variant), {
+      config: { agents: { default: { model: downgradingForcedToolChoice(model) } } },
     });
 
     await fixtures.agent.act('look around, then conclude');
 
     expect(steps.all()[0]!.status).toBe('passed');
     expect(requests).toHaveLength(4);
-    // Every request went out as auto: the provider downgraded the first, the loop sent the rest that way.
     expect(requests.map((body) => body.tool_choice?.type)).toEqual(['auto', 'auto', 'auto', 'auto']);
     const [first] = requests as [Body];
     expect(JSON.stringify(first.system)).toContain('Reply with tool calls only');
     expect(requests.map((body) => JSON.stringify(body.system))).toEqual(Array<string>(4).fill(JSON.stringify(first.system)));
     expect(requests.map((body) => body.tools!.map((entry) => entry.name).join(','))).toEqual(Array<string>(4).fill('observe,screenshot,complete_step'));
-    // Nothing before any block changed, so every block is replayed.
     expect(replayedThinking(requests[3]!)).toEqual(['messages.1.content.0=sig-1', 'messages.3.content.0=sig-2', 'messages.5.content.0=sig-3']);
   });
 
+  it('leaves out earlier thinking when the model-call budget forces a conclusion', async () => {
+    const { model, requests } = capturingModel((n) => (n <= 2 ? observe : conclude));
+    const { fixtures, steps } = await attemptFixtures(changingScreen(20, () => 1), { config: { agents: { default: { model } } } });
+
+    await fixtures.agent.act('look around twice, then conclude', { maxModelCalls: 4 });
+
+    expect(steps.all()[0]!.status).toBe('passed');
+    expect(requests).toHaveLength(3);
+    expect(requests[1]!.tools!.map((entry) => entry.name)).toEqual(['observe', 'screenshot', 'complete_step']);
+    expect(replayedThinking(requests[1]!)).toEqual(['messages.1.content.0=sig-1']);
+    expect(requests[2]!.tools!.map((entry) => entry.name)).toEqual(['complete_step']);
+    expect(replayedThinking(requests[2]!)).toEqual([]);
+    expect(steps.all()[0]!.turns!.some((turn) => turn.outcome.includes('only complete_step is offered, so the earlier reasoning is not sent again'))).toBe(true);
+  });
+
+  it('keeps the forced reply thinking on a repaired conclusion', async () => {
+    const { model, requests } = capturingModel((n) => {
+      if (n <= 2) return observe;
+      if (n === 3) return { name: 'complete_step', input: { status: 'blocked', summary: 'could not tell' } };
+      return conclude;
+    });
+    const { fixtures, steps } = await attemptFixtures(changingScreen(20, () => 1), { config: { agents: { default: { model } } } });
+
+    await fixtures.agent.act('look around twice, then conclude', { maxModelCalls: 4 });
+
+    expect(steps.all()[0]!.status).toBe('passed');
+    expect(requests).toHaveLength(4);
+    expect(requests[3]!.tools!.map((entry) => entry.name)).toEqual(['complete_step']);
+    expect(replayedThinking(requests[3]!)).toEqual(['messages.5.content.0=sig-3']);
+  });
+
   it('stops replaying the thinking from a message an elision rewrote, and keeps the thinking produced after it', async () => {
-    // The opening screen, a whole new one on the first look, the same one on the second.
     let variant = 1;
     const { model, requests } = capturingModel((n) => {
       if (n === 1) variant = 2;
       return n <= 2 ? observe : conclude;
     });
-    const { fixtures, steps } = runtime(changingScreen(600, () => variant), { agents: { default: { model } } });
+    const { fixtures, steps } = await attemptFixtures(changingScreen(600, () => variant), { config: { agents: { default: { model } } } });
 
     await fixtures.agent.act('look around twice, then conclude');
 
@@ -219,12 +183,8 @@ describe('the request prefix of an agent step on Anthropic', () => {
     expect(requests).toHaveLength(3);
     const [first, second, third] = requests as [Body, Body, Body];
     expect(firstUserText(first)).toContain('Current screen (revision');
-    // The second request elided the opening screen at messages.0: the block
-    // produced under the whole screen is not sent again.
     expect(firstUserText(second)).toContain('[earlier screen elided');
     expect(replayedThinking(second)).toEqual([]);
-    // The third request leaves messages.0 as the second sent it, so the block
-    // produced under the elided screen is valid and goes out; the first is still gone.
     expect(firstUserText(third)).toBe(firstUserText(second));
     expect(replayedThinking(third)).toEqual(['messages.3.content.0=sig-2']);
     expect(steps.all()[0]!.turns!.some((turn) => turn.outcome.includes('message 1 was rewritten, so the reasoning after it is not sent again'))).toBe(true);
@@ -237,15 +197,13 @@ describe('the request prefix of an agent step on Anthropic', () => {
       name: 'editing',
       tools: () => ({ look: tool({ description: 'Looks.', inputSchema: z.object({}), execute: async () => 'looked' }) }),
       buildPrompt: () => 'Execute this test step: look twice, then conclude.',
-      // Before the third turn, the opening message is edited through the
-      // object the loop handed over, and the same array comes back.
       prepareMessages: (messages, { stepNumber }) => {
         const opening = messages[0];
         if (stepNumber === 2 && opening?.role === 'user') opening.content = 'Execute this test step: look twice, then conclude. [edited in place]';
         return messages;
       },
     });
-    const { fixtures, steps } = runtime(changingScreen(20, () => 1), { agents: { default: { executor, model } } });
+    const { fixtures, steps } = await attemptFixtures(changingScreen(20, () => 1), { config: { agents: { default: { executor, model } } } });
 
     await fixtures.agent.act('look twice, then conclude');
 
@@ -263,8 +221,6 @@ describe('the request prefix of an agent step on Anthropic', () => {
       name: 'editing',
       tools: () => ({ look: tool({ description: 'Looks.', inputSchema: z.object({}), execute: async () => 'looked' }) }),
       buildPrompt: () => 'Execute this test step: look twice, then conclude.',
-      // Before the third turn, the first tool result's output is replaced
-      // through the part object the loop handed over.
       prepareMessages: (messages, { stepNumber }) => {
         const result = messages[2];
         if (stepNumber === 2 && result?.role === 'tool' && result.content[0]?.type === 'tool-result') {
@@ -273,14 +229,13 @@ describe('the request prefix of an agent step on Anthropic', () => {
         return messages;
       },
     });
-    const { fixtures, steps } = runtime(changingScreen(20, () => 1), { agents: { default: { executor, model } } });
+    const { fixtures, steps } = await attemptFixtures(changingScreen(20, () => 1), { config: { agents: { default: { executor, model } } } });
 
     await fixtures.agent.act('look twice, then conclude');
 
     expect(steps.all()[0]!.status).toBe('passed');
     expect(requests).toHaveLength(3);
     expect(JSON.stringify(requests[2]!.messages[2])).toContain('looked [edited in place]');
-    // The edit sits at messages.2, so the block before it stays and the one after it goes.
     expect(replayedThinking(requests[2]!)).toEqual(['messages.1.content.0=sig-1']);
   });
 
@@ -290,7 +245,6 @@ describe('the request prefix of an agent step on Anthropic', () => {
     const executor = createToolLoopExecutor({
       name: 'cloning',
       tools: () => ({ look: tool({ description: 'Looks.', inputSchema: z.object({}), execute: async () => 'looked' }) }),
-      // The opening message carries bytes too, which a clone copies into new objects.
       buildPrompt: () => [
         {
           role: 'user',
@@ -302,13 +256,12 @@ describe('the request prefix of an agent step on Anthropic', () => {
       ],
       prepareMessages: (messages) => structuredClone(messages),
     });
-    const { fixtures, steps } = runtime(changingScreen(20, () => 1), { agents: { default: { executor, model } } });
+    const { fixtures, steps } = await attemptFixtures(changingScreen(20, () => 1), { config: { agents: { default: { executor, model } } } });
 
     await fixtures.agent.act('look twice, then conclude');
 
     expect(steps.all()[0]!.status).toBe('passed');
     expect(requests).toHaveLength(3);
-    // Equal content in new objects is no edit: nothing is dropped.
     expect(replayedThinking(requests[2]!)).toEqual(['messages.1.content.0=sig-1', 'messages.3.content.0=sig-2']);
     expect(steps.all()[0]!.turns!.some((turn) => turn.outcome.includes('was rewritten'))).toBe(false);
   });
@@ -324,13 +277,29 @@ describe('the request prefix of an agent step on other providers', () => {
         toolCalls: turn <= 2 ? [{ toolName: 'observe', input: {} }] : [{ toolName: 'complete_step', input: { status: 'passed', summary: 'done' } }],
       };
     });
-    const { fixtures, steps } = runtime(changingScreen(600, () => variant), { agents: { default: { model } } });
+    const { fixtures, steps } = await attemptFixtures(changingScreen(600, () => variant), { config: { agents: { default: { model } } } });
 
     await fixtures.agent.act('look around twice, then conclude');
 
     expect(steps.all()[0]!.status).toBe('passed');
     expect(loopCalls).toHaveLength(3);
     expect(loopCalls[1]!.prompt).toContain('[earlier screen elided');
+    expect(loopCalls.map((call) => call.reasoningParts)).toEqual([0, 1, 2]);
+  });
+
+  it('replays reasoning when the model-call budget forces a conclusion', async () => {
+    const model = installFakeLoopModel(({ turn }) => ({
+      reasoning: `thought ${String(turn)}`,
+      toolCalls: turn <= 2 ? [{ toolName: 'observe', input: {} }] : [{ toolName: 'complete_step', input: { status: 'passed', summary: 'done' } }],
+    }));
+    const { fixtures, steps } = await attemptFixtures(changingScreen(20, () => 1), { config: { agents: { default: { model } } } });
+
+    await fixtures.agent.act('look around twice, then conclude', { maxModelCalls: 4 });
+
+    expect(steps.all()[0]!.status).toBe('passed');
+    expect(loopCalls).toHaveLength(3);
+    expect(loopCalls[1]!.toolNames).toEqual(['complete_step', 'observe', 'screenshot']);
+    expect(loopCalls[2]!.toolNames).toEqual(['complete_step']);
     expect(loopCalls.map((call) => call.reasoningParts)).toEqual([0, 1, 2]);
   });
 });

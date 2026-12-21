@@ -1,21 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { defineEngine } from '@e2e-dev/core/lib/engine/index';
-import { assignPorts } from '@e2e-dev/core/lib/config/resolve';
+import { assignPorts } from '../../src/config/project.ts';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
-import { declaredCommands } from '@e2e-dev/core/lib/run/declared-processes';
-import type { TargetApp } from '@e2e-dev/core/lib/types';
-import { snapshot } from '../helpers/snapshot.ts';
+import { stubEngine } from '../helpers/fake-engine.ts';
+import { declaredCommands } from '../../src/run/declared-processes.ts';
+import type { TargetApp } from '../../src/types/project.ts';
 
 const ROOT = '/tmp/e2e-declared-processes';
 
-/** Resolves one target per app declaration, named t0, t1, ..., the way two browsers on one app would be configured. */
 function configOf(...apps: TargetApp[]) {
   return resolveConfig(
     {
       targets: apps.map((app, index) => ({
         name: `t${index}`,
-        platform: 'web',
-        engine: defineEngine({ name: 'fake', version: '1.0.0', spiVersion: 1, observe: async () => snapshot([]) }),
+        engine: stubEngine('web', 'fake'),
         app,
       })),
     },
@@ -57,7 +54,6 @@ describe('declaredCommands', () => {
         targetNames: ['t0', 't1'],
       },
     ]);
-    // Two ports are two servers, each probed where it listens.
     const twoPorts = declaredCommands(assignPorts(configOf(shared, shared), { t0: 4321, t1: 4322 }).targets, new Map());
     expect(twoPorts.map((command) => command.readyUrl)).toEqual(['http://127.0.0.1:4321/', 'http://127.0.0.1:4322/']);
     expect(twoPorts.map((command) => command.targetNames)).toEqual([['t0'], ['t1']]);

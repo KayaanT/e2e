@@ -24,10 +24,6 @@ const DATASET = [
   "Echo Environment",
 ];
 
-/**
- * Filters the deterministic dataset with a case-insensitive substring match,
- * mimicking a backend search endpoint.
- */
 function searchDataset(query: string): string[] {
   const normalized = query.trim().toLowerCase();
   if (!normalized) {

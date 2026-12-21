@@ -1,5 +1,3 @@
-/** Notte's cloud browsers as a `BrowserProvider` for the web engine. */
-
 import { setTimeout as sleep } from 'node:timers/promises';
 import { releaseEach, type BrowserDownloadContext, type BrowserLease, type BrowserProvider, type BrowserReleaseContext, type BrowserRequest } from '@e2e-dev/web';
 import { envValue } from './env.ts';
@@ -9,20 +7,18 @@ import { notteSessions, type NotteSessionParams, type NotteSessions } from './cl
 const NOTTE_API_KEY = 'NOTTE_API_KEY';
 const NOTTE_API_URL = 'NOTTE_API_URL';
 
-/**
- * Where the engine asks the browser to save downloads. Notte saves every
- * download of a session under `/tmp/session-downloads/<session id>` whatever
- * path a client names, and collects it into the session's file storage.
- */
 const DOWNLOADS_DIR = '/tmp/session-downloads';
 
-/** How often `downloads.read` asks Notte again for a download it has not collected yet. */
 const DOWNLOAD_POLL_MS = 500;
 
-/** An error's message, or the thrown value as text. */
 const messageOf = (cause: unknown): string => (cause instanceof Error ? cause.message : String(cause));
 
-/** The Notte console page of one session, which needs a console sign-in rather than a token. */
+function acquisitionFailure(unrecorded: unknown, cdpUrl: string | undefined): string {
+  if (unrecorded !== undefined) return `could not be recorded for the run's sweep (${messageOf(unrecorded)})`;
+  if (cdpUrl === undefined) return 'started without a CDP URL';
+  return 'arrived after the request was cancelled';
+}
+
 const consoleUrl = (sessionId: string): string => `https://console.notte.cc/sessions/${sessionId}`;
 
 /**
@@ -45,14 +41,7 @@ export type NotteOptions = NotteSessionParams;
  */
 export function notte(options: NotteOptions = {}): BrowserProvider {
   const params = { ...options };
-  /** The storage file ids each session's downloads were already read from, so each finished download is read once. */
   const claimed = new Map<string, Set<string>>();
-  /**
-   * The bytes of one download of the lease's session, read once. Notte stores
-   * a download under the name the site suggested, not the download id the
-   * engine knows, so the file is found by `context.suggestedFilename`: the
-   * oldest unread file of that name.
-   */
   const readDownload = async (lease: BrowserLease, file: string, context: BrowserDownloadContext): Promise<Uint8Array> => {
     const client = clientFor(context.env);
     let seen = claimed.get(lease.id);
@@ -91,19 +80,13 @@ export function notte(options: NotteOptions = {}): BrowserProvider {
       const client = clientFor(request.env);
       request.signal.throwIfAborted();
       const session = await client.start(params);
-      // Recorded before anything can fail, so a worker that dies from here on leaves the session to the sweep.
       const unrecorded = await remember(request.runId, request.targetName, session.sessionId).then(
         () => undefined,
         (cause: unknown) => cause,
       );
       const { cdpUrl } = session;
       if (unrecorded !== undefined || cdpUrl === undefined || request.signal.aborted) {
-        const why =
-          unrecorded !== undefined
-            ? `could not be recorded for the run's sweep (${messageOf(unrecorded)})`
-            : cdpUrl === undefined
-              ? 'started without a CDP URL'
-              : 'arrived after the request was cancelled';
+        const why = acquisitionFailure(unrecorded, cdpUrl);
         const fallback = unrecorded === undefined ? "the run's sweep or Notte's idle_timeout_minutes ends it" : "Notte's idle_timeout_minutes ends it";
         const outcome = await client.stop(session.sessionId, AbortSignal.timeout(10_000)).then(
           async () => {
@@ -114,7 +97,6 @@ export function notte(options: NotteOptions = {}): BrowserProvider {
         );
         throw new Error(`session ${session.sessionId} ${why}; ${outcome}`);
       }
-      // Never the viewer URL: it carries tokens that act on the session, and a run's log is often public CI output.
       request.log(envValue(request.env, NOTTE_API_URL) === undefined ? `session ${session.sessionId}, watch at ${consoleUrl(session.sessionId)}` : `session ${session.sessionId}`);
       return { id: session.sessionId, cdpEndpoint: cdpUrl };
     },
@@ -132,7 +114,6 @@ export function notte(options: NotteOptions = {}): BrowserProvider {
       const client = clientFor(context.env);
       const { released, failed } = await releaseEach(open, (id) => client.stop(id, context.signal));
       const unstopped = new Set(failed.map(({ id }) => id));
-      // A marker goes only once Notte confirmed the stop; the marker of a failed stop stays.
       await Promise.all(open.filter((id) => !unstopped.has(id)).map((id) => forget(context.runId, context.targetName, id)));
       await prune(context.runId, context.targetName);
       if (failed.length > 0) {

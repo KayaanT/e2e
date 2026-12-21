@@ -48,19 +48,25 @@ and can try again. A node id that cannot be resolved on the current
 screen fails with `LOCATOR_NOT_FOUND`. Policy refusals, such as a denied
 destination or a forbidden secret fill, fail with `POLICY_DENIED`. Model
 text is never evaluated as code, selectors, shell, or config. The one place
-code from an agent runs is `e2e mcp`'s `run_code`, and that code is
-code-trust: a coding agent's JavaScript runs in the server's Node process,
+code from an agent runs is `run_code` in `e2e mcp` and `e2e session`, and that code is
+code-trust: a coding agent's JavaScript runs in the MCP server, detached session
+daemon, or held test worker process,
 unconfined, on the objects a test body gets. A coding agent that can write a
 test file and run it has that authority already, so `run_code` adds none.
 That holds for an agent with a shell of its own; a client that confines the
 agent's shell and runs MCP servers outside it gives the agent, through
-`run_code`, what the shell withheld. The code can read every configured
+`run_code`, what the shell withheld. The `e2e session` daemon enforces a
+same-user trust boundary: its socket, bearer-token metadata, and crash logs
+live in a user-private directory (mode `0700` on POSIX; `%LOCALAPPDATA%\e2e\sessions`
+plus a random named pipe and 256-bit bearer token on Windows), so any process
+running as your user that can read that directory can authenticate to the daemon
+and invoke `run_code` with the daemon's environment and credentials. The code can read every configured
 secret and credential, from the config file, the environment, or the app.
 What it returns has the exact value of each one redacted, which prevents
 accidents and is not a boundary: the code can return a secret in a changed
 form. This is the one exception to the rule below, and to the rule that a
 password goes only into a password field. `run_code` is on by default, by
-design: every `e2e mcp` server offers it and no flag turns it off, and a
+design: every `e2e mcp` server and `e2e session` daemon offers it and no flag turns it off, and a
 client that approves the server's `call` tool approves `run_code` with it.
 Don't connect an agent you don't trust with the project.
 
@@ -76,6 +82,15 @@ included, is in the pixels the model gets. A text download (`.txt`,
 `incomplete`. Sessions are per-run, target-bound, encrypted
 with a memory-only key, and deleted at cleanup.
 
+A `Blob` from `@e2e-dev/core`'s `context.storage.get()` is plaintext, an
+accepted trade-off: a program holds its own storage. Its facts live
+in-process, on the same `Blob` object (`run/storage-blob.ts`): the secrets
+the reading context knew, redacted by the context that restores it, its
+expiry (`SESSION_EXPIRED`), and the engine, version, and app that read it
+(`SESSION_MISMATCH`). Copied or reloaded bytes (`blob.slice()`, a file read
+back) carry none of them and restore unchecked; the restoring context needs
+the `secrets` the app shows (`docs/reference/security.mdx`).
+
 ## Navigation and origins
 
 On the web a test or the agent may open any http(s) URL, and `about:blank`;
@@ -85,8 +100,9 @@ files in that file's directory, and no directory. Once its page goes
 anywhere else on disk, no model, trace, or failure report is given the
 screen, and no screenshot of a file app is sent to a model or kept on its
 own. A video the user turns on records wherever the browser goes. A device link may use an app's custom scheme, so
-`device.openLink` refuses a list instead: `file:`, `data:`, `javascript:`,
-`view-source:`, `blob:`, and `filesystem:`. There is no origin allowlist, on navigation or on
+`screen.navigate` on a device refuses a list instead: `file:`, `data:`,
+`javascript:`, `view-source:`, `blob:`, `filesystem:`, `intent:`, and
+`content:`. There is no origin allowlist, on navigation or on
 secret fills. A click, a redirect, or a popup reaches another origin just as
 a typed URL would, so a gate on typed navigation guarded nothing; and a
 secret is only ever typed into a field the test itself handed to the step, a
@@ -130,13 +146,16 @@ event per `e2e mcp` session that closes or fails to open (one still open when
 the client kills the server is lost) carries the name and version the MCP client gives
 itself, the platform and engine, how the session ended, its duration, and its
 tool calls counted by the runner's own tool names with the error codes they
-failed with.
+failed with. When a session closes or fails to open, the detached
+`e2e session` daemon sends an `e2e_session` event with the same summary
+except for the MCP client name and version; foreground `e2e session`
+subcommands discard `e2e_cli_session`.
 Events are attributed to a random per-machine id and a hashed project id (the
 SHA-256 of the repository's root commit); in CI the vendor's name stands in for
 the machine, a platform that sets `E2E_TELEMETRY_FLEET` is attributed to that
 name, and without git, or with a shallow checkout, there is no project id. Test titles, file paths,
 URLs, instructions, observations, messages, stack traces, environment
-variables, and credentials are never sent as telemetry, nor are MCP tool
+variables, and credentials are never sent as telemetry, nor are MCP or CLI session tool
 arguments or results, exploration goals, or findings. Engine names, platforms, model
 ids, and MCP client names are sent as declared when they are plain tokens and as
 `other` otherwise; an error code that is not an upper-case token is `OTHER`.
@@ -157,8 +176,8 @@ full list, integrations and reporters included, is under
 [Outbound connections](https://e2e.com/docs/reference/security#outbound-connections):
 
 - one telemetry request per CLI invocation or completed `run()` to
-  `eu.i.posthog.com`, plus at most one per session that `e2e mcp` serves,
-  unless opted out
+  `eu.i.posthog.com`, plus at most one per session served by `e2e mcp`
+  or the `e2e session` daemon, unless opted out
 - one request to `eu.i.posthog.com` per `e2e feedback` someone runs, carrying
   the report written into its flags; `E2E_TELEMETRY_DISABLED` and
   `DO_NOT_TRACK` stop it
@@ -175,6 +194,10 @@ full list, integrations and reporters included, is under
   without one)
 - `readyUrl` probes against the app the runner starts
 - Playwright browser downloads, once, when Chromium is missing
+- GitHub Releases for [ffmpeg-static](https://github.com/eugeneware/ffmpeg-static/releases)
+  when recording video locally with `@e2e-dev/web` (Chromium) or
+  `@e2e-dev/electron` if no suitable ffmpeg is available. The engine checks
+  the archive against a pinned SHA-256 hash before installing it
 - the app under test, and whatever that app itself loads
 
 `e2e run --ai-trace` writes every model call to a local file. Nothing uploads

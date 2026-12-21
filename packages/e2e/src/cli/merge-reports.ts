@@ -1,11 +1,12 @@
 import { lstat, mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { resolveAvailableSecrets, resolveOutputDir } from '@e2e-dev/core/lib/config/resolve';
+import { resolveAvailableSecrets, resolveOutputDir } from '../config/project.ts';
 import { errorMessage } from '@e2e-dev/core/lib/internal/errors';
 import { isStrictlyInside, realpathOfExisting } from '@e2e-dev/core/lib/internal/paths';
-import { outputLayout } from '@e2e-dev/core/lib/run/output';
-import { redactError, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
+import { outputLayout } from '../run/output.ts';
+import { processSecrets, redactError, registerProviderKeys, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import { discoverConfig, loadConfigModule } from '../config/load.ts';
+import { detectCi, redactCi } from '../internal/ci.ts';
 import { resolveReporters } from '../config/resolve-run.ts';
 import { builtinId } from '../report/builtin-id.ts';
 import type { Report1Document } from '../report/build.ts';
@@ -53,8 +54,6 @@ async function publishMerged(
   await mkdir(path.dirname(output), { recursive: true });
   const staging = await mkdtemp(path.join(path.dirname(output), '.e2e-merge-'));
   try {
-    // Keep the incomplete report private, then publish a directory created
-    // with the same permissions as an ordinary run output.
     const pending = outputLayout(path.join(staging, 'output'));
     const published = outputLayout(output);
     await copyMergedArtifacts(report, inputs, pending.results);
@@ -105,7 +104,8 @@ export async function mergeReports(directories: readonly string[], options: Merg
     if (inputs.some(({ directory }) => outputIsInside(directory))) {
       throw new Error('--output must be a new directory outside the shard inputs');
     }
-    const { report, warnings } = mergeShardReports(inputs);
+    registerProviderKeys(process.env);
+    const { report, warnings } = mergeShardReports(inputs, redactCi(await detectCi(process.env), processSecrets.redactFragments));
     for (const warning of warnings) process.stderr.write(`e2e: warning: ${warning}\n`);
 
     const traces = await publishMerged(report, inputs, output, projectRoot);

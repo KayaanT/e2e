@@ -1,10 +1,3 @@
-/**
- * `explore` on `e2e/runner`: one exploration in the caller's process, the
- * public counterpart of `e2e explore` as `run` is of `e2e run`. It owns the
- * process as a public run does, renders nothing, and returns the report and
- * the exploration record without live engine or configuration handles.
- */
-
 import type { ReportExplore } from '../report/build.ts';
 import type { RunEventSink } from '../run/events.ts';
 import { ownedRun, runResult, type RunResult } from '../run/public-run.ts';
@@ -47,19 +40,8 @@ export interface ExplorationResult extends RunResult {
   readonly explore: ReportExplore;
 }
 
-/**
- * Explores the app toward a goal without exiting the caller; await its
- * cleanup before starting another run. A goal or budget out of range, a
- * config that does not load or resolve, an unknown target or agent, or an
- * agent with no model rejects before anything starts, as the CLI's flags
- * do (the public `explore` on `e2e/runner` redacts that error and drops its
- * cause); once the run starts, failures and interruption resolve with their
- * status in the report.
- */
 export async function runExploration(options: ExplorationOptions = {}): Promise<ExplorationResult> {
   const { configPath, rawConfig } = toSelectionRunOptions({ config: options.config });
-  // Named one by one, as `run` passes its options: a caller's extra keys, such as the CLI's reporters or output, never reach the explorer.
-  // The explorer loads here, so importing `e2e/runner` for `run` or `list` does not load it.
   const outcome = await ownedRun('runner.explore', options, async (owned) => {
     const { explore } = await import('./index.ts');
     return explore({

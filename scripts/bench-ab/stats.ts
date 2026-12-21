@@ -1,17 +1,7 @@
-/**
- * Paired statistics for `bench-ab.ts`. Every estimate is the median of the
- * per-pair log ratios `ln(head / base)`, reported as a percent change, with a
- * seeded bootstrap interval, so one slow outlier moves nothing and the same
- * samples always give the same answer.
- */
-
-/** The verdict a metric's interval supports against a `±threshold` dead zone. */
 export type Verdict = 'faster' | 'slower' | 'same' | 'unresolved';
 
 export interface Delta {
-  /** Median change, head over base: `0.05` is 5% slower. */
   readonly estimate: number;
-  /** Bootstrap interval of `estimate` at `level`. */
   readonly low: number;
   readonly high: number;
   readonly level: number;
@@ -19,7 +9,6 @@ export interface Delta {
   readonly verdict: Verdict;
 }
 
-/** A deterministic PRNG (mulberry32), so a bootstrap is reproducible from its seed. */
 export function seededRandom(seed: number): () => number {
   let state = seed >>> 0;
   return () => {
@@ -31,7 +20,6 @@ export function seededRandom(seed: number): () => number {
   };
 }
 
-/** The `q` quantile of `values` by linear interpolation; `NaN` for none. */
 export function quantile(values: readonly number[], q: number): number {
   if (values.length === 0) return Number.NaN;
   const sorted = values.toSorted((a, b) => a - b);
@@ -42,16 +30,10 @@ export function quantile(values: readonly number[], q: number): number {
   return low + (sorted[upper]! - low) * (position - lower);
 }
 
-/** The median of `values`. */
 export function median(values: readonly number[]): number {
   return quantile(values, 0.5);
 }
 
-/**
- * Where a change interval sits against the dead zone `(-threshold, +threshold)`:
- * wholly below it is faster, wholly above slower, wholly inside the same,
- * and one that straddles an edge is not resolved yet.
- */
 export function verdictOf(low: number, high: number, threshold: number): Verdict {
   if (high < -threshold) return 'faster';
   if (low > threshold) return 'slower';
@@ -59,11 +41,6 @@ export function verdictOf(low: number, high: number, threshold: number): Verdict
   return 'unresolved';
 }
 
-/**
- * The paired change of head over base. Pairs with a non-positive side are
- * dropped: a ratio needs two durations. The interval is a percentile
- * bootstrap of the median log ratio.
- */
 export function pairedDelta(
   pairs: readonly (readonly [base: number, head: number])[],
   options: { threshold: number; level?: number; resamples?: number; seed?: number },

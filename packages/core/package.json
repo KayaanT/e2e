@@ -1,6 +1,6 @@
 {
   "name": "@e2e-dev/core",
-  "version": "0.25.0",
+  "version": "0.26.1",
   "description": "Drive a browser or a native app from code, with an optional agent: the engines, locators, and agent of e2e, without the test runner",
   "keywords": [
     "e2e",
@@ -61,8 +61,7 @@
     "test:unit": "vitest run tests/unit"
   },
   "dependencies": {
-    "@napi-rs/image": "1.16.0",
-    "pixelmatch": "8.0.0",
+    "@swc/anyfiles-image": "0.4.0",
     "zod": "4.6.7"
   },
   "peerDependencies": {
@@ -74,8 +73,8 @@
     }
   },
   "devDependencies": {
-    "@types/node": "26.6.11",
-    "ai": "7.0.184",
+    "@types/node": "26.6.12",
+    "ai": "7.1.11",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
   },

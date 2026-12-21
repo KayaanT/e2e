@@ -1,5 +1,3 @@
-/** A stale fill must re-enter secret authorization, on live actions and cached replay alike. */
-
 import { describe, expect, it } from 'vitest';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import { EngineError, type SemanticNode } from 'e2e/engine';
@@ -28,7 +26,7 @@ describe('secret fill stale retry', () => {
       const origins: string[] = [];
       const fake = createFakeEngine({
         tree,
-        onStartAttempt: () => { tree.children = [field]; },
+        onOpen: () => { tree.children = [field]; },
         locate: () => tree.children.filter((node) => node.role === 'status'),
         perform: (_ref, action, operation) => {
           if (action.kind !== 'fill') throw new Error('expected fill');
@@ -53,21 +51,19 @@ describe('secret fill stale retry', () => {
       const project = createProject({ 'tests/input.e2e.ts': SUITE });
       const options = {
         config: {
-          targets: [{ name: 'fake', platform: 'fake', engine: fake.engine }],
+          targets: [{ name: 'fake', engine: fake.engine }],
           agents: { default: { executor } },
           credentials: { member: { username: 'example', password: 'private-fixture-value' } },
           cache: 'read-write' as const,
         },
       };
       try {
-        if (replay) {
-          const recorded = await runExisting(project, options);
-          const recording = resultByTitle(recorded, 'fills the account password');
-          expect(recording.status).toBe('passed');
-          expect(recording.attempts[0]?.steps.find((entry) => entry.api === 'agent.act')?.cache).toMatchObject({ write: 'saved' });
-          dispatched = 0;
-          origins.length = 0;
-        }
+        const recorded = replay ? await runExisting(project, options) : undefined;
+        const recording = recorded && resultByTitle(recorded, 'fills the account password');
+        expect(recording?.status).toBe(replay ? 'passed' : undefined);
+        expect(recording?.attempts[0]?.steps.find((entry) => entry.api === 'agent.act')?.cache?.write).toBe(replay ? 'saved' : undefined);
+        dispatched = 0;
+        origins.length = 0;
         stale = true;
         const outcome = await runExisting(project, options);
         const result = resultByTitle(outcome, 'fills the account password');
@@ -75,12 +71,12 @@ describe('secret fill stale retry', () => {
         expect(result.status, JSON.stringify(result.attempts[0]?.error)).toBe(disabled ? 'failed' : 'passed');
         expect(dispatched).toBe(disabled ? 0 : 1);
         expect(origins).toEqual(Array(disabled ? 1 : 2).fill(replay ? 'test' : 'agent'));
-        // A denied replay hands off to the executor, whose own denied action also counts.
         expect(step.metrics?.actionSteps).toBe(replay && disabled ? 2 : 1);
         expect(step.events.filter((event) => event.kind === 'observation' && event.name === 'relocate')).toHaveLength(1);
         expect(step.events.filter((event) => event.kind === 'policy' && event.name === 'secret.fill' && event.status === 'passed')).toHaveLength(disabled ? 1 : 2);
-        if (disabled) expect(JSON.stringify(step)).toContain('POLICY_DENIED');
-        if (replay && !disabled) expect(step.cache).toMatchObject({ mode: 'self-finalized', replayedActions: 1 });
+        expect(JSON.stringify(step).includes('POLICY_DENIED')).toBe(disabled);
+        expect(step.cache?.mode === 'self-finalized').toBe(replay && !disabled);
+        expect(step.cache?.replayedActions ?? 0).toBe(replay && !disabled ? 1 : 0);
         expect(JSON.stringify(outcome)).not.toContain('private-fixture-value');
       } finally {
         project.cleanup();

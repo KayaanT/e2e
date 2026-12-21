@@ -1,21 +1,15 @@
-/** RGBA images in memory: PNG decoding and encoding, resampling, cropping, painting boxes, and comparing two images. */
-
 import { createRequire } from 'node:module';
-import { endianness } from 'node:os';
-import type * as NapiImage from '@napi-rs/image';
-import pixelmatch from 'pixelmatch';
+import type * as AnyfilesImage from '@swc/anyfiles-image';
 import { InfrastructureError } from './errors.ts';
 
 const ownRequire = createRequire(import.meta.url);
 
-/** An RGBA image, 8 bits per channel, rows top to bottom. */
 export interface RgbaImage {
   readonly width: number;
   readonly height: number;
   readonly data: Uint8Array;
 }
 
-/** A box in image pixels. */
 export interface ImageBox {
   readonly x: number;
   readonly y: number;
@@ -23,185 +17,83 @@ export interface ImageBox {
   readonly height: number;
 }
 
-const LITTLE_ENDIAN = endianness() === 'LE';
+let addon: typeof AnyfilesImage | undefined;
 
-/** `@napi-rs/image`, loaded on the first PNG decoded or encoded. */
-let addon: typeof NapiImage | undefined;
-
-/**
- * `@napi-rs/image`, loaded when the first PNG is decoded or encoded rather
- * than when e2e loads, so a command or a test that touches no screenshot
- * (`--version`, `--help`, `doctor`) still runs without its native binding.
- * npm leaves that binding out with `--omit=optional`, and from a lockfile
- * written on another platform (npm/cli#4828); the package publishes none for
- * Linux on ppc64, s390x, or riscv64. The error names the binding and the
- * way back.
- */
-function napi(): typeof NapiImage {
+function codec(): typeof AnyfilesImage {
   if (addon !== undefined) return addon;
   try {
-    addon = ownRequire('@napi-rs/image') as typeof NapiImage;
+    addon = ownRequire('@swc/anyfiles-image') as typeof AnyfilesImage;
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : String(cause);
     const platform = `${process.platform}-${process.arch}`;
-    // napi-rs's loader says so when no platform package is installed.
     const fix = message.includes('Cannot find native binding')
-      ? `its native binding for ${platform} (@napi-rs/image-${platform}*) is not installed. npm skips it with --omit=optional, or when package-lock.json was written on another platform (npm/cli#4828): install again without --omit=optional, or delete package-lock.json and node_modules and run npm install. The package has no binding for Linux on ppc64, s390x, or riscv64`
+      ? `its native binding for ${platform} (@swc/anyfiles-image-${platform}*) is not installed. npm skips it with --omit=optional, or when package-lock.json was written on another platform (npm/cli#4828): install again without --omit=optional, or delete package-lock.json and node_modules and run npm install. The package has no binding for Linux on ppc64, s390x, or riscv64`
       : `it could not be loaded (${message.split('\n', 1)[0]})`;
-    throw new InfrastructureError('IMAGE_CODEC_UNAVAILABLE', `e2e reads and writes screenshots with @napi-rs/image, and ${fix}`, { cause });
+    throw new InfrastructureError('IMAGE_CODEC_UNAVAILABLE', `e2e reads and writes screenshots with @swc/anyfiles-image, and ${fix}`, { cause });
   }
   return addon;
 }
 
-/** Channels per pixel, and whether each is a 16-bit sample, for every color type `toRgba` is handed: 8-bit RGB is widened by the addon before that. */
-function layoutOf(colorType: NapiImage.JsColorType): { readonly channels: number; readonly wide: boolean } | undefined {
-  const { JsColorType } = napi();
-  switch (colorType) {
-    case JsColorType.L8:
-      return { channels: 1, wide: false };
-    case JsColorType.La8:
-      return { channels: 2, wide: false };
-    case JsColorType.Rgba8:
-      return { channels: 4, wide: false };
-    case JsColorType.L16:
-      return { channels: 1, wide: true };
-    case JsColorType.La16:
-      return { channels: 2, wide: true };
-    case JsColorType.Rgb16:
-      return { channels: 3, wide: true };
-    case JsColorType.Rgba16:
-      return { channels: 4, wide: true };
-    default:
-      return undefined;
-  }
+export function requireImageCodec(): void {
+  codec();
 }
 
-/**
- * Decodes PNG bytes to 8-bit RGBA: any color type, at 1 to 16 bits or with a
- * palette; throws on anything else. A Chromium capture is 8-bit RGB, and the
- * addon widens that itself: opacity 1 keeps every sample and adds the opaque
- * alpha channel, several times faster than `spread` does it.
- */
-export function decodePng(bytes: Uint8Array): RgbaImage {
-  const { JsColorType, Transformer } = napi();
-  const decoder = new Transformer(bytes);
-  const { width, height, format, colorType } = decoder.metadataSync();
-  if (format !== 'png') throw new Error(`not a PNG: the bytes are ${format}`);
-  const rgb = colorType === JsColorType.Rgb8;
-  const raw = (rgb ? decoder.opacity(1) : decoder).rawPixelsSync();
-  return { width, height, data: toRgba(raw, rgb ? JsColorType.Rgba8 : colorType, width * height) };
+export function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.byteLength === b.byteLength && Buffer.compare(a, b) === 0;
 }
 
-/**
- * Encodes an image as PNG bytes, each row adaptively filtered: the addon's
- * default writes no filter, which makes screenshots markedly larger. The
- * addon also aborts the whole process on a pixel buffer longer than the
- * image, so a buffer of the wrong length throws here instead of reaching it.
- */
-export function encodePng(image: RgbaImage): Uint8Array {
+const PNG_INPUT = { formats: ['png'], orientation: 'ignore' } as const;
+
+export async function decodePng(bytes: Uint8Array): Promise<RgbaImage> {
+  const { width, height, data } = await codec().decode(bytes, PNG_INPUT);
+  return { width, height, data: plain(data) };
+}
+
+export async function encodePng(image: RgbaImage): Promise<Uint8Array> {
   if (image.data.length !== image.width * image.height * 4) {
     throw new Error(`a ${image.width}x${image.height} image is ${image.width * image.height * 4} bytes of RGBA, not ${image.data.length}`);
   }
-  const { FilterType, Transformer } = napi();
-  return plain(Transformer.fromRgbaPixels(image.data, image.width, image.height).pngSync({ filterType: FilterType.Adaptive }));
+  return plain(await codec().encode(image, { format: 'png', filter: 'adaptive' }));
 }
 
-/** A native buffer's bytes as a plain `Uint8Array`, whose `slice` copies where a `Buffer`'s shares memory. */
 function plain(buffer: Buffer): Uint8Array {
   return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
 }
 
-/**
- * The decoder's pixels as 8-bit RGBA. The decoder has already expanded a
- * palette, sub-byte samples, and a transparent color, so what is left is a
- * layout: one to four channels at 8 or 16 bits, the 16-bit samples in native
- * byte order. Gray spreads to three channels, a missing alpha is opaque, and
- * 16-bit samples scale to 8 bits with rounding.
- */
-function toRgba(raw: Buffer, colorType: NapiImage.JsColorType, pixels: number): Uint8Array {
-  const layout = layoutOf(colorType);
-  if (layout === undefined) throw new Error(`unsupported PNG color type ${colorType}`);
-  const { channels, wide } = layout;
-  if (raw.length !== pixels * channels * (wide ? 2 : 1)) throw new Error('the decoded PNG pixels do not fill its size');
-  const bytes = plain(raw);
-  if (channels === 4 && !wide) return bytes;
-  return spread(wide ? narrow(bytes) : bytes, channels, pixels);
+export interface ImageSize {
+  readonly width: number;
+  readonly height: number;
 }
 
-/** 16-bit samples in native byte order as 8-bit samples, rounded. */
-function narrow(bytes: Uint8Array): Uint8Array {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const samples = new Uint8Array(bytes.length / 2);
-  for (let at = 0; at < samples.length; at += 1) samples[at] = Math.round((view.getUint16(at * 2, LITTLE_ENDIAN) * 255) / 65535);
-  return samples;
+export async function decodePngResized(bytes: Uint8Array, size: (stored: ImageSize) => ImageSize, knownSize?: ImageSize): Promise<RgbaImage> {
+  const loaded = codec();
+  const stored = knownSize ?? await loaded.readImageInfo(bytes, { formats: ['png'] });
+  const { width, height } = size(stored);
+  if (width === stored.width && height === stored.height) return await decodePng(bytes);
+  const resized = await loaded.resize(bytes, { width, height, filter: 'box', decode: PNG_INPUT });
+  return { width: resized.width, height: resized.height, data: plain(resized.data) };
 }
 
-/** 8-bit samples of `channels` per pixel (gray, gray and alpha, RGB) as RGBA. */
-function spread(samples: Uint8Array, channels: number, pixels: number): Uint8Array {
-  const out = new Uint8Array(pixels * 4);
-  const gray = channels <= 2;
-  const alpha = channels === 2 || channels === 4;
-  for (let pixel = 0, from = 0, to = 0; pixel < pixels; pixel += 1, from += channels, to += 4) {
-    const r = samples[from]!;
-    out[to] = r;
-    out[to + 1] = gray ? r : samples[from + 1]!;
-    out[to + 2] = gray ? r : samples[from + 2]!;
-    out[to + 3] = alpha ? samples[from + channels - 1]! : 255;
-  }
-  return out;
+export async function cropPngToRgba(bytes: Uint8Array, box: ImageBox): Promise<RgbaImage> {
+  const cropped = await codec().crop(bytes, box, { decode: PNG_INPUT });
+  return { width: cropped.width, height: cropped.height, data: plain(cropped.data) };
 }
 
-/** Resamples an image to `width` by `height` with a box filter; the input itself when it already has that size. */
-export function resampleImage(image: RgbaImage, width: number, height: number): RgbaImage {
-  if (image.width === width && image.height === height) return image;
-  const data = new Uint8Array(width * height * 4);
-  boxResample(image.data, image.width, image.height, data, width, height);
-  return { width, height, data };
+export async function cropPng(bytes: Uint8Array, box: ImageBox): Promise<Uint8Array> {
+  return plain(await codec().crop(bytes, box, { decode: PNG_INPUT, output: { format: 'png', filter: 'adaptive' } }));
 }
 
-/** Averages, per channel, every source pixel a target pixel covers. RGBA, 8 bits per channel. */
-function boxResample(
-  source: Uint8Array,
-  sourceWidth: number,
-  sourceHeight: number,
-  target: Uint8Array,
-  targetWidth: number,
-  targetHeight: number,
-): void {
-  const xRatio = sourceWidth / targetWidth;
-  const yRatio = sourceHeight / targetHeight;
-  for (let ty = 0; ty < targetHeight; ty += 1) {
-    const y0 = Math.floor(ty * yRatio);
-    const y1 = Math.min(sourceHeight, Math.max(y0 + 1, Math.floor((ty + 1) * yRatio)));
-    for (let tx = 0; tx < targetWidth; tx += 1) {
-      const x0 = Math.floor(tx * xRatio);
-      const x1 = Math.min(sourceWidth, Math.max(x0 + 1, Math.floor((tx + 1) * xRatio)));
-      let r = 0;
-      let g = 0;
-      let b = 0;
-      let a = 0;
-      let count = 0;
-      for (let y = y0; y < y1; y += 1) {
-        let offset = (y * sourceWidth + x0) * 4;
-        for (let x = x0; x < x1; x += 1) {
-          r += source[offset]!;
-          g += source[offset + 1]!;
-          b += source[offset + 2]!;
-          a += source[offset + 3]!;
-          offset += 4;
-          count += 1;
-        }
-      }
-      const at = (ty * targetWidth + tx) * 4;
-      target[at] = Math.round(r / count);
-      target[at + 1] = Math.round(g / count);
-      target[at + 2] = Math.round(b / count);
-      target[at + 3] = Math.round(a / count);
-    }
+export async function resizePng(bytes: Uint8Array, size: ImageSize): Promise<Uint8Array | undefined> {
+  try {
+    return plain(await codec().resize(bytes, { ...size, filter: 'box', decode: PNG_INPUT, output: { format: 'png', filter: 'adaptive' } }));
+  } catch (cause) {
+    if (typeof cause === 'object' && cause !== null && 'code' in cause && UNDECODABLE.has(cause.code)) return undefined;
+    throw cause;
   }
 }
 
-/** The part of `box` inside the image, on whole pixels; undefined when none of it is. */
+const UNDECODABLE: ReadonlySet<unknown> = new Set(['ERR_UNSUPPORTED_FORMAT', 'ERR_IMAGE_DECODE']);
+
 export function clipBox(image: Pick<RgbaImage, 'width' | 'height'>, box: ImageBox): ImageBox | undefined {
   const x0 = Math.max(0, Math.round(box.x));
   const y0 = Math.max(0, Math.round(box.y));
@@ -210,7 +102,6 @@ export function clipBox(image: Pick<RgbaImage, 'width' | 'height'>, box: ImageBo
   return x1 > x0 && y1 > y0 ? { x: x0, y: y0, width: x1 - x0, height: y1 - y0 } : undefined;
 }
 
-/** The pixels of a box already inside the image (see `clipBox`). */
 export function cropImage(image: RgbaImage, box: ImageBox): RgbaImage {
   const data = new Uint8Array(box.width * box.height * 4);
   for (let row = 0; row < box.height; row += 1) {
@@ -220,22 +111,15 @@ export function cropImage(image: RgbaImage, box: ImageBox): RgbaImage {
   return { width: box.width, height: box.height, data };
 }
 
-/**
- * A copy of the image with each box, clipped to it, painted opaque in `color`.
- * The copy is a new array rather than a `slice`, since a `Buffer`'s `slice`
- * shares the image's memory.
- */
-export function fillBoxes(image: RgbaImage, boxes: readonly ImageBox[], color: readonly [number, number, number]): RgbaImage {
-  const data = new Uint8Array(image.data);
+export function paintBoxes(image: RgbaImage, boxes: readonly ImageBox[], color: readonly [number, number, number]): RgbaImage {
   for (const box of boxes) {
     const clipped = clipBox(image, box);
     if (clipped === undefined) continue;
-    // Copying one painted row down the box is about 20 times faster than setting each pixel.
     const row = new Uint8Array(clipped.width * 4).fill(255);
     for (let at = 0; at < row.length; at += 4) row.set(color, at);
-    for (let y = clipped.y; y < clipped.y + clipped.height; y += 1) data.set(row, (y * image.width + clipped.x) * 4);
+    for (let y = clipped.y; y < clipped.y + clipped.height; y += 1) image.data.set(row, (y * image.width + clipped.x) * 4);
   }
-  return { width: image.width, height: image.height, data };
+  return image;
 }
 
 /** How far two images may differ and still match. */
@@ -246,20 +130,12 @@ export interface ImageTolerance {
   readonly maxDiffPixelRatio: number | undefined;
 }
 
-/** What comparing two images found. */
 export type ImageComparison =
   | { readonly kind: 'match'; readonly diffPixels: number }
   | { readonly kind: 'size'; readonly expected: ImageBox; readonly actual: ImageBox }
   | { readonly kind: 'pixels'; readonly diffPixels: number; readonly ratio: number };
 
-/**
- * Compares `actual` against `expected`. They match when they have one size
- * and at most the tolerated number of pixels differ: `maxDiffPixels`, a
- * `maxDiffPixelRatio` share of the image, the smaller of the two when both are
- * set, and none when neither is. It only counts: a caller polling for a match
- * compares many times and draws the difference once, with `diffImage`.
- */
-export function compareImages(expected: RgbaImage, actual: RgbaImage, tolerance: ImageTolerance): ImageComparison {
+export async function compareImages(expected: RgbaImage, actual: RgbaImage, tolerance: ImageTolerance): Promise<ImageComparison> {
   if (expected.width !== actual.width || expected.height !== actual.height) {
     return {
       kind: 'size',
@@ -268,7 +144,7 @@ export function compareImages(expected: RgbaImage, actual: RgbaImage, tolerance:
     };
   }
   const { width, height } = expected;
-  const diffPixels = pixelmatch(expected.data, actual.data, null, width, height, { threshold: tolerance.threshold });
+  const { diffPixels } = await codec().compareImages(expected, actual, { algorithm: 'pixelmatch8', threshold: tolerance.threshold });
   const total = width * height;
   const byRatio = tolerance.maxDiffPixelRatio === undefined ? undefined : total * tolerance.maxDiffPixelRatio;
   const allowed =
@@ -279,14 +155,11 @@ export function compareImages(expected: RgbaImage, actual: RgbaImage, tolerance:
   return { kind: 'pixels', diffPixels, ratio: total === 0 ? 0 : diffPixels / total };
 }
 
-/**
- * The picture of how two images of one size differ, for a failure to attach:
- * `expected` faded, with every pixel `compareImages` counts at `threshold`
- * painted over it.
- */
-export function diffImage(expected: RgbaImage, actual: RgbaImage, threshold: number): RgbaImage {
-  const { width, height } = expected;
-  const data = new Uint8Array(width * height * 4);
-  pixelmatch(expected.data, actual.data, data, width, height, { threshold });
-  return { width, height, data };
+export async function diffPng(expected: RgbaImage, actual: RgbaImage, threshold: number): Promise<Uint8Array> {
+  const result = await codec().compareImages(expected, actual, {
+    algorithm: 'pixelmatch8',
+    threshold,
+    diff: { format: 'png', filter: 'adaptive' },
+  });
+  return plain(result.diffEncoded);
 }

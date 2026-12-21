@@ -1,10 +1,3 @@
-/**
- * The observed tree reads an element's text as a person reads its line:
- * words inside inline descendants (a link, emphasis, code) stay in place in
- * the sentence, the link stays a node of its own, and text-only inline
- * wrappers are not listed a second time.
- */
-
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import type { SemanticNode } from '@e2e-dev/core/engine';
@@ -25,13 +18,12 @@ afterAll(async () => {
   await browser.close();
 });
 
-/** Every node of one observation of `html`, in document order. */
 async function observe(html: string): Promise<SemanticNode[]> {
   await page.setContent(html);
   let nextId = 1;
   const { tree } = await captureDocument(
     {
-      testIdAttribute: 'data-testid',
+      testIdAttribute: 'data-testid', base64Transfer: true,
       site: undefined,
       reserveIds: (count) => { const first = nextId; nextId += count; return first; },
       commit: () => undefined,
@@ -48,7 +40,6 @@ async function observe(html: string): Promise<SemanticNode[]> {
   return out;
 }
 
-/** The nodes as `role "name" text`, the parts a model reads. */
 function lines(nodes: readonly SemanticNode[]): string[] {
   return nodes.map((node) => [node.role, node.name === undefined ? undefined : `"${node.name}"`, node.text].filter(Boolean).join(' '));
 }

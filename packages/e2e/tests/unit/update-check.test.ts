@@ -15,14 +15,12 @@ function tempDir(): string {
   return dir;
 }
 
-/** A registry that answers `latest` with `version`, or fails when it is undefined. */
 function registry(version: string | undefined) {
   return vi.fn<typeof fetch>(async () =>
     version === undefined ? Response.error() : Response.json({ name: 'e2e', version }),
   );
 }
 
-/** A check on a terminal outside CI, with its output captured. */
 function setup(overrides: Partial<UpdateCheckOptions> = {}) {
   const lines: string[] = [];
   const options: UpdateCheckOptions = {
@@ -38,7 +36,6 @@ function setup(overrides: Partial<UpdateCheckOptions> = {}) {
   return { options, output: () => stripVTControlCharacters(lines.join('')) };
 }
 
-/** `apps/web` with its own package.json under `root`. */
 function workspacePackage(root: string): string {
   const dir = path.join(root, 'apps', 'web');
   mkdirSync(dir, { recursive: true });
@@ -184,7 +181,6 @@ describe('update check', () => {
     ['off a terminal', { interactive: false }, 'run'],
     ['from a checkout', { checkout: true }, 'run'],
     ['for mcp', {}, 'mcp'],
-    // The version running `upgrade` is the one it replaces; the notice would ask for what just happened.
     ['for upgrade', {}, 'upgrade'],
   ])('neither asks nor prints %s', async (_name, overrides, command) => {
     const { options, output } = setup({ fetch: registry('0.22.0'), ...overrides });

@@ -1,8 +1,3 @@
-/**
- * Tests the built CLI with the fake engine. Keys and output pass through pipes.
- * The child's terminal size and resize events come from a stand-in.
- */
-
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, globSync, readFileSync, writeFileSync } from 'node:fs';
@@ -46,9 +41,9 @@ process.channel.unref();
 
 const STEPS = `import { test } from 'e2e';
 
-test('checks out', async ({ app }) => {
-  await app.open('/cart');
-  await app.open('/receipt');
+test('checks out', async ({ screen }) => {
+  await screen.navigate('/cart');
+  await screen.navigate('/receipt');
   console.log('The test reached the receipt.');
 });
 `;
@@ -56,26 +51,26 @@ test('checks out', async ({ app }) => {
 const TIMED_STEPS = `import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'e2e';
 
-test('checks out', async ({ app }) => {
-  await app.open('/cart');
-  await app.open('/receipt');
+test('checks out', async ({ screen }) => {
+  await screen.navigate('/cart');
+  await screen.navigate('/receipt');
   await sleep(${ACTIVE_WORK_MS});
 });
 `;
 
 const PAUSE = `import { test } from 'e2e';
 
-test('checks out', async ({ app, screen }) => {
-  await app.open('/cart');
+test('checks out', async ({ screen }) => {
+  await screen.navigate('/cart');
   await screen.pause();
-  await app.open('/receipt');
+  await screen.navigate('/receipt');
   console.log('The test reached the receipt.');
 });
 `;
 
 const APP = `import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
 
-let log;
+let emit;
 const { engine } = createFakeEngine({
   tree: {
     ref: { id: 'items', revision: '' },
@@ -86,24 +81,23 @@ const { engine } = createFakeEngine({
       name: 'Item ' + String(index + 1).padStart(2, '0') + (index === 0 ? ' ' + 'x'.repeat(140) : ''),
     })),
   },
-  onStartAttempt(context) {
-    log = context.appLog;
-    log({ source: 'console', level: 'info', text: 'App started' });
+  onOpen(options) {
+    emit = options.onEvent;
+    emit({ type: 'console', level: 'info', text: 'App started' });
   },
   onNavigate(url) {
     if (url.endsWith('/cart')) {
       for (let line = 1; line <= 9; line++) {
-        log({ source: 'console', level: 'info', text: 'Cart line ' + line });
+        emit({ type: 'console', level: 'info', text: 'Cart line ' + line });
       }
-      log({ source: 'network', level: 'error', text: 'GET /checkout 500 | \`details\`\\u001b[31m' });
+      emit({ type: 'network', method: 'GET', url: '/checkout', error: '500 | \`details\`\\u001b[31m' });
     }
   },
 });
 
-export default { targets: [{ name: 'fake', platform: 'fake', engine, app: FAKE_APP }] };
+export default { targets: [{ name: 'fake', engine, app: FAKE_APP }] };
 `;
 
-/** Starts a project on the terminal stand-in. The child is stopped before the project is removed. */
 function terminalRun(
   { onTestFinished }: TestContext,
   files: Readonly<Record<string, string>>,
@@ -151,29 +145,20 @@ function terminalRun(
     output: (from = 0) => stdout.slice(from),
     errors: () => stderr,
     printed: (from = 0) => stripVTControlCharacters(stdout.slice(from)),
-    /** Sends a key sequence and returns the current output length. */
     press(keys: string): number {
       const from = stdout.length;
       stdin.write(keys);
       return from;
     },
-    /** Changes the terminal size while the CLI is running. */
     resize(rows: number, columns: number): number {
       const from = stdout.length;
       child.send({ rows, columns });
       return from;
     },
-    /** Waits for new output, even if the same text was shown before the key was pressed. */
     async shows(text: string | RegExp, from = 0): Promise<void> {
-      const printed = expect.poll(() => stripVTControlCharacters(stdout.slice(from)), POLL);
-
-      if (typeof text === 'string') {
-        await printed.toContain(text);
-      } else {
-        await printed.toMatch(text);
-      }
+      const printed = () => stripVTControlCharacters(stdout.slice(from));
+      await expect.poll(printed, POLL).toMatch(text);
     },
-    /** Returns the text from a new viewer frame after the given range is shown. */
     async frame(range: string, from: number): Promise<string> {
       const frame = () => {
         const output = stdout.slice(from);
@@ -184,14 +169,12 @@ function terminalRun(
       await expect.poll(frame, POLL).toMatch(new RegExp(`^[^\\r\\n]* ${range}\\r\\n[\\s\\S]*\\r\\n  press q to go back`));
       return frame();
     },
-    /** Checks the status with both streams available when the CLI exits early. */
     async finishes(code: number): Promise<void> {
       expect(await exited, stripVTControlCharacters(stdout + stderr)).toBe(code);
     },
   };
 }
 
-/** Starts the CLI and waits until keys can be used at the first prompt. */
 async function heldRun(
   context: TestContext,
   { suite = STEPS, config = APP, args = ['--step'], prompt = STEP_PROMPT } = {},
@@ -202,21 +185,18 @@ async function heldRun(
   return run;
 }
 
-/** Reads the last terminal `Duration` row in milliseconds. */
 function durationMs(output: string): number {
   const row = [...output.matchAll(/^ +Duration +(\d+(?:\.\d+)?)(ms|s)\b/gm)].at(-1);
   assert(row?.[1] !== undefined, 'the run printed a Duration row');
   return Math.round(Number(row[1]) * (row[2] === 's' ? 1_000 : 1));
 }
 
-/** Reads and validates the report from the CLI run. */
 function reportedRun(dir: string): Report1Document['run'] {
   const report: Report1Document = JSON.parse(readFileSync(path.join(dir, '.e2e', 'report.json'), 'utf8'));
   assertValidReport(report);
   return report.run;
 }
 
-/** Returns the wall time between the run timestamps. */
 function reportWallMs(run: Report1Document['run']): number {
   return Date.parse(run.finishedAt) - Date.parse(run.startedAt);
 }
@@ -276,8 +256,8 @@ describe('the terminal run duration', () => {
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'e2e';
 
-test('keeps working during the pause', async ({ app }) => {
-  await app.open('/cart');
+test('keeps working during the pause', async ({ screen }) => {
+  await screen.navigate('/cart');
   while (!existsSync(new URL('../work', import.meta.url))) {
     await sleep(20);
   }
@@ -310,8 +290,8 @@ test('keeps working during the pause', async ({ app }) => {
     const suite = `import { existsSync, writeFileSync } from 'node:fs';
 import { test } from 'e2e';
 
-test('checks out', async ({ app, screen }) => {
-  await app.open('/cart');
+test('checks out', async ({ screen }) => {
+  await screen.navigate('/cart');
   const receipt = new URL('../.e2e/has-paused', import.meta.url);
 
   if (!existsSync(receipt)) {
@@ -319,7 +299,7 @@ test('checks out', async ({ app, screen }) => {
     writeFileSync(receipt, '');
   }
 
-  await app.open('/receipt');
+  await screen.navigate('/receipt');
 });
 `;
     const run = await heldRun(context, { suite, args: ['--watch'], prompt: PAUSE_PROMPT });
@@ -340,11 +320,11 @@ describe('the terminal screen and app log viewer', () => {
   it('uses the prompt and trace step number on an app log line after a nested step', async (context) => {
     const config = `import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
 
-let log;
+let emit;
 const { engine } = createFakeEngine({
   pointerActions: ['tap'],
-  onStartAttempt(context) { log = context.appLog; },
-  onNavigate(url) { log({ source: 'console', level: 'info', text: new URL(url).pathname }); },
+  onOpen(options) { emit = options.onEvent; },
+  onNavigate(url) { emit({ type: 'console', level: 'info', text: new URL(url).pathname }); },
 });
 const executor = {
   name: 'tap',
@@ -353,14 +333,14 @@ const executor = {
     return { status: 'passed', summary: 'Tapped Submit' };
   },
 };
-export default { targets: [{ name: 'fake', platform: 'fake', engine, app: FAKE_APP }], agents: { default: { executor } } };
+export default { targets: [{ name: 'fake', engine, app: FAKE_APP }], agents: { default: { executor } } };
 `;
     const suite = `import { test } from 'e2e';
 
-test('checks out', async ({ app, agent, screen }) => {
-  await app.open('/');
-  await agent.act('submit', { onAction: () => app.open('/cart') });
-  await app.open('/receipt');
+test('checks out', async ({ agent, screen }) => {
+  await screen.navigate('/');
+  await agent.act('submit', { onAction: () => screen.navigate('/cart') });
+  await screen.navigate('/receipt');
   await screen.pause();
 });
 `;
@@ -415,7 +395,7 @@ test('checks out', async ({ app, agent, screen }) => {
 
   it('scrolls one line or page at a time and stops at the top and bottom', async (context) => {
     const run = await heldRun(context);
-    await run.frame('1-6 of 22', run.press('s'));
+    let scrolled = await run.frame('1-6 of 22', run.press('s'));
 
     const scroll: readonly [keys: string, range: string][] = [
       ['\u001b[A', '1-6 of 22'],
@@ -432,13 +412,32 @@ test('checks out', async ({ app, agent, screen }) => {
     ];
 
     for (const [keys, range] of scroll) {
-      await run.frame(range, run.press(keys));
+      scrolled = await run.frame(range, run.press(keys));
     }
+
+    const longLine = /^ {2}button "Item 01 x+…$/;
+    expect(scrolled.split('\r\n').find((line) => line.includes('Item 01'))).toMatch(longLine);
+
+    const columns = 32;
+    const resized = await run.frame('1-4 of 22', run.resize(8, columns));
+    const lines = resized.split('\r\n');
+    expect(lines).toHaveLength(8);
+    expect(lines.every((line) => line.length <= columns)).toBe(true);
+    expect(lines.find((line) => line.includes('Item 01'))).toMatch(longLine);
+    expect(lines).toContain('  button "Item 02"');
+    expect(lines.at(-1)).toContain('press q to go back');
   });
 
   it('prints a permanent copy of the screen above the live prompt with p', async (context) => {
-    const run = await heldRun(context);
+    const suite = STEPS.replace('checks out', 'checks out order-123');
+    const config = APP
+      .replace("name: 'fake'", "name: 'workspace-456'")
+      .replace('export default {', "export default { secrets: { order: 'order-123', workspace: 'workspace-456' },");
+    const run = await heldRun(context, { suite, config });
+    const labels = 'checks out <secret:order> [<secret:workspace>]';
+    expect(await run.frame('6-11 of 11', run.press('l'))).toContain(`App log · ${labels}`);
     const visible = await run.frame('1-6 of 22', run.press('s'));
+    expect(visible).toContain(`Screen before step 2 · ${labels}`);
     expect(visible).not.toContain('Item 20');
 
     const printed = run.press('p');
@@ -449,7 +448,7 @@ test('checks out', async ({ app, agent, screen }) => {
     const restored = output.indexOf(RESTORE_SCREEN);
     expect(restored).toBeGreaterThanOrEqual(0);
     const mainScreen = stripVTControlCharacters(output.slice(restored + RESTORE_SCREEN.length));
-    expect(mainScreen).toContain('Screen before step 2 · checks out [fake]');
+    expect(mainScreen).toContain(`Screen before step 2 · ${labels}`);
     expect(mainScreen).toContain('button "Item 20"');
     expect(mainScreen.indexOf('button "Item 20"')).toBeLessThan(mainScreen.search(STEP_PROMPT));
 
@@ -457,21 +456,6 @@ test('checks out', async ({ app, agent, screen }) => {
     run.press('\r');
     await run.finishes(0);
     expect(run.printed()).toContain('The test reached the receipt.');
-  });
-
-  it('redacts the test and target in the viewer and in the printed copy', async (context) => {
-    const suite = STEPS.replace('checks out', 'checks out order-123');
-    const config = APP
-      .replace("name: 'fake'", "name: 'workspace-456'")
-      .replace('export default {', "export default { secrets: { order: 'order-123', workspace: 'workspace-456' },");
-    const run = await heldRun(context, { suite, config });
-    const labels = 'checks out <secret:order> [<secret:workspace>]';
-    expect(await run.frame('6-11 of 11', run.press('l'))).toContain(`App log · ${labels}`);
-    expect(await run.frame('1-6 of 22', run.press('s'))).toContain(`Screen before step 2 · ${labels}`);
-
-    const printed = run.press('p');
-    await run.shows('button "Item 20"', printed);
-    expect(run.printed(printed)).toContain(`Screen before step 2 · ${labels}`);
   });
 
   it('keeps the step held after Enter in the viewer or a second q right after closing', async (context) => {
@@ -534,14 +518,14 @@ test('checks out', async ({ app, agent, screen }) => {
     const suite = `import { existsSync } from 'node:fs';
 import { test } from 'e2e';
 
-test('checks out', async ({ app }) => {
-  await app.open('/cart');
+test('checks out', async ({ screen }) => {
+  await screen.navigate('/cart');
   const timer = setInterval(() => {
     if (existsSync(new URL('../exit-worker', import.meta.url))) process.exit(7);
   }, 20);
 
   try {
-    await app.open('/receipt');
+    await screen.navigate('/receipt');
   } finally {
     clearInterval(timer);
   }
@@ -562,7 +546,6 @@ test('checks out', async ({ app }) => {
   });
 
   it('opens no viewer on the stdout a json report prints to', async (context) => {
-    // The config sets json: with `--reporter json` the CLI refuses a stderr that is no terminal.
     const config = APP.replace('export default {', "export default { reporters: ['json'],");
     expect(config).toContain("reporters: ['json']");
     const run = terminalRun(context, { 'e2e.config.ts': config, 'tests/checkout.e2e.ts': STEPS }, ['--step']);
@@ -578,7 +561,6 @@ test('checks out', async ({ app }) => {
 
     expect(run.output()).not.toContain(ENTER_SCREEN);
     expect(JSON.parse(run.output())).toMatchObject({ schemaVersion: 'report-1' });
-    // Stderr is no terminal here, so the prompt offers no viewer key either.
     expect(prompt()).not.toContain('show the screen');
   });
 
@@ -629,7 +611,6 @@ test('prints while checkout is paused', async () => {
 
     const closed = run.press('q');
     await run.shows('Second line from the other test.', closed);
-    // list shows what the reporter printed while it was handed that line, after it.
     await run.shows('Output from the reporter.', closed);
     expect(run.errors()).not.toContain('Output from the reporter.');
     const output = run.output(closed);
@@ -650,7 +631,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
 
 const { engine } = createFakeEngine({
-  state: true,
+  storage: true,
   async observe() {
     if (!existsSync(new URL('./retry', import.meta.url))) {
       throw new Error('The app closed the screen.');
@@ -661,7 +642,7 @@ const { engine } = createFakeEngine({
     }
   },
 });
-export default { targets: [{ name: 'fake', platform: 'fake', engine, app: FAKE_APP }] };
+export default { targets: [{ name: 'fake', engine, app: FAKE_APP }] };
 `;
     const run = await heldRun(context, { config });
     const opened = run.press('s');
@@ -683,22 +664,6 @@ export default { targets: [{ name: 'fake', platform: 'fake', engine, app: FAKE_A
     await sleep(KEY_GUARD_MS);
     run.press('\r');
     await run.finishes(0);
-  });
-
-  it('clips long lines and keeps the exit key visible when the terminal narrows', async (context) => {
-    const run = await heldRun(context);
-    const first = await run.frame('1-6 of 22', run.press('s'));
-    const longLine = /^ {2}button "Item 01 x+…$/;
-    expect(first.split('\r\n').find((line) => line.includes('Item 01'))).toMatch(longLine);
-
-    const columns = 32;
-    const resized = await run.frame('1-4 of 22', run.resize(8, columns));
-    const lines = resized.split('\r\n');
-    expect(lines).toHaveLength(8);
-    expect(lines.every((line) => line.length <= columns)).toBe(true);
-    expect(lines.find((line) => line.includes('Item 01'))).toMatch(longLine);
-    expect(lines).toContain('  button "Item 02"');
-    expect(lines.at(-1)).toContain('press q to go back');
   });
 
   it('can view the screen and see that the app log is empty at a pause without --step', async (context) => {

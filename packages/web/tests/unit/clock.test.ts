@@ -1,6 +1,7 @@
-/** The clock's argument grammar, Playwright's own, and the step labels, which run on raw arguments before any check. */
+import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { clockInstallLabel, clockTicks, clockTicksLabel, clockTime, clockTimeLabel, translateClockError } from '../../src/clock.ts';
+import { clockScript } from '../../src/chromium/page.ts';
 
 describe('clock arguments', () => {
   it('reads ticks as Playwright does: milliseconds, or ss, mm:ss, hh:mm:ss with fields under 60', () => {
@@ -20,7 +21,6 @@ describe('clock arguments', () => {
     expect(clockTime('api', -1)).toBe(-1);
     expect(clockTime('api', '2024-02-02T08:00:00Z')).toBe(at);
     expect(clockTime('api', new Date(at))).toBe(at);
-    // 1e16 is past the range a Date holds, which Playwright refuses as an invalid date.
     for (const refused of ['', ' ', 'soon', new Date(Number.NaN), Number.NaN, Infinity, 1e16, {}, null]) {
       expect(() => clockTime('api', refused)).toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
     }
@@ -44,14 +44,14 @@ describe('clock errors', () => {
   const failed = (text: string) => new Error(text);
 
   it('blames a page timer only on a call that runs timers, and keeps the page\'s first line', () => {
-    const thrown = translateClockError(failed('clock.runFor: Error: boom\n    at ClockController._callFirstTimer'), 'browser.clock.runFor', 'runFor');
-    expect(thrown).toMatchObject({ code: 'EVALUATE_FAILED', message: 'browser.clock.runFor: a page timer threw: Error: boom' });
-    expect(translateClockError(failed('clock.install: something odd'), 'browser.clock.install', 'install')).toMatchObject({ code: 'ENGINE_FAILURE' });
+    const thrown = translateClockError(failed('clock.runFor: Error: boom\n    at ClockController._callFirstTimer'), 'context.clock.runFor', 'runFor');
+    expect(thrown).toMatchObject({ code: 'EVALUATE_FAILED', message: 'context.clock.runFor: a page timer threw: Error: boom' });
+    expect(translateClockError(failed('clock.install: something odd'), 'context.clock.install', 'install')).toMatchObject({ code: 'ENGINE_FAILURE' });
   });
 
   it('reads pauseAt before the current time as the test\'s argument', () => {
-    expect(translateClockError(failed('clock.pauseAt: Error: Cannot fast-forward to the past'), 'browser.clock.pauseAt', 'pauseAt'))
-      .toMatchObject({ code: 'INVALID_ARGUMENT', message: "browser.clock.pauseAt: the time is before the clock's current time" });
+    expect(translateClockError(failed('clock.pauseAt: Error: Cannot fast-forward to the past'), 'context.clock.pauseAt', 'pauseAt'))
+      .toMatchObject({ code: 'INVALID_ARGUMENT', message: "context.clock.pauseAt: the time is before the clock's current time" });
   });
 
   it('leaves a closed, crashed, or disconnected browser to the engine', () => {
@@ -61,14 +61,104 @@ describe('clock errors', () => {
       'clock.fastForward: Protocol error (Page.addScriptToEvaluateOnNewDocument): Session closed',
       'clock.pauseAt: Connection closed',
     ]) {
-      expect(translateClockError(failed(text), 'browser.clock.runFor', 'runFor')).toMatchObject({ code: 'ENGINE_FAILURE' });
+      expect(translateClockError(failed(text), 'context.clock.runFor', 'runFor')).toMatchObject({ code: 'ENGINE_FAILURE' });
     }
   });
 
   it('blames the page for a timer error whose message reads like a closed browser or a time in the past', () => {
     for (const thrown of ['Error: Session closed', 'Error: WebSocket connection closed', 'Error: Protocol error: bad frame', 'Error: Cannot fast-forward to the past']) {
-      expect(translateClockError(failed(`clock.runFor: ${thrown}\n    at ClockController._callFirstTimer`), 'browser.clock.runFor', 'runFor'))
-        .toMatchObject({ code: 'EVALUATE_FAILED', message: `browser.clock.runFor: a page timer threw: ${thrown}` });
+      expect(translateClockError(failed(`clock.runFor: ${thrown}\n    at ClockController._callFirstTimer`), 'context.clock.runFor', 'runFor'))
+        .toMatchObject({ code: 'EVALUATE_FAILED', message: `context.clock.runFor: a page timer threw: ${thrown}` });
     }
+  });
+});
+
+describe('clock replay script', () => {
+  function replayInAdvancingClock(steps: readonly { readonly call: Parameters<typeof clockScript>[0][number]; readonly at: number }[]): {
+    readonly readNow: () => number;
+    readonly runFor: (ms: number) => Promise<void>;
+    readonly evaluate: (code: string) => unknown;
+  } {
+    let perfMs = 100;
+    const context: Record<string, unknown> = {
+      performance: {
+        now() {
+          perfMs += 5;
+          return perfMs;
+        },
+      },
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+      requestAnimationFrame: () => 0,
+      cancelAnimationFrame: () => undefined,
+      MessageChannel: globalThis.MessageChannel,
+    };
+    context['window'] = context;
+    vm.createContext(context);
+    for (const step of steps) {
+      vm.runInContext(clockScript([step.call], step.at), context);
+    }
+    return {
+      readNow: () => vm.runInContext('Date.now()', context) as number,
+      runFor: (ms: number) => vm.runInContext(`globalThis.__pwClock.controller.runFor(${ms})`, context) as Promise<void>,
+      evaluate: (code: string) => vm.runInContext(code, context),
+    };
+  }
+
+  it('keeps pauseAt paused at the exact target time even when performance.now() ticks between calls', async () => {
+    const T0 = Date.parse('2024-02-02T08:00:00Z');
+    const HOUR = 3_600_000;
+    const { readNow, runFor } = replayInAdvancingClock([
+      { call: { method: 'install', ms: T0 }, at: 1_000 },
+      { call: { method: 'pauseAt', ms: T0 + HOUR }, at: 1_010 },
+    ]);
+    expect(readNow()).toBe(T0 + HOUR);
+    expect(readNow()).toBe(T0 + HOUR);
+    await runFor(500);
+    expect(readNow()).toBe(T0 + HOUR + 500);
+  });
+
+  it('clears a prior fixed time when pauseAt pauses at a later time', async () => {
+    const T0 = Date.parse('2024-02-02T08:00:00Z');
+    const HOUR = 3_600_000;
+    const { readNow, runFor } = replayInAdvancingClock([
+      { call: { method: 'setFixedTime', ms: T0 }, at: 1_000 },
+      { call: { method: 'pauseAt', ms: T0 + HOUR }, at: 1_010 },
+    ]);
+    expect(readNow()).toBe(T0 + HOUR);
+    await runFor(250);
+    expect(readNow()).toBe(T0 + HOUR + 250);
+  });
+
+  it('leaves a timeout past the 32-bit delay limit pending at tick zero and fires it 1 ms later, as Playwright does', async () => {
+    const T0 = Date.parse('2024-02-02T08:00:00Z');
+    const { evaluate, runFor } = replayInAdvancingClock([
+      { call: { method: 'install', ms: T0 }, at: 1_000 },
+      { call: { method: 'pauseAt', ms: T0 }, at: 1_010 },
+    ]);
+    evaluate(`globalThis.reminder = 'scheduled'; setTimeout(() => { reminder = 'due'; }, 50 * 86_400_000);`);
+    await runFor(0);
+    expect(evaluate('reminder')).toBe('scheduled');
+    await runFor(1);
+    expect(evaluate('reminder')).toBe('due');
+  });
+
+  it('runs performance on with Date when a new document replays a clock that has been running', () => {
+    const T0 = Date.parse('2024-02-02T08:00:00Z');
+    const { evaluate } = replayInAdvancingClock([{ call: { method: 'install', ms: T0 }, at: Date.now() - 500 }]);
+    const { wall, origin, monotonic } = JSON.parse(evaluate('JSON.stringify({ wall: Date.now(), origin: performance.timeOrigin, monotonic: performance.now() })') as string) as { wall: number; origin: number; monotonic: number };
+    expect(origin).toBe(T0);
+    expect(monotonic).toBeGreaterThanOrEqual(500);
+    expect(Math.abs(wall - (origin + monotonic))).toBeLessThan(100);
+  });
+
+  it('keeps the delay of a timer an init script set between two replayed clock calls', async () => {
+    const T0 = Date.parse('2024-02-02T08:00:00Z');
+    const installedAt = Date.now() - 60_000;
+    const { evaluate, runFor } = replayInAdvancingClock([{ call: { method: 'install', ms: T0 }, at: installedAt }]);
+    evaluate(`globalThis.reminder = 'scheduled'; setTimeout(() => { reminder = 'due'; }, 10_000);`);
+    evaluate(clockScript([{ method: 'pauseAt', ms: T0 + 5_000 }], installedAt + 5_000));
+    await runFor(10_000);
+    expect(evaluate('reminder')).toBe('due');
   });
 });

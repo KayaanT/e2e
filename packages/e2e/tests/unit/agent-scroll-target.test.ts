@@ -1,8 +1,3 @@
-/**
- * Re-finding a scrolled list by its place once the tree has renumbered and
- * renamed it.
- */
-
 import { assert, describe, expect, it } from 'vitest';
 import type { Observation, SemanticNode } from '@e2e-dev/core/lib/engine/surface';
 import { prepareObservation } from '@e2e-dev/core/lib/agent/observation';
@@ -33,7 +28,6 @@ function observationOf(tree: SemanticNode) {
 const LIST = rect(0, 96, 402, 778);
 const CAROUSEL = rect(0, 300, 402, 160);
 
-/** A renumbered screen: the main list named after its new first row, a carousel of the same role inside it. */
 const screen = observationOf(
   node('root', {
     role: 'application',

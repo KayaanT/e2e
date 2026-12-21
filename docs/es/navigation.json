@@ -11,16 +11,16 @@
     "Features": "Funcionalidades",
     "Models and agents": "Modelos y agentes",
     "Run in CI": "Ejecutar en CI",
-    "Hosted browsers and devices": "Navegadores y dispositivos alojados",
+    "Integrations": "Integraciones",
     "Extend": "Extender",
     "Engines": "Motores",
-    "Deep dive": "En profundidad",
+    "Guides": "Guías",
     "Migrate": "Migrar",
     "Test API": "API de pruebas",
     "Project": "Proyecto",
-    "Browsers": "Navegadores",
-    "Devices": "Dispositivos",
     "Browsers and devices": "Navegadores y dispositivos",
+    "Email": "Correo electrónico",
+    "Digital twins": "Gemelos digitales",
     "Ecosystem": "Ecosistema"
   }
 }

@@ -5,9 +5,8 @@ import { decisionExecutor, decisionFilter, type DecisionFilterOptions } from '@e
 
 const executor = decisionExecutor({ model: typeSafeAi.decisionModel('jev-latest') });
 const agents: E2EConfig['agents'] = { default: { executor } };
-void agents;
+agents satisfies unknown;
 
-// The deprecated evaluation model shape stays accepted.
 decisionExecutor({ model: typeSafeAi.evaluationModel('jev-latest') });
 decisionExecutor({
   model: {

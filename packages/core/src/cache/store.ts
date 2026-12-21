@@ -1,19 +1,3 @@
-/**
- * Trace entry storage.
- *
- * One file per key under `.e2e/cache/`, named for the key digest. Reads fail
- * closed: an oversized or unreadable entry is a miss, never a repair. Writes go
- * through a temporary file and an atomic rename, so a crashed or concurrent
- * writer cannot leave a torn entry behind.
- *
- * There is no locking. Two writers only ever collide on a key when the same
- * step runs concurrently on the same path, and then they are writing the same
- * flow, so last-write-wins is the correct outcome rather than a hazard.
- *
- * The interface exists so a remote store — the cloud's shared cache — can
- * replace the filesystem without the harness noticing.
- */
-
 import { mkdir, readdir, readFile, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { writeFileAtomic } from '../internal/atomic-write.ts';
@@ -21,7 +5,6 @@ import { errorMessage } from '../internal/errors.ts';
 import { buildTraceEntry, type ActionTrace, type TraceEntry } from './trace.ts';
 import { readTraceEntry } from './trace-read.ts';
 
-/** Hard wire ceiling on one entry, on both the read and the write path. */
 export const MAX_CACHE_WIRE_BYTES = 1_048_576;
 
 const KEY_HASH = /^[a-f0-9]{64}$/u;
@@ -50,7 +33,6 @@ export interface CacheStore {
 
 export interface FileCacheStoreOptions {
   readonly directory: string;
-  /** Entry size cap for tests; production passes the wire ceiling, which clamps it. */
   readonly maxBytes: number;
   readonly writable: boolean;
 }
@@ -77,7 +59,6 @@ export class FileCacheStore implements CacheStore {
     } catch {
       return { status: 'miss' };
     }
-    // Checked before the read so an oversized file is never pulled into memory.
     if (bytes > this.maxBytes) {
       return {
         status: 'invalid',
@@ -123,11 +104,6 @@ export class FileCacheStore implements CacheStore {
     }
   }
 
-  /**
-   * The key hashes of the digest-named files in the directory, readable or
-   * not; none when the directory does not exist. Not part of `CacheStore`:
-   * only `cache.strict` lists a store, and only this one.
-   */
   async keyHashes(): Promise<string[]> {
     let names: string[];
     try {
@@ -142,11 +118,6 @@ export class FileCacheStore implements CacheStore {
     });
   }
 
-  /**
-   * Resolves one entry path. The key hash is the only caller-supplied path
-   * component and must be a bare digest, so traversal is impossible by
-   * construction rather than by canonicalization after the fact.
-   */
   private entryPath(keyHash: string): string | undefined {
     return KEY_HASH.test(keyHash) ? join(this.directory, `${keyHash}.json`) : undefined;
   }

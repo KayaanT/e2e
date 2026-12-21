@@ -1,26 +1,11 @@
-/**
- * An exact label query keeps its exactness when it composes: as a `has`
- * filter it picks the row whose control that label names and no row whose
- * label merely contains the text, and it still matches what the standalone
- * query matches, an aria-hidden marker in the label included. The fixture is
- * `/rows`; see its comment for the layout.
- */
-
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { EngineCleanupContext, EngineHandle, LocatorExpression, OperationContext, TextPattern } from '@e2e-dev/core/engine';
-import { web } from '../../src/index.ts';
+import type { EngineCall, LocatorExpression, TextPattern } from '@e2e-dev/core/engine';
+import type { WebEngine } from '../../src/index.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { ignoreTrace, noSecrets } from '../helpers/secrets.ts';
+import { appAt, call, openHandle, startWorker, testPage, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
-function cleanup(): EngineCleanupContext {
-  return { signal: new AbortController().signal, timeoutMs: 30_000 };
-}
-
-function operation(attemptId: string): OperationContext {
-  return { signal: new AbortController().signal, timeoutMs: 30_000, runId: 'run-rows', attemptId, origin: 'test' };
+function operation(): EngineCall {
+  return call({ timeoutMs: 30_000 });
 }
 
 function byLabel(value: string, exact: boolean, visible?: boolean): LocatorExpression {
@@ -42,41 +27,40 @@ function removeButtonOf(scope: LocatorExpression): LocatorExpression {
   };
 }
 
-async function boot(engine: EngineHandle, app: FixtureApp): Promise<void> {
-  await engine.init!({
-    runId: 'run-rows',
-    targetName: 'web',
-    projectRoot: process.cwd(),
-    app: { site: new URL(app.url).hostname },
-    env: {},
-    headed: false,
-    workerSlot: 0,
-    log: () => undefined,
-    signal: new AbortController().signal,
-  });
+interface Booted {
+  readonly engine: WebEngine;
+  readonly worker: AnyWorker;
+  readonly opened: OpenedHandle;
+}
+
+async function boot(app: FixtureApp): Promise<Booted> {
+  const { engine, worker } = await startWorker({}, { app: appAt(undefined, { site: new URL(app.url).hostname }) });
+  return { engine, worker, opened: await openHandle(worker) };
+}
+
+async function shutdown(booted: Booted | undefined): Promise<void> {
+  await booted?.opened.close();
+  await booted?.worker.dispose({ signal: AbortSignal.timeout(30_000) });
 }
 
 describe('an exact label query composed as a has filter', () => {
   let app: FixtureApp;
-  let artifactsDir: string;
-  const engine = web();
-  const op = operation('rows-1');
-  const locate = (expression: LocatorExpression) => engine.locate!(expression, op);
+  let booted: Booted | undefined;
+  let handle: AnySurface;
+  const op = operation();
+  const locate = (expression: LocatorExpression) => handle.locate(expression, op);
   const testIds = (expression: LocatorExpression) => locate(expression).then((nodes) => nodes.map((node) => node.testId));
 
   beforeAll(async () => {
     app = await startFixtureApp();
-    artifactsDir = mkdtempSync(path.join(tmpdir(), 'e2e-rows-'));
-    await boot(engine, app);
-    await engine.startAttempt!({ attemptId: 'rows-1', artifactsDir, signal: new AbortController().signal, resolveSecret: noSecrets, ...ignoreTrace });
-    await engine.session!.open!(`${app.url}/rows`, op);
+    booted = await boot(app);
+    ({ opened: { handle } } = booted);
+    await handle.navigate({ url: `${app.url}/rows` }, op);
   });
 
   afterAll(async () => {
-    await engine.endAttempt!(cleanup());
-    await engine.dispose!(cleanup());
+    await shutdown(booted);
     await app.close();
-    rmSync(artifactsDir, { recursive: true, force: true });
   });
 
   it('keeps the exact predicate: one row for the exact label, two for the substring, as standalone', async () => {
@@ -113,8 +97,31 @@ describe('an exact label query composed as a has filter', () => {
     const remove = removeButtonOf({ kind: 'index', source: rowsWith(byLabel('Name', true)), index: 'first' });
     const [button] = await locate(remove);
     expect(button).toBeDefined();
-    await engine.perform!(button!.ref, { kind: 'tap' }, op);
+    await handle.perform(button!.ref, { kind: 'tap' }, op);
     expect(await testIds(rows)).toEqual(['row-last-name', 'row-quoted', 'row-name-hidden']);
     expect(await testIds(byLabel('Last Name', true))).toHaveLength(1);
+  });
+
+  it('does not fall through to aria-label when aria-labelledby resolves to an empty element', async () => {
+    const page = await testPage(handle);
+    await page.setContent(`
+      <span id="empty"></span>
+      <input aria-labelledby="empty" aria-label="Fallback" data-testid="empty-ref">
+      <input aria-labelledby="missing" aria-label="Fallback" data-testid="missing-ref">
+    `);
+    expect(await testIds(byLabel('Fallback', false))).toEqual(['missing-ref']);
+    expect(await testIds({ kind: 'query', query: { kind: 'label', value: { kind: 'regexp', source: 'Fallback', flags: '' } } })).toEqual(['missing-ref']);
+  });
+
+  it('reads no labels from a labels property an app keeps on another element', async () => {
+    const page = await testPage(handle);
+    await page.setContent(`
+      <issue-card id="card">Fix login</issue-card>
+      <script>document.getElementById('card').labels = ['urgent'];</script>
+      <input aria-label="Assignee" data-testid="assignee">
+    `);
+    expect(await testIds(byLabel('Assignee', true))).toEqual(['assignee']);
+    const observed = await handle.observe({}, op);
+    expect(JSON.stringify(observed.root)).toContain('Fix login');
   });
 });

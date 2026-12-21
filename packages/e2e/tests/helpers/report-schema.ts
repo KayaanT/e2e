@@ -1,8 +1,3 @@
-/**
- * Validates generated reports against the report-1 wire schema in `schema/`,
- * plus the one invariant the schema cannot state: a result id appears once.
- */
-
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +12,6 @@ const SCHEMA_PATH = path.resolve(
 
 let validator: ValidateFunction | undefined;
 
-/** Asserts the document is schema-valid report-1 with unique result ids; throws with details otherwise. */
 export function assertValidReport(document: unknown): void {
   if (validator === undefined) {
     const ajv = new Ajv2020({ allErrors: true, strict: false });

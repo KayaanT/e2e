@@ -1,7 +1,7 @@
 {
   "name": "@e2e-dev/electron",
-  "version": "0.0.0",
-  "description": "Electron engine for e2e agentic end-to-end testing: launches an Electron app and drives its windows through Chromium's accessibility tree",
+  "version": "0.1.1",
+  "description": "Electron engine for e2e agentic end-to-end testing: launches an Electron app and drives its windows over the DevTools protocol",
   "keywords": [
     "e2e",
     "end-to-end",
@@ -50,9 +50,16 @@
     "test:unit": "vitest run tests/unit",
     "test:integration": "vitest run --project integration"
   },
+  "dependencies": {
+    "@e2e-dev/dom": "workspace:*"
+  },
+  "optionalDependencies": {
+    "@e2e-dev/desktop-darwin-arm64": "workspace:*",
+    "@e2e-dev/desktop-darwin-x64": "workspace:*"
+  },
   "peerDependencies": {
-    "@e2e-dev/core": ">=0.25.1 <1",
-    "e2e": ">=0.25.1 <1",
+    "@e2e-dev/core": ">=0.27.0 <1",
+    "e2e": ">=0.27.0 <1",
     "electron": "*"
   },
   "peerDependenciesMeta": {
@@ -62,11 +69,11 @@
   },
   "devDependencies": {
     "@e2e-dev/core": "workspace:*",
-    "@napi-rs/image": "1.16.0",
-    "@types/node": "26.6.11",
-    "devtools-protocol": "0.0.1756183",
+    "@swc/anyfiles-image": "0.4.0",
+    "@types/node": "26.6.12",
+    "devtools-protocol": "0.0.1775685",
     "e2e": "workspace:*",
-    "electron": "45.5.0",
+    "electron": "45.8.1",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
   },

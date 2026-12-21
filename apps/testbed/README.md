@@ -14,7 +14,7 @@ here.
   entries: `basics` (home, todos, forms, login/session, dashboard, wizard),
   `interaction` (network, dialogs, board, pointer pad, iframes), `canvas`
   (four pixels-only surfaces), `downloads` (a file and a long page), and
-  `controls` (control states, scrolling, the browser fixture's page, the
+  `controls` (control states, scrolling, the browser page, the
   speed counter, about). `app/pages/index.mjs` merges them and
   `app/layout.mjs` renders the nav from that registry.
 - `app/playwright/`: Playwright's test assets (v1.64.1, Apache-2.0, with its
@@ -56,6 +56,9 @@ here.
   Its own config, since it makes the default agent the scripted executor; it
   runs as `test:scroll`, its own CI step, and never inside `test`, whose
   forwarded arguments (`--changed-since`) would not reach it.
+- `e2e.touch.config.ts` + `tests-touch/`: taps, swipes, and long presses
+  under `web({ touchscreen: true })`, which holds for every test of a target,
+  so its own config. It runs as `test:touch`, its own CI step.
 - `e2e.agent.config.ts` + `tests-agent/` — opt-in agentic suite against the
   playground: `agent.act` flows, assisted polling, judgments,
   schema-validated extraction with zod, and the pixel tools on the canvas
@@ -108,9 +111,38 @@ Worker scope also runs the todos suite, including session persistence.
 These checks use a real Cloudflare account and run by hand.
 
 History navigation currently fails on Browser Run while waiting for `load`
-after `browser.back()`. To check the supported flows separately, add
+after `context.back()`. To check the supported flows separately, add
 `--grep-invert 'navigation verbs'`; keep the unfiltered result when reporting
 compatibility.
+
+## Resend live checks
+
+`e2e.resend.config.ts` runs `app/resend-signup.mjs`, a sign-up page that sends
+a welcome email through the real Resend API, and tests the flow with the
+Resend SDK. Run this suite by hand. Each run sends up to three real
+emails.
+
+The delivered and bounced tests only need `RESEND_API_KEY`. Create a
+full-access key in [Resend API Keys](https://resend.com/api-keys) so the suite
+can both send and read emails. Build the workspace packages first, then run:
+
+```bash
+RESEND_API_KEY=... pnpm --filter @e2e-dev/testbed test:resend
+```
+
+To include the receiving test, set both variables below:
+
+- `RESEND_RECEIVING_DOMAIN` sets your team's `<id>.resend.app` domain from the
+  Receiving address section of
+  [Resend Receiving](https://resend.com/emails/receiving), where Resend manages
+  DNS for you.
+- `RESEND_FROM` sets a sender like `Acme <welcome@resend.e2e.wtf>` on a domain
+  you added and verified in [Resend Domains](https://resend.com/domains) using
+  the DNS records Resend provides.
+
+```bash
+RESEND_API_KEY=... RESEND_RECEIVING_DOMAIN=<id>.resend.app RESEND_FROM='Acme <welcome@resend.e2e.wtf>' pnpm --filter @e2e-dev/testbed test:resend
+```
 
 ## Run on Moli
 
@@ -152,13 +184,12 @@ Agentic assertions are structurally comparable across models, not textually
 identical, so these tests assert on meaning (`toContain`) and pair every
 agentic step with a deterministic locator check.
 
-To see where the tokens went, record the run and open the trace in
-[unbox-ai](https://github.com/e2e-inc/unbox-ai):
+Run the agent suite from `apps/testbed` and query the OpenTelemetry spans
+in `.e2e/ai-trace.json` for each model call's input tokens.
 
 ```bash
-AI_GATEWAY_API_KEY=... pnpm --filter @e2e-dev/testbed test:agent -- --ai-trace
-npx unbox-ai .e2e/ai-trace.json          # viewer: treemap, waterfall, diffed turns
-npx unbox-ai runs .e2e/ai-trace.json     # one line per agent step, from the terminal
+AI_GATEWAY_API_KEY=... pnpm exec e2e run --config e2e.agent.config.ts --ai-trace --no-cache
+jq -r '.resourceSpans[].scopeSpans[].spans[] | select(.name | startswith("chat ")) | [.name, (.attributes[] | select(.key == "gen_ai.usage.input_tokens") | .value.intValue)] | @tsv' .e2e/ai-trace.json
 ```
 
 To watch calls land while the suite runs, `e2e.agent.config.ts` registers the
@@ -170,10 +201,9 @@ npx unbox-ai devtools                    # live viewer on http://localhost:4983
 E2E_DEVTOOLS=1 AI_GATEWAY_API_KEY=... pnpm --filter @e2e-dev/testbed test:agent -- --workers 1
 ```
 
-The devtools recorder names runs after their first prompt and keeps one
-database per process, hence `--workers 1`; the `--ai-trace` file names runs
-after the test and step and merges every worker, so use it for anything you
-want to keep or compare.
+The live viewer keeps one database per process, so use `--workers 1`.
+For comparisons across workers, `--ai-trace` combines their spans in one file
+and groups them by test attempt and step.
 
 ## Hazards worth knowing
 
@@ -182,7 +212,7 @@ want to keep or compare.
   catches.
 - `instanceof` across a frame boundary is always false: an element inside an
   iframe belongs to that frame's realm, so `field instanceof HTMLInputElement`
-  in a `browser.evaluate` silently takes the else branch.
+  in a `context.evaluate` silently takes the else branch.
 - Agentic assertions must be answerable from one observation. A screenshot
   cannot show recurrence, so assert state, not history.
 - String text matching is **exact by default**, inverting the Playwright and

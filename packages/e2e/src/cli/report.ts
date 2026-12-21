@@ -1,11 +1,7 @@
-/**
- * `e2e report`: opens the self-contained HTML report written by `@e2e-dev/html-reporter`.
- */
-
 import { access, constants, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { resolveOutputDir } from '@e2e-dev/core/lib/config/resolve';
+import { resolveOutputDir } from '../config/project.ts';
 import { errorMessage } from '@e2e-dev/core/lib/internal/errors';
 import { redactError } from '@e2e-dev/core/lib/run/secrecy';
 import { discoverConfig, loadConfigModule } from '../config/load.ts';
@@ -14,22 +10,13 @@ import { platformOpenCommand, spawnBrowserCommand } from '../internal/open-brows
 const REPORT_FILE = 'report.html';
 
 export interface ReportOptions {
-  /** Explicit HTML report file or directory containing `report.html`. */
   readonly path?: string;
-  /** Explicit config file path; the nearest config file when absent. */
   readonly config?: string;
-  /** `--output`: results directory overriding the config's `output` (and default `.e2e`). */
   readonly output?: string;
   readonly cwd?: string;
-  /** Test seam: replaces the OS browser launch with an inspection callback. */
   readonly open?: (url: string) => void;
 }
 
-/**
- * Resolves the HTML report file, checks that it exists on disk, and opens it in
- * the default browser. Returns exit code `0` on success or `2` when the config
- * or report path cannot be resolved or read.
- */
 export async function report(options: ReportOptions = {}): Promise<number> {
   const cwd = options.cwd ?? process.cwd();
   if (options.path !== undefined && options.output !== undefined) {
@@ -41,7 +28,6 @@ export async function report(options: ReportOptions = {}): Promise<number> {
   try {
     found = await resolveReportFile(cwd, options);
   } catch (cause) {
-    // Redacted: the config may have loaded a key and quoted it as it failed.
     process.stderr.write(`${redactError(errorMessage(cause))}\n`);
     return 2;
   }

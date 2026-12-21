@@ -1,15 +1,9 @@
 import type { StepExecutorContext } from 'e2e';
-/** What one model call came back with: its value, the tokens it used, and the model id the response named. */
 export interface Recorded<T> {
   readonly value: T;
   readonly usage: { readonly inputTokens?: number | undefined; readonly outputTokens?: number | undefined };
   readonly modelId?: string;
 }
-/**
- * Runs one model call against the step budget: aborted before it starts or
- * after it returns, and recorded with its timing and tokens even when it
- * throws. Errors propagate untouched for the caller to map.
- */
 export async function recorded<T>(ctx: StepExecutorContext, model: { readonly provider: string; readonly modelId: string }, call: () => Promise<Recorded<T>>): Promise<T> {
   ctx.signal.throwIfAborted();
   const started = performance.now();

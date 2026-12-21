@@ -1,5 +1,3 @@
-/** A target its test id tells apart from same-named twins: once the test id is gone, a lone twin is not taken for it. */
-
 import { describe, expect, it } from 'vitest';
 import { describeAction } from '@e2e-dev/core/lib/agent/actions';
 import { hasTwinsWithoutTestId, relocateDescriptor } from '@e2e-dev/core/lib/cache/relocate';
@@ -13,7 +11,6 @@ function button(id: string, testId?: string, name = 'Set up'): SemanticNode {
   return { ref: { id, revision: 'r' }, role: 'button', name, ...(testId === undefined ? {} : { testId }) };
 }
 
-/** A named row holding one node: the container key (`within`) is its label. */
 function row(id: string, label: string, node: SemanticNode): SemanticNode[] {
   const cell = { ref: { id: `${id}-label`, revision: 'r' }, text: label };
   return [{ ref: { id, revision: 'r' }, role: 'row', children: [cell, node] }, cell, node];
@@ -66,18 +63,15 @@ describe('relocation of a target recorded with twins beside its test id', () => 
 
   it('still re-finds by text a control counted among a shared test id once the ids change, as main does', () => {
     const textButton = (id: string, text: string, testId: string): SemanticNode => ({ ref: { id, revision: 'r' }, role: 'button', text, testId });
-    // Recorded as the first of two buttons sharing test id `dup`; their text told them apart all along.
     const preview = { role: 'button', text: 'Preview', testId: 'dup', position: { index: 0, of: 2 } };
     expect(relocateDescriptor(preview, screen(textButton('a', 'Preview', 'new-1'), textButton('b', 'Publish', 'new-2')))).toEqual({ kind: 'found', id: 'a' });
   });
 
   it('finds the one left of two controls sharing a test id when it shows the recorded text, and stops on the other', () => {
     const textButton = (id: string, text: string): SemanticNode => ({ ref: { id, revision: 'r' }, role: 'button', text, testId: 'dup' });
-    // Recorded as the first of two buttons sharing test id `dup`, told apart only by their text.
     const preview = { role: 'button', text: 'Preview', testId: 'dup', position: { index: 0, of: 2 } };
     expect(relocateDescriptor(preview, screen(textButton('a', 'Preview')))).toEqual({ kind: 'found', id: 'a' });
     expect(relocateDescriptor(preview, screen(textButton('b', 'Publish')))).toEqual({ kind: 'failed', failure: 'target-ambiguous', candidates: ['b'], twinLeft: true });
-    // Two with the recorded text too: the text tells nothing apart.
     expect(relocateDescriptor({ ...preview, twinsWithoutTestId: true }, screen(textButton('a', 'Preview')))).toMatchObject({ kind: 'failed', twinLeft: true });
   });
 

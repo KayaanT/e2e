@@ -1,20 +1,3 @@
-/**
- * What a package's `src` may reach at runtime: a relative module, a `node:`
- * builtin, one of its `dependencies`, or a peer. A devDependency, a sibling
- * package, or a typo resolves on this checkout, where the workspace hoists
- * everything, and fails the first project to install the tarball. Optional
- * peers are stricter: `ai` is loaded lazily by one module of `@e2e-dev/core` and each
- * `@ai-sdk/*` provider by the `e2e/oauth/*` constructor that wraps it, so the
- * CLI boots (and `npx e2e init` runs) before any of them is installed, and
- * the mobile tool pack names `ai` in types only. `copilot()` loads
- * `@ai-sdk/openai` lazily too, only for the models Copilot serves over its
- * Responses API, and `opencodeConsole()` loads every SDK but
- * `@ai-sdk/openai-compatible` lazily. Type imports erase and are
- * exempt, as is the scaffold text `e2e init` writes from template literals.
- * The startup table at the end holds the other half: what an entry loads
- * before its code runs leaves out the packages only one command or session needs.
- */
-
 import { readdirSync, readFileSync } from 'node:fs';
 import { builtinModules } from 'node:module';
 import path from 'node:path';
@@ -30,7 +13,6 @@ interface Manifest {
   readonly peerDependenciesMeta?: Readonly<Record<string, { readonly optional?: boolean }>>;
 }
 
-/** One package, and the modules under its `src` each optional peer may be loaded from. */
 interface Scope {
   readonly dir: string;
   readonly optionalPeerHomes: Readonly<Record<string, readonly string[]>>;
@@ -41,6 +23,7 @@ const SCOPES: readonly Scope[] = [
     dir: 'e2e',
     optionalPeerHomes: {
       ai: [],
+      '@e2e-dev/otel': ['run/ai-trace.ts'],
       '@ai-sdk/anthropic': ['oauth/opencode-console.ts'],
       '@ai-sdk/google': ['oauth/opencode-console.ts'],
       '@ai-sdk/openai': ['oauth/chatgpt.ts', 'oauth/copilot.ts', 'oauth/opencode-console.ts'],
@@ -48,23 +31,15 @@ const SCOPES: readonly Scope[] = [
       '@ai-sdk/xai': ['oauth/grok.ts'],
     },
   },
-  // An engine's main entry adds its fixture to `test`, which `runner-test.ts` requires from `e2e` only when it is installed.
   { dir: 'web', optionalPeerHomes: { e2e: ['runner-test.ts'] } },
   { dir: 'mobile', optionalPeerHomes: { ai: [], e2e: ['runner-test.ts'] } },
   { dir: 'github', optionalPeerHomes: {} },
+  { dir: 'otel', optionalPeerHomes: {} },
   { dir: 'core', optionalPeerHomes: { ai: ['agent/ai-sdk.ts'] } },
 ];
 
-/** A block comment, a template literal, or a line comment: where an import statement is only quoted. */
 const QUOTED = /\/\*[\s\S]*?\*\/|`(?:[^`\\]|\\[\s\S])*`|\/\/.*/g;
-/**
- * A static import, re-export, or side-effect import. The first group is the
- * `type` that erases the whole statement from the output. A `type` on each
- * specifier does not: `verbatimModuleSyntax` leaves `import {} from 'x'`, which
- * still loads `x`.
- */
 const STATIC = /^\s*(?:import|export)\s+(type\s+)?(?:(?:\{[^}]*\}|\*(?:\s+as\s+\w+)?|\w+(?:\s*,\s*(?:\{[^}]*\}|\*\s+as\s+\w+))?)\s+from\s+)?['"]([^'"]+)['"]/gm;
-/** A dynamic import, unless it sits in a `typeof import('x')` type position. */
 const DYNAMIC = /(typeof\s+)?\bimport\(\s*['"]([^'"]+)['"]\s*\)/g;
 
 interface ValueImport {
@@ -72,7 +47,6 @@ interface ValueImport {
   readonly text: string;
 }
 
-/** Every specifier a module loads at runtime, with the statement as written; type positions and quoted text are left out. */
 function valueImports(source: string): ValueImport[] {
   const code = source.replace(QUOTED, ' ');
   const found: ValueImport[] = [];
@@ -85,7 +59,6 @@ function valueImports(source: string): ValueImport[] {
   return found;
 }
 
-/** The package a specifier names: its first segment, or two for a scoped package. */
 function packageOf(specifier: string): string {
   const segments = specifier.split('/');
   return segments.slice(0, specifier.startsWith('@') ? 2 : 1).join('/');
@@ -102,7 +75,6 @@ function manifestOf(scope: Scope): Manifest {
   return JSON.parse(readFileSync(path.join(PACKAGES, scope.dir, 'package.json'), 'utf8')) as Manifest;
 }
 
-/** Why one runtime import in `file` is out of bounds, or undefined when the manifest covers it. */
 function objection(scope: Scope, manifest: Manifest, file: string, specifier: string): string | undefined {
   if (specifier.startsWith('./') || specifier.startsWith('../') || specifier.startsWith('node:')) return undefined;
   const name = packageOf(specifier);
@@ -149,16 +121,13 @@ describe('the ai package', () => {
   });
 });
 
-/** The static runtime imports of a module: what loads when it is imported, before any of its code runs. */
 function staticImports(source: string): string[] {
   const code = source.replace(QUOTED, ' ');
   return [...code.matchAll(STATIC)].filter((match) => match[1] === undefined).map((match) => match[2]!);
 }
 
-/** The `@e2e-dev/core` entries and its `lib/*` modules, as files under `packages/core/src`. */
 const CORE_ENTRIES: Readonly<Record<string, string>> = { '@e2e-dev/core': 'core/index.ts', '@e2e-dev/core/agent': 'core/agent.ts', '@e2e-dev/core/engine': 'engine/index.ts' };
 
-/** The module under `packages/<dir>/src` a specifier names, `@e2e-dev/core`'s included, or undefined for another package. */
 function sourceModule(dir: string, file: string, specifier: string): string | undefined {
   if (specifier.startsWith('.')) return path.join(dir, path.normalize(path.join(path.dirname(file), specifier)));
   if (specifier.startsWith('@e2e-dev/core/lib/')) return path.join('core', `${specifier.slice('@e2e-dev/core/lib/'.length)}.ts`);
@@ -166,14 +135,7 @@ function sourceModule(dir: string, file: string, specifier: string): string | un
   return entry === undefined ? undefined : path.join('core', entry);
 }
 
-/**
- * Every package the static imports reach from `entry`, each with the chain of
- * files that leads to it, through `@e2e-dev/core` too, since `e2e` runs on it,
- * and how many source modules the walk visited, `entry` included. A dynamic
- * import is not followed: that module loads when the code that asks for it
- * runs.
- */
-function startupGraph(dir: string, entry: string): { readonly modules: number; readonly reached: Map<string, string[]> } {
+function startupGraph(dir: string, entry: string): { readonly modules: readonly string[]; readonly reached: Map<string, string[]> } {
   const start = path.join(dir, entry);
   const chains = new Map<string, string[]>([[start, [start]]]);
   const reached = new Map<string, string[]>();
@@ -194,27 +156,41 @@ function startupGraph(dir: string, entry: string): { readonly modules: number; r
       }
     }
   }
-  return { modules: queue.length, reached };
+  return { modules: queue, reached };
 }
 
-/** What a process loads for an entry before it knows what it will do, and the packages that serve only some of what it does. */
 const STARTUP: readonly { readonly dir: string; readonly entry: string; readonly lazy: readonly string[] }[] = [
-  // `e2e run`, `list`, and `--help` need none of the MCP server, the prompts, or the schemas of `mcp`, `init`, `login`, and `explore`.
-  // None needs the image codec's native binding either: the first PNG decoded or encoded loads it, and a missing one fails only that call.
-  // Only `init` parses the YAML of a CI pipeline and the TOML of a Codex config; its flags name their choices without the parsers.
-  { dir: 'e2e', entry: 'cli/index.ts', lazy: ['@modelcontextprotocol/server', '@clack/prompts', 'zod', '@napi-rs/image', 'yaml', 'toml-eslint-parser'] },
-  { dir: 'e2e', entry: 'runner.ts', lazy: ['@modelcontextprotocol/server', '@clack/prompts', 'zod', 'commander', '@napi-rs/image'] },
-  { dir: 'e2e', entry: 'run/worker/entry.ts', lazy: ['@modelcontextprotocol/server', '@clack/prompts', 'zod', 'commander', '@napi-rs/image'] },
-  // Every test file imports this entry.
-  { dir: 'e2e', entry: 'index.ts', lazy: ['@napi-rs/image'] },
-  // A config imports these in every process, and only a worker that runs an ACP step or leases a Limrun device calls them.
+  { dir: 'e2e', entry: 'cli/index.ts', lazy: ['@modelcontextprotocol/server', '@clack/prompts', 'zod', '@swc/anyfiles-image', 'yaml', 'toml-eslint-parser'] },
+  { dir: 'e2e', entry: 'cli/step-control.ts', lazy: ['zod'] },
+  { dir: 'e2e', entry: 'runner.ts', lazy: ['@modelcontextprotocol/server', '@clack/prompts', 'zod', 'commander', '@swc/anyfiles-image'] },
+  { dir: 'e2e', entry: 'run/worker/entry.ts', lazy: ['@modelcontextprotocol/server', '@clack/prompts', 'zod', 'commander', '@swc/anyfiles-image'] },
+  { dir: 'e2e', entry: 'run/worker/main.ts', lazy: ['@modelcontextprotocol/server', '@clack/prompts', 'zod', 'commander', '@swc/anyfiles-image'] },
+  { dir: 'e2e', entry: 'index.ts', lazy: ['@swc/anyfiles-image', '@vitest/expect'] },
   { dir: 'acp', entry: 'index.ts', lazy: ['@agentclientprotocol/sdk', '@modelcontextprotocol/server'] },
   { dir: 'limrun', entry: 'index.ts', lazy: ['@limrun/api'] },
-  // `e2e list`, and a run whose browsers a provider hosts, read the config without ever launching a browser.
+  { dir: 'argent-cloud', entry: 'index.ts', lazy: ['agent-device'] },
   { dir: 'web', entry: 'index.ts', lazy: ['playwright-core'] },
-  // A program that only drives a browser never decodes a PNG or runs the agent.
-  { dir: 'core', entry: 'core/index.ts', lazy: ['@napi-rs/image', 'ai', 'zod'] },
+  { dir: 'core', entry: 'core/index.ts', lazy: ['@swc/anyfiles-image', 'ai', 'zod'] },
 ];
+
+it('imports the engine API without loading the step recorder', () => {
+  const { modules } = startupGraph('core', 'engine/index.ts');
+  expect(modules).not.toContain(path.join('core', 'run', 'steps.ts'));
+});
+
+it('keeps step recording and locator actions out of the CLI and runner startup paths', () => {
+  expect(startupGraph('e2e', 'cli/index.ts').modules).not.toContain(path.join('core', 'run', 'steps.ts'));
+  expect(startupGraph('e2e', 'runner.ts').modules).not.toContain(path.join('core', 'locator', 'screen.ts'));
+});
+
+it('imports the CLI, runner, and worker without loading the agent loop or held-test tools', () => {
+  for (const entry of ['cli/index.ts', 'runner.ts', 'run/worker/main.ts']) {
+    const { modules } = startupGraph('e2e', entry);
+    expect(modules, entry).not.toContain(path.join('e2e', 'cli', 'init', 'flags.ts'));
+    expect(modules, entry).not.toContain(path.join('core', 'agent', 'index.ts'));
+    expect(modules, entry).not.toContain(path.join('e2e', 'run', 'worker', 'held-test-tools.ts'));
+  }
+});
 
 describe.each(STARTUP)('importing packages/$dir/src/$entry', ({ dir, entry, lazy }) => {
   it(`loads none of ${lazy.join(', ')} until the code that needs it runs`, () => {
@@ -225,7 +201,7 @@ describe.each(STARTUP)('importing packages/$dir/src/$entry', ({ dir, entry, lazy
 
   it('is scanned: its static imports reach some module or package at all', () => {
     const { modules, reached } = startupGraph(dir, entry);
-    expect(modules + reached.size).toBeGreaterThan(1);
+    expect(modules.length + reached.size).toBeGreaterThan(1);
   });
 });
 

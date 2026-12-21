@@ -1,12 +1,4 @@
-/**
- * `browserstack().record()` against a fake App Automate API behind a stubbed
- * `fetch`: the build and session it finds by name, the start time it takes
- * from it, the video it links once the session ends, the endpoint override,
- * and the failures it names without leaking credentials or signed URLs.
- */
-
-import type { DeviceLease } from '@e2e-dev/mobile';
-import type { ProviderRecordContext } from 'e2e/engine';
+import type { DeviceLease, ProviderRecordContext } from '@e2e-dev/mobile';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { browserstack, type BrowserStackOptions } from '../../src/index.ts';
 
@@ -26,11 +18,8 @@ interface Call {
 
 const api = {
   calls: [] as Call[],
-  /** Every build, newest first, as the list returns them. */
   builds: [] as Record<string, unknown>[],
-  /** Each build's sessions by `hashed_id`, newest first. */
   sessions: {} as Record<string, Record<string, unknown>[]>,
-  /** A response the next request gets instead of the fake's own. */
   override: undefined as (() => Response | Promise<Response>) | undefined,
 };
 
@@ -168,7 +157,6 @@ describe('browserstack().record()', () => {
     await expect(record(lease, context({ env: { ...env, BROWSERSTACK_API_ENDPOINT: 'https://u:p@proxy.example.com' } }))).rejects.toThrow(
       expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('must not carry a username or password') }),
     );
-    expect(API).toBe('https://api-cloud.browserstack.com/app-automate');
   });
 
   it('stops looking once the run is cancelled', async () => {
@@ -213,7 +201,7 @@ describe('uploadAppFromUrl()', () => {
     vi.stubGlobal('fetch', async () => { throw new TypeError(`fetch failed for ${signed}`); });
     const error = await uploadAppFromUrl(API, { username: 'ada', accessKey: 'bs-key' }, signed, new AbortController().signal).then(() => new Error('resolved'), (cause: unknown) => cause as Error);
     expect(error.message).toBe('BrowserStack app upload from a URL failed: fetch failed for <app URL>');
-    expect(String((error.cause as Error).message)).toBe('fetch failed for <app URL>');
+    expect((error.cause as Error).message).toBe('fetch failed for <app URL>');
     expect(JSON.stringify(error, Object.getOwnPropertyNames(error))).not.toContain('secret-signature');
   });
 });

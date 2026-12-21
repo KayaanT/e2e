@@ -8,9 +8,6 @@ import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 
-// This is Stripe's public React Native example backend. It creates disposable
-// test-mode customers and PaymentIntents, so the benchmark can exercise the
-// real PaymentSheet without embedding a TesterArmy Stripe secret in the app.
 const STRIPE_DEMO_API_URL = "https://rigorous-heartbreaking-cephalopod.stripedemos.com";
 const RETURN_URL_SCHEME = "e2e-benchmark";
 

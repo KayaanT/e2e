@@ -1,9 +1,3 @@
-/**
- * Report documents for the tests, grown from the runner's own valid report-1
- * fixture so every document here has the shape a real run writes. Results and
- * attempts are built from a few inputs; everything else is the fixture's.
- */
-
 import { readFileSync } from 'node:fs';
 import type { FinishedRun, Report } from 'e2e';
 
@@ -22,7 +16,6 @@ const BASE_RESULT = VALID.run.results[0] as ReportResult;
 const BASE_ATTEMPT = BASE_RESULT.attempts[0] as ReportAttempt;
 const BASE_TARGET = VALID.run.targets[0] as ReportTarget;
 
-/** The runner's test id: `file::title::title`, each title percent-encoded except RFC 3986 unreserved characters. */
 function testId(file: string, titlePath: readonly string[]): string {
   const encode = (title: string): string =>
     [...new TextEncoder().encode(title.normalize('NFC'))]
@@ -43,7 +36,6 @@ export function attempt(
 ): ReportAttempt {
   return {
     ...BASE_ATTEMPT,
-    // The caller supplies the failure; extra schema examples must not override its source.
     steps: BASE_ATTEMPT.steps.filter((step) => step.status === 'passed'),
     status: input.status ?? 'passed',
     durationMs: input.durationMs ?? 1200,
@@ -66,7 +58,6 @@ export function result(input: {
   readonly skip?: ReportResult['skip'];
   readonly serialGroupId?: string;
   readonly selected?: boolean;
-  /** Which `--repeat-each` run this is; the id tells repeats apart the way the runner's does. */
   readonly repeat?: number;
 }): ReportResult {
   const titlePath = typeof input.title === 'string' ? [input.title] : [...input.title];
@@ -74,7 +65,6 @@ export function result(input: {
   const target = input.target ?? 'web';
   return {
     ...BASE_RESULT,
-    // One id per test, target, and repeat, the way the runner names a result, so a fold by id tells them apart.
     id: `${testId(file, titlePath)}@${target}${input.repeat === undefined || input.repeat === 0 ? '' : `#${input.repeat}`}`,
     testId: testId(file, titlePath),
     titlePath,
@@ -100,13 +90,11 @@ export function report(
     readonly serialGroups?: readonly ReportSerialGroup[];
     readonly targets?: readonly string[];
     readonly projectId?: string;
-    /** What a `--last-failed` rerun carries; the fixture's own carried section is never inherited. */
     readonly carried?: ReportRun['carried'];
-    /** What the test filters decided and the change they judged; the fixture's own are never inherited either. */
     readonly filters?: ReportRun['filters'];
     readonly changes?: ReportRun['changes'];
-    /** An exploration's record; the fixture's own is never inherited, so a report is a test run unless it passes one. */
     readonly explore?: ReportRun['explore'];
+    readonly merge?: ReportRun['merge'];
   } = {},
 ): Report {
   const status = input.status ?? 'passed';
@@ -132,6 +120,7 @@ export function report(
       filters: input.filters,
       changes: input.changes,
       explore: input.explore,
+      merge: input.merge,
     },
   };
 }

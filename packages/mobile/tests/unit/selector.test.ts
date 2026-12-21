@@ -10,7 +10,6 @@ function project(nodes: readonly RawNode[]): readonly ProjectedNode[] {
   return projectSnapshot(nodes, { mintId: () => `n${(counter += 1)}` }).index;
 }
 
-/** A captured benchmark screen, projected the way `locate` projects it. */
 function captured(platform: MobilePlatform, scenario: string): readonly ProjectedNode[] {
   const file = path.join(import.meta.dirname, '../fixtures/snapshots', platform, `${scenario}.json`);
   return project((JSON.parse(readFileSync(file, 'utf8')) as { nodes: RawNode[] }).nodes);
@@ -22,7 +21,6 @@ function ids(platform: MobilePlatform, selector: string, index = captured(platfo
 
 const rect = { x: 0, y: 100, width: 200, height: 40 };
 
-/** An Android form whose nodes fall on each side of agent-device's term rules. */
 const ANDROID_FORM = project([
   { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 400, height: 800 } },
   { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.EditText', identifier: 'email', enabled: true, rect },

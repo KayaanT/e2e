@@ -1,51 +1,19 @@
-/**
- * A model that repeats a provider key it was shown, in an error it read or
- * on a screen, is not handed the key again as its own words, and the turn
- * the step reports holds no part of it, however the report cuts the turn.
- */
-
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
 import { defineEngine } from '@e2e-dev/core/lib/engine/index';
-import { createEngineSession } from '@e2e-dev/core/lib/engine/session';
-import { Deadline } from '@e2e-dev/core/lib/internal/time';
-import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
-import { createFixtures } from '@e2e-dev/core/lib/run/fixtures';
 import { processSecrets, registerProviderKey } from '@e2e-dev/core/lib/run/secrecy';
-import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
-import { WorkerModels } from '@e2e-dev/core/lib/run/worker-models';
-import { resolveConfig } from '../../src/config/resolve-run.ts';
 import type { E2EConfig } from '../../src/run-types.ts';
+import { attemptFixtures } from '../helpers/attempt-fixtures.ts';
 import { runAgentStepsOnFakeTime } from '../helpers/agent-fake-time.ts';
 import { installFakeLoopModel, loopCalls } from '../helpers/fake-loop-model.ts';
 import { snapshot } from '../helpers/snapshot.ts';
+import { startWith } from '../helpers/fake-engine.ts';
 
 runAgentStepsOnFakeTime();
 
-/** A real fixture graph with an in-memory engine and no runner process or model provider. */
-function runtime(overrides: Partial<E2EConfig> = {}) {
-  const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, observe: async () => snapshot([]) });
-  const config = resolveConfig({ targets: [{ name: 'fake', platform: 'custom', engine }], cache: 'off', ...overrides }, { projectRoot: process.cwd(), env: {} });
-  const signal = new AbortController().signal;
-  const steps = new StepRecorder('attempt');
-  const { fixtures } = createFixtures({
-    config,
-    target: config.targets[0]!,
-    session: createEngineSession({ engine, targetName: 'fake' }),
-    steps,
-    budget: new AttemptBudget(signal, new Deadline(10_000)),
-    runId: 'run',
-    attemptId: 'attempt',
-    attempt: { testId: 'test', attemptId: 'attempt', titlePath: [], index: 0, signal, memory: new Map() },
-    artifacts: { dir: '/tmp', register: () => 'artifact', link: () => 'artifact' },
-    priorSteps: () => steps.completed(),
-    agentContext: undefined,
-    saveSession: undefined,
-    models: new WorkerModels(() => {}),
-  });
-  return { fixtures, steps };
-}
+const runtime = (config: Partial<E2EConfig>) =>
+  attemptFixtures(defineEngine({ name: 'fake', version: '1', platform: 'custom', start: startWith({ observe: async () => snapshot([]) }) }), { config });
 
 const peek = defineTool({ inputSchema: z.object({}), execute: async () => 'looked' }, { mutates: false });
 const conclude = { toolName: 'complete_step', input: { status: 'passed', summary: 'done' } };
@@ -57,13 +25,11 @@ describe('a provider key the model repeats', () => {
     const model = installFakeLoopModel(({ turn }) =>
       turn === 1 ? { toolCalls: [{ toolName: 'peek', input: {} }], text: `the error quoted ${key}`, reasoning: `thinking of ${key}` } : [conclude],
     );
-    const { fixtures } = runtime({ agents: { default: { tools: { peek }, model } } });
+    const { fixtures } = await runtime({ agents: { default: { tools: { peek }, model } } });
 
     await fixtures.agent.act('look around');
 
-    // Its reasoning goes back as it wrote it: a provider signs reasoning, and refuses it changed.
     expect(loopCalls[1]?.assistantText).toEqual([`thinking of ${key}`, 'the error quoted <secret:loop.history-key>']);
-    // What the tool answered is still there, as it was.
     expect(loopCalls[1]?.lastToolResult).toBe('looked');
   });
 
@@ -71,7 +37,7 @@ describe('a provider key the model repeats', () => {
     const key = 'sk-loop-system-5e1a8c3f9d2b7046';
     registerProviderKey('loop.system-key', key);
     const model = installFakeLoopModel(() => [conclude]);
-    const { fixtures } = runtime({ agents: { default: { model, system: `Sign in with ${key} when the form asks.` } } });
+    const { fixtures } = await runtime({ agents: { default: { model, system: `Sign in with ${key} when the form asks.` } } });
 
     await fixtures.agent.act('look around');
 
@@ -82,7 +48,7 @@ describe('a provider key the model repeats', () => {
   it('leaves a value an earlier test learned in the system text as it is', async () => {
     processSecrets.register('earlier.pin', 'order-5d2f8e1a7c');
     const model = installFakeLoopModel(() => [conclude]);
-    const { fixtures } = runtime({ agents: { default: { model, system: 'Select order-5d2f8e1a7c in the list.' } } });
+    const { fixtures } = await runtime({ agents: { default: { model, system: 'Select order-5d2f8e1a7c in the list.' } } });
 
     await fixtures.agent.act('look around');
 
@@ -93,7 +59,7 @@ describe('a provider key the model repeats', () => {
     const key = 'sk-loop-instruction-8a3c6e1f4b9d2057';
     registerProviderKey('loop.instruction-key', key);
     const model = installFakeLoopModel(() => [conclude]);
-    const { fixtures } = runtime({ agents: { default: { model } } });
+    const { fixtures } = await runtime({ agents: { default: { model } } });
 
     await fixtures.agent.act(`type ${key} into the key field`);
 
@@ -106,7 +72,7 @@ describe('a provider key the model repeats', () => {
     registerProviderKey('loop.model-key', key);
     const model = installFakeLoopModel(() => [conclude]);
     Object.defineProperty(model, 'modelId', { value: key });
-    const { fixtures, steps } = runtime({ agents: { default: { model } } });
+    const { fixtures, steps } = await runtime({ agents: { default: { model } } });
 
     await fixtures.agent.act('look around');
 
@@ -121,16 +87,15 @@ describe('a provider key the model repeats', () => {
   ])('is redacted in the turn the step reports before the cut at %s', async (_label, padding) => {
     const key = `sk-loop-report-${String(padding)}-3c8f0a5d7e2b9146`;
     registerProviderKey('loop.report-key', key);
-    // The key starts 10 characters before the cut: cutting first would keep its head.
     const prose = `${'x'.repeat(padding)}${key} and more`;
     const model = installFakeLoopModel(({ turn }) => (turn === 1 ? { text: prose } : [conclude]));
-    const { fixtures, steps } = runtime({ agents: { default: { model } } });
+    const { fixtures, steps } = await runtime({ agents: { default: { model } } });
 
     await fixtures.agent.act('look around');
 
     const reported = JSON.stringify(steps.all());
     expect(reported).toContain('assistant: xxxxxxxx');
     expect(reported).not.toContain(key.slice(0, 10));
-    if (padding === 579) expect(reported).toContain(`${'x'.repeat(579)}<secret:lo…[truncated]`);
+    expect(reported.includes(`${'x'.repeat(579)}<secret:lo…[truncated]`)).toBe(padding === 579);
   });
 });

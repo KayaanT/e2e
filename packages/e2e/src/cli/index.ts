@@ -1,12 +1,5 @@
-/**
- * e2e CLI. A command that needs a heavy dependency, such as the MCP server,
- * the prompt library, or the schema library, imports its module when it
- * runs, so `e2e run`, `e2e list`, and `--help` load none of them. What a flag
- * needs to be defined, such as its bounds or its choices, lives in a module of its own.
- */
-
 import { existsSync } from 'node:fs';
-import { dirname, isAbsolute, normalize, resolve as resolvePath, sep } from 'node:path';
+import { resolve as resolvePath } from 'node:path';
 import { Argument, Command, CommanderError, Help, InvalidArgumentError, Option } from 'commander';
 import picocolors from 'picocolors';
 import { detectPackageManager, execCommand, runScriptCommand } from '../internal/package-manager.ts';
@@ -14,69 +7,64 @@ import { packageVersion } from '@e2e-dev/core/lib/internal/package-version';
 import { MAX_TIMER_MS } from '@e2e-dev/core/lib/internal/time';
 import { classifyError, codedMessage, exitCodeForCategory } from '@e2e-dev/core/lib/internal/errors';
 import type { Shard, TagMode } from '../collect/select.ts';
-import { listSelection, type ListedPair, type RunOptions, type RunOutcome } from '../run/runner.ts';
+import type { ListedPair, RunOptions, RunOutcome } from '../run/runner.ts';
 import { claimRunnerOutput } from './run-output.ts';
 import { writeTerminal } from '../run/process-output.ts';
 import { STEP_BOUNDS, TIMEOUT_BOUNDS } from '../explore/bounds.ts';
 import { BUILTIN_REPORTERS, isBuiltinReporter } from '../report/builtin-id.ts';
 import { bounded, failureLine } from '../report/format.ts';
-import type { RecordingMode } from '@e2e-dev/core/lib/types';
+import type { RecordingMode } from '../types/project.ts';
 import type { BuiltinReporter } from '../run-types.ts';
-import { isRecordingMode, legacyTraceSpelling, RECORDING_MODES } from '@e2e-dev/core/lib/internal/recording-modes';
-import { discoverConfig } from '../config/load.ts';
-import { isCiMode } from '@e2e-dev/core/lib/config/resolve';
+import { isRecordingMode, legacyTraceSpelling, RECORDING_MODES } from '../run/recording-modes.ts';
+import { isCiMode } from '@e2e-dev/core/lib/config/ci';
 import { runsFromCheckout } from '../telemetry/checkout.ts';
-import { initCompletedEvent, runCompletedEvent, upgradeCompletedEvent, USAGE_ERROR_CODE } from '../telemetry/events.ts';
+import { USAGE_ERROR_CODE } from '../telemetry/session-event.ts';
 import { Telemetry } from '../telemetry/telemetry.ts';
-import { CACHE_DIR_DESCRIPTION, registerCacheCommand } from './cache.ts';
+import { CACHE_DIR_DESCRIPTION, registerCacheCommand } from './cache-command.ts';
 import { registerMergeReportsCommand } from './merge-reports-command.ts';
+import { registerSessionCommand } from './session-command.ts';
 import { docsLine, examples, helpSection, pc } from './help.ts';
 import { EXIT_CODES } from './exit-codes.ts';
 import type { DoctorReport } from './doctor.ts';
-import { ERROR_CODE_LIMIT, feedback, FEEDBACK_LIMITS, FEEDBACK_TYPES, type FeedbackReport } from './feedback.ts';
-import { guide, guideTopics } from './guide.ts';
-import { addInitOptions, checkInitFlags, type InitFlagValues } from './init/flags.ts';
+import type { FeedbackReport } from './feedback.ts';
+import { ERROR_CODE_LIMIT, FEEDBACK_LIMITS, FEEDBACK_TYPES } from './feedback-bounds.ts';
+import { resolveInitBaseDir } from './init/cwd.ts';
+import type { InitFlagValues } from './init/flags.ts';
 import { parseList, parseNames } from './parse-names.ts';
 import { SESSION_BOUNDS } from '../session-tools/bounds.ts';
 import { PROVIDER_NAMES } from '../oauth/provider-ids.ts';
 import type { LoginFlags } from '../oauth/cli.ts';
-import { SignalLadder } from './signals.ts';
+import type { SignalLadder } from './signals.ts';
 import { compileTitlePattern } from './title-pattern.ts';
-import { isStepAction } from './step.ts';
-import { stepAddress } from '../run/step-socket.ts';
 import { UpdateCheck } from './update-check.ts';
-import { telemetry as telemetryCommand, TELEMETRY_ACTIONS, type TelemetryAction } from './telemetry.ts';
+import type { TelemetryAction } from './telemetry.ts';
 import { parseUpgradeTarget, type UpgradeTarget } from './upgrade-target.ts';
 import { wordmarkBanner } from './wordmark.ts';
 
-/** An integer of at least one, for `--max-failures` and `--repeat-each`. */
+function integerOf(value: string): number {
+  return /^\d+$/u.test(value) ? Number(value) : Number.NaN;
+}
+
 function parsePositiveInt(value: string): number {
-  const parsed = Number(value);
+  const parsed = integerOf(value);
   if (!Number.isSafeInteger(parsed) || parsed < 1) throw new InvalidArgumentError('must be a positive integer');
   return parsed;
 }
 
-/** A device name or id for `--device`, trimmed; a blank one would name no device. */
 function parseDevice(value: string): string {
   const device = value.trim();
   if (device === '') throw new InvalidArgumentError('must name a simulator, emulator, or phone');
   return device;
 }
 
-/** Shape check only; the config resolver applies each flag's bounds. */
 function parseNonNegativeInt(value: string): number {
-  const parsed = Number(value);
+  const parsed = integerOf(value);
   if (!Number.isSafeInteger(parsed) || parsed < 0) {
     throw new InvalidArgumentError('must be a nonnegative integer');
   }
   return parsed;
 }
 
-/**
- * A regular expression for `--grep` and `--grep-invert`, accumulated: the
- * bare pattern (`checkout`), or `/pattern/flags` for flags (`/checkout/i`).
- * A pattern that does not compile is a usage error.
- */
 function parsePattern(value: string, previous: RegExp[] = []): RegExp[] {
   try {
     return [...previous, compileTitlePattern(value)];
@@ -85,7 +73,6 @@ function parsePattern(value: string, previous: RegExp[] = []): RegExp[] {
   }
 }
 
-/** `index/total` for `--shard`, both counted from 1, the index within the total. */
 function parseShard(value: string): Shard {
   const match = /^([1-9]\d*)\/([1-9]\d*)$/u.exec(value);
   const index = match === null ? Number.NaN : Number(match[1]);
@@ -96,10 +83,9 @@ function parseShard(value: string): Shard {
   return { index, total };
 }
 
-/** An integer inside a closed range, for the explore budgets, `--max-duration`, and the timeout overrides. */
 function parseBoundedInt(bounds: { readonly min: number; readonly max: number }): (value: string) => number {
   return (value) => {
-    const parsed = Number(value);
+    const parsed = integerOf(value);
     if (!Number.isSafeInteger(parsed) || parsed < bounds.min || parsed > bounds.max) {
       throw new InvalidArgumentError(`must be an integer from ${bounds.min} through ${bounds.max}`);
     }
@@ -107,7 +93,6 @@ function parseBoundedInt(bounds: { readonly min: number; readonly max: number })
   };
 }
 
-/** Free text for `e2e feedback`: trimmed, never blank, at most `limit` characters. */
 function parseText(limit: number): (value: string) => string {
   return (value) => {
     const text = value.trim();
@@ -118,7 +103,6 @@ function parseText(limit: number): (value: string) => string {
   };
 }
 
-/** An e2e error code for `e2e feedback --error-code`: upper-case words joined by underscores. */
 function parseErrorCode(value: string): string {
   const code = value.trim();
   if (!/^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/u.test(code) || code.length > ERROR_CODE_LIMIT) {
@@ -130,14 +114,6 @@ function parseErrorCode(value: string): string {
 const FILES_DESCRIPTION =
   'test files, directories, or globs relative to the project root; a bare file name (signup.e2e.ts, signup) or a trailing part of the path (agent/signup.e2e.ts) also selects the file, and file:line (tests/signup.e2e.ts:12) selects the test declared at that line';
 
-/**
- * A flag commander took for a file because a `--` came before it, which is
- * what a package manager forwards from `pnpm test:e2e -- --headed`. Left
- * alone, the flag is dropped and the run goes on without it, so the action
- * fails as a usage error naming the command that keeps the flag a flag: the
- * whole tail from the first such value, so option values stay with their
- * option. A dash-prefixed name that exists is a file, as it always was.
- */
 function rejectForwardedFlags(command: Command, files: readonly string[]): void {
   const cwd = process.cwd();
   const first = files.findIndex((value) => value.startsWith('-') && !existsSync(resolvePath(cwd, value)));
@@ -154,23 +130,18 @@ function rejectForwardedFlags(command: Command, files: readonly string[]): void 
 
 type Reporter = BuiltinReporter;
 
-/** Reporter ids, comma-separated. */
-function parseReporters(value: string): Reporter[] {
+function parseReporters(value: string, previous: Reporter[] = []): Reporter[] {
   const ids = parseList(value);
   if (ids.length === 0) throw new InvalidArgumentError('must name at least one reporter');
-  return ids.map((id) => {
+  const named = ids.map((id) => {
     if (!isBuiltinReporter(id)) {
       throw new InvalidArgumentError(`unknown reporter "${id}"; expected ${BUILTIN_REPORTERS.join(', ')}`);
     }
     return id;
   });
+  return [...new Set([...previous, ...named])];
 }
 
-/**
- * The parser of `--trace [mode]` or `--video [mode]`: a bare flag is `on`.
- * An optional value is greedy, so a test file after the flag would be read
- * as the mode; one that is not a mode is refused with the way to write it.
- */
 function parseRecordingMode(flag: '--trace' | '--video'): (value: string) => RecordingMode {
   return (value) => {
     if (!isRecordingMode(value)) {
@@ -185,31 +156,15 @@ function parseRecordingMode(flag: '--trace' | '--video'): (value: string) => Rec
   };
 }
 
-/**
- * The removed `--artifacts <dir>`, kept hidden so a script that still passes
- * it fails with the new spelling: the directory's parent held the report
- * beside it, and is what `--output` names now. A parent the output could not
- * be (the working directory, above it, or an absolute path this parser
- * cannot place in the project) is not suggested; `.e2e` is.
- */
-function removedArtifactsFlag(value: string): never {
-  const parent = normalize(dirname(value));
-  const suggestable = parent !== '.' && parent !== '..' && !parent.startsWith(`..${sep}`) && !isAbsolute(parent);
-  throw new InvalidArgumentError(
-    `--artifacts was removed: write --output ${suggestable ? parent : '.e2e'} instead. The report and the artifacts/ directory go under the output directory, which must be a directory inside the project, not its root (--artifacts out/artifacts is --output out)`,
-  );
-}
-
-/** The mode `--trace [mode]` or `--video [mode]` parsed to: `on` for the bare flag, undefined when it was not given. */
 function recordingOption(value: RecordingMode | true | undefined): RecordingMode | undefined {
   return value === true ? 'on' : value;
 }
 
 const TAG_MODES = ['any', 'all'] as const satisfies readonly TagMode[];
 
-/** The selection flags `run` and `list` share, after `--config` and `--target`. */
 function selectionOptions(command: Command): Command {
   return command
+    .option('--selection <file>', 'only test files named in a JSON document {"include":["tests/login.e2e.ts"]}, with paths relative to the project root')
     .option(
       '--tag <tags>',
       'only tests carrying these tags, comma-separated or repeated: any of them, or every one with --tag-mode all',
@@ -220,35 +175,38 @@ function selectionOptions(command: Command): Command {
     .option('--grep <pattern>', 'only tests whose title matches the regular expression (describe titles and test title, space-joined); repeat for alternatives', parsePattern)
     .option('--grep-invert <pattern>', 'leave out tests whose title matches the regular expression; repeat for alternatives', parsePattern)
     .option('--changed-since <ref>', 'run the configured test filters on what differs from the merge base of this git ref, such as origin/main, uncommitted and untracked files included')
+    .option('--since-last-run', 'leave out every test that has passed since the last file change; runs with this flag keep the record')
     .option('--last-failed', 'only the tests the previous run did not pass, read from <output>/report.json')
     .option('--shard <index/total>', 'one contiguous slice of the selected tests, such as 2/3; serial groups stay together', parseShard)
     .option('--pass-with-no-tests', 'exit 0 on an empty selection instead of NO_TESTS');
 }
 
-/** The values the shared selection flags parse to. */
 interface SelectionFlagValues {
+  selection?: string;
   tag?: string[];
   tagMode: TagMode;
   excludeTag?: string[];
   grep?: RegExp[];
   grepInvert?: RegExp[];
   changedSince?: string;
+  sinceLastRun?: boolean;
   lastFailed?: boolean;
   shard?: Shard;
   passWithNoTests?: boolean;
 }
 
-/** The shared selection flags as the runner's options. */
 function selectionRunOptions(
   options: SelectionFlagValues,
-): Pick<RunOptions, 'tags' | 'tagMode' | 'excludeTags' | 'grep' | 'grepInvert' | 'changedSince' | 'lastFailed' | 'shard' | 'passWithNoTests'> {
+): Pick<RunOptions, 'selection' | 'tags' | 'tagMode' | 'excludeTags' | 'grep' | 'grepInvert' | 'changedSince' | 'sinceLastRun' | 'lastFailed' | 'shard' | 'passWithNoTests'> {
   return {
+    selection: options.selection,
     tags: options.tag,
     tagMode: options.tagMode,
     excludeTags: options.excludeTag,
     grep: options.grep,
     grepInvert: options.grepInvert,
     changedSince: options.changedSince,
+    sinceLastRun: options.sinceLastRun,
     lastFailed: options.lastFailed,
     shard: options.shard,
     passWithNoTests: options.passWithNoTests,
@@ -257,12 +215,8 @@ function selectionRunOptions(
 
 const LIST_REPORTERS = ['list', 'json'] as const;
 type ListReporter = (typeof LIST_REPORTERS)[number];
+const TELEMETRY_ACTIONS = ['status', 'enable', 'disable'] as const satisfies readonly TelemetryAction[];
 
-/**
- * One `e2e list` line: `file › title [target] #tag`, with the skip reason
- * when there is one, or the test filter that left the pair out and why.
- * Titles, tags, and a filter's reason are bounded like every untrusted field.
- */
 function formatListedPair(pair: ListedPair): string {
   const tags = pair.tags.map((tag) => ` #${bounded(tag)}`).join('');
   const line = `${pair.file} › ${pair.titlePath.map(bounded).join(' › ')} [${pair.target}]${tags}`;
@@ -270,7 +224,6 @@ function formatListedPair(pair: ListedPair): string {
   return pair.disposition === 'skip' ? `${line} (skipped: ${pair.reason ?? 'skipped'})` : line;
 }
 
-/** `explore` exits as `run` does; only what a pass and a failure mean differs. */
 const EXPLORE_EXIT_MEANINGS: Readonly<Record<string, string>> = {
   '0': 'the exploration ran and reported no issue (warnings do not count), or --changed-since found nothing a user can see',
   '1': 'at least one issue was reported, or nothing could be explored',
@@ -284,7 +237,6 @@ function exitCodesSection(codes: readonly (readonly [code: string, meaning: stri
   );
 }
 
-/** `run`, `cache ls`: the command path below the root, as the session event names it. */
 function commandPath(command: Command): string {
   const names: string[] = [];
   for (let current: Command | null = command; current !== null && current.parent !== null; current = current.parent) {
@@ -293,11 +245,6 @@ function commandPath(command: Command): string {
   return names.join(' ');
 }
 
-/**
- * The long names of the flags given on the command line: a closed set, never
- * their values. Of a `--x`/`--no-x` pair, which share one value, only the one
- * that set it.
- */
 function usedFlags(command: Command): string[] {
   return command.options
     .flatMap((option) =>
@@ -310,24 +257,18 @@ function usedFlags(command: Command): string[] {
     .toSorted();
 }
 
-/**
- * Runs a command that ends in a run outcome: under the Ctrl-C ladder, with the
- * exit code the outcome carries, and the run recorded for telemetry. What
- * throws before a run starts (a config that would not load, an unknown agent
- * or target) prints as `CODE: message` with the code's exit status; the run's
- * own failures are already in its report and its exit code.
- */
 async function runToOutcome(
   telemetry: Telemetry,
   command: Command,
   start: (signals: SignalLadder) => Promise<RunOutcome>,
 ): Promise<void> {
+  const { SignalLadder } = await import('./signals.ts');
   const signals = new SignalLadder();
   const release = signals.arm();
   try {
     const outcome = await start(signals);
     process.exitCode = outcome.exitCode;
-    recordOutcome(telemetry, command, outcome);
+    await recordOutcome(telemetry, command, outcome);
   } catch (cause) {
     reportFailure(telemetry, cause);
   } finally {
@@ -335,10 +276,6 @@ async function runToOutcome(
   }
 }
 
-/**
- * Where `--watch` cannot work: CI, where a process that never exits on its
- * own hangs the job, and the json reporter, whose stdout is one document.
- */
 function rejectWatchIn(command: Command, reporters: readonly Reporter[] | undefined): void {
   if (isCiMode(process.env)) {
     command.error('error: --watch is for a terminal: it never exits on its own, so it is refused in CI (CI is set)', { exitCode: 2 });
@@ -348,14 +285,6 @@ function rejectWatchIn(command: Command, reporters: readonly Reporter[] | undefi
   }
 }
 
-/**
- * Where `--step` cannot work: it waits at every step, so not in CI; its
- * prompt is one at a time, so one worker; and it cannot share the keyboard
- * with `--watch`. Beside the json reporter it needs a terminal, on stderr
- * too, where the prompt is: commands that step the run would print the
- * report among the steps. The runner
- * refuses the same for a json reporter the config sets.
- */
 function rejectStepIn(command: Command, options: { watch?: boolean; workers?: number; reporter?: readonly Reporter[] }): void {
   const refuse = (why: string): never => command.error(`error: --step ${why}`, { exitCode: 2 });
   if (isCiMode(process.env)) refuse('waits at every step, so it is refused in CI (CI is set)');
@@ -366,16 +295,10 @@ function rejectStepIn(command: Command, options: { watch?: boolean; workers?: nu
   }
 }
 
-/** Whether `--step` can read keys: stdin and stdout are both a terminal. Without one, the run steps from later commands (`step-control.ts`). */
 function hasTerminal(): boolean {
   return process.stdin.isTTY === true && process.stdout.isTTY === true;
 }
 
-/**
- * Runs one `--step` command that drives the background run (`e2e run --step
- * next`, or the command that starts it), with the exit code it answers;
- * what it throws is a usage error.
- */
 async function driveStepped(command: Command, drive: () => Promise<number>): Promise<void> {
   try {
     process.exitCode = await drive();
@@ -384,23 +307,17 @@ async function driveStepped(command: Command, drive: () => Promise<number>): Pro
   }
 }
 
-/**
- * Runs the watch loop under the Ctrl-C ladder, armed once for every run of
- * the session; each run is recorded for telemetry as it ends, and the exit
- * code is the last run's. What throws before a run starts prints as a
- * failure, as it does for one run.
- */
 async function watchToOutcome(
   telemetry: Telemetry,
   command: Command,
-  start: (signals: SignalLadder, record: (outcome: RunOutcome) => RunOutcome) => Promise<number>,
+  start: (signals: SignalLadder, record: (outcome: RunOutcome) => Promise<RunOutcome>) => Promise<number>,
 ): Promise<void> {
+  const { SignalLadder } = await import('./signals.ts');
   const signals = new SignalLadder();
   const release = signals.arm();
   try {
-    process.exitCode = await start(signals, (outcome) => {
-      recordOutcome(telemetry, command, outcome);
-      // A session that a signal's last rung or the terminal ends never reaches the flush: each run's event goes out as it happens.
+    process.exitCode = await start(signals, async (outcome) => {
+      await recordOutcome(telemetry, command, outcome);
       void telemetry.sendQueued();
       return outcome;
     });
@@ -411,12 +328,11 @@ async function watchToOutcome(
   }
 }
 
-/** Records a run for telemetry: the report's own numbers; every run has a report, even one that failed before its first test. */
-function recordOutcome(telemetry: Telemetry, command: Command, outcome: RunOutcome): void {
+async function recordOutcome(telemetry: Telemetry, command: Command, outcome: RunOutcome): Promise<void> {
+  const { runCompletedEvent } = await import('../telemetry/events.ts');
   telemetry.record(runCompletedEvent(outcome.report, { command: commandPath(command), flags: usedFlags(command), config: outcome.config }));
 }
 
-/** Prints a failure that stopped a command before it could run, sets the exit code, and names it in the session. */
 function reportFailure(telemetry: Telemetry, cause: unknown): void {
   const error = classifyError(cause);
   process.stderr.write(failureLine(error));
@@ -424,40 +340,37 @@ function reportFailure(telemetry: Telemetry, cause: unknown): void {
   telemetry.failSession(error.code);
 }
 
-/**
- * `e2e explore` where no config is found: in a terminal, the init wizard runs
- * in the working directory first, and the exploration starts once it has
- * scaffolded with nothing left to do by hand. Returns whether to explore.
- * Without a terminal, or when discovery finds a config or refuses (two configs
- * side by side), nothing is written and the exploration reports what it finds.
- */
-async function initBeforeExplore(telemetry: Telemetry, command: Command): Promise<boolean> {
-  if (process.stdin.isTTY !== true || process.stdout.isTTY !== true) return true;
-  const cwd = process.cwd();
+async function initBeforeExplore(telemetry: Telemetry, command: Command): Promise<{ readonly proceed: boolean; readonly cwd?: string }> {
+  if (process.stdin.isTTY !== true || process.stdout.isTTY !== true) return { proceed: true };
+  const { discoverConfig } = await import('../config/load.ts');
+  const processCwd = process.cwd();
   try {
-    if (discoverConfig(cwd).configPath !== undefined) return true;
+    if (discoverConfig(processCwd).configPath !== undefined) return { proceed: true };
   } catch {
-    return true;
+    return { proceed: true };
   }
-  // The invocation as typed, goal and flags included, for the line that tells the user what to run next.
+  const initDir = resolveInitBaseDir(processCwd);
+  if (initDir !== processCwd) {
+    try {
+      if (discoverConfig(initDir).configPath !== undefined) return { proceed: true };
+    } catch {
+      return { proceed: true };
+    }
+  }
   const continueWith = ['e2e', ...(command.parent?.args ?? [command.name()])];
-  const { init } = await import('./init.ts');
-  const { exitCode, ready, ...outcome } = await init(cwd, { interactive: true, continueWith });
+  const [{ init }, { initCompletedEvent }] = await Promise.all([import('./init.ts'), import('../telemetry/events.ts')]);
+  const { exitCode, ready, ...outcome } = await init(initDir, { interactive: true, continueWith });
   telemetry.record(initCompletedEvent(outcome));
   if (!ready) process.exitCode = exitCode;
-  return ready;
+  return ready ? { proceed: true, cwd: initDir } : { proceed: false };
 }
 
-/** `command` and every command below it. */
 function withSubcommands(command: Command): Command[] {
   return [command, ...command.commands.flatMap(withSubcommands)];
 }
 
-/** Builds the commander program. */
-function createProgram(version: string, telemetry: Telemetry, updateCheck: UpdateCheck): Command {
+async function createProgram(version: string, telemetry: Telemetry, updateCheck: UpdateCheck, argv: readonly string[]): Promise<Command> {
   const program = new Command('e2e');
-  // The help option, the error hint, and the help styles are copied into each
-  // subcommand as it is created, so they are set before any `.command()`.
   program
     .usage('<command> [options]')
     .version(version, '-v, --version', 'print the version')
@@ -470,8 +383,6 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
       styleOptionTerm: pc.cyan,
       styleSubcommandTerm: pc.cyan,
       styleArgumentTerm: pc.cyan,
-      // An alias in the command list widens the column every summary wraps
-      // to; the summary and the command's own usage line name it instead.
       subcommandTerm: (command) => {
         const term = new Help().subcommandTerm(command);
         const alias = command.alias();
@@ -496,9 +407,9 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
           'e2e list --tag smoke',
           'e2e doctor',
           'e2e cache ls',
-          'e2e guide',
           'e2e upgrade',
           'e2e mcp',
+          'e2e session open',
           'e2e feedback --type bug -m "e2e list ignores --grep"',
           'e2e telemetry disable',
         ]),
@@ -507,17 +418,10 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
         docsLine(),
       ].join('\n'),
     );
-  // Commander would exit(1) on a usage error itself; the exit-code table reserves 1
-  // for product failures and 2 for CLI errors, so exits are decided in main.
   program.exitOverride();
-  // Every command that runs is one session. The notice precedes the first
-  // of them on a machine, with two exceptions: `init`, whose prompts and
-  // summary are a newcomer's first sight of the CLI and should not open with a
-  // disclaimer, and `telemetry` itself, where someone who read the notice goes
-  // to act on it.
   program.hook('preAction', (_program, actionCommand) => {
     const command = commandPath(actionCommand);
-    if (command !== 'init' && command !== 'telemetry') telemetry.notice();
+    if (command !== 'init' && command !== 'telemetry' && command !== 'session' && !command.startsWith('session ')) telemetry.notice();
     telemetry.session(command, usedFlags(actionCommand));
     updateCheck.start(command);
   });
@@ -530,36 +434,39 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
     )
     .argument('[directory]', 'project directory, created when missing (default: the current directory)')
     .option('-y, --yes', 'skip the prompts; each answer not given as a flag takes its default: web, vercel, every skill and MCP location, no installation');
-  addInitOptions(initCommand)
-    .addHelpText(
-      'after',
-      [
-        '',
-        examples([
-          'e2e init',
-          'e2e init my-app',
-          'e2e init my-app --example with-expo',
-          'e2e init my-app --example',
-          'e2e init --yes',
-          'e2e init --yes --gateway openrouter --skills .agents/skills --mcp none --install',
-          'e2e init --yes --ci github-actions',
-        ]),
-        '',
-        docsLine('/reference/cli'),
-      ].join('\n'),
-    )
-    .action(async (directory: string | undefined, options: InitFlagValues, command: Command) => {
-      const flags = checkInitFlags(options, command);
-      const { init } = await import('./init.ts');
-      const { exitCode, ...outcome } = await init(resolvePath(process.cwd(), directory ?? '.'), {
-        ...flags,
-        ...(directory === undefined ? {} : { directory }),
-        // Prompts need a terminal on both ends; a pipe or a CI log has neither.
-        interactive: process.stdin.isTTY === true && process.stdout.isTTY === true,
+  if (argv.includes('init')) {
+    const { addInitOptions, checkInitFlags } = await import('./init/flags.ts');
+    addInitOptions(initCommand)
+      .addHelpText(
+        'after',
+        [
+          '',
+          examples([
+            'e2e init',
+            'e2e init my-app',
+            'e2e init my-app --example with-expo',
+            'e2e init my-app --example',
+            'e2e init --yes',
+            'e2e init --yes --gateway openrouter --skills .agents/skills --mcp none --install',
+            'e2e init --yes --ci github-actions',
+          ]),
+          '',
+          docsLine('/reference/cli'),
+        ].join('\n'),
+      )
+      .action(async (directory: string | undefined, options: InitFlagValues, command: Command) => {
+        const flags = checkInitFlags(options, command);
+        const [{ init }, { initCompletedEvent }] = await Promise.all([import('./init.ts'), import('../telemetry/events.ts')]);
+        const baseDir = resolveInitBaseDir(process.cwd());
+        const { exitCode, ...outcome } = await init(resolvePath(baseDir, directory ?? '.'), {
+          ...flags,
+          ...(directory === undefined ? {} : { directory }),
+          interactive: process.stdin.isTTY === true && process.stdout.isTTY === true,
+        });
+        telemetry.record(initCompletedEvent(outcome));
+        process.exitCode = exitCode;
       });
-      telemetry.record(initCompletedEvent(outcome));
-      process.exitCode = exitCode;
-    });
+  }
 
   program
     .command('login')
@@ -606,21 +513,6 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
     });
 
   program
-    .command('guide')
-    .summary('print the e2e skill for coding agents')
-    .description(
-      'Print the skill that init installs: how to set up e2e, write tests, use agent steps, run the CLI, and read a failing run. Without a topic, prints the overview and the topic list.',
-    )
-    .argument('[topic]', 'one topic of the guide; the overview when omitted')
-    // Read when help prints: the topics are those of the guide this project gets, which may be an installed copy's.
-    .addHelpText('after', () =>
-      ['', `Topics: ${guideTopics({ version }).join(', ')}`, '', examples(['e2e guide', 'e2e guide writing-tests']), '', docsLine('/reference/cli#e2e-guide')].join('\n'),
-    )
-    .action((topic: string | undefined) => {
-      process.exitCode = guide(topic, { version });
-    });
-
-  program
     .command('mcp')
     .summary('serve the project to a coding agent over MCP')
     .description(
@@ -629,8 +521,6 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
     .option('--config <path>', 'config file (default: the nearest e2e.config.ts, .mts, .js, or .mjs)')
     .option('--target <name>', 'target every session opens on (default: the only target, or the one open_session names)')
     .option('--headed', 'show the UI in sessions whose open_session does not set headed, when the engine supports it')
-    // Sessions were headed by default before 0.18 and took --headless; a client config that still passes it
-    // asks for the default now, and a refused flag would surface as nothing but a failed connection.
     .addOption(new Option('--headless').hideHelp())
     .option(
       '--max-sessions <n>',
@@ -646,10 +536,15 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
         docsLine('/reference/mcp'),
       ].join('\n'),
     )
-    .action(async (options: { config?: string; target?: string; headed?: boolean; maxSessions?: number }) => {
+    .action(async ({ headless, ...options }: { config?: string; target?: string; headed?: boolean; headless?: boolean; maxSessions?: number }) => {
+      if (headless === true) {
+        process.stderr.write('e2e mcp: --headless is deprecated and does nothing, sessions are headless by default. Remove it; it goes away no earlier than April 1, 2027.\n');
+      }
       const { mcp } = await import('../mcp-command.ts');
       process.exitCode = await mcp(version, options, telemetry);
     });
+
+  registerSessionCommand(program, version, telemetry, argv);
 
   const runCommand = program
     .command('run')
@@ -664,7 +559,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
   selectionOptions(runCommand)
     .optionsGroup('Execution:')
     .option('--headed', 'show the UI while tests run, when the engine supports it')
-    .option('--device <name>', "the simulator, emulator, or phone the selected mobile target runs on, by name or id, over its configured device", parseDevice)
+    .option('--device <name>', 'the simulator, emulator, or phone a mobile target runs on, by name or id: sets E2E_DEVICE, which mobile() reads over its configured device', parseDevice)
     .option(
       '--agent <names>',
       'the configured agent unpinned tests run with (default: agents.default); comma-separated or repeated names run each such test once per agent',
@@ -674,12 +569,13 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
     .option('--fully-parallel', 'run the tests of one file in parallel too, on every target (default: fullyParallel in the config)')
     .option('--retries <n>', 'retries per failing test (default: from the config)', parseNonNegativeInt)
     .option('--action-timeout <ms>', 'budget of every engine operation, such as a locator waiting for its element; a call\'s own timeout still wins (default: actionTimeout in the config, else 30000)', parseBoundedInt({ min: 1, max: MAX_TIMER_MS }))
-    .option('--assertion-timeout <ms>', 'default expect deadline; a matcher\'s own timeout still wins (default: assertionTimeout in the config, else 5000)', parseBoundedInt({ min: 1, max: MAX_TIMER_MS }))
+    .option('--assertion-timeout <ms>', 'default expect deadline; a matcher\'s own timeout still wins (default: expect.timeout or assertionTimeout in the config, else 5000)', parseBoundedInt({ min: 1, max: MAX_TIMER_MS }))
     .option('--max-failures <n>', 'stop the run once this many tests have failed; the rest are skipped', parsePositiveInt)
     .option('--max-duration <ms>', 'stop the run once it has spent this many milliseconds running tests; the rest are skipped (default: maxDuration in the config)', parseBoundedInt({ min: 1, max: MAX_TIMER_MS }))
     .option('--repeat-each <n>', 'run every selected test this many times, each run its own result (pair with --no-cache to exercise the model each time)', parsePositiveInt)
+    .option('--ignore-snapshots', 'pass every toHaveScreenshot without comparing, for a machine with no stored screenshots of its own')
     .option('--no-cache', 'run with the replay cache off, whatever the config says')
-    .option('--strict-cache', 'fail a step whose recording no longer replays (REPLAY_STALE) instead of handing it to the agent; never writes the cache')
+    .option('--strict-cache', 'agent.act replays or fails, with no model call: REPLAY_STALE for a recording that no longer replays, REPLAY_MISSING for a step with none; never writes the cache')
     .option('-u, --update-snapshots', 'write the stored screenshots toHaveScreenshot finds missing or different, and pass')
     .option('-w, --watch', 'run, then run again whenever a test or source file or the config changes or a key asks: a (all), r (current), f (failed), u, p, t, q; not in CI')
     .option(
@@ -688,13 +584,12 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
     )
     .addOption(new Option('--step-serve <log>').hideHelp())
     .optionsGroup('Output:')
-    .option('--reporter <ids>', `comma-separated reporters: ${BUILTIN_REPORTERS.join(', ')}`, parseReporters)
+    .option('--reporter <ids>', `reporters, comma-separated or repeated: ${BUILTIN_REPORTERS.join(', ')}`, parseReporters)
     .option('--output <dir>', 'results directory: report, artifacts, sessions (default: output in the config, else .e2e)')
     .option('--cache-dir <dir>', CACHE_DIR_DESCRIPTION)
     .option('--timings <file>', 'the timings history file a run updates when it ends, and with more than one worker starts files longest first by (default: <output>/timings.json)')
-    .addOption(new Option('--artifacts <dir>').hideHelp().argParser(removedArtifactsFlag))
     .option('--debug', 'print phase timings and the agent step table to stderr')
-    .option('--ai-trace', 'record every model call to <output>/ai-trace.json (unbox-ai)')
+    .option('--ai-trace', 'record every model call to <output>/ai-trace.json (OpenTelemetry)')
     .option('--trace [mode]', `which attempts keep a trace page (<output>/results/<test>/trace.md): ${RECORDING_MODES.join(', ')} (bare: on), over the config and every target`, parseRecordingMode('--trace'))
     .option('--video [mode]', `which attempts record a video: ${RECORDING_MODES.join(', ')} (bare: on), over the config and every target`, parseRecordingMode('--video'))
     .addHelpText(
@@ -713,7 +608,9 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
           'e2e run --tag smoke --exclude-tag slow',
           "e2e run --grep checkout --grep-invert '/refund/i'",
           'e2e run --last-failed',
+          'e2e run --selection selection.json',
           'e2e run --changed-since origin/main',
+          'e2e run --since-last-run',
           'e2e run --shard 2/3',
           'e2e run --reporter list,junit --workers 4 --retries 2',
           'e2e run tests/signup.e2e.ts --action-timeout 5000',
@@ -736,7 +633,6 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
     .action(
       async (
         files: string[],
-        // Each value is what its parser returned, so a bad one never reaches here.
         options: SelectionFlagValues & {
           config?: string;
           target?: string[];
@@ -755,13 +651,12 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
           output?: string;
           cacheDir?: string;
           timings?: string;
-          /** Commander negation: `--no-cache` parses as `cache: false`. */
+          ignoreSnapshots?: boolean;
           cache?: boolean;
           strictCache?: boolean;
           updateSnapshots?: boolean;
           watch?: boolean;
           step?: boolean;
-          /** The background run `--step` starts without a terminal, with the log its output goes to; internal. */
           stepServe?: string;
           debug?: boolean;
           aiTrace?: boolean;
@@ -771,29 +666,27 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
         command: Command,
       ) => {
         rejectForwardedFlags(command, files);
-        // `e2e run --step next`, `rest`, or `stop`: commander reads the word as a file.
-        const stepAction = options.step === true ? files.find(isStepAction) : undefined;
+        const stepAction = options.step === true ? files.find((await import('../run/step-socket.ts')).isStepAction) : undefined;
         if (stepAction !== undefined) {
           const others = command.options.filter((option) => option.attributeName() !== 'step' && command.getOptionValueSource(option.attributeName()) === 'cli');
           if (files.length > 1 || others.length > 0) {
             command.error(`error: --step ${stepAction} takes no files or other flags: it drives the run e2e run --step started`, { exitCode: 2 });
           }
           await driveStepped(command, async () => {
-            const { sendStep } = await import('./step-control.ts');
+            const [{ sendStep }, { stepAddress }] = await Promise.all([import('./step-control.ts'), import('../run/step-socket.ts')]);
             return sendStep(stepAddress(process.cwd()), stepAction);
           });
           return;
         }
+        if (options.device !== undefined) process.env['E2E_DEVICE'] = options.device;
         const runOptions: RunOptions = {
           files,
           configPath: options.config,
           targetIds: options.target,
           ...selectionRunOptions(options),
           headed: options.headed,
-          device: options.device,
           agent: options.agent,
           retries: options.retries,
-          // A stepped run is one test at a time, so there is one prompt at a time.
           workers: options.step === true ? 1 : options.workers,
           fullyParallel: options.fullyParallel,
           actionTimeout: options.actionTimeout,
@@ -805,6 +698,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
           output: options.output,
           cacheDir: options.cacheDir,
           timings: options.timings,
+          ignoreSnapshots: options.ignoreSnapshots,
           noCache: options.cache === false,
           strictCache: options.strictCache,
           updateSnapshots: options.updateSnapshots,
@@ -818,7 +712,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
         const serveLog = options.step === true ? options.stepServe : undefined;
         if (options.step === true && serveLog === undefined && !hasTerminal()) {
           await driveStepped(command, async () => {
-            const { startStepped } = await import('./step-control.ts');
+            const [{ startStepped }, { stepAddress }] = await Promise.all([import('./step-control.ts'), import('../run/step-socket.ts')]);
             return startStepped(stepAddress(process.cwd()), process.argv.slice(2));
           });
           return;
@@ -860,7 +754,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
           await runToOutcome(telemetry, command, async (signals) => {
             const base = { ...runOptions, interruptSignal: signals.interruptSignal, forceSignal: signals.forceSignal, processOutput: output };
             if (serveLog !== undefined) {
-              const { serveSteps } = await import('./step-control.ts');
+              const [{ serveSteps }, { stepAddress }] = await Promise.all([import('./step-control.ts'), import('../run/step-socket.ts')]);
               return serveSteps(base, version, signals, { ...stepAddress(process.cwd()), log: serveLog });
             }
             const { servePauses } = await import('./step-control.ts');
@@ -906,11 +800,10 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
     .optionsGroup('Execution:')
     .option('--headed', 'show the UI while the agent explores, when the engine supports it')
     .optionsGroup('Output:')
-    .option('--reporter <ids>', `comma-separated reporters: ${BUILTIN_REPORTERS.join(', ')}`, parseReporters)
+    .option('--reporter <ids>', `reporters, comma-separated or repeated: ${BUILTIN_REPORTERS.join(', ')}`, parseReporters)
     .option('--output <dir>', 'results directory: report, artifacts, sessions (default: output in the config, else .e2e)')
-    .addOption(new Option('--artifacts <dir>').hideHelp().argParser(removedArtifactsFlag))
     .option('--debug', 'print phase timings and the agent step table to stderr')
-    .option('--ai-trace', 'record every model call to <output>/ai-trace.json (unbox-ai)')
+    .option('--ai-trace', 'record every model call to <output>/ai-trace.json (OpenTelemetry)')
     .option('--trace [mode]', 'keep a trace page of the exploration (bare: on); one attempt, so retry modes keep none', parseRecordingMode('--trace'))
     .option('--video [mode]', 'record a video of the exploration (bare: on), when the engine supports it; one attempt, so retry modes record none', parseRecordingMode('--video'))
     .addHelpText(
@@ -953,10 +846,18 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
         },
         command: Command,
       ) => {
-        if (options.config === undefined && !(await initBeforeExplore(telemetry, command))) return;
+        let exploreCwd: string | undefined;
+        if (options.config === undefined) {
+          const before = await initBeforeExplore(telemetry, command);
+          if (!before.proceed) return;
+          exploreCwd = before.cwd;
+        }
+        const output = claimRunnerOutput();
         await runToOutcome(telemetry, command, async (signals) => {
           const { explore } = await import('../explore/index.ts');
           return explore({
+            ...(exploreCwd === undefined ? {} : { cwd: exploreCwd }),
+            processOutput: output,
             goal,
             configPath: options.config,
             target: options.target,
@@ -976,7 +877,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
             forceSignal: signals.forceSignal,
             notice: (message) => process.stderr.write(`e2e explore: ${message}\n`),
           });
-        });
+        }).finally(() => output.end());
       },
     );
 
@@ -984,7 +885,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
     .command('list')
     .summary('print the tests a run would select, without running them')
     .description(
-      'Collect and select tests exactly as run does, print one line per test and target (file › title [target] #tag), and exit. Nothing starts: no app process, no engine, no worker. The same files and selection flags (--tag, --exclude-tag, --grep, --target) narrow the selection, and with --changed-since the configured test filters run as they would for run, which may call a model.',
+      'Collect and select tests exactly as run does, print one line per test and target (file › title [target] #tag), and exit. Nothing starts: no app process, no engine, no worker. The same files and selection flags (--tag, --exclude-tag, --grep, --target) narrow the selection. With --changed-since, configured test filters run as for run and may call a model. With --since-last-run, no configured test filter runs.',
     )
     .argument('[files...]', FILES_DESCRIPTION)
     .optionsGroup('Selection:')
@@ -1008,7 +909,9 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
           'e2e list --grep checkout',
           'e2e list --shard 2/3',
           'e2e list --reporter json',
+          'e2e list --selection selection.json --reporter json',
           'e2e list --changed-since origin/main',
+          'e2e list --since-last-run',
         ]),
         '',
         docsLine('/reference/cli#e2e-list'),
@@ -1025,11 +928,11 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
         command: Command,
       ) => {
         rejectForwardedFlags(command, files);
-        // The config and its test filters run in this process and may print a secret, as under `run`.
         const output = claimRunnerOutput();
         if (options.reporter === 'json') output.leaveStdout();
         let pairs: readonly ListedPair[];
         try {
+          const { listSelection } = await import('../run/runner.ts');
           ({ pairs } = await listSelection(
             {
               files,
@@ -1046,7 +949,6 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
           return;
         }
         output.end();
-        // `list` includes pairs a selection flag removed. The command prints the ones that run or are skipped, and those a test filter left out.
         const listed = pairs.filter((pair) => pair.disposition === 'run' || pair.disposition === 'skip' || pair.filter !== undefined);
         if (options.reporter === 'json') writeTerminal('stdout', `${JSON.stringify({ pairs: listed }, null, 2)}\n`);
         else process.stdout.write(listed.map((pair) => `${formatListedPair(pair)}\n`).join(''));
@@ -1070,11 +972,9 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
       ['', examples(['e2e doctor', 'e2e doctor --json', 'e2e doctor --check-model', 'e2e doctor --target web --headed']), '', docsLine('/reference/cli#e2e-doctor')].join('\n'),
     )
     .action(async (options: { config?: string; target?: string[]; headed?: boolean; checkModel?: boolean; json?: boolean }) => {
-      const { doctor, formatDoctorReport } = await import('./doctor.ts');
+      const [{ doctor, formatDoctorReport }, { SignalLadder }] = await Promise.all([import('./doctor.ts'), import('./signals.ts')]);
       const output = claimRunnerOutput();
       if (options.json === true) output.leaveStdout();
-      // Ctrl-C stops the checks, which then report: an engine server is
-      // shut down before the process exits instead of left running.
       const signals = new SignalLadder();
       const disarm = signals.arm();
       let report: DoctorReport;
@@ -1097,7 +997,8 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
       output.end();
       if (options.json === true) writeTerminal('stdout', `${JSON.stringify(report, null, 2)}\n`);
       else process.stdout.write(formatDoctorReport(report));
-      process.exitCode = signals.interruptSignal.aborted ? 130 : report.ok ? 0 : 2;
+      const exitCode = report.ok ? 0 : 2;
+      process.exitCode = signals.interruptSignal.aborted ? 130 : exitCode;
     });
 
   registerCacheCommand(program);
@@ -1145,7 +1046,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
       ].join('\n'),
     )
     .action(async (target: UpgradeTarget | undefined, options: { dryRun?: boolean }) => {
-      const { upgrade } = await import('./upgrade.ts');
+      const [{ upgrade }, { upgradeCompletedEvent }] = await Promise.all([import('./upgrade.ts'), import('../telemetry/events.ts')]);
       const { exitCode, ...outcome } = await upgrade({
         target: target ?? { kind: 'tag', tag: 'latest' },
         ...(options.dryRun === undefined ? {} : { dryRun: options.dryRun }),
@@ -1189,6 +1090,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
     )
     .action(async (options: FeedbackReport & { dryRun?: boolean; allowOutdated?: boolean }) => {
       const { dryRun, allowOutdated, ...report } = options;
+      const { feedback } = await import('./feedback.ts');
       process.exitCode = await feedback(report, {
         version,
         telemetry,
@@ -1201,9 +1103,10 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
     .command('telemetry')
     .summary('show, enable, or disable anonymous usage telemetry')
     .description(
-      'Print whether anonymous usage telemetry is on, and why not when it is off, or switch it. enable and disable save the choice to the preferences file; E2E_TELEMETRY_DISABLED=1 or DO_NOT_TRACK=1 in the environment overrides it, and E2E_TELEMETRY_DEBUG=1 prints every event to stderr instead of sending it.',
+      'Print whether anonymous usage telemetry is on, and why not when it is off, or switch it. enable and disable save the choice to the preferences file; E2E_TELEMETRY_DISABLED=1 or DO_NOT_TRACK=1 in the environment, or telemetry: false in the project config, overrides it, and E2E_TELEMETRY_DEBUG=1 prints every event to stderr instead of sending it.',
     )
     .addArgument(new Argument('[action]', 'status, enable, or disable').choices(TELEMETRY_ACTIONS).default('status'))
+    .option('--config <path>', 'config file whose telemetry key the status reads (default: the nearest e2e.config.ts, .mts, .js, or .mjs)')
     .addHelpText(
       'after',
       [
@@ -1213,35 +1116,28 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
         docsLine('/telemetry'),
       ].join('\n'),
     )
-    .action((action: TelemetryAction) => {
-      process.exitCode = telemetryCommand(action, telemetry);
+    .action(async (action: TelemetryAction, options: { config?: string }) => {
+      const { telemetry: telemetryCommand } = await import('./telemetry.ts');
+      process.exitCode = await telemetryCommand(action, telemetry, { cwd: process.cwd(), config: options.config });
     });
 
-  // A session is named as soon as commander turns to a subcommand, before it
-  // parses the flags, so a rejected flag still counts as a session of that
-  // command; `preAction` names it again with the flags. Commander fires the
-  // hook on the parent alone, hence one per command that has children.
   for (const parent of withSubcommands(program).filter((command) => command.commands.length > 0)) {
     parent.hook('preSubcommand', (_parent, subcommand) => telemetry.session(commandPath(subcommand)));
   }
   return program;
 }
 
-/** CLI entry invoked by the bin wrapper. */
 export async function main(argv: readonly string[]): Promise<void> {
   const version = packageVersion(import.meta.url, '../../package.json', '0.0.0');
-  // Working on e2e itself is not usage: the CLI run from the repository sends nothing.
   const checkout = runsFromCheckout(import.meta.url);
   const telemetry = new Telemetry({ version, checkout });
+  const stopFollowingConfigs = telemetry.followConfigs();
   const updateCheck = new UpdateCheck({ version, checkout });
-  const program = createProgram(version, telemetry, updateCheck);
+  const program = await createProgram(version, telemetry, updateCheck, argv);
   try {
     await program.parseAsync(argv);
   } catch (cause) {
     if (cause instanceof CommanderError) {
-      // Commander has already written its diagnostic. `--help` and
-      // `--version` exit 0 and are no session of the command they were asked
-      // on; every usage error is a CLI error: exit 2.
       process.exitCode = cause.exitCode === 0 ? 0 : 2;
       if (cause.exitCode === 0) telemetry.discardSession();
       else telemetry.failSession(USAGE_ERROR_CODE);
@@ -1251,8 +1147,8 @@ export async function main(argv: readonly string[]): Promise<void> {
       telemetry.failSession(classifyError(cause).code);
     }
   } finally {
+    stopFollowingConfigs();
     telemetry.endSession(typeof process.exitCode === 'number' ? process.exitCode : 0);
-    // Bounded requests; the deadlines, not the network, decide when the CLI is done.
     await Promise.all([telemetry.flush(), updateCheck.notify()]);
   }
 }

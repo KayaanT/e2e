@@ -1,41 +1,24 @@
-/**
- * Video recordings of a live session. A session does not record by itself:
- * the coding agent starts one when the part worth watching begins and stops
- * it when that part is over, as many times as it likes. Each recording is
- * the engine's video of the attempt between the two calls, moved out of the
- * attempt directory into `.e2e/videos/<session>/` as soon as it stops,
- * so the next one never overwrites it and closing the session never takes
- * it along. Recordings are not masked: they are files for a person to
- * watch, never pixels handed to the model.
- */
-
 import { existsSync, mkdirSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import type { ToolSet } from 'ai';
 import { z } from 'zod';
-import type { OperationContext, VideoSegment } from '@e2e-dev/core/lib/engine/surface';
+import type { EngineCall, SessionVideoSegment } from '@e2e-dev/core/lib/engine/surface';
+import { artifactFile } from '@e2e-dev/core/lib/run/artifacts';
 
 export interface SessionRecorderOptions {
-  /** Checks whether this session may use the engine's recorder. */
   readonly beforeStart?: () => void;
-  /** The engine's video hooks. */
-  readonly startVideo: (operation: OperationContext) => Promise<void>;
-  readonly stopVideo: (operation: OperationContext) => Promise<readonly VideoSegment[]>;
-  /** The attempt's artifact directory, where the engine writes each segment. */
+  readonly startVideo: (operation: EngineCall) => Promise<void>;
+  readonly stopVideo: (operation: EngineCall) => Promise<readonly SessionVideoSegment[]>;
   readonly attemptDir: string;
-  /** Where finished recordings land. */
   readonly outDir: string;
-  /** An operation context for one engine call, bounded by `timeoutMs`. */
-  readonly operation: (timeoutMs: number) => OperationContext;
-  /** How long starting or stopping a recording may take. */
+  readonly operation: (timeoutMs: number) => EngineCall;
   readonly timeoutMs: number;
+  readonly closeName?: string | undefined;
 }
 
-/** A recording that stopped: its files in order, and how long it ran. */
 export interface FinishedRecording {
   readonly index: number;
   readonly name: string | undefined;
-  /** Absolute paths, or the URL a browser or device provider keeps one at, in the order they play; several when the surface replaced its page mid-recording. */
   readonly files: readonly string[];
   readonly startedAt: string;
   readonly durationMs: number;
@@ -45,15 +28,9 @@ interface ActiveRecording {
   readonly index: number;
   readonly name: string | undefined;
   readonly startedAt: Date;
-  /** Set once the engine stopped it: what it wrote, still to be moved. */
-  stopped?: { readonly segments: readonly VideoSegment[]; readonly at: number };
+  stopped?: { readonly segments: readonly SessionVideoSegment[]; readonly at: number };
 }
 
-/**
- * Starts and stops the session's recordings, one at a time. Every call waits
- * for the one before it, so a close that saves the recording never races a
- * start_recording or stop_recording still in flight.
- */
 export class SessionRecorder {
   private active: ActiveRecording | undefined;
   private count = 0;
@@ -63,12 +40,10 @@ export class SessionRecorder {
 
   constructor(private readonly options: SessionRecorderOptions) {}
 
-  /** True while a recording runs, or stopped but not yet saved. */
   get isRecording(): boolean {
     return this.active !== undefined;
   }
 
-  /** Starts a recording; a recording already running is reported, not restarted. */
   start(name: string | undefined): Promise<string> {
     return this.serial(async () => {
       if (this.active !== undefined) {
@@ -80,34 +55,30 @@ export class SessionRecorder {
       try {
         await this.options.startVideo(this.options.operation(this.options.timeoutMs));
       } catch (cause) {
-        // An engine may count a start that failed as a recording; stopping it
-        // lets the next start_recording begin from nothing.
         await this.options.stopVideo(this.options.operation(this.options.timeoutMs)).catch(() => undefined);
         throw cause;
       }
       this.count += 1;
       this.active = { index: this.count, name, startedAt: new Date() };
-      return `${describe(this.active)} started. Act as usual; stop_recording saves the video, and close_session saves one still running.`;
+      return `${describe(this.active)} started. Act as usual; stop_recording saves the video, and ${this.options.closeName ?? 'close_session'} saves one still running.`;
     });
   }
 
-  /**
-   * Stops the running recording and moves its files out of the attempt
-   * directory; `undefined` when nothing records. A stop or a move that fails
-   * leaves the recording in place, so stop_recording or close_session can
-   * try again: the engine is asked to stop only once, and a file already
-   * moved stays where it went.
-   */
   stop(): Promise<FinishedRecording | undefined> {
     return this.serial(async () => {
       const active = this.active;
       if (active === undefined) return undefined;
       if (active.stopped === undefined) {
-        // Before the engine call: finalizing the file can take seconds and records nothing.
         const at = Date.now();
         active.stopped = { segments: await this.options.stopVideo(this.options.operation(this.options.timeoutMs)), at };
       }
       const { segments, at } = active.stopped;
+      try {
+        for (const segment of segments) if ('path' in segment) artifactFile(this.options.attemptDir, segment.path);
+      } catch (refused) {
+        this.active = undefined;
+        throw refused;
+      }
       const files = segments.map((segment, position) => this.keep(active, segment, position));
       this.active = undefined;
       const startedAt = segments[0]?.startedAt ?? active.startedAt.toISOString();
@@ -127,7 +98,6 @@ export class SessionRecorder {
     });
   }
 
-  /** Saves on close, including a stop whose tool call was abandoned. */
   async saveOnClose(): Promise<string | undefined> {
     this.closing = true;
 
@@ -135,25 +105,19 @@ export class SessionRecorder {
     return this.savedOnClose === undefined ? undefined : describeRecording(this.savedOnClose);
   }
 
-  /** Runs `body` after every call before it has settled. */
   private serial<T>(body: () => Promise<T>): Promise<T> {
     const run = this.queue.then(body, body);
     this.queue = run.catch(() => undefined);
     return run;
   }
 
-  /**
-   * Moves one segment to `<outDir>/<index>[-<name>][-part<n>]<ext>`, unless
-   * an earlier try did, and returns where it landed; a provider's link stays
-   * where the provider keeps it.
-   */
-  private keep(recording: ActiveRecording, segment: VideoSegment, position: number): string {
+  private keep(recording: ActiveRecording, segment: SessionVideoSegment, position: number): string {
     if (!('path' in segment)) return segment.url;
     const stem = [String(recording.index), recording.name, position === 0 ? undefined : `part${String(position + 1)}`]
       .filter((part) => part !== undefined)
       .join('-');
     const destination = path.join(this.options.outDir, `${stem}${path.extname(segment.path)}`);
-    const source = path.join(this.options.attemptDir, segment.path);
+    const source = artifactFile(this.options.attemptDir, segment.path);
     if (!existsSync(source) && existsSync(destination)) return destination;
     mkdirSync(this.options.outDir, { recursive: true });
     renameSync(source, destination);
@@ -161,7 +125,6 @@ export class SessionRecorder {
   }
 }
 
-/** Renders a stopped recording for the agent. */
 export function describeRecording(recording: FinishedRecording): string {
   const seconds = (recording.durationMs / 1000).toFixed(1);
   const lines = [`${describe(recording)} stopped after ${seconds} s.`];
@@ -178,10 +141,8 @@ function describe(recording: { readonly index: number; readonly name: string | u
   return `Recording ${String(recording.index)}${recording.name === undefined ? '' : ` "${recording.name}"`}`;
 }
 
-/** The recording operations the session tools call. */
 export type RecordingControls = Pick<SessionRecorder, 'start' | 'stop'>;
 
-/** The session's `start_recording` and `stop_recording` tools. */
 export function recordingTools(recorder: RecordingControls): ToolSet {
   return {
     start_recording: {

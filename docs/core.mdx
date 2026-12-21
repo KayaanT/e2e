@@ -1,12 +1,20 @@
 ---
 title: Browser and device automation
 sidebarTitle: Automation scripts
-description: "Automate a browser or an iOS or Android app from your own script with @e2e-dev/core, using the e2e engines, screen, and an optional AI agent, with no test runner."
+description: "Automate a browser, an iOS or Android app, or a Mac app from your own script with @e2e-dev/core, using the e2e engines, screen, and an optional AI agent, with no test runner."
 ---
 
-`@e2e-dev/core` drives a browser or an iOS or Android app from plain code. It
-uses the e2e engines, `screen`, and the agent, without the test runner: there
-is no config file, no report, and no `expect`.
+import { VideoCard } from './snippets/video-card.jsx';
+
+`@e2e-dev/core` drives a browser, an iOS or Android app, or a Mac app from
+plain code. It uses the e2e engines, `screen`, and the agent, without the
+test runner: there is no config file, no report, and no `expect`.
+
+<VideoCard
+  id="2YTREHZxrr4"
+  title="Agentic Browser & Mobile Automation with e2e core"
+  subtitle="Mix an AI agent with classic, deterministic automation in one script, with one API for the browser, iOS, Android, and macOS. Bring your own model, or a subscription you already pay for."
+/>
 
 ## When to use it
 
@@ -15,7 +23,12 @@ is no config file, no report, and no `expect`.
 | Write tests and run them locally and in CI, with reports | `e2e`. See the [quickstart](/quickstart). |
 | Give a coding agent a live session on your app | The [MCP server](/coding-agents#let-the-agent-use-the-app) |
 | Drive an app from your own program: a script, a scraper, a bot, test data setup | `@e2e-dev/core` |
-| Open a second browser or device inside a test | `@e2e-dev/core`. See [Open a host inside a test](#open-a-host-inside-a-test). |
+| Drive e2e's engines and agent inside Playwright Test, Vitest, or another test runner | `@e2e-dev/core`. See [Use in another test runner](#use-in-another-test-runner). |
+| Include a second user's steps and video in an `e2e` test report | The [`launch` fixture](/reference/context#launch). The test closes the context automatically. |
+
+`launch()` runs independently even inside an
+`e2e` test. Its steps and videos stay out of the test report. Close each
+context with `await using` or `await context.dispose()`.
 
 ## Install
 
@@ -36,8 +49,9 @@ bun add @e2e-dev/core @e2e-dev/web
 </CodeGroup>
 
 Install `@e2e-dev/mobile` instead of (or alongside) `@e2e-dev/web` to drive
-mobile devices. `@e2e-dev/core` doesn't need the `e2e` test runner installed,
-and runs on Node.js 22.22.3+ or 24.8+.
+mobile devices, or `@e2e-dev/desktop` to drive Mac and Windows apps. `@e2e-dev/core`
+doesn't need the `e2e` test runner installed, and runs on Node.js 22.22.3+
+or 24.8+.
 
 <Note>
 Always import engines from their `/engine` subpath (like
@@ -47,22 +61,21 @@ the full `e2e` package.
 
 ## Drive a browser
 
-`launch` prepares an engine and returns a host. A session is one isolated
-browser context on that host, and it holds the built-in fixtures `screen`,
-`app`, and `platform`, and the one the engine contributes, here `browser`.
+Each `launch()` opens one context. On the web, that gives you a browser
+session with its own cookies and local storage. Use [`screen`](/reference/screen)
+to navigate, read the page, and interact with it.
 
 ```ts title="prices.ts"
 import { launch } from '@e2e-dev/core';
 import { web } from '@e2e-dev/web/engine';
 
-await using shop = await launch(web(), { app: { url: 'https://shop.example.com' } });
+await using context = await launch(web(), { app: { url: 'https://shop.example.com' } });
 
 for (const sku of ['A-1001', 'B-2040']) {
-  await using session = await shop.newSession();
-  await session.app.open(`/products/${sku}`);
-  const soldOut = session.screen.getByText('Sold out', { exact: false, visible: true });
+  await context.screen.navigate(`/products/${sku}`);
+  const soldOut = context.screen.getByText('Sold out', { exact: false, visible: true });
   if (await soldOut.isVisible()) continue;
-  const price = await session.screen.getByTestId('sale-price').textContent();
+  const price = await context.screen.getByTestId('sale-price').textContent();
   console.log(sku, price);
 }
 ```
@@ -70,60 +83,93 @@ for (const sku of ['A-1001', 'B-2040']) {
 Run it with `node prices.ts`. Node.js runs a `.ts` file without a build
 step.
 
-`screen` and `app` are the same API as in a test: see
-[screen](/reference/screen) and [app](/reference/app). `await using` closes
-each session at the end of its block, and the host, with its browser, at the
-end of the file. It needs Node.js 24 or Bun. On Node.js 22, call `close()` in
-a `finally`:
+On Node.js 24 or Bun, `await using` closes the context at the end of the
+block. On Node.js 22, call `dispose()` in a `finally` block.
 
 ```ts
-const shop = await launch(web(), { app: { url: 'https://shop.example.com' } });
+const context = await launch(web(), { app: { url: 'https://shop.example.com' } });
 try {
-  const session = await shop.newSession();
-  await session.app.open('/products/A-1001');
+  await context.screen.navigate('/products/A-1001');
 } finally {
-  await shop.close(); // closes the open session too
+  await context.dispose();
 }
 ```
 
 | Rule | Behavior |
 | --- | --- |
-| Ownership | Pass a fresh engine instance to each `launch(web())` call; reusing one fails. |
-| Sessions | One active session per host at a time. Close it before calling `newSession()`, or launch another host for parallel work. |
-| Devices | Each `mobile()` host claims its own device session. See [Several hosts on devices](#several-hosts-on-devices). |
-| Timeouts | Actions, waits, and reads default to 30s; `app.open()` and `app.restart()` default to 120s. Override with `launch({ timeout })` or `session.setDefaultTimeout(ms)`. |
-| Cancellation | Pass an `AbortSignal` to `launch({ signal })` or `newSession({ signal })`. |
-| Ctrl-C | Hosts close cleanly on SIGINT, SIGTERM, and SIGHUP so browsers and devices don't linger. Disable with `handleSignals: false`. |
-| Files | Screenshots and downloads go to a temp folder that's deleted on `close()`. Pass `artifactsDir` to keep them. |
+| Devices | Each direct `launch(mobile(...))` claims its own device session. See [Several launches on devices](#several-launches-on-devices). |
+| App launch | Nothing opens until `context.app.open()` or `screen.navigate()`. A `screen` read or action before that fails with `APP_NOT_OPEN`. |
+| Timeouts | Actions, waits and reads default to 30s. `screen.navigate()` and `app.open()` default to 120s. Pass `timeout` to `launch()` to change both. |
+| Cancellation | Pass `signal` to `launch()` to cancel that context's operations. |
+| Ctrl-C | `launch` installs no signal handlers. Abort the signal from your own `SIGINT` handler to cancel work. Close each context with `await using` or in `finally`. |
+| Files | Closing the engine removes temporary screenshots and downloads. Pass `artifactsDir` to keep them. |
 
-The [reference](/reference/core) lists every option.
+On Ctrl-C, the interrupted call throws `CANCELLED` and `await using` closes
+the context as the script leaves the block.
 
-### Several hosts on devices
+```ts
+const stop = new AbortController();
+process.once('SIGINT', () => stop.abort());
+process.once('SIGTERM', () => stop.abort());
+await using context = await launch(web(), { app: { url: 'https://shop.example.com' }, signal: stop.signal });
+await context.app.open();
+```
 
-Without a `session` option, each `mobile()` host drives its device under an
-agent-device session of its own, named after its target and a random token
-(`e2e-ios-<token>-0`). A host never takes over a device another session
-holds, whether that is another host or a worker of `e2e run`.
+### Share a browser
 
-- Boot one free device per host. Inside a test, the run's workers hold their
+To drive two users in the same browser, pass the shared app to `prepare(web(), { app })` once.
+The first `launch()` starts Chromium. The second opens a separate browser
+context with its own storage. You can also set
+a different viewport for each user.
+
+```ts
+import { launch, prepare } from '@e2e-dev/core';
+import { web } from '@e2e-dev/web/engine';
+
+const app = { url: 'https://shop.example.com' };
+await using browser = prepare(web(), { app });
+await using alice = await launch(browser, { name: 'alice' });
+await using bob = await launch(browser, {
+  name: 'bob',
+  overrides: { viewport: { width: 390, height: 844 } },
+});
+await alice.screen.navigate('/products/A-1001');
+await bob.screen.navigate('/products/A-1001');
+```
+
+Closing Alice's context leaves Bob's open. Call `await browser.dispose()` or
+use `await using` to close the browser and any remaining contexts. Only
+`name`, `storage`, `signal` and `overrides` can differ between [launches on a prepared engine](/reference/core#prepare).
+
+<a id="several-hosts-on-devices" />
+
+### Several launches on devices
+
+Without a `session` option, each direct `launch(mobile(...))` uses an
+agent-device session of its own, named after the launch's own run id
+(`e2e-h<host>-p<pid>-<run id>-t<target>-0`). A launch never takes over a device another
+session holds, whether that is another launch or a worker of `e2e run`.
+
+- Boot one free device per launch. Inside a test, the run's workers hold their
   devices first: by default a local run drives as many booted devices as it
-  has workers and test files. Leave one free with `--workers`, or name the
-  run's devices in the target's `device` option.
-- Without a `device` option, two hosts that open at the same moment can read
+  has workers and test files. Locally, leave one free with `--workers`, or name
+  each target's or launch's devices in `device`. In CI (`CI=true`), leaving an
+  extra unpinned booted device fails with `INVALID_CONFIG`, so set `device` on
+  each target and launch.
+- Without a `device` option, two launches that open at the same moment can read
   the same booted device as free. The one that loses moves to the next free
   device. When none is left, its launch fails. A target
   with `appPath` can still collide: see the next point.
-- A host holds its device from the moment its app opens. A target that names
-  only `appPath` opens no app at launch, so a second host launched before the
-  first one opens its app can pick the same device. Call
-  `device.installApp()` and then `app.open()` on each host's session before
-  you launch the next one, or name each host's device in its `device` option.
-- A program that ends without closing a host it opened an app on
-  (`process.exit()`, a kill) leaves its device held, and so does a host
-  whose session fails to close: its `close()` throws an error that names the
-  session. Later hosts and `e2e run` skip that device until you close the
-  session the error names.
-  Replace `SESSION` with that name:
+- A launch holds its device from the moment its app opens. An app that names
+  only `appPath` opens at `context.app.open()`, so a second launch before
+  then can pick the same device. Call `context.app.install()` and
+  `context.app.open()` on each context before you launch the next one, or
+  name each launch's device in its `device` option.
+- If a program is killed, the next run automatically closes orphaned local
+  sessions whose owner pid is gone. A context in a still-running process whose
+  `dispose()` fails to close its session throws an error naming that session;
+  later runs skip that device until that process exits or you close the
+  session by hand. Replace `SESSION` with that name:
 
 <CodeGroup>
 ```bash npm
@@ -149,74 +195,115 @@ on a device.
 import { launch } from '@e2e-dev/core';
 import { mobile } from '@e2e-dev/mobile/engine';
 
-await using shopApp = await launch(mobile({ platform: 'ios' }), {
+await using context = await launch(mobile({ platform: 'ios' }), {
   app: { bundleId: 'com.example.shop', linkBase: 'https://shop.example.com' },
 });
-await using session = await shopApp.newSession();
-await session.app.open('/products/A-1001');
+await context.screen.navigate('/products/A-1001');
 ```
 
-`app.linkBase` makes `app.open(path)` open a link in the app:
+`app.linkBase` makes `screen.navigate(path)` open a link in the app:
 `https://shop.example.com/products/A-1001` as a universal link here, or
 `shopapp://products/A-1001` with `linkBase: 'shopapp://'`. Without it,
-`app.open()` launches the app and takes no path. `linkBase` also works in an
+`screen.navigate()` takes a full URL of any app scheme. A program that
+starts on the home screen calls `context.app.open()` instead. `linkBase` also works in an
 `e2e.config.ts` target; see [config](/reference/config#linkbase).
 
 The iOS simulator can stop a custom-scheme link at an "Open in ...?" prompt.
 Tap its `Open` button when it shows:
-`session.screen.getByRole('button', 'Open')`.
+`context.screen.getByRole('button', 'Open')`.
+
+## Drive a desktop app
+
+Pass `desktop()` and a Mac or Windows app: `appPath` for a built `.app`
+bundle or `.exe`, or `bundleId` for an installed app. Open it with
+`context.app.open()` and close it with `context.app.close()`.
+
+```ts title="sign-in.ts"
+import { launch } from '@e2e-dev/core';
+import { desktop } from '@e2e-dev/desktop/engine';
+
+await using context = await launch(desktop(), { app: { appPath: 'build/MyApp.app' } });
+await context.app.open();
+await context.screen.getByRole('textbox', 'Username').fill('ada');
+await context.screen.getByRole('button', 'Sign in').tap();
+await context.app.close();
+```
+
+<Note>
+The desktop engine is [experimental](/desktop) and runs on macOS 13 or later
+and Windows 10 or later (x64). On macOS, the program that starts your script
+needs the Accessibility and Screen Recording permissions: see
+[Desktop](/desktop#set-up). Core doesn't need the `e2e`
+package; only the `e2e doctor` check on that page uses it.
+</Note>
+
+`context.app.open()` launches the app in the background, unless you pass
+`headed: true` to `launch`. An app that opens no window in the background,
+like a document-based app, needs `headed: true` or
+`desktop({ physicalInput: true })`.
+[`context`](/desktop#control-the-app) covers windows, and
+`screen.keyboard` keyboard input.
 
 ## Keep a signed-in state
 
-`session.saveState()` captures a browser session's cookies and storage in
-memory so you can pass it to `newSession({ state })` after closing the first
-session. (Not supported on mobile devices.)
+`context.storage.get()` reads a browser context's cookies and local storage
+or a mobile app's persisted data as one `Blob`. Pass it to
+`launch(engine, { app, storage })` in a later run to start signed in.
+`storage.set(blob)` replaces the storage of an open context. `storage.clear()`
+clears browser storage or resets the mobile app. On iOS, the reset leaves
+keychain items in place, so the app may stay signed in. An engine with no storage to read throws
+`UNSUPPORTED_CAPABILITY`.
+
+In a browser, you can also reuse the login in a second context:
 
 ```ts
-const state = await session.saveState();
-await session.close();
-await using next = await shop.newSession({ state });
+const storage = await context.storage.get();
+await using next = await launch(web(), { app: { url: 'https://shop.example.com' }, storage });
 ```
 
-To keep a state between program runs, encrypt it with a 32-byte key that you
-keep, for example in a secret store. There is no plaintext export.
+On mobile, install the app before restoring and call `app.open()` afterward.
+A second local launch needs another free device. Use a dedicated iOS
+simulator because the snapshot includes its entire keychain.
+On Android, reading storage stops the app, and Keystore keys stay on the
+device. See [mobile storage support](/mobile#what-differs-from-the-web).
 
-```ts
-import { randomBytes } from 'node:crypto';
-import { SessionState } from '@e2e-dev/core';
+The blob holds credentials in the clear: keep it out of logs and version
+control, and encrypt it yourself if you write it to disk. It restores only
+on a context of the same engine and app.
 
-const key = randomBytes(32);
-const bytes = await state.export({ key }); // write these to disk
-const restored = await SessionState.import(bytes, { key });
-```
-
-Saved state only restores on a host using the same engine, platform, and
-app (set matching `app.identity` values if addresses like `localhost` and
-`127.0.0.1` differ). A mismatched host, wrong key, or tampered bytes will
-fail to restore.
+Passed on in the same process, the blob carries the secret values of the
+context that read it: the restoring context redacts them even if its own
+`secrets` leave them out. It also carries the engine, its version, and the
+app that read it, and when the storage expires: restoring it into another
+engine, engine version, or app throws
+`SESSION_MISMATCH`, and past its expiry `SESSION_EXPIRED`. Only that same
+`Blob` object carries the three: a copy (`blob.slice()`, `new Blob([blob])`)
+or a blob loaded from disk carries none, so pass the secrets the app may show
+to the restoring context.
 
 ## Pass secrets
 
-Give secret values to `launch`, then fill them by name.
+Give secret values to `launch`, then fill them by name with `secrets.get()`.
 
 ```ts
-await using shop = await launch(web(), {
+import { launch, secrets } from '@e2e-dev/core';
+
+await using context = await launch(web(), {
   app: { url: 'https://shop.example.com' },
   secrets: { SHOP_PASSWORD: process.env.SHOP_PASSWORD! },
 });
-await session.screen.getByLabel('Password').fill(shop.secret('SHOP_PASSWORD'));
+await context.screen.navigate('/login');
+await context.screen.getByLabel('Password').fill(secrets.get('SHOP_PASSWORD'));
 ```
 
-The values never appear in the errors a session throws, in `screen.tree()`,
+The values never appear in the errors a context throws, in `screen.tree()`,
 or in what the agent reads. A read your code asks for, such as
-`textContent()`, returns the page's text as it is. An exported state holds
-the values the session knew, encrypted, so a host launched without them still
-redacts them.
+`textContent()`, returns the page's text as it is.
 
-Every session in the program redacts the values of every host open in it.
+Every context in the program redacts the values of every launch open in it.
 
 An agent gets a secret through its params, by name only:
-`agent.act('Sign in with {password}', { params: { password: shop.secret('SHOP_PASSWORD') } })`.
+`context.agent.act('Sign in with {password}', { params: { password: secrets.get('SHOP_PASSWORD') } })`.
 
 ## Handle errors
 
@@ -227,7 +314,7 @@ Every failure is an error with a `code`. Check it with `isE2EError`, not
 import { isE2EError } from '@e2e-dev/core';
 
 try {
-  await session.screen.getByRole('button', 'Add to cart').tap();
+  await context.screen.getByRole('button', 'Add to cart').tap();
 } catch (error) {
   if (isE2EError(error) && error.code === 'LOCATOR_NOT_FOUND') console.log('not on sale');
   else throw error;
@@ -240,44 +327,42 @@ try {
 | `LOCATOR_AMBIGUOUS` | The locator matched more than one node. |
 | `ACTION_FAILED` | The action did not finish. It may still have reached the app, so do not repeat a payment. |
 | `APP_UNREACHABLE` | Nothing answered at the app's URL. |
-| `CANCELLED` | A `signal` aborted the operation, or the session is closed. |
-| `WORKER_PROTOCOL` | A second session on a host, a second host on one engine instance, or a closed host. |
+| `CANCELLED` | A `signal` aborted the operation, or the context is disposed of. |
+| `ENGINE_FAILURE` | A launch timed out while still opening a context, or cleanup failed. Close the prepared engine and prepare another. |
 
 [Errors](/reference/errors) lists every code.
 
 ## Let the agent act
 
-`createAgent` from `@e2e-dev/core/agent` puts an agent over one session. Its
-`act`, `assert`, `waitFor`, and `extract` work as they do in a
-[test](/reference/agent). The agent needs the AI SDK, and the example reads a
-typed result with `zod`: install `ai` and `zod` beside the engine.
+`context.agent` acts on the context with the `agents` you pass to `launch`,
+as an `e2e.config.ts` declares them. Its `act`, `assert`, `waitFor`, and
+`extract` work as they do in a [test](/reference/agent). The agent needs the
+AI SDK, loaded on its first call, and the example reads a typed result with
+`zod`: install `ai` and `zod` beside the engine.
 
 ```ts title="checkout.ts"
 import { launch } from '@e2e-dev/core';
-import { createAgent } from '@e2e-dev/core/agent';
 import { web } from '@e2e-dev/web/engine';
 import { gateway } from 'ai';
 import { z } from 'zod';
 
-await using shop = await launch(web(), { app: { url: 'https://shop.example.com' } });
-await using session = await shop.newSession();
-await session.app.open('/products/A-1001');
-
-const agent = createAgent(session, {
-  model: gateway('anthropic/claude-sonnet-5-5'),
-  cache: { dir: '.shop-bot/cache' },
+await using context = await launch(web(), {
+  name: 'best-coupon',
+  app: { url: 'https://shop.example.com' },
+  agents: { default: { model: gateway('anthropic/claude-sonnet-5-5') } },
+  // An explicit mode records in CI too, where a defaulted one only replays.
+  cache: { dir: '.shop-bot/cache', mode: 'read-write' },
 });
+await context.screen.navigate('/products/A-1001');
 
-await agent.act('Add the item to the cart and apply the coupon with the largest discount', {
-  cacheKey: 'cart-best-coupon',
-});
+await context.agent.act('Add the item to the cart and apply the coupon with the largest discount');
 // A check after the step lets the cache keep its recording.
-await session.screen.getByRole('button', /pay now/i).waitFor();
+await context.screen.getByRole('button', /pay now/i).waitFor();
 
-const order = await agent.extract('the order total', { schema: z.object({ total: z.number() }) });
+const order = await context.agent.extract('the order total', { schema: z.object({ total: z.number() }) });
 if (order.total <= 39_000) {
   try {
-    await session.screen.getByRole('button', /pay now/i).tap();
+    await context.screen.getByRole('button', /pay now/i).tap();
   } catch (error) {
     // A failed tap may still have reached the server:
     // check the order list, never retry the payment.
@@ -289,90 +374,144 @@ if (order.total <= 39_000) {
 }
 ```
 
-`createAgent` accepts the same options as an [`agents` entry](/reference/config#agents)
-(`model`, `judge`, `maxSteps`, `context`), plus `cache`. There's no default
-model, so always pass one. `agent.act` defaults to a 120s timeout (override
-per call with `timeout`).
+There's no default model, so always pass one. `agent.act` defaults to a 120s
+timeout (override per call with `timeout`).
+
+To use another model or set of tools, add a named entry under
+[`agents`](/reference/config#agents) and select it on the call with
+`{ agent: 'reviewer' }`. Pass tools from `defineTool` directly. Only the
+test runner starts services for tool factories.
 
 ### Replay recorded steps
 
-Pass `cache` to record passing `agent.act` steps and replay them on future
-runs with zero model calls. Every `act` call must then specify either a
-`cacheKey` or `cache: false`. Entries are keyed by `cacheKey`, instruction,
-params, app, and how many times the session made that call.
+Set `cache` on `launch` to record passing `agent.act` steps and replay them
+on future runs without a model call. Pass a stable `name` to `launch()` for
+each flow. Unnamed contexts share the default name. The cache also uses
+the app, effective engine settings, agent name, instruction, params and
+occurrence within the context.
 
-Recordings are saved when the session or host closes, as long as a check
-like `locator.waitFor()`, `agent.assert()`, or `agent.waitFor()` passed
-after the step. A failed agent step drops unconfirmed recordings, while a
-failure in your own locator code (like a timed-out `waitFor`) drops nothing.
-See [Caching](/cache) for how replay and self-healing work.
+To replay a local recording on a preview host, pass the same
+[`identity` and `environment`](/reference/core#app) to `launch()` or `prepare()`
+on both hosts, for example `app: { url, identity: 'shop', environment: 'test' }`.
+Set `cache: 'read-only'` on the preview so it can't replace or delete the
+shared recording.
+
+Recordings are saved when the context closes if a passing check like
+`locator.waitFor()`, `agent.assert()`, or `agent.waitFor()` followed the
+step. A failed agent step drops unconfirmed recordings. See [Caching](/cache)
+for how replay and self-healing work.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `dir` | `.e2e/cache` | Cache directory (relative to `launch`'s `cwd`). |
-| `mode` | `read-write` | Set `read-only` to replay without writing. |
-| `strict` | `false` | Fail on stale recordings instead of falling back to the model. |
+| `dir` | `E2E_CACHE_DIR`, else `.e2e/cache` | Cache directory (relative to `launch`'s `cwd`). |
+| `mode` | `read-write`, `read-only` when `CI` is set | Set `read-only` to replay without writing, or `off`. Pass the mode alone as a string, as in `cache: 'read-write'`. |
+| `strict` | `false` | Fail on stale or missing recordings instead of calling the model. |
 | `store` | - | Custom [`CacheStore`](/cache) instead of local files. |
 
-## Open a host inside a test
+## Use in another test runner
 
-A test can open a second session for another user or device. In this
-browser example, a [setup test](/authentication) saves the sender's login
-as `sender`. The recipient signs in on a separate host pointed at the same
-app. Use test accounts and a conversation reserved for the test.
+Let your runner handle collection, assertions, retries and reports.
+Prepare one engine per worker or test file and launch a fresh context
+for each test.
 
-```ts title="tests/chat.e2e.ts"
-import { randomUUID } from 'node:crypto';
-import { test } from '@e2e-dev/web';
-import { expect } from 'e2e';
-import { launch } from '@e2e-dev/core';
-import { web } from '@e2e-dev/web/engine';
+<Tabs>
+  <Tab title="Playwright Test">
+    Use Playwright's test ID to keep recordings separate. Attach a failure
+    screenshot before closing the context.
 
-test('delivers a message to the recipient', { session: 'sender' }, async ({ app, screen }) => {
-  const message = `Hello ${randomUUID()}`;
-  await using host = await launch(web(), {
-    app: { url: app.baseUrl },
-    secrets: { RECIPIENT_PASSWORD: process.env.RECIPIENT_PASSWORD ?? '' },
-  });
-  const recipient = await host.newSession();
-  await recipient.app.open('/login');
-  await recipient.screen.getByLabel('Email').fill('recipient@example.test');
-  await recipient.screen.getByLabel('Password').fill(host.secret('RECIPIENT_PASSWORD'));
-  await recipient.screen.getByRole('button', 'Sign in').tap();
-  await recipient.screen.getByRole('heading', 'Chat').waitFor();
-  await app.open('/chat');
+    ```ts title="tests/fixtures.ts"
+    import { test as base } from '@playwright/test';
+    import { launch, prepare, type Context, type PreparedEngine } from '@e2e-dev/core';
+    import { web, type WebEngine } from '@e2e-dev/web/engine';
+    import { gateway } from 'ai';
 
-  await screen.getByLabel('Message').fill(message);
-  await screen.getByRole('button', 'Send').tap();
+    const settings = {
+      app: { url: 'http://127.0.0.1:3000' },
+      agents: { default: { model: gateway('anthropic/claude-sonnet-5-5') } },
+      cache: { dir: '.e2e/cache' },
+    };
 
-  await expect(recipient.screen.getByText(message, { exact: true })).toBeVisible();
-});
-```
+    type Shop = Context<WebEngine>;
 
-If you already captured the recipient's login with `saveState()` on a core
-session, restore it with [`newSession({ state })`](/reference/core#newsession)
-on a host for the same app, engine, and platform. Named runner sessions
-from `session.save()` are restored through the runner's `session` option.
+    export const test = base.extend<{ shop: Shop }, { engine: PreparedEngine<WebEngine> }>({
+      engine: [async ({}, use) => {
+        await using engine = prepare(web(), settings);
+        await use(engine);
+      }, { scope: 'worker' }],
 
-The test's report covers the session:
+      shop: async ({ engine }, use, testInfo) => {
+        await using shop = await launch(engine, { name: testInfo.testId });
+        await shop.app.open();
+        await use(shop);
+        if (testInfo.status !== testInfo.expectedStatus) {
+          const shot = await shop.screen.screenshot('failure');
+          await testInfo.attach('e2e screenshot', { path: shot, contentType: 'image/png' });
+        }
+      },
+    });
+    ```
 
-| In the report | Behavior |
+    ```ts title="tests/settings.spec.ts"
+    import { test } from './fixtures.ts';
+
+    test('turns on dark mode', async ({ shop }) => {
+      await shop.agent.act('open settings and turn on dark mode');
+      await shop.screen.getByRole('switch', 'Dark mode', { checked: true }).waitFor();
+    });
+    ```
+  </Tab>
+  <Tab title="Vitest">
+    Pass Vitest's `signal` to cancel running actions when the test times out.
+    For titles with spaces, use a stable ID that fits the
+    [name rules](/reference/core#launch).
+
+    ```ts title="tests/checkout.test.ts"
+    import { expect, test as base } from 'vitest';
+    import { launch, prepare, type PreparedEngine } from '@e2e-dev/core';
+    import { web, type WebEngine } from '@e2e-dev/web/engine';
+    import { gateway } from 'ai';
+
+    const settings = {
+      app: { url: 'http://127.0.0.1:3000' },
+      agents: { default: { model: gateway('anthropic/claude-sonnet-5-5') } },
+      cache: { dir: '.e2e/cache' },
+    };
+
+    const test = base.extend<{ engine: PreparedEngine<WebEngine> }>({
+      engine: [async ({}, use) => {
+        await using engine = prepare(web(), settings);
+        await use(engine);
+      }, { scope: 'file' }],
+    });
+
+    test('applies-a-coupon', async ({ engine, signal, task }) => {
+      await using context = await launch(engine, { name: task.name, signal });
+      await context.screen.navigate('/products/A-1001');
+      await context.agent.act('add the item to the cart and apply SAVE10');
+      await context.screen.getByRole('button', /pay now/i).waitFor();
+      const total = await context.screen.getByTestId('order-total').textContent();
+      expect(total).toContain('$90');
+    });
+    ```
+  </Tab>
+</Tabs>
+
+| Rule | Why |
 | --- | --- |
-| Steps | Each step of the session, under `launch-1`, `launch-2`, in the order the test opened the sessions. |
-| Model usage | Counted with the test's. |
-| Video | Kept beside the test's when the test records one, as `video/launch-1.webm`. The session must be opened inside the test, and `app.startRecording()` on it fails while it records. |
-| Secrets | The host redacts the config's secrets, and the report redacts the host's until the test ends. |
-| A host or session the test opened | Closed when the test ends, if still open. One a worker fixture or a `beforeAll` hook opened is left open, and records no video. |
-| A call left running | A step, `launch`, or `newSession` still running when the test ends fails it with `STEP_NOT_AWAITED`: a step's session is closed, and an opening is cancelled. A call that failed and whose error the test caught does not fail the test. |
+| Shared settings | Set `app`, agents and cache once in `prepare()`. Each test can pass its own `name`, `overrides`, `storage` and `signal` to `launch()`. |
+| Signals | `launch` installs no signal handlers, so your runner's `SIGINT` and `SIGTERM` handling and fixture teardown stay in charge. |
+| Cancellation and timeouts | Pass your runner's `AbortSignal` (such as Vitest's `signal`) to `launch()`. In Playwright Test, omit `signal` so fixture teardown still has its own budget to capture failure screenshots. Set `timeout` in `prepare()` for the per-operation default. |
+| Confirm cached steps | Give each test a stable context name. Follow `agent.act()` with a check like `locator.waitFor()` so `dispose()` saves the recording. |
+| Keep artifacts | Pass `artifactsDir` to `prepare()` to keep screenshots and recordings after `dispose()`, or attach them during test teardown while the context is still open. |
 
 ## Next
 
 <CardGroup cols={2}>
   <Card title="@e2e-dev/core reference" href="/reference/core">
-    Every option of `launch`, a session, a saved state, and `createAgent`.
+    Options for `launch`, `prepare`, contexts, agents and replay.
   </Card>
   <Card title="screen" href="/reference/screen">
-    Every query and action a session holds.
+    Every query and action a context's screen holds.
   </Card>
   <Card title="Agent" href="/reference/agent">
     What `act`, `assert`, `waitFor`, and `extract` take and return.

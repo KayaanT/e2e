@@ -1,16 +1,5 @@
-/** Pages of an app with a database: minted ids, created records, counted searches, kept todos. */
-
 import { escapeHtml, type FixtureState, type PageRenderer } from './page.ts';
 
-/**
- * One record's page under a minted id, served for `/records/<id>` and
- * `/drafts/<id>` alike. The id is whatever the caller put in the path, so a
- * test can open the "same" screen under a fresh id on every run, as a step
- * that edits the record a previous step created does. Trace cache route
- * identity must read both ids as one route and the two prefixes as two.
- * `?variant=renamed` relabels the only control, so a recording's first
- * action has nothing to re-find.
- */
 export function renderRecord(kind: string, id: string, variant: string | null): string {
   return `<!doctype html>
 <html>
@@ -23,12 +12,6 @@ export function renderRecord(kind: string, id: string, variant: string | null): 
 </html>`;
 }
 
-/**
- * A create form whose submit navigates to the created record's page, the
- * name percent-encoded in the path. `?variant=renamed` relabels the submit
- * button, the shape of a UI change that lands mid-flow: the recorded typing
- * still replays, the recorded tap no longer finds its target.
- */
 function renderCompanyForm(variant: string | null): string {
   const submit = variant === 'renamed' ? 'Save' : 'Create';
   return `<!doctype html>
@@ -43,7 +26,6 @@ function renderCompanyForm(variant: string | null): string {
 </html>`;
 }
 
-/** The page the company form navigates to: the name as the heading, a status the replay anchors on. */
 export function renderCompany(name: string): string {
   return `<!doctype html>
 <html>
@@ -56,12 +38,6 @@ export function renderCompany(name: string): string {
 </html>`;
 }
 
-/**
- * A search page whose results land in the query string as a form submission
- * spells it (`?q=E2E+abc`). The results carry the text that changes on every
- * visit: a record count that grows with the searches made so far, a timing in
- * milliseconds, and a bare-number badge, beside one stable status line.
- */
 function renderSearch(query: string | null, searches: number): string {
   const results =
     query === null
@@ -85,11 +61,6 @@ ${results}</body>
 </html>`;
 }
 
-/**
- * A page whose content changes on every request while its route stays put,
- * like a real listing with rotating prices and ordering. Used to prove the
- * cache survives content churn.
- */
 function renderFeed(feedRequests: number): string {
   const items = [0, 1, 2].map(
     (offset) =>
@@ -109,12 +80,6 @@ function renderFeed(feedRequests: number): string {
 </html>`;
 }
 
-/**
- * A todo list the server keeps for the life of the fixture, the way an app
- * with a database shows the last run's data on the next run's first screen.
- * Adding one shows a status the page load owns, so every run has an effect
- * to anchor on even when the list already held the value.
- */
 function renderTodos(todos: ReadonlySet<string>): string {
   const items = [...todos].map((todo) => `    <li>${todo}</li>`).join('\n');
   return `<!doctype html>

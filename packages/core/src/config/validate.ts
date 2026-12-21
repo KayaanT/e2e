@@ -1,5 +1,3 @@
-/** Scalar validators shared by the config resolvers; one message per rule. */
-
 import { ConfigurationError } from '../internal/errors.ts';
 import { MAX_TIMER_MS } from '../internal/time.ts';
 import type { PassOptions } from '../types.ts';
@@ -9,11 +7,6 @@ export const DEFAULT_PASS_OPTIONS: Readonly<Required<PassOptions>> = Object.free
   intervals: Object.freeze([100, 250, 500, 1000]),
 });
 
-/**
- * A positive safe integer, or undefined when the value is absent. Durations
- * name their unit, because `'30s'` and `30` are the two ways this key is
- * usually written wrong.
- */
 export function positiveInt(
   value: number | undefined,
   label: string,
@@ -22,7 +15,6 @@ export function positiveInt(
   return value === undefined ? undefined : requiredPositiveInt(value, label, unit);
 }
 
-/** Validates a required positive safe integer. */
 function requiredPositiveInt(value: unknown, label: string, unit?: 'milliseconds'): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
     const expected = unit === undefined ? 'a positive safe integer' : `a positive safe integer of ${unit}`;
@@ -34,10 +26,6 @@ function requiredPositiveInt(value: unknown, label: string, unit?: 'milliseconds
   return value;
 }
 
-/**
- * A positive duration in milliseconds no longer than a timer can wait, or
- * undefined when the value is absent: `setTimeout` fires a longer delay at once.
- */
 export function timerMs(value: number | undefined, label: string): number | undefined {
   const ms = positiveInt(value, label, 'milliseconds');
   if (ms !== undefined && ms > MAX_TIMER_MS) {
@@ -46,7 +34,6 @@ export function timerMs(value: number | undefined, label: string): number | unde
   return ms;
 }
 
-/** Validates the pauses between reads or tries before the first read or try. */
 export function checkIntervals(label: string, intervals: unknown): void {
   if (intervals === undefined) return;
   if (!Array.isArray(intervals) || intervals.length === 0) {
@@ -57,7 +44,6 @@ export function checkIntervals(label: string, intervals: unknown): void {
   }
 }
 
-/** A value as the author wrote it, for messages that quote the offending input. */
 export function describeValue(value: unknown): string {
   if (typeof value === 'string') return JSON.stringify(value);
   if (typeof value === 'number' || typeof value === 'boolean' || value === null || value === undefined) {
@@ -69,7 +55,6 @@ export function describeValue(value: unknown): string {
   return `a ${typeof value}`;
 }
 
-/** A present value that is not a boolean is a config error naming the key. */
 export function optionalBoolean(value: unknown, label: string): boolean | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== 'boolean') {
@@ -78,7 +63,6 @@ export function optionalBoolean(value: unknown, label: string): boolean | undefi
   return value;
 }
 
-/** A safe integer within [min, max], or undefined when the value is absent. */
 export function boundedInt(
   value: number | undefined,
   label: string,
@@ -95,7 +79,6 @@ export function boundedInt(
   return value;
 }
 
-/** An absolute http(s) URL, or undefined when the value is absent. */
 export function httpUrl(value: string | undefined, label: string): string | undefined {
   if (value === undefined) return undefined;
   let parsed: URL | undefined;

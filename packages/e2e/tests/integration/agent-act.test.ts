@@ -1,16 +1,10 @@
-/**
- * `agent.act()` coverage: the harness-owned step dispatch,
- * the raw StepExecutor socket driven by a hand-rolled executor with no AI SDK,
- * and the default ToolLoopAgent executor driven by a scripted tool-calling
- * model. Real Playwright observations and actions throughout.
- */
-
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { installFakeLoopModel, loopCalls, nodeIdFor } from '../helpers/fake-loop-model.ts';
-import { resultByTitle, runProject, type FixtureProject } from '../helpers/run-project.ts';
+import { counterTarget, resultByTitle, runProject, type FixtureProject } from '../helpers/run-project.ts';
+import { withAcceleratedClock } from '../helpers/accelerated-clock.ts';
 import type { RunOutcome } from '../helpers/run-project.ts';
 import type { StepExecutor, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 
@@ -80,7 +74,6 @@ test('default agent increments the counter', async ({ app, agent, screen }) => {
 });
 `;
 
-/** Taps the Increment button, verifies the counter, and passes. No AI SDK. */
 function scriptedExecutor(): StepExecutor {
   return {
     name: 'scripted-executor',
@@ -90,7 +83,6 @@ function scriptedExecutor(): StepExecutor {
       let observation = await context.observe();
       const id = nodeIdFor(observation.text, /button "Increment"/);
       await context.actions.tap({ id });
-      // Like a tool-using loop: the turn is reported after its tool ran.
       context.budgets.recordModelCall({ startedAt: turnStartedAt, durationMs: 5 });
       observation = await context.observe();
       if (!/status.*"1"|"Counter".*value="1"/.test(observation.text)) {
@@ -149,8 +141,6 @@ describe('agent.act with a hand-rolled step executor', () => {
     expect(engineEvents).toHaveLength(1);
     const modelEvents = step!.events.filter((event) => event.kind === 'model');
     expect(modelEvents).toHaveLength(1);
-    // Recorded after the tap, stamped with the executor's start: earlier in
-    // time than the engine event, later in the list.
     expect(step!.events.indexOf(modelEvents[0]!)).toBeGreaterThan(step!.events.indexOf(engineEvents[0]!));
     expect(Date.parse(modelEvents[0]!.startedAt)).toBeLessThanOrEqual(Date.parse(engineEvents[0]!.startedAt));
   });
@@ -180,7 +170,7 @@ describe('agent.act verdict mapping', () => {
     };
     const { outcome, project } = await runProject(
       { 'tests/blocked.e2e.ts': BLOCKED_SUITE },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { executor } } } },
+      { config: { tests: 'tests/**/*.e2e.ts', agents: { default: { executor } } } },
     );
     try {
       const result = resultByTitle(outcome, 'executor reports a blocked step');
@@ -188,11 +178,7 @@ describe('agent.act verdict mapping', () => {
       const error = result.attempts.at(-1)!.error;
       expect(error?.code).toBe('AUTH_CREDENTIAL_UNAVAILABLE');
       expect(error?.message).toContain('blocked');
-      // Blocked-for-configuration is distinguishable from a product failure at
-      // the process boundary: exit 2, not the test-failure exit 1.
       expect(outcome.exitCode).toBe(2);
-      // ...and blocked is first-class in the report: the step says blocked,
-      // and a run whose every non-passing result is blockable says blocked.
       const step = result.attempts.at(-1)!.steps.find((s) => s.api === 'agent.act');
       expect(step?.status).toBe('blocked');
       expect(outcome.report.run.status).toBe('blocked');
@@ -206,9 +192,7 @@ describe('agent.act verdict mapping', () => {
       name: 'over-budget-executor',
       async runStep(context: StepExecutorContext) {
         const observation = await context.observe();
-        const id = nodeIdFor(observation.text, /button "Increment"/);
-        // Swallow every failure and claim success; the harness must not let
-        // the verdict outrank its own budget accounting.
+        const id = nodeIdFor(observation.text, /button "Submit"/);
         for (let round = 0; round < 5; round += 1) {
           try {
             await context.actions.tap({ id });
@@ -221,7 +205,7 @@ describe('agent.act verdict mapping', () => {
     };
     const { outcome, project } = await runProject(
       { 'tests/budget.e2e.ts': BUDGET_SUITE },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { executor } } } },
+      { config: { tests: 'tests/**/*.e2e.ts', agents: { default: { executor } } } },
     );
     try {
       const result = resultByTitle(outcome, 'executor overruns the action budget');
@@ -239,13 +223,12 @@ describe('agent.act verdict mapping', () => {
     };
     const { outcome, project } = await runProject(
       { 'tests/hang.e2e.ts': HANG_SUITE },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { executor } } } },
+      { config: { tests: 'tests/**/*.e2e.ts', agents: { default: { executor } } } },
     );
     try {
       const result = resultByTitle(outcome, 'executor hangs past the step timeout');
       expect(result.status).toBe('failed');
       expect(result.attempts.at(-1)!.error?.code).toBe('STEP_TIMEOUT');
-      // The step settled at its own 500 ms deadline, not the test timeout.
       expect(result.attempts.at(-1)!.durationMs).toBeLessThan(30_000);
     } finally {
       project.cleanup();
@@ -264,7 +247,7 @@ describe('agent.act verdict mapping', () => {
     };
     const { outcome, project } = await runProject(
       { 'tests/overspend.e2e.ts': OVERSPEND_SUITE },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { executor } } } },
+      { config: { tests: 'tests/**/*.e2e.ts', agents: { default: { executor } } } },
     );
     try {
       const result = resultByTitle(outcome, 'executor overspends the model-call budget');
@@ -280,19 +263,18 @@ describe('agent.act verdict mapping', () => {
       name: 'code-less-executor',
       async runStep(context: StepExecutorContext) {
         const observation = await context.observe();
-        const id = nodeIdFor(observation.text, /button "Increment"/);
+        const id = nodeIdFor(observation.text, /button "Submit"/);
         try {
           await context.actions.tap({ id });
           await context.actions.tap({ id });
         } catch {
-          // Swallow the budget error and report a bare product failure.
         }
         return { status: 'failed' as const, summary: 'the counter looked wrong' };
       },
     };
     const { outcome, project } = await runProject(
       { 'tests/inherit.e2e.ts': INHERIT_SUITE },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { executor } } } },
+      { config: { tests: 'tests/**/*.e2e.ts', agents: { default: { executor } } } },
     );
     try {
       const result = resultByTitle(outcome, 'failed verdict inherits the runtime code');
@@ -309,7 +291,6 @@ describe('agent.act verdict mapping', () => {
     const executor: StepExecutor = {
       name: 'login-executor',
       async runStep(context: StepExecutorContext) {
-        // The executor sees only the placeholder, never the plaintext.
         const params = JSON.stringify(context.step.params);
         if (params.includes('admin-pass')) {
           return { status: 'failed' as const, summary: 'plaintext leaked into params' };
@@ -320,7 +301,6 @@ describe('agent.act verdict mapping', () => {
         const observation = await context.observe();
         const password = nodeIdFor(observation.text, /textbox "Password"/);
         await context.actions.typeSecret({ id: password }, 'admin.password');
-        // A configured secret the step never declared is refused before any policy check runs.
         try {
           await context.actions.typeSecret({ id: password }, 'stripe-key');
           return { status: 'failed' as const, summary: 'undeclared secret was accepted' };
@@ -367,7 +347,6 @@ describe('agent.act verdict mapping', () => {
         }
         const observation = await context.observe();
         const focusTarget = nodeIdFor(observation.text, /textbox "Focus target"/);
-        // A password belongs in a password field only.
         try {
           await context.actions.typeSecret({ id: focusTarget }, 'admin.password');
           return { status: 'failed' as const, summary: 'a password was accepted by a plain textbox' };
@@ -376,7 +355,6 @@ describe('agent.act verdict mapping', () => {
             return { status: 'failed' as const, summary: `unexpected refusal: ${String(cause)}` };
           }
         }
-        // A generic secret goes wherever the test points it.
         await context.actions.typeSecret({ id: focusTarget }, 'stripe-key');
         const after = await context.observe();
         if (after.text.includes('sk_live_generic')) {
@@ -412,8 +390,6 @@ describe('agent.act verdict mapping', () => {
 
   it('resolves a provider-backed secret at fill time and keeps the plaintext out of the report', async () => {
     const provider: { calls: number } = { calls: 0 };
-    // Read through a call so control-flow narrowing cannot pin the counter:
-    // the provider mutates it from inside the runner, invisibly to tsc.
     const callsSoFar = () => provider.calls;
     const executor: StepExecutor = {
       name: 'provider-login-executor',
@@ -467,7 +443,7 @@ describe('agent.act verdict mapping', () => {
     };
     const { outcome, project } = await runProject(
       { 'tests/blocked.e2e.ts': BLOCKED_SUITE },
-      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { executor } } } },
+      { config: { tests: 'tests/**/*.e2e.ts', agents: { default: { executor } } } },
     );
     try {
       const result = resultByTitle(outcome, 'executor reports a blocked step');
@@ -513,11 +489,10 @@ describe('agent.act engine operations are bounded by actionTimeout', () => {
       expect(result.status).toBe('failed');
       const attempt = result.attempts.at(-1)!;
       const step = attempt.steps.find((candidate) => candidate.api === 'agent.act')!;
-      // The 60s act budget is untouched: the hung navigation fails within its
-      // own operation bound and the executor concludes, well under the clock.
       expect(step.error?.code).not.toBe('STEP_TIMEOUT');
       expect(step.durationMs).toBeLessThan(15_000);
       expect(step.explanation).toContain('navigation gave up');
+      expect(app.hangRequests()).toBeGreaterThan(0);
     } finally {
       project.cleanup();
       await app.close();
@@ -605,16 +580,6 @@ test('agent goes in circles', async ({ app, agent }) => {
 `;
 
 describe('loop guards and transcripts', () => {
-  let app: FixtureApp;
-
-  beforeAll(async () => {
-    app = await startFixtureApp();
-  });
-
-  afterAll(async () => {
-    await app?.close();
-  });
-
   it('forces a verdict when the model repeats itself, and persists the transcript', async () => {
     const model = installFakeLoopModel((call) => {
       if (call.toolNames.length === 1 && call.toolNames[0] === 'complete_step') {
@@ -625,18 +590,13 @@ describe('loop guards and transcripts', () => {
           },
         ];
       }
-      // Node ids are stable, so the same tap keeps succeeding. Results report
-      // only what changed, and the opening screen is never elided while only
-      // change updates follow it, so the id is read from the prompt, as a
-      // model would.
       const id = nodeIdFor(call.prompt, /button "Increment"/);
       return [{ toolName: 'tap', input: { target: id } }];
     });
     const { outcome, project } = await runProject(
       { 'tests/loop-guard.e2e.ts': LOOP_GUARD_SUITE },
       {
-        appUrl: app.url,
-        config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } } },
+        config: { tests: 'tests/**/*.e2e.ts', targets: [counterTarget('counter')], agents: { default: { model } } },
         runOptions: { debug: true },
       },
     );
@@ -646,10 +606,7 @@ describe('loop guards and transcripts', () => {
       const attempt = result.attempts.at(-1)!;
       expect(attempt.error?.message).toContain('stuck repeating the same tap');
       const step = attempt.steps.find((candidate) => candidate.api === 'agent.act')!;
-      // Five identical calls trip the stop; the forced turn concludes. Without
-      // the guard this model would burn the whole 25-turn budget.
       expect(step.metrics!.modelCalls).toBeLessThanOrEqual(8);
-      // --debug persists the executor transcript as a step-attributed log artifact.
       const log = attempt.artifacts.find((artifact) => artifact.kind === 'log');
       expect(log).toBeDefined();
       expect(log!.producer).toEqual({ kind: 'step', stepId: step.id });
@@ -675,11 +632,9 @@ describe('agent.act with the default ToolLoopAgent executor', () => {
     app = await startFixtureApp();
     const model = installFakeLoopModel((call) => {
       if (call.lastToolResult === '') {
-        // First turn: the prompt carries the instruction and initial screen.
         const id = nodeIdFor(call.prompt, /button "Increment"/);
         return [{ toolName: 'tap', input: { target: id } }];
       }
-      // The tap result reports the change; conclude once the counter reads 1.
       if (/text="1"/.test(call.lastToolResult)) {
         return [
           {
@@ -745,13 +700,11 @@ describe('agent.act with the default ToolLoopAgent executor', () => {
       'tap_at',
       'type',
       'type_at',
-      // Offered on a step without secrets too, so every step sends the same tools.
       'type_secret',
       'upload',
     ]);
     expect(loopCalls[0]!.prompt).toContain('increment the counter once');
     expect(loopCalls[0]!.prompt).toMatch(/Current screen \(revision b\d+, path \/, \d+ nodes\):/);
-    // The result reports the change since the opening screen, not the tree again.
     expect(loopCalls[1]!.lastToolResult).toContain('Screen changes since revision');
     expect(loopCalls[1]!.lastToolResult).toMatch(/changed #\S+ status "Counter" text="1" \(was: #\S+ status "Counter" text="0"\)/);
     expect(loopCalls[1]!.lastToolResult).not.toContain('button "Increment"');
@@ -779,8 +732,8 @@ describe('agent.act with the default ToolLoopAgent executor', () => {
 
 const DELAYED_SUITE = `import { test, expect } from 'e2e';
 
-test('default agent reads the second view', async ({ app, agent, screen }) => {
-  await app.open('/delayed');
+test('default agent reads the second view', async ({ agent, screen }) => {
+  await screen.navigate('/delayed');
   await agent.act('continue to the second view');
   await expect(screen.getByRole('heading', { name: 'Second view' })).toBeVisible();
 });
@@ -788,8 +741,8 @@ test('default agent reads the second view', async ({ app, agent, screen }) => {
 
 const DEAD_END_SUITE = `import { test } from 'e2e';
 
-test('default agent taps a control with no effect', async ({ app, agent }) => {
-  await app.open('/delayed');
+test('default agent taps a control with no effect', async ({ screen, agent }) => {
+  await screen.navigate('/delayed');
   await agent.act('tap the dead end button once and report what happened');
 });
 `;
@@ -835,8 +788,6 @@ describe('the default agent reads action results after their effect', () => {
     );
     try {
       expect(resultByTitle(outcome, 'default agent reads the second view').status).toBe('passed');
-      // Two turns: the tap and the verdict. The tap's own result already shows
-      // the view that arrived 700 ms after the click, as a change update.
       expect(loopCalls).toHaveLength(2);
       const result = loopCalls[1]!.lastToolResult;
       expect(result).toContain('Screen changes since revision');
@@ -860,14 +811,13 @@ describe('the default agent reads action results after their effect', () => {
         },
       ];
     });
-    const { outcome, project } = await runProject(
+    const { outcome, project } = await withAcceleratedClock(() => runProject(
       { 'tests/dead-end.e2e.ts': DEAD_END_SUITE },
       { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } } } },
-    );
+    ));
     try {
       expect(resultByTitle(outcome, 'default agent taps a control with no effect').status).toBe('passed');
       expect(loopCalls[1]!.lastToolResult).toContain('No listed node changed within the wait after this action');
-      // No tree and no change lines: the model has the screen already.
       expect(loopCalls[1]!.lastToolResult).not.toMatch(/^(added|changed|removed) #n\d+ /m);
     } finally {
       project.cleanup();
@@ -899,12 +849,10 @@ describe('the default agent reads action results after their effect', () => {
       expect(result.attempts.at(-1)!.error?.message ?? '').toBe('');
       expect(result.status).toBe('passed');
       const [first, second] = loopCalls[1]!.toolResults;
-      // Each result reports the change of its own action and nothing else.
       expect(first).toMatch(/changed #\S+ textbox "Email"[^\n]*value="ada@example.test"/);
       expect(first).not.toContain('value="hello"');
       expect(second).toMatch(/changed #\S+ textbox "Focus target"[^\n]*value="hello"/);
       expect(second).not.toContain('ada@example.test');
-      // Nothing moved between the second type and the observe.
       expect(loopCalls[2]!.lastToolResult).toContain('Screen unchanged since revision');
       const step = result.attempts.at(-1)!.steps.find((candidate) => candidate.api === 'agent.act')!;
       expect(step.metrics!.actionSteps).toBe(2);
@@ -917,8 +865,8 @@ describe('the default agent reads action results after their effect', () => {
 
 const CHURN_SUITE = `import { test, expect } from 'e2e';
 
-test('default agent taps a control that remounts under it', async ({ app, agent, screen }) => {
-  await app.open('/churn');
+test('default agent taps a control that remounts under it', async ({ agent, screen }) => {
+  await screen.navigate('/churn');
   await agent.act('tap the "Tap me" button three times');
   await expect(screen.getByRole('status')).toHaveText('3 / 3');
 });
@@ -929,10 +877,6 @@ describe('a targeted action re-finds a node that went stale', () => {
     const app = await startFixtureApp();
     const model = installFakeLoopModel((call) => {
       if (call.turn <= 3) {
-        // The id comes from the newest screen that lists the button, the way a
-        // model reads its history: a result that reports only the progress
-        // change leaves the earlier id valid. The page remounts the row when
-        // the pointer enters it, so the handle is dead on arrival.
         const screens = call.toolResults.toReversed().concat(call.prompt);
         const screen = screens.find((text) => /button "Tap me"/.test(text)) ?? call.prompt;
         return [{ toolName: 'tap', input: { target: nodeIdFor(screen, /button "Tap me"/) } }];
@@ -949,8 +893,6 @@ describe('a targeted action re-finds a node that went stale', () => {
       expect(result.status).toBe('passed');
       const step = result.attempts.at(-1)!.steps.find((candidate) => candidate.api === 'agent.act')!;
       expect(step.metrics!.actionSteps).toBe(3);
-      // A tap went stale and was re-found rather than failed: at least one
-      // relocation capture, and no tap result reported a failure.
       const relocations = step.events.filter((event) => event.kind === 'observation' && event.name === 'relocate');
       expect(relocations.length).toBeGreaterThanOrEqual(1);
       for (const call of loopCalls.slice(1, 4)) expect(call.lastToolResult).not.toContain('failed');
@@ -964,9 +906,6 @@ describe('a targeted action re-finds a node that went stale', () => {
     const app = await startFixtureApp();
     const model = installFakeLoopModel((call) => {
       if (call.turn === 1) {
-        // Three taps in one turn, all by the opening screen's id. The first
-        // tap remounts the rows, so by the second the id names an element
-        // that no longer exists; the newest screen lists the button anew.
         const target = nodeIdFor(call.prompt, /button "Tap me"/);
         return [
           { toolName: 'tap', input: { target } },

@@ -1,5 +1,4 @@
-/** Pixel-only evidence survives the cache handoff and every default-agent screen update, a secret filled or not. */
-
+import { decodeSync, encodeSync } from '@swc/anyfiles-image';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { defineEngine, EngineError, type EngineObserveOptions, type EngineSnapshot } from '@e2e-dev/core/lib/engine/index';
 import { buildTraceEntry, type RecordedAction } from '@e2e-dev/core/lib/cache/trace';
@@ -8,19 +7,29 @@ import { installFakeLoopModel, loopCalls } from '../helpers/fake-loop-model.ts';
 import { fakeCalls, installFakeModel, judgment } from '../helpers/fake-model.ts';
 import { resultByTitle, runProject, type FixtureProject, type RunOutcome } from '../helpers/run-project.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
+import { startWith } from '../helpers/fake-engine.ts';
 
 const SUITE = `import { test } from 'e2e';
 test('fallback', async ({ agent }) => { await agent.act('inspect the current result', { timeout: 1500 }); });`;
 const VIEWPORT = { width: 2, height: 2 };
 
-/** The engine keeps a viewport reference while exposing no semantic nodes. */
+function markedPng(value: number): Uint8Array {
+  const rgba = new Uint8Array(VIEWPORT.width * VIEWPORT.height * 4).fill(255);
+  for (let at = 0; at < rgba.length; at += 4) rgba[at] = value;
+  return new Uint8Array(encodeSync({ ...VIEWPORT, data: rgba }, { format: 'png' }));
+}
+
+function marker(data: Uint8Array | undefined): number | undefined {
+  return data === undefined ? undefined : decodeSync(data, { formats: ['png'] }).data[0];
+}
+
 function pixelSnapshot(value = 1): EngineSnapshot {
   return {
     root: { ref: { id: 'root', revision: '' } },
     location: 'fixture:result',
     viewport: VIEWPORT,
     treeUnavailable: true,
-    pixels: { data: new Uint8Array([value, 2, 3]), mediaType: 'image/png', ...VIEWPORT, scale: 1 },
+    pixels: { data: markedPng(value), mediaType: 'image/png', scale: 1 },
     maskedRegionCount: 0,
   };
 }
@@ -29,15 +38,14 @@ describe('semantic fallback handoff', () => {
   it.each([true, undefined])('requests pixels=%s after a semantic cache probe', async (pixels) => {
     const captures: boolean[] = [];
     const engine = defineEngine({
-      name: 'requested-pixels-fixture', version: '1', spiVersion: 1, platform: 'fixture',
-      observe: async (_operation, options) => {
+      name: 'requested-pixels-fixture', version: '1', platform: 'fixture', start: startWith({ observe: async (options) => {
         captures.push(options?.pixels === true);
         return {
           root: { ref: { id: 'root', revision: '' }, children: [{ ref: { id: 'save', revision: '' }, role: 'button', name: 'Save' }] },
           viewport: VIEWPORT,
           ...(options?.pixels === true ? { pixels: pixelSnapshot().pixels! } : {}),
         };
-      },
+      } }),
     });
     const executor: StepExecutor = {
       name: 'requested-pixels-executor',
@@ -47,7 +55,7 @@ describe('semantic fallback handoff', () => {
         expect(observation.text).toContain('Save');
         expect(observation.treeUnavailable).toBeUndefined();
         expect(captures).toEqual(pixels === true ? [false, false, true, true] : [false, false]);
-        expect(observation.pixels).toEqual(pixels === true ? { ...pixelSnapshot().pixels, maskedRegionCount: 0 } : undefined);
+        expect(observation.pixels).toEqual(pixels === true ? { ...pixelSnapshot().pixels, ...VIEWPORT, maskedRegionCount: 0 } : undefined);
         return { status: 'passed', summary: 'read the requested evidence' };
       },
     };
@@ -68,13 +76,11 @@ describe('semantic fallback handoff', () => {
   it('takes no cache capture on a read-only miss, and the first look settles', async () => {
     let captures = 0;
     const engine = defineEngine({
-      name: 'loading-fixture', version: '1', spiVersion: 1, platform: 'fixture',
-      observe: async () => {
+      name: 'loading-fixture', version: '1', platform: 'fixture', start: startWith({ observe: async () => {
         captures += 1;
-        // The previous step's page changes on each of its first three captures, then holds still.
         const name = captures <= 3 ? `Loading ${captures}` : 'Save';
         return { root: { ref: { id: 'root', revision: '' }, children: [{ ref: { id: 'n', revision: '' }, role: 'button', name }] }, viewport: VIEWPORT };
-      },
+      } }),
     });
     const executor: StepExecutor = {
       name: 'first-look-executor',
@@ -104,16 +110,10 @@ describe('semantic fallback handoff', () => {
     let captures = 0;
     const dispatched: unknown[] = [];
     const engine = defineEngine({
-      name: 'fallback-keyboard-fixture', version: '1', spiVersion: 1, platform: 'fixture',
-      actions: ['fill', 'press'],
-      perform: async () => { throw new Error('fallback must use pointer and keyboard input'); },
-      observe: async () => { captures += 1; return pixelSnapshot(captures); },
-      performAt: async (point, action) => { dispatched.push([action.kind, point]); },
-      pointerActions: ['tap'],
-      keyboard: {
-        type: async (value, options) => { dispatched.push(['type', value, options]); },
+      name: 'fallback-keyboard-fixture', version: '1', platform: 'fixture', start: startWith({ actions: { kinds: ['fill', 'press'] }, perform: async () => { throw new Error('fallback must use pointer and keyboard input'); }, observe: async () => { captures += 1; return pixelSnapshot(captures); }, performAt: async (point, action) => { dispatched.push([action.kind, point]); }, pointerActions: { kinds: ['tap'] }, keyboard: {
+        type: async ({ text, replace }) => { dispatched.push(['type', text, { replace }]); },
         press: async () => undefined,
-      },
+      } }),
     });
     const model = installFakeLoopModel((call) => call.turn === 1
       ? [{ toolName: 'type_at', input: { x: 1, y: 1, value: 'hello', replace: true } }]
@@ -142,16 +142,15 @@ describe('semantic fallback handoff', () => {
   it('uses a completed fallback directly with the default read-write cache', async () => {
     const captures: boolean[] = [];
     const engine = defineEngine({
-      name: 'fallback-fixture', version: '1', spiVersion: 1, platform: 'fixture',
-      observe: async (operation, options) => {
+      name: 'fallback-fixture', version: '1', platform: 'fixture', start: startWith({ observe: async (options, call) => {
         const permitted = options?.pixelFallback === true;
         captures.push(permitted);
-        await new Promise((resolve) => setTimeout(resolve, Math.min(permitted ? 350 : operation.timeoutMs, operation.timeoutMs)));
-        if (!permitted || operation.timeoutMs < 350 || operation.signal.aborted) {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(permitted ? 350 : call.timeoutMs, call.timeoutMs)));
+        if (!permitted || call.timeoutMs < 350 || call.signal.aborted) {
           throw new EngineError('OPERATION_TIMEOUT', 'semantic capture timed out', { retryable: false });
         }
         return pixelSnapshot();
-      },
+      } }),
     });
     const model = installFakeLoopModel(() => [{ toolName: 'complete_step', input: { status: 'passed', summary: 'read screenshot' } }]);
     const { project, outcome } = await runProject({ 'tests/fallback.e2e.ts': SUITE }, {
@@ -177,9 +176,7 @@ describe('semantic fallback handoff', () => {
   it('shows unavailable evidence and recovered semantics without reusing old node assurances', async () => {
     let phase: 'initial' | 'pixels' | 'recovered' = 'initial';
     const engine = defineEngine({
-      name: 'transition-fixture', version: '1', spiVersion: 1, platform: 'fixture', actions: ['tap'],
-      perform: async () => { phase = 'pixels'; },
-      observe: async () => {
+      name: 'transition-fixture', version: '1', platform: 'fixture', start: startWith({ actions: { kinds: ['tap'] }, perform: async () => { phase = 'pixels'; }, observe: async () => {
         if (phase === 'pixels') {
           phase = 'recovered';
           return pixelSnapshot();
@@ -188,7 +185,7 @@ describe('semantic fallback handoff', () => {
           root: { ref: { id: 'root', revision: '' }, children: [{ ref: { id: 'save', revision: '' }, role: 'button', name: 'Save' }] },
           viewport: VIEWPORT,
         };
-      },
+      } }),
     });
     const model = installFakeLoopModel((call) => {
       if (call.turn === 1) return [{ toolName: 'tap', input: { target: 'save' } }];
@@ -217,14 +214,6 @@ describe('semantic fallback handoff', () => {
   const tapSave: RecordedAction = { name: 'tap', target: { role: 'button', name: 'Save' }, summary: 'saved' };
   const scrollDown: RecordedAction = { name: 'scroll', direction: 'down', summary: 'scrolled' };
 
-  /**
-   * Three ways a replay ends on evidence it took itself. Captures 1 and 2 are
-   * the settled start, which the first action's look reads rather than
-   * looking again, so every scenario's failure lands on capture 3, the
-   * replay's first capture of its own: the relocation's retry look when the
-   * recorded control is not on the start screen (`zero-actions`), or the
-   * look before the tap that follows a replayed scroll.
-   */
   const handOffs = {
     'zero-actions': {
       recorded: [{ ...tapSave, target: { role: 'button', name: 'Submit' }, summary: 'submitted' }],
@@ -251,9 +240,7 @@ describe('semantic fallback handoff', () => {
     let captures = 0;
     let actions = 0;
     const engine = defineEngine({
-      name: 'replay-fixture', version: '1', spiVersion: 1, platform: 'fixture', actions: ['tap', 'swipe'],
-      perform: async () => { actions += 1; },
-      observe: async () => {
+      name: 'replay-fixture', version: '1', platform: 'fixture', start: startWith({ actions: { kinds: ['tap', 'swipe'] }, perform: async () => { actions += 1; }, observe: async () => {
         captures += 1;
         if (captures <= 2) {
           return {
@@ -265,9 +252,8 @@ describe('semantic fallback handoff', () => {
           throw new EngineError('OPERATION_TIMEOUT', 'replay observation failed', { retryable: false });
         }
         return pixelSnapshot(captures);
-      },
+      } }),
     });
-    // The target declares no app, so the location is compared whole, origin included.
     const entry = buildTraceEntry({ actions: [...expected.recorded], startPath: 'https://fixture.test/start', summary: 'saved', executor: { name: 'fixture' } });
     const executor: StepExecutor = {
       name: 'replay-executor',
@@ -276,14 +262,11 @@ describe('semantic fallback handoff', () => {
         expect(actions).toBe(expected.prefix === undefined ? 0 : 1);
         expect(context.replayedPrefix?.replayedActions).toEqual(expected.prefix);
         const current = await context.observe({ tree: true });
-        // A look that lost semantics before any action still serves the
-        // executor's first look once; after an action, or after a look that
-        // threw, the executor takes a look of its own.
         const expectedCaptures = scenario === 'zero-actions' ? 3 : 4;
         expect(captures).toBe(expectedCaptures);
         expect(current.treeUnavailable).toBe(true);
         expect(current.tree).toBeUndefined();
-        expect(current.pixels?.data[0]).toBe(expectedCaptures);
+        expect(marker(current.pixels?.data)).toBe(expectedCaptures);
         await expect(context.actions.tap({ id: 'save' })).rejects.toThrow('previous node ids are no longer valid');
         return { status: 'passed', summary: 'read current evidence after replay' };
       },
@@ -300,7 +283,6 @@ describe('semantic fallback handoff', () => {
       const attempt = outcome.report.run.results[0]?.attempts[0];
       expect(attempt?.error).toBeUndefined();
       expect(outcome.report.run.results[0]?.status).toBe('passed');
-      // The report says how far the replay got and why it stopped.
       expect(attempt?.steps.find((step) => step.api === 'agent.act')?.cache).toMatchObject(expected.cache);
       assertValidReport(outcome.report);
     } finally {
@@ -312,12 +294,10 @@ describe('semantic fallback handoff', () => {
     let captures = 0;
     let value = 1;
     const engine = defineEngine({
-      name: 'reuse-fixture', version: '1', spiVersion: 1, platform: 'fixture', actions: ['swipe'],
-      observe: async () => { captures += 1; return pixelSnapshot(value); },
-      perform: async () => {
+      name: 'reuse-fixture', version: '1', platform: 'fixture', start: startWith({ actions: { kinds: ['swipe'] }, observe: async () => { captures += 1; return pixelSnapshot(value); }, perform: async () => {
         value = 9;
         if (action === 'failed-scroll') throw new EngineError('OPERATION_TIMEOUT', 'scroll timed out', { retryable: false });
-      },
+      } }),
     });
     const executor: StepExecutor = {
       name: 'reuse-executor',
@@ -329,7 +309,7 @@ describe('semantic fallback handoff', () => {
         const first = await context.observe({ tree: true });
         expect(first.treeUnavailable).toBe(true);
         expect(first.tree).toBeUndefined();
-        expect(first.pixels?.data[0]).toBe(value);
+        expect(marker(first.pixels?.data)).toBe(value);
         expect(captures).toBe(action === 'none' ? 1 : 2);
         const second = await context.observe();
         expect(second.revision).not.toBe(first.revision);
@@ -376,25 +356,33 @@ describe('agent semantic fallback through the engine contract', () => {
   beforeAll(async () => {
     let filled = false;
     const engine = defineEngine({
-      name: 'masked-fixture', version: '1', spiVersion: 1, platform: 'fixture',
-      actions: ['fill'],
-      startAttempt: async () => { filled = false; },
-      locate: async () => [{ ref: { id: 'password', revision: '' }, role: 'textbox', inputPurpose: 'password', states: { secure: true } }],
-      perform: async () => { filled = true; },
-      observe: async (_operation, options) => {
-        captures.push({ filled, options });
-        if (options?.pixelFallback !== true) {
-          throw new EngineError('OPERATION_TIMEOUT', 'semantic capture timed out', { retryable: false });
-        }
-        return {
-          root: { ref: { id: 'root', revision: '' } },
-          location: 'fixture:result',
-          viewport: { width: 2, height: 2 },
-          treeUnavailable: true,
-          pixels: { data: new Uint8Array([1, 2, 3]), mediaType: 'image/png', width: 2, height: 2, scale: 1 },
-          maskedRegionCount: 0,
-        };
-      },
+      name: 'masked-fixture', version: '1', platform: 'fixture',
+      start: async () => ({
+        launch: async () => {
+          filled = false;
+          return {
+            actions: { kinds: ['fill'] },
+            locate: async () => [{ ref: { id: 'password', revision: '' }, role: 'textbox', inputPurpose: 'password', states: { secure: true } }],
+            perform: async () => { filled = true; },
+            observe: async (options) => {
+              captures.push({ filled, options });
+              if (options?.pixelFallback !== true) {
+                throw new EngineError('OPERATION_TIMEOUT', 'semantic capture timed out', { retryable: false });
+              }
+              return {
+                root: { ref: { id: 'root', revision: '' } },
+                location: 'fixture:result',
+                viewport: { width: 2, height: 2 },
+                treeUnavailable: true,
+                pixels: { data: markedPng(1), mediaType: 'image/png', scale: 1 },
+                maskedRegionCount: 0,
+              };
+            },
+            dispose: async () => undefined,
+          };
+        },
+        dispose: async () => undefined,
+      }),
     });
     const model = installFakeLoopModel(() => [{ toolName: 'complete_step', input: { status: 'passed', summary: 'read pixels' } }]);
     const judge = installFakeModel(() => judgment(true, 'visible in the screenshot'));
@@ -420,7 +408,7 @@ describe('agent semantic fallback through the engine contract', () => {
     }
     expect(fakeCalls).toHaveLength(2);
     for (const call of fakeCalls) {
-      expect(call.images).toEqual([{ mediaType: 'image/png', bytes: 3 }]);
+      expect(call.images).toEqual([{ mediaType: 'image/png', bytes: markedPng(1).byteLength }]);
       expect(call.observation).toContain('semantic capture unavailable');
     }
   });

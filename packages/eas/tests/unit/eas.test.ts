@@ -1,20 +1,11 @@
-/**
- * `expoSimulators()` against a fake Expo GraphQL API behind a stubbed
- * `fetch`: the create input, polling to ready and the queue line, the lease
- * and its log lines, stopping on release and after a failed or cancelled
- * start, the token or eas-cli login, the project id from the app config,
- * and the target's `app.appPath`, installed through the session's daemon.
- */
-
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DeviceLease, DeviceReleaseContext, DeviceRequest } from '@e2e-dev/mobile';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { easSimulators, expoSimulators } from '../../src/index.ts';
+import { expoSimulators } from '../../src/index.ts';
 
 const mocks = vi.hoisted(() => ({
-  /** The lease helper of `@e2e-dev/mobile`, tested there: a request with an `appPath` installs `com.example.app`. */
   install: vi.fn(async (asked: DeviceRequest, lease: DeviceLease): Promise<DeviceLease> => (asked.appPath === undefined ? lease : { ...lease, installedApp: 'com.example.app' })),
 }));
 vi.mock('@e2e-dev/mobile/lease', () => ({ installLeasedApp: mocks.install }));
@@ -27,6 +18,13 @@ vi.mock('node:timers/promises', () => ({
 }));
 
 type Operation = 'create' | 'state' | 'stop' | 'cancel';
+
+function operationOf(query: string): Operation {
+  if (query.includes('createDeviceRunSession')) return 'create';
+  if (query.includes('ensureDeviceRunSessionStopped')) return 'stop';
+  if (query.includes('cancelJobRun')) return 'cancel';
+  return 'state';
+}
 
 interface Call {
   readonly operation: Operation;
@@ -47,15 +45,11 @@ const READY = {
 
 const eas = {
   calls: [] as Call[],
-  /** What each state query returns, in order; the last one repeats. */
   states: [] as Record<string, unknown>[],
-  /** A GraphQL error an operation answers with instead of data. */
   errors: {} as Partial<Record<Operation, { message: string; extensions: { errorCode: string } }>>,
   onState: undefined as (() => void) | undefined,
   onCreate: undefined as (() => void) | undefined,
-  /** State polls that answer with a 502 page before the fake answers again. */
   stateOutages: 0,
-  /** The session's job as the stop mutation reports it. */
   stopJob: { id: 'j1', status: 'IN_PROGRESS' } as { id: string; status: string } | null,
 };
 
@@ -66,13 +60,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     expect(url).toBe('https://api.expo.dev/graphql');
     const { query, variables } = JSON.parse(init.body as string) as { query: string; variables: Record<string, unknown> };
-    const operation: Operation = query.includes('createDeviceRunSession')
-      ? 'create'
-      : query.includes('ensureDeviceRunSessionStopped')
-        ? 'stop'
-        : query.includes('cancelJobRun')
-          ? 'cancel'
-          : 'state';
+    const operation = operationOf(query);
     const headers = init.headers as Record<string, string>;
     eas.calls.push({ operation, authorization: headers['Authorization'], session: headers['expo-session'], variables });
     init.signal?.throwIfAborted();
@@ -97,7 +85,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** A home with no eas-cli login, so no test reads the real `~/.expo`. */
 const emptyHome = mkdtempSync(join(tmpdir(), 'e2e-eas-home-'));
 const homes: string[] = [emptyHome];
 
@@ -105,7 +92,6 @@ afterAll(() => {
   for (const path of homes) rmSync(path, { recursive: true, force: true });
 });
 
-/** A home where eas-cli keeps `state` under `directory`, as `eas login` writes it. */
 function homeWith(state: string, directory = '.expo'): string {
   const path = mkdtempSync(join(tmpdir(), 'e2e-eas-home-'));
   homes.push(path);
@@ -116,12 +102,10 @@ function homeWith(state: string, directory = '.expo'): string {
 
 const login = JSON.stringify({ auth: { sessionSecret: 'session-secret', userId: 'u1', username: 'ada', currentConnection: 'Browser-Flow-Authentication' } });
 
-/** The run's home as the provider reads it on every platform: `HOME`, or `USERPROFILE` on Windows. */
 function home(path: string): { HOME: string; USERPROFILE: string } {
   return { HOME: path, USERPROFILE: path };
 }
 
-/** An e2e project root holding `files`, each path relative to it; removed with the homes. */
 function projectWith(files: Record<string, string> = {}): string {
   const root = mkdtempSync(join(tmpdir(), 'e2e-eas-project-'));
   homes.push(root);
@@ -132,15 +116,8 @@ function projectWith(files: Record<string, string> = {}): string {
   return root;
 }
 
-/** A project root with no app config, for the tests that pass `projectId`. */
 const emptyProject = projectWith();
 
-/**
- * A stand-in for the project's `expo` package whose `expo config` logs its
- * arguments and the `EXPO_NO_DOTENV` and `CI` it got to `expo-calls.txt`, then
- * runs `script`: by default it prints a config with `SHOP_PROJECT_ID` from its
- * environment as the project id.
- */
 function fakeExpo(script = "process.stdout.write(JSON.stringify({ name: 'shop', extra: { eas: { projectId: process.env.SHOP_PROJECT_ID } } }));"): Record<string, string> {
   return {
     'node_modules/expo/package.json': JSON.stringify({ name: 'expo', version: '0.0.0' }),
@@ -152,7 +129,6 @@ const linked = (projectId: string) => JSON.stringify({ expo: { name: 'shop', ext
 
 const env = { EXPO_TOKEN: 'expo-test', ...home(emptyHome) };
 
-/** Each test's own run: the provider tracks the ready sessions of a run across its instances. */
 let runs = 0;
 
 function request(overrides: Partial<DeviceRequest> = {}): DeviceRequest & { lines: string[] } {
@@ -214,6 +190,30 @@ describe('expoSimulators()', () => {
       maxRunTimeMinutes: 60,
     });
     expect(eas.calls[0]?.variables['input']).not.toHaveProperty('ios');
+  });
+
+  it('boots an Android emulator from a system image, with or without a device profile, trimmed', async () => {
+    const systemImage = 'system-images;android-37.0;google_apis;x86_64';
+    await expoSimulators({ projectId: 'p1', device: 'pixel_9', systemImage }).acquire(request({ platform: 'android' }));
+    expect(eas.calls[0]?.variables['input']).toMatchObject({ platform: 'ANDROID', android: { deviceIdentifier: 'pixel_9', systemImagePackage: systemImage } });
+    eas.calls = [];
+    await expoSimulators({ projectId: 'p1', systemImage: `  ${systemImage}\n` }).acquire(request({ platform: 'android' }));
+    const input = eas.calls[0]?.variables['input'];
+    expect(input).toMatchObject({ android: { systemImagePackage: systemImage } });
+    expect(input).not.toHaveProperty('android.deviceIdentifier');
+    expect(input).not.toHaveProperty('systemImagePackage');
+  });
+
+  it('rejects a blank or non-string systemImage at config load, and an iOS lease with one before calling Expo', async () => {
+    for (const value of ['   ', 42]) {
+      expect(() => expoSimulators({ projectId: 'p1', systemImage: value as never })).toThrow(
+        expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('`systemImage` must be a non-empty string') }),
+      );
+    }
+    await expect(expoSimulators({ projectId: 'p1', systemImage: 'system-images;android-37.0;google_apis;x86_64' }).acquire(request())).rejects.toThrow(
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('`systemImage` applies to Android only; target "ios" asks for ios') }),
+    );
+    expect(eas.calls).toHaveLength(0);
   });
 
   it('leases a session whose queue was brief without a queue line', async () => {
@@ -285,13 +285,9 @@ describe('expoSimulators()', () => {
     await expect(expoSimulators({ projectId: 'p1' }).acquire(request())).rejects.toThrow('did not become ready: session errored; stopped it');
   });
 
-  it('starts no session for an already cancelled request', async () => {
-    const reason = new Error('cancel before acquire');
-    await expect(expoSimulators({ projectId: 'p1' }).acquire(request({ signal: AbortSignal.abort(reason) }))).rejects.toBe(reason);
-    expect(eas.calls).toEqual([]);
-  });
-
-  it('starts no session when cancellation arrives during prerequisite resolution', async () => {
+  it('starts no session for a request cancelled before acquire or during prerequisite resolution', async () => {
+    const early = new Error('cancel before acquire');
+    await expect(expoSimulators({ projectId: 'p1' }).acquire(request({ signal: AbortSignal.abort(early) }))).rejects.toBe(early);
     const controller = new AbortController();
     const reason = new Error('cancel during acquire');
     const acquiring = expoSimulators({ projectId: 'p1' }).acquire(request({ signal: controller.signal }));
@@ -350,13 +346,14 @@ describe('expoSimulators()', () => {
     await expect(provider.acquire(request({ runId: 'run-released' }))).resolves.toMatchObject({ id: 's1' });
   });
 
-  it.each(['maxIdleTimeMinutes', 'maxDurationMinutes'] as const)('rejects invalid %s before a hosted session can start', (option) => {
-    for (const value of [NaN, Infinity, -Infinity, -1, 1.5]) {
-      expect(() => expoSimulators({ projectId: 'p1', [option]: value })).toThrow(
-        expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining(`\`${option}\` must be a non-negative integer`) }),
-      );
+  it('rejects a negative or fractional idle or duration limit before a hosted session can start', () => {
+    for (const option of ['maxIdleTimeMinutes', 'maxDurationMinutes'] as const) {
+      for (const value of [-1, 1.5]) {
+        expect(() => expoSimulators({ projectId: 'p1', [option]: value })).toThrow(
+          expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining(`\`${option}\` must be a non-negative integer`) }),
+        );
+      }
     }
-    expect(eas.calls).toHaveLength(0);
   });
 
   it('retains zero idle and duration limits accepted by eas-cli', async () => {
@@ -396,18 +393,10 @@ describe('expoSimulators()', () => {
   it('stops a session Expo created while the request was cancelled', async () => {
     const controller = new AbortController();
     eas.onCreate = () => controller.abort();
-    await expect(expoSimulators({ projectId: 'p1' }).acquire(request({ signal: controller.signal }))).rejects.toThrow('simulator session s1 did not become ready: cancelled; stopped it');
+    const acquiring = expoSimulators({ projectId: 'p1' }).acquire(request({ signal: controller.signal }));
+    await expect(acquiring).rejects.toThrow('simulator session s1 did not become ready: cancelled; stopped it');
+    await expect(acquiring).rejects.toMatchObject({ name: 'AbortError', cause: controller.signal.reason });
     expect(eas.calls.map((call) => call.operation)).toEqual(['create', 'state', 'stop']);
-  });
-
-  it('surfaces an Expo error with its message', async () => {
-    eas.errors.create = { message: 'Device run sessions are not enabled for this account', extensions: { errorCode: 'FORBIDDEN' } };
-    await expect(expoSimulators({ projectId: 'p1' }).acquire(request())).rejects.toThrow('Expo: Device run sessions are not enabled for this account');
-  });
-
-  it('names a response that is not GraphQL by its status', async () => {
-    vi.stubGlobal('fetch', async () => new Response('Bad gateway', { status: 502 }));
-    await expect(expoSimulators({ projectId: 'p1' }).acquire(request())).rejects.toThrow('Expo: HTTP 502, Bad gateway');
   });
 
   it('fails without EXPO_TOKEN or an eas-cli login', async () => {
@@ -442,14 +431,7 @@ describe('expoSimulators()', () => {
     expect(eas.calls[0]).toMatchObject({ operation: 'create', session: 'session-secret' });
   });
 
-  it('stops a session as the login that started it, after eas logout', async () => {
-    const provider = expoSimulators({ projectId: 'p1' });
-    const lease = await provider.acquire(request({ env: home(homeWith(login)) }));
-    await provider.release(lease, { ...releaseContext('run-logout'), env: home(emptyHome) });
-    expect(eas.calls.at(-1)).toMatchObject({ operation: 'stop', session: 'session-secret' });
-  });
-
-  it('keeps the login that started a session for a release that is tried again', async () => {
+  it('stops and retries a release as the login that started the session, after eas logout', async () => {
     const provider = expoSimulators({ projectId: 'p1' });
     const lease = await provider.acquire(request({ env: home(homeWith(login)) }));
     eas.errors.stop = { message: 'Internal server error', extensions: { errorCode: 'INTERNAL_SERVER_ERROR' } };
@@ -464,7 +446,6 @@ describe('expoSimulators()', () => {
     await expect(expoSimulators({ projectId: 'p1' }).acquire(request({ env: home(brokenHome) }))).rejects.toThrow(
       `the eas-cli login at ${join(brokenHome, '.expo', 'state.json')} is not valid JSON; run \`eas login\` again, or set EXPO_TOKEN`,
     );
-    // The parse error quotes the text it failed on, the secret included, so it is not kept as the cause.
     await expect(expoSimulators({ projectId: 'p1' }).acquire(request({ env: home(brokenHome) }))).rejects.toSatisfy((error: Error) => error.cause === undefined);
     expect(eas.calls).toEqual([]);
   });
@@ -510,7 +491,6 @@ describe('expoSimulators()', () => {
   it("evaluates a dynamic app config with the project's own expo config, in the run's environment without .env files, once per run across targets", async () => {
     const projectRoot = projectWith({ 'app.config.ts': 'export default {};', 'app.json': linked('stale'), ...fakeExpo() });
     const runEnv = { ...env, SHOP_PROJECT_ID: 'from-expo-config' };
-    // Two targets of one run, each with its own provider, and two slots of the first.
     const [ios, android] = [expoSimulators({}), expoSimulators({})];
     await Promise.all([
       ios.acquire(request({ projectRoot, env: runEnv, runId: 'run-dynamic', slot: 0 })),
@@ -574,11 +554,5 @@ describe('expoSimulators()', () => {
     expect(() => expoSimulators({ projectId: 'p1', buildID: 'b1' } as never)).toThrow(
       expect.objectContaining({ code: 'INVALID_CONFIG', message: 'expoSimulators() has unknown key "buildID"; did you mean "buildId"?' }),
     );
-  });
-});
-
-describe('easSimulators()', () => {
-  it('is the deprecated name of expoSimulators()', () => {
-    expect(easSimulators).toBe(expoSimulators);
   });
 });

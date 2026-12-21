@@ -1,6 +1,6 @@
 ---
 title: Modelos
-description: Configure um modelo com sua própria assinatura, uma chave de API ou um servidor local.
+description: "Escolha o modelo de IA dos passos do agente em e2e.config.ts, entre um gateway, um provedor do AI SDK com sua própria chave de API, um servidor local ou uma assinatura que você já tem."
 "og:image": "https://e2e.com/docs/images/og/models.png?v=5d360f2457"
 "twitter:image": "https://e2e.com/docs/images/og/models.png?v=5d360f2457"
 ---
@@ -66,7 +66,7 @@ Instale `@openrouter/ai-sdk-provider` e defina `OPENROUTER_API_KEY`:
 ```ts title="Model setup"
 import { openrouter } from '@openrouter/ai-sdk-provider';
 
-const agent = { model: openrouter('openai/gpt-6-luna-fast') };
+const agent = { model: openrouter('openai/gpt-6-luna') };
 ```
   </Tab>
   <Tab title="Chave de API do provedor">
@@ -174,21 +174,28 @@ especificação de modelo de linguagem do AI SDK, v2 ou posterior.
 </Steps>
 
 <Accordion title="Modelos que recusam uma escolha de ferramenta forçada">
-Os passos do agente pedem a todo modelo uma chamada de ferramenta em todo
-turno. Claude Opus 5.5, Sonnet 5.5 e Fable 5.1 rejeitam esse formato de
-requisição, os modelos V4 da DeepSeek (`@ai-sdk/deepseek`) o recusam porque
-raciocinam por padrão, e os modelos Muse Spark aceitam apenas `auto`. O e2e
-continua com `auto`, e os passos seguintes nesse modelo já começam assim. O
-raciocínio pode continuar ativado.
+Os passos do agente pedem a todo modelo uma chamada de ferramenta em todo turno.
+Claude Opus 5.5, Sonnet 5.5 e Fable 5.1 rejeitam esse formato de requisição, os
+modelos V4 da DeepSeek (`@ai-sdk/deepseek`) o recusam porque raciocinam por
+padrão, e os modelos Muse Spark aceitam apenas `auto`. O Claude também recusa o
+uso forçado de ferramentas quando o raciocínio estendido manual está ativado. Em
+cada caso, o e2e continua com `auto` e mantém as configurações de raciocínio.
+Quando a recusa diz que o modelo nunca aceita uma escolha forçada, como acontece
+com o Fable 5.1 e o Muse Spark, todo passo seguinte nesse modelo começa com
+`auto`. Caso contrário, os passos seguintes nesse modelo com as mesmas opções de
+provedor começam com `auto`, e os agentes com outras opções de provedor mantêm a
+chamada de ferramenta forçada.
 </Accordion>
 
 <Accordion title="Claude Opus 5.5, Sonnet 5.5 e Fable 5.1">
-Esses modelos vinculam cada bloco de raciocínio ao prompt de sistema e às
-mensagens anteriores a ele, e rejeitam uma requisição que reenvia o bloco
-depois que um dos dois mudou. Um passo do agente mantém o prompt fixo e, assim
-que omite uma tela ou captura de tela já superada de uma mensagem anterior,
-deixa de enviar o raciocínio a partir daquela mensagem. A transcrição `--debug`
-do passo registra isso.
+Esses modelos vinculam cada bloco de raciocínio ao prompt de sistema, à lista
+de ferramentas e às mensagens anteriores a ele, e podem rejeitar uma requisição
+que reenvia o bloco depois que um deles mudou. Um passo do agente mantém o
+prompt fixo e, assim que omite uma tela ou captura de tela já superada de uma
+mensagem anterior, deixa de enviar o raciocínio a partir daquela mensagem. O
+turno de conclusão forçada do passo oferece só `complete_step`, então nesse
+turno o passo também deixa de enviar o raciocínio anterior. A transcrição
+`--debug` do passo registra isso.
 </Accordion>
 
 ## Vários modelos em uma configuração
@@ -297,7 +304,7 @@ retenção zero de dados não podem usá-los.
 | O agente embutido não tem modelo | `MODEL_UNAVAILABLE` | Defina `agents.<name>.model`. |
 | O GitHub Copilot não disponibiliza o modelo para a sua conta | `MODEL_UNAVAILABLE` | Escolha um id que o seu plano disponibilize. Veja [Escolha um modelo](/subscriptions#pick-a-model). |
 | Um provedor que lê a chave ao carregar a configuração não encontra nenhuma | `CONFIG_LOAD_FAILED` | Defina a chave. |
-| A variável da chave do modelo não está definida | `MODEL_PROVIDER_FAILED` | Defina a variável que a mensagem cita, como `AI_GATEWAY_API_KEY`. Só os passos que chamam o modelo falham. Os passos `agent.act` gravados e os testes sem chamada ao agente continuam rodando. |
+| A variável da chave do modelo não está definida | `MODEL_UNAVAILABLE` | Defina a variável que a mensagem cita, como `AI_GATEWAY_API_KEY`. Só os passos que chamam o modelo falham. Os passos `agent.act` gravados e os testes sem chamada ao agente continuam rodando. |
 | A autenticação falha na primeira chamada ao modelo | `MODEL_PROVIDER_FAILED` | Verifique a chave de API do provedor ou rode `npx e2e login` para uma assinatura. Com o Vercel OIDC, a mensagem cita apenas `AI_GATEWAY_API_KEY`. Verifique `vercel login` e `.vercel/project.json`. |
 | O pacote `ai` está faltando | `MODEL_UNAVAILABLE` | Instale `ai`. Veja [Escolha um gateway ou um provedor](#pick-a-gateway-or-a-provider). |
 | O segundo turno de um passo falha com `Item with id 'rs_…' not found` | `MODEL_PROVIDER_FAILED` | Deixe `store` desativado em `providerOptions`, que é o padrão, ou chame a OpenAI diretamente em vez de por um gateway. |

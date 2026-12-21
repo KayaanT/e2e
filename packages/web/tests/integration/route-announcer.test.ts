@@ -1,5 +1,3 @@
-/** Next.js App Router's route announcer is never observed; an app's own alert still is. */
-
 import { chromium } from 'playwright-core';
 import { expect, it } from 'vitest';
 import { captureTagged } from '../crosscheck/crosscheck.ts';

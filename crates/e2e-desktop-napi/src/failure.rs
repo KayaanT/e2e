@@ -66,6 +66,8 @@ pub mod codes {
     pub const APP_NOT_FOUND: &str = "APP_NOT_FOUND";
     pub const WINDOW_NOT_FOUND: &str = "WINDOW_NOT_FOUND";
     pub const APP_UNRESPONSIVE: &str = "APP_UNRESPONSIVE";
+    // Windows asks for no permission.
+    #[cfg_attr(windows, allow(dead_code))]
     pub const PERM_DENIED: &str = "PERM_DENIED";
     pub const POLICY_DENIED: &str = "POLICY_DENIED";
     pub const TIMEOUT: &str = "TIMEOUT";

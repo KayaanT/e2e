@@ -1,13 +1,13 @@
 ---
 title: Navegadores do smol machines
 sidebarTitle: smol machines
-description: Rode cada tentativa de teste web em uma branch própria de uma microVM Chromium aquecida no seu computador, com o provedor de navegadores smol() de @e2e-dev/smol.
+description: "Rode cada tentativa de teste web do e2e em uma branch própria de uma microVM Chromium aquecida no seu computador, com o provedor de navegadores smol() de @e2e-dev/smol."
 "og:image": "https://e2e.com/docs/images/og/integrations/smol.png?v=93b61e0399"
 "twitter:image": "https://e2e.com/docs/images/og/integrations/smol.png?v=93b61e0399"
 ---
 
 `smol()` de `@e2e-dev/smol` é um
-[provedor de navegadores](/reference/web) que roda o Chromium em
+[provedor de navegadores](/reference/web#hosted-browsers) que roda o Chromium em
 microVMs do [smol machines](https://smolmachines.com) no seu computador. Cada
 slot de worker faz o boot de uma máquina de navegador. Por padrão, cada
 tentativa de teste roda em uma branch copy-on-write dessa máquina, pronta em
@@ -87,20 +87,20 @@ resolvido e deixe o navegador rodando.
 
 <Accordion title="Faça login com o Playwright">
 Instale a versão do `playwright-core` que o `@e2e-dev/web` fixa, hoje a
-1.65.1, e mantenha as duas versões iguais quando atualizar. O pnpm não deixa a sua
+1.66.0, e mantenha as duas versões iguais quando atualizar. O pnpm não deixa a sua
 configuração importar uma dependência de uma dependência.
 
 <CodeGroup>
 ```bash npm
-npm install --save-dev playwright-core@1.65.1
+npm install --save-dev playwright-core@1.66.0
 ```
 
 ```bash pnpm
-pnpm add -D playwright-core@1.65.1
+pnpm add -D playwright-core@1.66.0
 ```
 
 ```bash bun
-bun add -d playwright-core@1.65.1
+bun add -d playwright-core@1.66.0
 ```
 </CodeGroup>
 
@@ -162,7 +162,7 @@ Defina `app.url` como `http://localhost:<port>` e não declare
 
 `scope: 'attempt'`, o padrão, dá a cada tentativa a própria branch do
 navegador aquecido do slot, com os limites de uma
-[reserva por tentativa](/reference/web).
+[reserva por tentativa](/reference/web#hosted-browsers).
 
 `scope: 'worker'` mantém uma máquina por slot de worker durante a execução.
 Cada tentativa recebe um novo contexto de navegador nessa máquina, como em
@@ -184,7 +184,7 @@ funcionam. Nenhuma branch é criada, e `prepare` causa um `INVALID_CONFIG`.
 ## O que muda em relação a um navegador local
 
 O cache de voltar e avançar do navegador fica desativado, então voltar
-recarrega a página. `browser.waitForDownload` funciona como localmente.
+recarrega a página. `context.waitForDownload` funciona como localmente.
 
 ## Limpe as máquinas que sobraram
 
@@ -200,7 +200,7 @@ nomes que começam com `e2e-`. Liste e exclua essas máquinas com a
   <Card title="Segurança" icon="shield-halved" href="/security">
     O que roda no seu computador e o que ainda pode vazar.
   </Card>
-  <Card title="Navegadores hospedados" icon="globe" href="/reference/web">
+  <Card title="Navegadores hospedados" icon="globe" href="/reference/web#hosted-browsers">
     Como um provedor de navegadores reserva navegadores, e os limites do escopo `'attempt'`.
   </Card>
 </CardGroup>

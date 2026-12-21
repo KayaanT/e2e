@@ -1,0 +1,109 @@
+{
+  "providers": [
+    {
+      "id": "vercel",
+      "label": "Vercel AI Gateway",
+      "hint": "uses AI_GATEWAY_API_KEY from your env",
+      "dependencies": {},
+      "import": "import { gateway } from 'ai';",
+      "comment": "The Vercel AI Gateway serves the model id and reads AI_GATEWAY_API_KEY, or the OIDC token of a linked Vercel project.",
+      "keys": ["AI_GATEWAY_API_KEY", "VERCEL_OIDC_TOKEN"],
+      "provider": "gateway",
+      "expression": "gateway({model})",
+      "defaultModel": "openai/gpt-6-luna-fast",
+      "models": "https://ai-gateway.vercel.sh/v1/models"
+    },
+    {
+      "id": "openrouter",
+      "label": "OpenRouter",
+      "hint": "uses OPENROUTER_API_KEY from your env",
+      "dependencies": { "@openrouter/ai-sdk-provider": "^3.0.0" },
+      "import": "import { openrouter } from '@openrouter/ai-sdk-provider';",
+      "comment": "OpenRouter serves the model id and reads OPENROUTER_API_KEY.",
+      "keys": ["OPENROUTER_API_KEY"],
+      "provider": "openrouter",
+      "sendsEmptyKey": true,
+      "expression": "openrouter({model})",
+      "defaultModel": "openai/gpt-6-luna",
+      "models": "https://openrouter.ai/api/v1/models"
+    },
+    {
+      "id": "openai-compatible",
+      "label": "OpenAI-compatible / local endpoint",
+      "hint": "any /v1 chat endpoint: Ollama, vLLM, LiteLLM, a vendor API",
+      "dependencies": { "@ai-sdk/openai-compatible": "^3.0.0" },
+      "import": "import { createOpenAICompatible } from '@ai-sdk/openai-compatible';",
+      "comment": "The endpoint serves the model id over the OpenAI chat API; pass apiKey when it needs one.",
+      "expression": "createOpenAICompatible({\n  name: 'openai-compatible',\n  baseURL: {endpoint},\n  // apiKey: process.env.LLM_API_KEY,\n}).chatModel({model})",
+      "defaultModel": "gpt-6-luna"
+    },
+    {
+      "id": "claude-code",
+      "label": "Claude Code",
+      "hint": "your Claude plan or ANTHROPIC_API_KEY, through the claude sign-in",
+      "dependencies": { "@e2e-dev/acp": "sibling", "@agentclientprotocol/claude-agent-acp": "^0.115.0" },
+      "import": "import { claudeCode } from '@e2e-dev/acp';",
+      "comment": "Claude Code runs the agent steps with its own sign-in: run `claude` once, or set ANTHROPIC_API_KEY.",
+      "keys": ["ANTHROPIC_API_KEY"],
+      "signIn": "claude",
+      "field": "executor",
+      "expression": "claudeCode()"
+    },
+    {
+      "id": "codex",
+      "label": "Codex",
+      "hint": "your ChatGPT plan or OPENAI_API_KEY, through the codex sign-in",
+      "dependencies": { "@e2e-dev/acp": "sibling", "@agentclientprotocol/codex-acp": "^2.13.0" },
+      "import": "import { codex } from '@e2e-dev/acp';",
+      "comment": "Codex runs the agent steps with its own sign-in: run `codex login` once, or set OPENAI_API_KEY.",
+      "keys": ["OPENAI_API_KEY", "CODEX_API_KEY"],
+      "signIn": "codex login",
+      "field": "executor",
+      "expression": "codex()"
+    },
+    {
+      "id": "chatgpt",
+      "label": "ChatGPT Plus/Pro subscription",
+      "hint": "your ChatGPT plan through the Codex sign-in",
+      "dependencies": { "@ai-sdk/openai": "^4.0.0" },
+      "import": "import { chatgpt } from 'e2e/oauth/chatgpt';",
+      "comment": "Your ChatGPT subscription serves the model; sign in once with `e2e login openai`, `e2e models openai` lists the ids.",
+      "login": "openai",
+      "expression": "chatgpt({model})",
+      "defaultModel": "gpt-6-luna"
+    },
+    {
+      "id": "copilot",
+      "label": "GitHub Copilot subscription",
+      "hint": "your Copilot plan: OpenAI, Anthropic, Google, and SpaceXSI models",
+      "dependencies": { "@ai-sdk/openai-compatible": "^3.0.0", "@ai-sdk/openai": "^4.0.0" },
+      "import": "import { copilot } from 'e2e/oauth/copilot';",
+      "comment": "Your GitHub Copilot subscription serves the model; sign in once with `e2e login github-copilot`, `e2e models github-copilot` lists the ids.",
+      "login": "github-copilot",
+      "expression": "copilot({model})",
+      "defaultModel": "claude-sonnet-5"
+    },
+    {
+      "id": "opencode-console",
+      "label": "OpenCode Console",
+      "hint": "the models your OpenCode Console workspace serves",
+      "dependencies": { "@ai-sdk/openai-compatible": "^3.0.0", "@ai-sdk/openai": "^4.0.0", "@ai-sdk/anthropic": "^4.0.0", "@ai-sdk/google": "^4.0.0" },
+      "import": "import { opencodeConsole } from 'e2e/oauth/opencode-console';",
+      "comment": "Your OpenCode Console workspace serves the model; sign in once with `e2e login opencode-console`, `e2e models opencode-console` lists the ids.",
+      "login": "opencode-console",
+      "expression": "opencodeConsole({model})",
+      "defaultModel": "deepseek-v4.1-flash"
+    },
+    {
+      "id": "grok",
+      "label": "SuperGrok subscription",
+      "hint": "your SuperGrok or X Premium+ plan",
+      "dependencies": { "@ai-sdk/xai": "^5.0.0" },
+      "import": "import { grok } from 'e2e/oauth/grok';",
+      "comment": "Your SuperGrok subscription serves the model; sign in once with `e2e login spacexsi`, `e2e models spacexsi` lists the ids.",
+      "login": "spacexsi",
+      "expression": "grok({model})",
+      "defaultModel": "grok-4"
+    }
+  ]
+}

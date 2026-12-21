@@ -1,5 +1,3 @@
-/** Chromium in E2B sandboxes as a `BrowserProvider` for the web engine. */
-
 import type { BrowserLease, BrowserProvider, BrowserProviderScope, BrowserReleaseContext, BrowserRequest } from '@e2e-dev/web';
 import { rejectUnknownKeys } from 'e2e/engine';
 import { sandboxClients, type E2BSandbox } from './client.ts';
@@ -14,7 +12,7 @@ export interface E2BBrowsersOptions {
   readonly template?: string | undefined;
   /**
    * `worker` (default): one browser sandbox per worker slot, leased in
-   * `prepare` and released in `finish`. `attempt`: a fresh sandbox per test
+   * `provision` and released in `close`. `attempt`: a fresh sandbox per test
    * attempt.
    */
   readonly scope?: BrowserProviderScope | undefined;
@@ -34,30 +32,16 @@ const OPTION_KEYS: readonly string[] = Object.keys({
 const DEFAULT_TEMPLATE = 'e2e-chromium';
 const DEFAULT_TIMEOUT_MS = 60 * 60_000;
 
-/** Chromium's DevTools port, on the sandbox's loopback only. */
 const CHROMIUM_CDP_PORT = 9222;
 
-/**
- * Chromium refuses a DevTools request whose `Host` is neither an IP address
- * nor localhost, which every request through E2B's public host would be, so
- * E2B's edge rewrites `Host` to this on the way into the sandbox. `${PORT}`
- * is E2B's placeholder for the port, not a template literal.
- */
 const MASKED_HOST = 'localhost:${PORT}';
 
-/** Where each browser saves downloads on its own disk, for the engine to read back through the sandbox filesystem. */
 const DOWNLOADS_DIR = '/tmp/e2e-downloads';
 
-/** Chromium's output, read into the error when it never answers. */
 const CHROMIUM_LOG = '/tmp/e2e-chromium.log';
 
-/** Bounds Chromium's start and its first answer from outside, together. */
 const START_TIMEOUT_MS = 60_000;
 
-/**
- * Finds the template's Playwright Chromium and prints its path, run in the foreground so a
- * template without it fails the lease at once, with this message, instead of at the start timeout.
- */
 const FIND_CHROMIUM = [
   `mkdir -p ${DOWNLOADS_DIR}`,
   'chrome=$(find /ms-playwright -maxdepth 3 -type f -name chrome 2>/dev/null | head -n 1)',
@@ -65,28 +49,17 @@ const FIND_CHROMIUM = [
   'printf %s "$chrome"',
 ].join('\n');
 
-/** A path `find` printed for Chromium, as the only shape that reaches the start command. */
 const CHROMIUM_PATH = /^\/ms-playwright\/[\w./-]+$/;
 
-/** Starts Chromium at `chrome` headless, with DevTools on loopback. */
 function startChromium(chrome: string): string {
   if (!CHROMIUM_PATH.test(chrome)) throw new Error(`unexpected Chromium path ${JSON.stringify(chrome)} in the sandbox template`);
-  // A history restore from Chromium's back/forward cache emits no load event
-  // over CDP, so Playwright goBack({ waitUntil: 'load' }) otherwise hangs.
   return `exec ${chrome} --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage --no-first-run --no-default-browser-check --disable-features=BackForwardCache --remote-debugging-port=${CHROMIUM_CDP_PORT} --user-data-dir=/tmp/e2e-chromium about:blank > ${CHROMIUM_LOG} 2>&1`;
 }
 
-/** The browser WebSocket URL in a `/json/version` answer, or `undefined`. */
 function debuggerUrl(body: unknown): unknown {
   return typeof body === 'object' && body !== null && 'webSocketDebuggerUrl' in body ? body.webSocketDebuggerUrl : undefined;
 }
 
-/**
- * Polls Chromium through the tunnel until it answers, and resolves to its
- * browser WebSocket endpoint on the tunnel. Chromium reports the endpoint
- * under the masked `localhost` host, so only its path is kept: the endpoint a
- * lease carries is a bare loopback URL.
- */
 function browserEndpoint(tunnel: Tunnel, signal: AbortSignal): Promise<string> {
   return poll('Chromium did not answer through the sandbox tunnel', signal, async (attempt) => {
     const response = await fetch(`${tunnel.url}/json/version`, { signal: attempt });
@@ -116,7 +89,6 @@ export function e2bBrowsers(options: E2BBrowsersOptions = {}): BrowserProvider {
   const clientFor = sandboxClients();
   const leases = sandboxLeases(clientFor);
 
-  /** Starts Chromium and resolves to the endpoint a worker attaches to, through the lease's tunnel. */
   async function ready(sandbox: E2BSandbox, tunnel: Tunnel, request: BrowserRequest): Promise<BrowserLease> {
     request.log(`browser sandbox ${sandbox.sandboxId}`);
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(START_TIMEOUT_MS)]);

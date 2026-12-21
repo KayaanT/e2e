@@ -1,5 +1,3 @@
-/** A model call with no credential configured fails as MODEL_PROVIDER_FAILED naming the unset variable, with no request sent; a configured credential that failed to load, was malformed, or was refused keeps the provider's own error. */
-
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -14,12 +12,10 @@ import { missingCredentialError, unsetKeyVariable, withMissingCredentialNamed } 
 import { failureHint, isUnservedModelError } from '@e2e-dev/core/lib/agent/model/sdk';
 import { createScriptedInstance } from '../helpers/scripted-model.ts';
 
-/** What `loadApiKey` throws with no `apiKey` option and the variable undefined. */
 function noKey(): LoadAPIKeyError {
   return new LoadAPIKeyError({ message: "OpenAI API key is missing. Pass it using the 'apiKey' parameter or the OPENAI_API_KEY environment variable." });
 }
 
-/** The gateway's error for a token it could not resolve, with the failure that stopped it as `cause`. */
 function unresolvedGatewayToken(cause: unknown): Error {
   return Object.assign(new Error('AI Gateway authentication failed: No authentication provided.', { cause }), {
     name: 'GatewayAuthenticationError',
@@ -27,14 +23,12 @@ function unresolvedGatewayToken(cause: unknown): Error {
   });
 }
 
-/** What `@vercel/oidc` throws when it has no token and no linked project to fetch one for. */
 function noOidcToken(): Error {
   return Object.assign(new Error("The 'x-vercel-oidc-token' header is missing from the request.\nproject.json not found, have you linked your project with `vc link?`"), {
     name: 'VercelOidcTokenError',
   });
 }
 
-/** A 401 from a provider that was sent a key. */
 function refusedKey(): APICallError {
   return new APICallError({ message: 'Incorrect API key provided. Set OPENAI_API_KEY to a valid key.', url: 'https://api.openai.com/v1/responses', requestBodyValues: {}, statusCode: 401 });
 }
@@ -45,7 +39,6 @@ describe('unsetKeyVariable', () => {
   });
 
   it('does not call a variable unset when the provider package would have sent it', () => {
-    // `loadApiKey` returns an empty variable as the key, so this text cannot have come from one.
     expect(unsetKeyVariable(noKey(), { OPENAI_API_KEY: '' })).toBeUndefined();
     const notAString = new LoadAPIKeyError({ message: 'OpenAI API key must be a string. The value of the OPENAI_API_KEY environment variable is not a string.' });
     expect(unsetKeyVariable(notAString, { OPENAI_API_KEY: 'sk-live-4242424242' })).toBeUndefined();
@@ -57,7 +50,6 @@ describe('unsetKeyVariable', () => {
 
   it('names AI_GATEWAY_API_KEY when the gateway fell through to an OIDC token and neither variable holds a value', () => {
     expect(unsetKeyVariable(unresolvedGatewayToken(noOidcToken()), {})).toBe('AI_GATEWAY_API_KEY');
-    // The gateway reads an empty variable as unset.
     expect(unsetKeyVariable(unresolvedGatewayToken(noOidcToken()), { AI_GATEWAY_API_KEY: '', VERCEL_OIDC_TOKEN: '' })).toBe('AI_GATEWAY_API_KEY');
   });
 
@@ -93,7 +85,6 @@ describe('withMissingCredentialNamed, on real provider instances', () => {
     for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
-  /** One generate call on `model` behind the wrapper, resolving to what the call threw. */
   async function failureOf(model: unknown, maxRetries = 0): Promise<unknown> {
     const ai = await loadAiSdk();
     return ai.generateText({ model: withMissingCredentialNamed(ai, model as SdkLanguageModel), prompt: 'hi', maxRetries }).then(
@@ -102,7 +93,6 @@ describe('withMissingCredentialNamed, on real provider instances', () => {
     );
   }
 
-  /** A fetch that fails the test's expectations when a request leaves, and counts the ones that do. */
   function countingFetch(status: number): { readonly fetch: typeof fetch; readonly calls: () => number } {
     let calls = 0;
     return {
@@ -120,11 +110,11 @@ describe('withMissingCredentialNamed, on real provider instances', () => {
     const failure = await failureOf(createOpenAI({ fetch: sent.fetch })('gpt-6-luna'), 5);
     const error = missingCredentialError(failure);
     expect(error).toMatchObject({
-      code: 'MODEL_PROVIDER_FAILED',
-      category: 'infrastructure',
+      code: 'MODEL_UNAVAILABLE',
+      category: 'configuration',
       message: 'the model has no credential: OPENAI_API_KEY is not set, so no request was sent. Set OPENAI_API_KEY, or pass the key where the model is constructed',
     });
-    expect(error?.cause).toMatchObject({ name: 'AI_LoadAPIKeyError' });
+    expect(error?.cause).toBeUndefined();
     expect(isUnservedModelError(error)).toBe(false);
     expect(sent.calls()).toBe(0);
   });
@@ -139,7 +129,7 @@ describe('withMissingCredentialNamed, on real provider instances', () => {
       }),
       5,
     );
-    expect(missingCredentialError(failure)?.code).toBe('MODEL_PROVIDER_FAILED');
+    expect(missingCredentialError(failure)?.code).toBe('MODEL_UNAVAILABLE');
     expect(calls).toBe(1);
   });
 
@@ -154,7 +144,7 @@ describe('withMissingCredentialNamed, on real provider instances', () => {
     vi.stubEnv('OPENROUTER_API_KEY', undefined);
     const unset = countingFetch(401);
     expect(missingCredentialError(await failureOf(createOpenRouter({ fetch: unset.fetch })('openai/gpt-6-luna-fast')))).toMatchObject({
-      code: 'MODEL_PROVIDER_FAILED',
+      code: 'MODEL_UNAVAILABLE',
       message: expect.stringMatching(/^the model has no credential: OPENROUTER_API_KEY is not set/),
     });
     expect(unset.calls()).toBe(0);
@@ -170,14 +160,13 @@ describe('withMissingCredentialNamed, on real provider instances', () => {
   it('names AI_GATEWAY_API_KEY for a gateway with no key, no OIDC token, and no linked project', async () => {
     vi.stubEnv('AI_GATEWAY_API_KEY', '');
     vi.stubEnv('VERCEL_OIDC_TOKEN', '');
-    // @vercel/oidc looks for a linked project from the working directory up.
     const unlinked = mkdtempSync(path.join(tmpdir(), 'e2e-unlinked-'));
     scratch.push(unlinked);
     process.chdir(unlinked);
     const sent = countingFetch(401);
     const failure = await failureOf(createGateway({ fetch: sent.fetch })('openai/gpt-6-luna-fast'));
     expect(missingCredentialError(failure)).toMatchObject({
-      code: 'MODEL_PROVIDER_FAILED',
+      code: 'MODEL_UNAVAILABLE',
       message: 'the model has no credential: AI_GATEWAY_API_KEY is not set, so no request was sent. Set AI_GATEWAY_API_KEY, or pass the key where the model is constructed',
     });
     expect(sent.calls()).toBe(0);

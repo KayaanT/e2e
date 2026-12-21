@@ -1,0 +1,34 @@
+{
+  "documents": [
+    [
+      {"role":"document","name":"","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":-1},
+      {"role":null,"name":null,"labels":null,"text":"Plain","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":"checkbox","name":"Plain","labels":["Plain"],"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":false,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":false,"empty":null},"level":null,"attributes":{"type":"checkbox"},"testId":null,"rect":"box","origin":null,"parent":1},
+      {"role":"checkbox","name":"Agree","labels":["Agree"],"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":false,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":false,"empty":null},"level":null,"attributes":{"type":"checkbox"},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":null,"name":null,"labels":null,"text":"Agree","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":null,"name":null,"labels":null,"text":"Newsletter","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":"checkbox","name":"Newsletter","labels":["Newsletter"],"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":true,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":false,"empty":null},"level":null,"attributes":{"type":"checkbox"},"testId":null,"rect":"box","origin":null,"parent":5},
+      {"role":null,"name":null,"labels":null,"text":"Large","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":"radio","name":"Large","labels":["Large"],"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":false,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":false,"empty":null},"level":null,"attributes":{"type":"radio"},"testId":null,"rect":"box","origin":null,"parent":7},
+      {"role":null,"name":null,"labels":null,"text":"Invisible","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":null,"name":null,"labels":null,"text":"Contents","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":null,"origin":null,"parent":0},
+      {"role":null,"name":null,"labels":null,"text":"Accept the terms","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":"link","name":"the terms","labels":null,"text":"the terms","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{"href":"http://fixtures/8#…"},"testId":null,"rect":"box","origin":null,"parent":11}
+    ]
+  ],
+  "tree": [
+    {"depth":0,"role":"document","name":"","text":"","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":1,"text":"Plain","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":2,"role":"checkbox","name":"Plain","text":"","inputPurpose":"none","states":{"checked":false,"readonly":false},"attributes":{"type":"checkbox"},"rect":"box"},
+    {"depth":1,"role":"checkbox","name":"Agree","text":"","inputPurpose":"none","states":{"checked":false,"readonly":false},"attributes":{"type":"checkbox"},"rect":"box"},
+    {"depth":1,"text":"Agree","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":1,"text":"Newsletter","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":2,"role":"checkbox","name":"Newsletter","text":"","inputPurpose":"none","states":{"checked":true,"readonly":false},"attributes":{"type":"checkbox"},"rect":"box"},
+    {"depth":1,"text":"Large","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":2,"role":"radio","name":"Large","text":"","inputPurpose":"none","states":{"checked":false,"readonly":false},"attributes":{"type":"radio"},"rect":"box"},
+    {"depth":1,"text":"Invisible","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":1,"text":"Contents","inputPurpose":"none","states":{},"attributes":{}},
+    {"depth":1,"text":"Accept the terms","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":2,"role":"link","name":"the terms","text":"the terms","inputPurpose":"none","states":{},"attributes":{"href":"http://fixtures/8#…"},"rect":"box"}
+  ]
+}

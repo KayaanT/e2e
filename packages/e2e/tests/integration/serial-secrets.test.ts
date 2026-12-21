@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { defineEngine, LOCATOR_ACTION_KINDS } from '@e2e-dev/core/lib/engine/index';
 import { createProject, runExisting } from '../helpers/run-project.ts';
-import { snapshot } from '../helpers/snapshot.ts';
+import { snapshot, TINY_PIXELS } from '../helpers/snapshot.ts';
 
 const SENTINEL = 'synthetic-serial-secret-2718';
 
@@ -22,23 +22,33 @@ describe('serial session secrecy', () => {
     const observations: { step: string; secretVisible: boolean; pixels: boolean; withheld: string | undefined }[] = [];
     let pixelCaptures = 0;
     const engine = defineEngine({
-      name: 'fake', version: '1', spiVersion: 1,
-      startAttempt: async () => { echo = ''; launches += 1; },
-      observe: async (_operation, options) => {
-        if (options?.pixels) pixelCaptures += 1;
-        return snapshot(
-          [{ ref: { id: 'echo', revision: '' }, role: 'status', text: echo }],
-          options?.pixels ? { pixels: { data: new Uint8Array([1]), mediaType: 'image/png' as const, width: 1, height: 1, scale: 1 }, maskedRegionCount: 0 } : {},
-        );
-      },
-      locate: async () => [{ ref: { id: 'field', revision: '' }, role: 'textbox' }],
-      actions: LOCATOR_ACTION_KINDS,
-      perform: async (_ref, action) => { if (action.kind === 'fill') echo = action.value; },
+      platform: 'custom',
+      name: 'fake', version: '1',
+      start: async () => ({
+        launch: async () => {
+          echo = '';
+          launches += 1;
+          return {
+            observe: async (options) => {
+              if (options?.pixels) pixelCaptures += 1;
+              return snapshot(
+                [{ ref: { id: 'echo', revision: '' }, role: 'status', text: echo }],
+                options?.pixels ? { pixels: TINY_PIXELS, maskedRegionCount: 0 } : {},
+              );
+            },
+            locate: async () => [{ ref: { id: 'field', revision: '' }, role: 'textbox' }],
+            actions: { kinds: LOCATOR_ACTION_KINDS },
+            perform: async (_ref, action) => { if (action.kind === 'fill') echo = action.value; },
+            dispose: async () => undefined,
+          };
+        },
+        dispose: async () => undefined,
+      }),
     });
     const project = createProject({ 'tests/serial.e2e.ts': suite });
     try {
       const outcome = await runExisting(project, { appUrl: 'http://127.0.0.1:4599', config: {
-        targets: [{ name: 'fake', platform: 'custom', engine }], cache: 'off',
+        targets: [{ name: 'fake', engine }], cache: 'off',
         credentials: { audit: { username: 'audit', password: source === 'static' ? SENTINEL : () => SENTINEL } },
         agents: {
           default: { executor: { name: 'probe', async runStep(context) {
@@ -58,7 +68,6 @@ describe('serial session secrecy', () => {
         { step: 'after fill', secretVisible: false, pixels: true, withheld: undefined },
         { step: 'next member', secretVisible: false, pixels: true, withheld: undefined },
       ]).flat());
-      // Settling captures twice per observation, and a secret fill withholds none.
       expect(pixelCaptures).toBe(12);
       expect(JSON.stringify(outcome.report)).not.toContain(SENTINEL);
     } finally {

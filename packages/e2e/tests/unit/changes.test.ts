@@ -1,9 +1,3 @@
-/**
- * The change test filters judge with `--changed-since`, read from real
- * throwaway git repositories: what the file list holds, what git it needs,
- * and every way a lookup fails, each `INVALID_CHANGED_SINCE`.
- */
-
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -14,12 +8,6 @@ import { commitFiles, initRepo, runGit, useTempDirs } from '../helpers/git-repo.
 
 const tempDir = useTempDirs();
 
-/**
- * A repository whose `main` holds `file.txt` and `src/app.ts`, then a
- * `feature` branch, checked out, that edits `src/app.ts` and adds
- * `tests/new.e2e.ts`; `main` moves on after the branch point with
- * `docs/later.md`, which the change never holds.
- */
 function featureRepo() {
   const dir = tempDir();
   initRepo(dir);
@@ -32,18 +20,15 @@ function featureRepo() {
   return { dir, base };
 }
 
-/** `findChanges` in `cwd` with `options` over the change since `main` and a live signal. */
 function lookUp(cwd: string, options: Partial<Parameters<typeof findChanges>[0]> = {}): Promise<TestFilterChanges> {
   return findChanges({ cwd, changedSince: 'main', signal: new AbortController().signal, ...options });
 }
 
-/** The files a lookup found, failing the test when it found none. */
 function filesOf(lookup: TestFilterChanges): readonly string[] {
   if (lookup.files.length === 0) throw new Error(`expected a change since ${lookup.base}`);
   return lookup.files;
 }
 
-/** A clone of `dir`'s `branch`, `depth` commits deep, as actions/checkout makes one. */
 function shallowClone(dir: string, branch: string, depth: number): string {
   const clone = path.join(tempDir(), 'shallow');
   runGit(path.dirname(clone), 'clone', '--quiet', '--depth', String(depth), '--branch', branch, `file://${dir}`, clone);
@@ -58,7 +43,6 @@ describe('findChanges with --changed-since', () => {
     expect(Object.isFrozen(lookup)).toBe(true);
     expect(Object.isFrozen(lookup.files)).toBe(true);
 
-    // Asked from a subdirectory, paths stay repository-relative, and untracked files outside it count too.
     writeFileSync(path.join(dir, 'root-new.ts'), 'new\n');
     writeFileSync(path.join(dir, 'src', 'new.ts'), 'new\n');
     expect(filesOf(await lookUp(path.join(dir, 'src')))).toEqual(['root-new.ts', 'src/app.ts', 'src/new.ts', 'tests/new.e2e.ts']);
@@ -126,7 +110,6 @@ describe('findChanges with --changed-since', () => {
     runGit(dir, 'checkout', '--quiet', '--orphan', 'unrelated');
     commitFiles(dir, { 'other.txt': 'x\n' }, 'unrelated');
     runGit(dir, 'checkout', '--quiet', 'feature');
-    // A full clone holds every commit: more history cannot help.
     await expect(lookUp(dir, { changedSince: 'unrelated' })).rejects.toMatchObject({
       code: 'INVALID_CHANGED_SINCE',
       message: '--changed-since "unrelated" shares no history with HEAD: their histories are unrelated; name a ref on the history of HEAD',

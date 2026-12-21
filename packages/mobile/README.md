@@ -48,7 +48,7 @@ export default {
 } satisfies E2EConfig;
 ```
 
-A test written against `agent`, `app`, `screen`, and `device` runs on both
+A test written against `agent`, `app`, `screen`, and `context` runs on both
 targets unchanged. Only a check that names a platform label (`General` on iOS,
 `Network & internet` on Android) needs `platforms: ['ios']` or
 `platforms: ['android']` on the test.
@@ -58,10 +58,10 @@ device target needs `bundleId` or `appPath`:
 
 | Key | Meaning |
 | --- | --- |
-| `bundleId` | Bundle id, package, or display name `app.open()`, `app.restart()`, and `app.clearState()` launch fresh; an attempt launches nothing on its own. |
-| `appPath` | An iOS `.app` bundle or Android `.apk`, resolved against the project root. The engine does not install it: the suite calls `device.installApp()` (with no path, this build) once per device, unless a device provider already installed it. Without `bundleId`, the installed bundle id or package is the app `app.open()` launches. |
-| `launchArguments` | Arguments every fresh launch of the pinned app carries (`app.open()`, `app.restart()`, `app.clearState()`): the process arguments on iOS, `am start` arguments on Android. The warm-up passes none. |
-| `permissions` | Permissions the pinned app holds on every fresh launch, `{ camera: 'grant', location: 'deny', notifications: 'reset' }`, set before the app starts and put back after `app.clearState()` reset them. |
+| `bundleId` | Bundle id, package, or display name `app.open()` and `screen.navigate()` launch fresh. `context.storage.clear()` closes the app on empty data. |
+| `appPath` | An iOS `.app` bundle or Android `.apk`, resolved against the project root. The engine does not install it: the suite calls `app.install()` (with no path, this build) once per device, unless a device provider already installed it. Without `bundleId`, the installed bundle id or package is the app a test launches. |
+| `launchArguments` | Arguments every fresh launch of the pinned app carries (`app.open()`, the first `screen.navigate()`): the process arguments on iOS, `am start` arguments on Android. The warm-up passes none. |
+| `permissions` | Permissions the pinned app holds on every fresh launch, `{ camera: 'grant', location: 'deny', notifications: 'reset' }`, set before the app starts and put back after `context.storage.clear()` reset them. |
 
 `app.url` is not supported on a device target yet, and `mobile({ app })` and
 the other old app options are `INVALID_CONFIG` naming their key under `app`.
@@ -71,12 +71,13 @@ the other old app options are `INVALID_CONFIG` naming their key under `app`.
 | Option | Meaning |
 | --- | --- |
 | `platform` | `'ios'` or `'android'`. |
-| `device` | Simulator or emulator name or UDID, or a paired iPhone or iPad's name or a connected Android phone's name. A list is a pool: one worker per entry, worker slot `n` driving the `n`th. Omitted, every booted device of the platform is the pool, as many as the run has slots, a reachable paired iPhone or iPad included; with none booted, agent-device boots one (on iOS an iPhone over an iPad over an Apple TV, on Android a phone or tablet over a TV, then the newest OS, then name order). |
-| `session` | agent-device session name, before the worker slot: slot `n` drives its device under `<session>-<n>`, `e2e-<target name>-<n>` by default. One run per session at a time. |
+| `device` | Simulator or emulator name or UDID, or a paired iPhone or iPad's name or a connected Android phone's name. A list is a pool: at most one worker per entry. `E2E_DEVICE` in the environment (`e2e run --device`) names one local device in its place. Omitted, every booted device of the platform is the pool, as many as the run has slots, a reachable paired iPhone or iPad included; with none booted, agent-device boots one (on iOS an iPhone over an iPad over an Apple TV, on Android a phone or tablet over a TV, then the newest OS, then name order). |
+| `session` | agent-device session name prefix, `e2e` by default: worker `n` drives its device under `<session>-h<host>-p<pid>-<run id>-t<target hash>-<n>`, so every run and every `launch()` program drives sessions of its own. When an agent-device session of that exact name or address is already open on the target's platform (or named in `AGENT_DEVICE_SESSION`), a local target attaches to it instead: one worker on its device, nothing booted or closed, and `app.close()` refused. See [`session`](https://e2e.com/docs/reference/mobile#session). |
 | `snapshot` | `'full'` (default, includes static text) or `'interactive'` (actionable nodes only). |
-| `settle` | Milliseconds the UI must hold still after an agent action before the agent observes again, default `150`; `false` skips the wait. A test's steps do not settle, except `device.back()`; `expect` verifies their outcome. |
-| `transition` | For a test's steps: milliseconds a control that appeared or moved with the last action gets to finish arriving before it is acted on, default `500`. Unmoved controls are acted on immediately only when keyboard visibility is unchanged. Opening or closing the keyboard also uses the remaining budget. Screen swipes in tests wait out the remaining budget before scrolling. |
-| `videoTouches` | For recordings the mobile engine makes (not a device provider's own recording), whether the video draws agent-device's touch indicator where a test tapped, default `true`. `false` records the plain screen and skips drawing the indicator after the recording stops, which on a hosted daemon can outlast `cleanupTimeout`. |
+| `coordinates` | Android only, `'dp'` (default) or `'px'`. `'dp'` uses density-independent pixels for element boxes, `screen.viewport()`, screenshot clips, points, `context.unstable_raw`, and `unstable_deviceSession()`, matching iOS points (needs agent-device 0.21.47 or newer). `'px'` keeps the same surfaces in physical pixels for devices without display density (such as Revyl Android), older daemons, or existing suites. Passing `coordinates` on iOS fails to type-check and throws `INVALID_CONFIG`. |
+| `settle` | Milliseconds the UI must hold still after an agent action before the agent observes again, default `150`; `false` skips the wait. A test's steps do not settle, except `screen.back()`; `expect` verifies their outcome. |
+| `transition` | For a test's steps: milliseconds a control that appeared or moved with the last action gets to finish arriving before it is acted on, default `500`. Unmoved controls are acted on immediately only when keyboard visibility is unchanged. Opening or closing the keyboard also uses the remaining budget. Screen swipes in tests wait out the remaining budget before scrolling. Point actions (`screen.tapAt`, `screen.doubleTapAt`, `screen.swipe({ from, to })`) wait out the remaining budget before input is sent, even on a still screen, unless the screen was read since the last action (a percentage point, `tap({ position })`, `click({ position })`, and a replayed `tap_at` or `swipe_at` are placed from such a read and go out at once), within the action's timeout; if the timeout cannot fit the wait, the action sends nothing and fails. |
+| `videoTouches` | For recordings the mobile engine makes (not a device provider's own recording), whether the video draws agent-device's touch indicator where a test tapped, default `false`. `true` draws it while every recorded attempt's video stops, which counts against `cleanupTimeout`. |
 
 Every optional `mobile()` value also accepts `undefined`, so a config passes
 `device: process.env.E2E_DEVICE` straight through, with no conditional
@@ -93,17 +94,22 @@ spread.
   matches.
 - **Actions**: tap, double tap, long press, fill, clear, check/uncheck (when
   the tree exposes the checked state, as switches do on both platforms),
-  focus on editable fields, `Enter`, single-character keys, swipe within a node, drag.
-  `selectOption`, `setInputFiles`, `scrollIntoView`, `secondaryTap`,
+  focus on editable fields, `Enter`, single-character keys, and `Backspace` on an
+  enabled, editable text field (not on an Android device from BrowserStack,
+  TestMu AI, or Revyl, or on Revyl iOS), swipe within a node, drag.
+  `selectOption`, `setInputFiles`, `secondaryTap`,
   `modifiers` on `tap` or `doubleTap`, focus on a control, and other keys fail with
   `UNSUPPORTED_CAPABILITY`.
 - **Location**: every `screen` query, plus agent-device selectors through
-  `device.locator('role=navigation-bar id=General')`.
-- **Viewport swipe**, `app.back()`, `app.restart()`, `app.clearState()`, and
-  redacted screenshots under the attempt artifact directory: the bounds of
+  `screen.locator('role=navigation-bar id=General')`.
+- **Viewport swipe**, `screen.back()`, `app.open({ restart: true })`, `context.storage.clear()`,
+  redacted screenshots under the attempt artifact directory (the bounds of
   every secure field are painted black before the file is kept, and a
-  screenshot that cannot be redacted is not written. No `state` capability: a
-  simulator has no portable session snapshot.
+  screenshot that cannot be redacted is not written), and `storage` for local
+  simulators, emulators, and `DeviceProvider`s implementing `storage`
+  (`test.setup` / `session.save()` / `{ session }` and `@e2e-dev/core`
+  `context.storage.get()` / `launch(engine, { app, storage })`). Hosted providers without `storage`,
+  physical iOS devices, non-macOS iOS hosts, and remote daemons omit `storage`.
 
 ## Replay cache
 
@@ -114,37 +120,49 @@ toolbar on Android. The app identity is part of the location, so two apps with
 a "General" screen never share an anchor. A step recorded on
 `com.apple.Preferences / General` replays only when that app is on that
 screen again, and a flow that stays within tap, type, and scroll replays with
-zero model calls. Declare `app.bundleId` and call `app.open()` first, so steps start on
+zero model calls. Declare `app.bundleId`, so every test launches the app fresh and steps start on
 the same screen, and
 prefer the grammar over the `open_app` tool inside a step: a tool call is a
 replay gap.
 
-## The `device` fixture
+## Device methods on `context`
 
-Deterministic device management, recorded as `device.<method>` steps. Import
-`test` from this package to have it typed.
+Import `test` from this package to get typed device methods on `context`.
+The runner records each call as a `context.<method>` step. Read the device
+ID, name and session through `context.metadata`. Use `app` for installation
+and lifecycle, and `screen` for navigation, selectors and the keyboard.
+
+The `launch` fixture opens another context on a free device in the target's
+pool. To choose a specific local device, use
+`launch({ name: 'second', overrides: { device: 'iPhone 17 Pro' } })`.
+The launch fails with `UNSUPPORTED_CAPABILITY` if the device is already in
+use, reserved for another worker, or the target uses a cloud provider.
 
 ```ts
 import { test } from '@e2e-dev/mobile';
 import { expect } from 'e2e';
 
-test('shows the version in dark mode', async ({ agent, device, screen }) => {
-  await device.setAppearance('dark');
+test('shows the version in dark mode', async ({ app, agent, context, screen }) => {
+  await context.setAppearance('dark');
+  await app.open();
   await agent.act('go to General, then About');
   await expect(screen.getByRole('button', /^iOS Version/)).toBeVisible();
-  await expect(device.locator('role=navigation-bar id=About')).toBeVisible();
+  await expect(screen.locator('role=navigation-bar id=About')).toBeVisible();
 });
 ```
 
 Methods: `setNetwork`, `setAirplaneMode`, `setPermission`, `setLocation`,
-`clearLocation`, `setAppearance`, `setOrientation`, `fold`, `setBiometrics`,
-`enrollBiometrics`, `installApp`, `uninstallApp`, `isAppInstalled`,
-`openApp`, `openLink`, `closeApp`, `clearKeychain`, `foregroundApp`, `home`,
-`back`, `pressRemote`, `pressButton`, `shake`, `lock`, `unlock`, `alert`,
-`dismissKeyboard`, `isKeyboardShown`, `clipboard`, `setClipboard`, and the
-`locator` accessor.
+`clearLocation`, `setAppearance`, `setLocale`, `setOrientation`, `fold`,
+`setBiometrics`, `enrollBiometrics`, `clearKeychain`,
+`foregroundApp`, `home`, `pressRemote`, `pressButton`, `shake`, `lock`,
+`unlock`, `isLocked`, `alert`, `clipboard`, and `setClipboard`. `app` has
+`open`, `close`, `install`, `uninstall`, and `isInstalled`. Back, the
+keyboard, and agent-device selectors are on `screen`: `screen.back()`,
+`screen.keyboard.type()` and `screen.keyboard.press()` for the focused
+field, `screen.keyboard.dismiss()`, `screen.keyboard.isShown()`, and
+`screen.locator(selector)`.
 
-`device.unstable_raw` is the raw driver session, for what the methods do not
+`context.unstable_raw` is the raw driver session, for what the methods do not
 cover. Its `client` calls are not steps: the report and trace leave them out,
 the cache does not replay them, their arguments reach the driver unredacted,
 and nothing waits for the screen to settle. Reading it after the worker
@@ -159,32 +177,34 @@ does nothing there, so a shared cleanup hook passes. On Android,
 over cellular; `setAirplaneMode(true)` (Android 11 or later) takes it
 offline.
 
-`installApp(appPath, { app, reinstall })` puts a build on the device from a
+`app.install(appPath, { app, reinstall })` puts a build on the device from a
 test, for upgrade and fresh-install paths the target's `app.appPath` cannot
 express.
-A plain install replaces the binary and keeps its data; `reinstall: true`
-removes the app named by `app` (default: the pinned app) first. It resolves to
-the bundle id or package to `openApp` the build by, else the `app` passed in;
-with no reported id and no `app`, it fails with `ENGINE_FAILURE`. `openApp` takes an app id,
-never a link; `openLink` opens one, under the navigation rule.
+A plain install replaces the binary and keeps its data. With `reinstall: true`,
+the engine removes `app` first, defaulting to the pinned app. The result
+includes the bundle ID or package reported by the device, or the supplied
+`app` if the device reports no ID. If neither exists it fails with
+`ENGINE_FAILURE`. Use `app.open({ app })` to open an app by ID and
+`screen.navigate(url)` for a link. `app.close()` terminates only the pinned
+app that this context launched, even if another app is in front.
 
 ## Agent tools
 
-`@e2e-dev/mobile/tools` exports `mobileTools(...engines)`: `open_app`,
-`swipe` (free-form, in logical pixels), and `alert` (accept or dismiss a
-system alert). It takes at least one engine. Pass every device engine the
+`@e2e-dev/mobile/tools` exports `mobileTools(...engines)`: `open_app`
+and `alert` (accept or dismiss a system alert). A swipe between two points is
+the agent's built-in `swipe_at`. It takes at least one engine. Pass every device engine the
 config declares: tool names are fixed, so two packs cannot be merged, and the
-pack dispatches each call to the engine whose attempt is running. Tools are
+pack dispatches each call to the engine with a context open in the worker. Tools are
 scoped to the platforms of those engines, so a suite that mixes web and device
 targets can hand the pack to one agents entry's `tools`.
 
 ## Custom tools with a raw driver session
 
 `unstable_deviceSession(...engines)` from `@e2e-dev/mobile/tools` gives a
-custom tool the running attempt's raw driver session, for capabilities e2e
+custom tool the open context's raw driver session, for capabilities e2e
 does not wrap yet. Its client is bound to the engine's daemon, lease, and
 session. The client is typed as `DeviceSessionClient`, exported from `@e2e-dev/mobile`.
-This API can change in any release, like `device.unstable_raw`
+This API can change in any release, like `context.unstable_raw`
 ([reference](https://e2e.com/docs/reference/mobile#unstable_devicesession)).
 
 ## Secrets

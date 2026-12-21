@@ -7,22 +7,10 @@ const ROW_HEIGHT = 56;
 
 const rows = Array.from({ length: TOTAL_ROWS }, (_, i) => i + 1);
 
-/**
- * Formats a row number with leading zeros so labels sort and read
- * consistently ("Row 0007", "Row 0512").
- */
 function rowLabel(row: number): string {
   return `Row ${String(row).padStart(4, "0")}`;
 }
 
-/**
- * A very long virtualized list with no pagination: all 600 rows exist up
- * front, but FlatList only materializes rows near the viewport, so off-screen
- * rows never appear in the accessibility tree. The only signals of how much
- * content exists are the scroll indicator and the row numbering — the agent
- * must size a long jump toward the target (~28,000 px down) instead of
- * paging one screenful at a time.
- */
 export default function HugeVirtualizedList() {
   const [found, setFound] = useState(false);
 

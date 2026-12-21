@@ -1,19 +1,5 @@
-/**
- * Scores `e2e explore` against the bug garden's planted defects, across
- * models, each run on its own app instance, a few at a time.
- *
- *   AI_GATEWAY_API_KEY=... node scripts/explore-bench.mjs \
- *     --models openai/gpt-6-luna-fast,google/gemini-3.6-flash --steps 8 --timeout 600000 --repeats 3 --concurrency 6
- *
- * Each run writes under .e2e/explore-bench/<label>/ (report.json, artifacts,
- * cli.log); the matrix and the per-bug hits land in summary.json and on
- * stdout. A finding counts for a defect when its text matches the defect's
- * patterns; findings that match nothing are listed as "other" for a human to
- * judge: a real unplanted defect, or a false positive.
- */
-
 import { spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync, createWriteStream } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync, createWriteStream } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -21,7 +7,6 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = path.join(ROOT, 'node_modules', 'e2e', 'dist', 'cli', 'bin.js');
 const OUT = path.join(ROOT, '.e2e', 'explore-bench');
 
-/** The planted defects and the patterns a finding about them matches (title + expected + actual). */
 const BUGS = [
   { id: 'B1', kind: 'navigation', patterns: [/help/i, /hlep|404|not found|nothing at/i] },
   { id: 'B2', kind: 'dead control', patterns: [/add to cart/i, /nothing|no effect|no visible|unresponsive|dead|does not|doesn.t|did not|didn.t|stays|remains|not added|never/i] },
@@ -53,7 +38,6 @@ const runs = [];
 for (const model of models) {
   for (let repeat = 1; repeat <= repeats; repeat += 1) {
     const index = runs.length;
-    // The index keeps two ids that slug alike apart.
     runs.push({
       model,
       repeat,
@@ -64,7 +48,6 @@ for (const model of models) {
 }
 
 mkdirSync(OUT, { recursive: true });
-// Every run settles on its own: one garden that fails to start is one row, not a lost matrix.
 const results = await pool(runs, concurrency, async (run) => {
   try {
     return await execute(run);
@@ -77,7 +60,6 @@ writeFileSync(path.join(OUT, 'summary.json'), `${JSON.stringify(summary, null, 2
 print(results);
 printAggregate(summary.aggregate);
 
-/** Runs `work` over `items` with at most `limit` in flight, preserving order. */
 async function pool(items, limit, work) {
   const out = Array.from({ length: items.length });
   let next = 0;
@@ -94,6 +76,7 @@ async function pool(items, limit, work) {
 
 async function execute(run) {
   const dir = path.join(OUT, run.label);
+  rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   const app = spawn(process.execPath, ['app/bug-garden.mjs'], { cwd: ROOT, env: { ...process.env, PORT: String(run.port) }, stdio: ['ignore', 'pipe', 'inherit'] });
   const startedAt = Date.now();
@@ -137,7 +120,6 @@ function score(run, dir, exitCode, durationMs) {
     if (bug === undefined) other.push(`[${finding.kind} S${finding.severity}] ${finding.title}`);
     else (hits[bug.id] ??= []).push(finding.title);
   }
-  // A planted defect reported more than once is a duplicate.
   const duplicates = Object.values(hits).reduce((sum, titles) => sum + titles.length - 1, 0);
   const startedAt = Date.parse(report.run.startedAt);
   const firstFinding = explore.findings.map((finding) => Date.parse(finding.reportedAt)).filter(Number.isFinite).toSorted((a, b) => a - b)[0];
@@ -170,7 +152,6 @@ function countModelCalls(report) {
   return calls;
 }
 
-/** Means per model over the repeats. */
 function aggregate(scored) {
   const groups = new Map();
   for (const result of scored) {
@@ -202,8 +183,6 @@ function aggregate(scored) {
     steps: group.steps / group.runs,
     calls: group.calls / group.runs,
     tokens: group.tokens / group.runs,
-    // A mean over the runs that priced themselves; undefined when none did,
-    // and marked partial when some did not, so a missing estimate never reads as free.
     costUsd: group.costKnown === 0 ? undefined : group.cost / group.costKnown,
     costPartial: group.costKnown > 0 && group.costKnown < group.runs,
     seconds: group.seconds / group.runs,

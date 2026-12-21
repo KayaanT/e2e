@@ -1,17 +1,5 @@
-/**
- * The engine-to-session adapter. One adapter per attempt satisfies
- * the internal `TargetSession` surface over the engine contract, so the agent
- * tier, the judgment tier, the trace cache, and the fixture graph program
- * against one shape. It is the single seam every engine call crosses, which
- * makes it the one place three rules are enforced: a capability the engine
- * does not declare fails loud with `UNSUPPORTED_CAPABILITY` at the moment of
- * use, a `press` key outside the contract grammar fails with
- * `INVALID_ARGUMENT` before any engine sees it, and anything an engine throws
- * that is not an `EngineError` is normalized to
- * a non-retryable `ENGINE_FAILURE`, so a crashed engine is an infrastructure
- * failure everywhere and never a retry-eligible test failure.
- */
-
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import {
   asEngineError,
   ConfigurationError,
@@ -19,17 +7,33 @@ import {
   isE2EError,
   TestError,
 } from '../internal/errors.ts';
+import { baseMediaType, writeBlob } from '../internal/blob.ts';
 import { requireKey } from '../internal/keys.ts';
-import { timestamp } from '../internal/ids.ts';
-import { bound } from '../internal/text.ts';
-import { pixelsProvenMasked } from '../run/secrecy.ts';
-import type { AppLogEntry, EngineHandle, EngineSnapshot, EngineTabs } from './index.ts';
-import type { OperationContext } from './contract.ts';
+import { pollDelay, sleep, withAbort } from '../internal/time.ts';
+import { pixelsProvenMasked, registerProviderKeys } from '../run/secrecy.ts';
+import { screenPixels } from './screen-pixels.ts';
+import type {
+  Engine,
+  EngineDisposeOptions,
+  EngineEvent,
+  EngineLaunchOptions,
+  EngineScreen,
+  EngineScreenList,
+  EngineScreenshotOptions,
+  EngineSessionHandle,
+  EngineSnapshot,
+  EngineStepFactory,
+  EngineStorageData,
+  EngineRuntime,
+  VideoSegment,
+} from './index.ts';
+import { FIRST_SCREEN, type EngineCall } from './contract.ts';
+import { MAX_UNSETTLED, PendingErrors } from './pending-errors.ts';
+import { checkExtension, checkIntersection, checkStorage, handleShapeProblem, withScreenSteps } from './results.ts';
+import { acceptLogEvent, appLogEntry, logEventEntry, createAppLogRoute, createDownloadRoute, createEnvironmentFacts, redactHeardEvent, tell, type LogEvent } from './session-routes.ts';
+import { engineCall, raceAbort } from './timing.ts';
 import {
-  type AppEvent,
-  type AppLogRoute,
   EngineError,
-  type EnvironmentFacts,
   type GrammarVerb,
   type LocatorActionKind,
   type NodeRef,
@@ -38,129 +42,54 @@ import {
   type SemanticNode,
   type SessionApp,
   type SessionArtifacts,
+  type SessionVideoSegment,
+  type SessionCall,
   type TargetSession,
-  type ViewportIntersection,
 } from './surface.ts';
 
-export interface EngineSessionOptions {
-  readonly engine: EngineHandle | undefined;
+export interface HandleSessionOptions {
+  readonly engine: Engine;
   readonly targetName: string;
-  /** Whether the attempt keeps a trace; without one, no screen is taken for it, from the engine or an observation. */
+  readonly artifactsDir: string;
   readonly traced?: boolean;
+  readonly onTiming?: EngineLaunchOptions['onTiming'];
+  readonly onEvent?: ((event: SessionEvent) => void) | undefined;
+  readonly redact?: ((text: string) => string) | undefined;
 }
 
-/** App log entries held while no step recorder takes them, the launch's own. */
 /**
- * App log entries one attempt keeps: errors and warnings, and `info` apart
- * so chatter never crowds out an error. The step recorder enforces them; the
- * session holds no more than both while no recorder takes its entries.
+ * What the engine or the app did on its own, as a program's `onEvent` hears
+ * it: an engine event other than a download or a snapshot, a `console` or
+ * `pageError` one as the app log takes it.
  */
-export const APP_LOG_LIMITS = { errorsAndWarnings: 200, info: 100 } as const;
-/** Navigations held while no step recorder takes them, apart from the log lines so neither crowds out the other. */
-const MAX_WAITING_NAVIGATIONS = 50;
-const APP_LOG_SOURCES: ReadonlySet<unknown> = new Set(['console', 'error', 'network', 'system']);
-const APP_LOG_LEVELS: ReadonlySet<unknown> = new Set(['error', 'warning', 'info']);
+export type SessionEvent = Extract<EngineEvent, { readonly type: 'notice' | 'network' | 'system' | 'navigation' | 'error' }> | LogEvent;
 
-/** Whether an engine handed `appLog` an entry of the contract's shape. */
-function isAppLogEntry(value: unknown): value is AppLogEntry {
-  if (typeof value !== 'object' || value === null) return false;
-  const { source, level, text } = value as Partial<Record<keyof AppLogEntry, unknown>>;
-  return APP_LOG_SOURCES.has(source) && APP_LOG_LEVELS.has(level) && typeof text === 'string' && text.trim() !== '';
+export interface HandleSessionOpenOptions {
+  readonly overrides?: object;
+  readonly id?: string;
+  readonly basicAuth?: { readonly username: string; readonly password: string };
+  readonly signal: AbortSignal;
 }
 
-/** The session's app log route; see `AppLogRoute`. */
-function createAppLogRoute(): AppLogRoute {
-  let sink: ((event: AppEvent, at: string) => void) | undefined;
-  const waiting: { event: AppEvent; at: string }[] = [];
-  // While no recorder takes them, each kind waits within its own quota, so
-  // chatter before the first step never crowds out an error.
-  const held = { errorsAndWarnings: 0, info: 0, navigation: 0 };
-  const quota = { ...APP_LOG_LIMITS, navigation: MAX_WAITING_NAVIGATIONS };
-  const pass = (event: AppEvent): void => {
-    if (sink !== undefined) {
-      sink(event, timestamp());
-      return;
-    }
-    const kind = event.kind === 'navigation' ? 'navigation' : event.entry.level === 'info' ? 'info' : 'errorsAndWarnings';
-    if (held[kind] >= quota[kind]) return;
-    held[kind] += 1;
-    waiting.push({ event, at: timestamp() });
-  };
-  return {
-    push(entry) {
-      if (isAppLogEntry(entry)) pass({ kind: 'log', entry: { source: entry.source, level: entry.level, text: entry.text } });
-    },
-    navigated(line) {
-      if (typeof line === 'string' && line.trim() !== '') pass({ kind: 'navigation', line });
-    },
-    route(next) {
-      sink = next;
-      if (sink === undefined) return;
-      for (const { event, at } of waiting.splice(0)) sink(event, at);
-      held.errorsAndWarnings = 0;
-      held.info = 0;
-      held.navigation = 0;
-    },
-  };
+export interface HandleSession {
+  readonly session: TargetSession;
+  open(runtime: EngineRuntime, options: HandleSessionOpenOptions): Promise<void>;
 }
 
-/** Facts `environment` keeps, and the characters of each key and value once redacted. */
-const MAX_ENVIRONMENT_FACTS = 8;
-const MAX_ENVIRONMENT_KEY_CHARS = 40;
-const MAX_ENVIRONMENT_VALUE_CHARS = 200;
-
-/** The session's environment facts; see `EnvironmentFacts`. */
-function createEnvironmentFacts(): EnvironmentFacts {
-  const facts = new Map<string, string>();
-  return {
-    push(next) {
-      if (typeof next !== 'object' || next === null) return;
-      for (const [key, value] of Object.entries(next)) {
-        if (typeof value !== 'string' || key.trim() === '' || value.trim() === '') continue;
-        // Held whole, however long: a cut before redaction could leave a secret's head behind.
-        const name = key.trim();
-        if (!facts.has(name) && facts.size >= MAX_ENVIRONMENT_FACTS) continue;
-        facts.set(name, value.replace(/\s+/g, ' ').trim());
-      }
-    },
-    // Redacted before it is clipped, so no clip leaves the head of a secret behind.
-    read: (redact) =>
-      facts.size === 0
-        ? undefined
-        : Object.fromEntries([...facts].map(([name, value]) => [bound(redact(name), MAX_ENVIRONMENT_KEY_CHARS), bound(redact(value), MAX_ENVIRONMENT_VALUE_CHARS)])),
-  };
-}
-
-/** Whether an engine handed `screen` a snapshot of the contract's shape, as far as the trace reads it. */
 function isEngineSnapshot(value: unknown): value is EngineSnapshot {
   if (typeof value !== 'object' || value === null) return false;
   const { root, viewport } = value as Partial<Record<keyof EngineSnapshot, unknown>>;
   return typeof root === 'object' && root !== null && typeof (root as SemanticNode).ref?.id === 'string' && typeof viewport === 'object' && viewport !== null;
 }
 
-/** True for a tab count an engine reported well: two or more tabs, the active one among them. A malformed one is dropped, never shown. */
-function validTabs(tabs: EngineTabs | undefined): tabs is EngineTabs {
-  return tabs !== undefined && Number.isSafeInteger(tabs.count) && Number.isSafeInteger(tabs.active)
-    && tabs.count >= 2 && tabs.active >= 0 && tabs.active < tabs.count;
-}
-
-/**
- * Located refs are pruned oldest-first past this bound so the map cannot grow
- * unboundedly. A single locate with more matches keeps all of its own: the
- * bound is then that locate's size.
- */
 const MAX_LOCATED_REFS = 2048;
 
-/** Revision prefixes: the adapter mints `l<n>` for locate, `b<n>` for observe, and `s<n>` for a screen the engine handed over. */
 const LOCATE_REVISION_PREFIX = 'l';
 const OBSERVE_REVISION_PREFIX = 'b';
 const SCREEN_REVISION_PREFIX = 's';
 
-/**
- * Stamps the adapter's revision onto every ref. Engines mint stable ids;
- * the adapter owns revisions, so the staleness rule (act on the newest
- * observation only) holds without every engine reimplementing it.
- */
+const INFO_BUDGET_MS = 5000;
+
 function stampRevision(node: SemanticNode, revision: string): SemanticNode {
   return {
     ...node,
@@ -177,11 +106,6 @@ function countSecure(node: SemanticNode): number {
   return count;
 }
 
-/**
- * Normalizes what an engine threw onto the error contract. `EngineError`
- * (from any module copy) and runner errors pass through; anything else is the
- * engine failing outside its contract, reported as infrastructure.
- */
 function normalize(cause: unknown, label: string): never {
   if (isE2EError(cause) || asEngineError(cause) !== undefined) {
     throw cause;
@@ -192,11 +116,6 @@ function normalize(cause: unknown, label: string): never {
   });
 }
 
-/**
- * The action kinds an engine must declare for each kind-derived grammar
- * verb. `check` sets a state rather than flipping one, so it needs both
- * directions; `fill` unlocks the plain and the secret fill alike.
- */
 const KINDS_BY_VERB: readonly (readonly [GrammarVerb, readonly LocatorActionKind[]])[] = [
   ['tap', ['tap']],
   ['doubleTap', ['doubleTap']],
@@ -215,198 +134,484 @@ const KINDS_BY_VERB: readonly (readonly [GrammarVerb, readonly LocatorActionKind
   ['upload', ['setInputFiles']],
 ];
 
-/**
- * `operation` with what is left of its budget since `startedMs`, for the
- * second call of a step that first observes for the root ref: `timeout`
- * bounds the whole step, so the observe's time comes out of the action's.
- * An observe that spent all of it leaves nothing to send the action with.
- */
-function leftSince(operation: OperationContext, startedMs: number): OperationContext {
+function leftSince(operation: EngineCall, startedMs: number): EngineCall {
   const timeoutMs = operation.timeoutMs - (Date.now() - startedMs);
-  if (timeoutMs <= 0) throw new EngineError('OPERATION_TIMEOUT', 'the first observation spent the whole budget; nothing was sent', { retryable: false });
+  if (timeoutMs <= 0) throw new EngineError('OPERATION_TIMEOUT', 'the first engine call spent the whole budget; nothing was sent', { retryable: false });
   return { ...operation, timeoutMs };
 }
 
-/** The grammar verbs an engine declaration can honor. */
-function declaredVerbs(engine: EngineHandle | undefined): ReadonlySet<GrammarVerb> {
+async function retryListing(list: (operation: EngineCall) => Promise<EngineScreenList>, operation: EngineCall): Promise<EngineScreenList> {
+  const startedMs = Date.now();
+  let spentMs = 0;
+  for (;;) {
+    try {
+      return await list(spentMs === 0 ? operation : { ...operation, timeoutMs: operation.timeoutMs - spentMs });
+    } catch (cause) {
+      const elapsedMs = Date.now() - startedMs;
+      const wait = pollDelay(elapsedMs);
+      if (asEngineError(cause)?.retryable !== true || operation.timeoutMs - elapsedMs <= wait) throw cause;
+      await sleep(wait, operation.signal);
+      spentMs = Date.now() - startedMs;
+    }
+  }
+}
+
+function declaredVerbs(engine: EngineSessionHandle): ReadonlySet<GrammarVerb> {
   const verbs = new Set<GrammarVerb>();
-  const kinds = new Set(engine?.actions ?? []);
+  const kinds = new Set(engine.actions?.kinds ?? []);
   for (const [verb, required] of KINDS_BY_VERB) {
     if (required.every((kind) => kinds.has(kind))) verbs.add(verb);
   }
-  if (engine?.pointerActions?.includes('tap') === true) verbs.add('tapAt');
-  if (engine?.pointerActions?.includes('hover') === true) verbs.add('hoverAt');
-  if (engine?.pointerActions?.includes('dragTo') === true) verbs.add('dragAt');
-  if (engine?.session?.back !== undefined) verbs.add('back');
-  if (engine?.session?.resize !== undefined) verbs.add('resize');
-  if (engine?.session?.switchTab !== undefined) verbs.add('switchTab');
-  if (engine?.session?.closeTab !== undefined) verbs.add('closeTab');
-  if (engine?.keyboard !== undefined) {
+  const pointer = engine.pointerActions?.kinds ?? [];
+  if (pointer.includes('tap')) verbs.add('tapAt');
+  if (pointer.includes('hover')) verbs.add('hoverAt');
+  if (pointer.includes('dragTo')) verbs.add('dragAt');
+  if (pointer.includes('swipeTo')) verbs.add('swipeAt');
+  if (engine.back !== undefined) verbs.add('back');
+  if (engine.resize !== undefined) verbs.add('resize');
+  if (engine.screens !== undefined) {
+    verbs.add('switchTab');
+    verbs.add('closeTab');
+  }
+  if (engine.keyboard !== undefined) {
     verbs.add('typeText');
     verbs.add('pressKey');
     if (engine.keyboard.dismiss !== undefined) verbs.add('dismissKeyboard');
   }
-  if (engine?.session?.open !== undefined) verbs.add('navigate');
+  if (engine.navigate !== undefined) verbs.add('navigate');
   return verbs;
 }
 
-/**
- * Builds one session over an engine. One adapter per attempt; revisions are
- * minted per adapter, so refs can never leak across attempts.
- */
-export function createEngineSession(options: EngineSessionOptions): TargetSession {
-  const { engine, targetName } = options;
+function observedTabs(screens: EngineSnapshot['screens']): { readonly count: number; readonly active: number } | undefined {
+  if (typeof screens !== 'object' || screens === null) return undefined;
+  const { count, active } = screens;
+  if (!Number.isSafeInteger(count) || count < 2) return undefined;
+  if (!Number.isSafeInteger(active) || active < 0 || active >= count) return undefined;
+  return { count, active };
+}
+
+function fileLabel(label: string | undefined, fallback: string): string {
+  return (label ?? fallback).replaceAll(/[^A-Za-z0-9._-]/g, '_').slice(0, 64).replace(/^\.+/, '') || fallback;
+}
+
+const ACTIVE_SCREEN = '';
+
+export function createHandleSession(options: HandleSessionOptions): HandleSession {
+  const { engine, targetName, artifactsDir } = options;
+  let handle: EngineSessionHandle | undefined;
+  let declared: Declared = NOTHING_DECLARED;
   let revision = 0;
-  /** The root ref of the newest observation, the address of a viewport swipe; unset until the first observation. */
-  let root: NodeRef | undefined;
+  interface ScreenMemory {
+    root: NodeRef | undefined;
+    readonly located: Map<string, string>;
+  }
+  const memories = new Map<string, ScreenMemory>();
+  const memory = (operation: EngineCall): ScreenMemory => {
+    const key = operation.screenId ?? ACTIVE_SCREEN;
+    let held = memories.get(key);
+    if (held === undefined) {
+      held = { root: undefined, located: new Map() };
+      memories.set(key, held);
+    }
+    return held;
+  };
+
+  const forgetClosedScreens = ({ screens: listed, primaryId }: EngineScreenList): void => {
+    const open = new Set(listed.map((screen) => screen.id));
+    if (primaryId !== undefined && open.has(primaryId)) open.add(FIRST_SCREEN);
+    for (const key of memories.keys()) {
+      if (key !== ACTIVE_SCREEN && !open.has(key)) memories.delete(key);
+    }
+  };
+  const checkScreen = (screen: EngineScreen): EngineScreen => {
+    if (screen.id === FIRST_SCREEN) {
+      throw new EngineError(
+        'ENGINE_FAILURE',
+        `engine ${engine.name} reported a screen with the id "${FIRST_SCREEN}", which names the first screen wherever a screen id goes and is never an id; the engine must give the screen another id`,
+        { retryable: false },
+      );
+    }
+    return screen;
+  };
 
   const unsupported = (what: string): never => {
-    const remedy =
-      engine === undefined
-        ? 'the target declares no engine; add one, such as web() from @e2e-dev/web or mobile({ platform }) from @e2e-dev/mobile'
-        : `engine ${engine.name} does not implement it`;
     throw new ConfigurationError(
       'UNSUPPORTED_CAPABILITY',
-      `target "${targetName}" has no engine capability for ${what}: ${remedy}`,
+      `target "${targetName}" has no engine capability for ${what}: the handle engine ${engine.name} opened does not implement it`,
     );
   };
 
-  /**
-   * One declared member as a guarded call: capability-checked at the moment of
-   * use and error-normalized. `defineEngine` bound every member to its body,
-   * so the function is called as is.
-   */
+  const requireHandle = (): EngineSessionHandle => {
+    if (ended || handle === undefined) throw new EngineError('INVALID_STATE', `the session on target "${targetName}" has no open handle`, { retryable: false });
+    return handle;
+  };
+
   const guard =
-    <A extends unknown[], R>(what: string, fn: ((...args: A) => Promise<R>) | undefined) =>
-    async (...args: A): Promise<R> => {
-      if (fn === undefined) return unsupported(what);
+    <Owner, A extends unknown[], R>(
+      what: string,
+      receiver: (current: EngineSessionHandle) => Owner | undefined,
+      member: (owner: Owner) => ((...args: [...A, EngineCall]) => Promise<R>) | undefined,
+      { steps = true, read, bound = false }: { steps?: boolean; bound?: boolean; read?: (result: R) => Promise<R> } = {},
+    ) =>
+    async (operation: SessionCall, ...args: A): Promise<R> => {
+      const owner = receiver(requireHandle());
+      if (owner === undefined) return unsupported(what);
+      const invoke = member(owner);
+      if (invoke === undefined) return unsupported(what);
+      const step = steps && operation.diagnostic !== true;
+      if (step) pending.throwFirst();
+      const { call, done } = engineCall(operation);
       try {
-        return await fn(...args);
+        const run = () => Reflect.apply(invoke, owner, [...args, call]);
+        const result = await (bound ? raceAbort(run, call.signal, what) : run());
+        return read === undefined ? result : await read(result);
       } catch (cause) {
+        if (step) pending.throwOver(cause, operation.signal);
         return normalize(cause, what);
+      } finally {
+        done();
       }
     };
 
-  // Located nodes, cached by id so `read(ref)` answers from the resolution
-  // that minted the ref. A read against an older resolution is NODE_STALE,
-  // which the locator engine treats as retryable: it re-resolves and reads again.
+  const pendingFirst =
+    (step: EngineStepFactory): EngineStepFactory =>
+    (stepOptions, run) => {
+      const verifies = stepOptions.verifies ?? stepOptions.kind === 'assertion';
+      return step(stepOptions, (call, ...args) => pending.step(call, (watched) => run(watched, ...args), verifies));
+    };
+
   let locateRevision = 0;
-  const located = new Map<string, SemanticNode>();
 
   const stale = (ref: NodeRef): EngineError =>
     new EngineError('NODE_STALE', `node ${ref.id} is stale; re-resolve`, { retryable: true });
 
-  /**
-   * A located ref from a superseded resolution never reaches the engine.
-   * Observation refs are exempt: they are checked by the engine against its
-   * newest observation, and an engine with stable ids may legitimately hand
-   * the same id to both tiers.
-   */
-  const rejectSupersededLocate = (ref: NodeRef): void => {
+  const rejectSupersededLocate = (ref: NodeRef, operation: EngineCall): void => {
     if (!ref.revision.startsWith(LOCATE_REVISION_PREFIX)) return;
-    const known = located.get(ref.id);
-    if (known !== undefined && known.ref.revision !== ref.revision) throw stale(ref);
+    const known = memory(operation).located.get(ref.id);
+    if (known !== undefined && known !== ref.revision) throw stale(ref);
   };
 
-  const locateRaw = guard('locators (screen)', engine?.locate);
-  const observeRaw = guard('observation', engine?.observe);
-  const readStyleRaw = guard('computed styles', engine?.readStyle);
-  const viewportIntersectionRaw = guard('viewport geometry (toBeInViewport)', engine?.viewportIntersection);
-  const performRaw = guard('actions', engine?.perform);
-  const actions: ReadonlySet<LocatorActionKind> = new Set(engine?.actions ?? []);
-  const performAtRaw = guard('point actions', engine?.performAt);
-  const pointerActions: ReadonlySet<PointerActionKind> = new Set(engine?.pointerActions ?? []);
-  const tapModifiers = engine?.tapModifiers === true;
+  const onHandle = (current: EngineSessionHandle) => current;
+  const listScreensRaw = guard('screens', (h) => h.screens, (screens) => screens.list, { bound: true });
+  const focusScreenRaw = guard('screens', (h) => h.screens, (screens) => screens.focus);
+  const closeScreenRaw = guard('screens', (h) => h.screens, (screens) => screens.close);
+  const openScreenRaw = guard('opening a screen', (h) => h.screens, (screens) => screens.open);
+  const screenTitle = guard('screen title', (h) => h.screens, (screens) => screens.title, { bound: true });
+  const locateRaw = guard('locators (screen)', onHandle, (h) => h.locate);
+  const observeRaw = guard('observation', onHandle, (h) => h.observe);
+  const viewportIntersectionRaw = guard('viewport geometry (toBeInViewport)', onHandle, (h) => h.measureViewportIntersection);
+  const performRaw = guard('actions', onHandle, (h) => h.perform);
+  const performAtRaw = guard('point actions', onHandle, (h) => h.performAt);
+  const screenshotRaw = guard('screenshots', (h) => h.artifacts, (artifacts) => artifacts.screenshot);
+  const navigateRaw = guard('navigation', onHandle, (h) => h.navigate);
+  const storageGetRaw = guard('storage read', (h) => h.storage, (storage) => storage.get, {
+    read: (state) => inMemory(checkStorage(state, engine.name)),
+  });
+  const storageSetRaw = guard('storage restore', (h) => h.storage, (storage) => storage.set);
+  const typeRaw = guard('keyboard input', (h) => h.keyboard, (keyboard) => keyboard.type);
+  const pressRaw = guard('keyboard input', (h) => h.keyboard, (keyboard) => keyboard.press);
+  const startVideoRaw = guard('video recording', (h) => h.artifacts, (artifacts) => artifacts.startVideo);
+  const stopVideoRaw = guard('video recording', (h) => h.artifacts, (artifacts) => artifacts.stopVideo, { steps: false });
+  const flushRaw = guard('flushing background handlers', onHandle, (h) => h.flush, { steps: false });
+  const infoRaw = guard('handle facts', onHandle, (h) => h.info, { steps: false });
+  const resizeRaw = guard('viewport resizing', onHandle, (h) => h.resize);
+
+  const readFacts = async (signal: AbortSignal): Promise<void> => {
+    if (handle?.info === undefined || ended) return;
+    const bounded = AbortSignal.any([signal, AbortSignal.timeout(INFO_BUDGET_MS)]);
+    const facts = await raceAbort(() => infoRaw({ signal: bounded, timeoutMs: INFO_BUDGET_MS, origin: 'test' }), bounded, 'reading handle facts').catch(() => undefined);
+    if (facts !== undefined) environment.push(facts);
+  };
+
+  const screenAt = async (index: number, operation: EngineCall): Promise<EngineScreen> => {
+    const { screens: listed } = await listScreensRaw(operation);
+    const screen = Number.isSafeInteger(index) ? listed[index] : undefined;
+    if (screen === undefined) throw new TestError('ACTION_FAILED', `there is no tab ${String(index + 1)}: ${String(listed.length)} ${listed.length === 1 ? 'is' : 'are'} open`);
+    return checkScreen(screen);
+  };
+
+  let tabCloses: Promise<void> = Promise.resolve();
+  const closeTab = async (index: number, operation: EngineCall): Promise<void> => {
+    const startedMs = Date.now();
+    const ahead = tabCloses;
+    const turn = (async () => {
+      const { call, done } = engineCall(operation);
+      try {
+        const { signal } = call;
+        await withAbort(ahead, signal, () => (signal.reason instanceof EngineError ? signal.reason : new EngineError('CANCELLED', 'closing a tab cancelled', { retryable: false })));
+      } finally {
+        done();
+      }
+      const { screens: listed } = await listScreensRaw(leftSince(operation, startedMs));
+      if (listed.length <= 1) throw new TestError('ACTION_FAILED', 'the last open tab cannot be closed');
+      const screen = Number.isSafeInteger(index) ? listed[index] : undefined;
+      if (screen === undefined) throw new TestError('ACTION_FAILED', `there is no tab ${String(index + 1)}: ${String(listed.length)} are open`);
+      await closeScreenRaw(leftSince(operation, startedMs), { id: checkScreen(screen).id });
+      memories.delete(screen.id);
+    })();
+    tabCloses = Promise.allSettled([ahead, turn]).then(() => undefined);
+    await turn;
+  };
 
   const app: SessionApp = {
-    open: guard('navigation', engine?.session?.open),
-    openLink: guard('app links', engine?.session?.openLink),
-    back: guard('back navigation', engine?.session?.back),
-    resize: guard('viewport resizing', engine?.session?.resize),
-    switchTab: guard('tab switching', engine?.session?.switchTab),
-    closeTab: guard('tab closing', engine?.session?.closeTab),
-    restart: guard('app restart', engine?.session?.restart),
-    reset: guard('app state reset', engine?.session?.reset),
+    get hasOpen() {
+      return handle?.openApp !== undefined;
+    },
+    open: guard('opening the app', onHandle, (h) => h.openApp, { bound: true }),
+    close: guard('closing the app', onHandle, (h) => h.closeApp),
+    navigate: (url, operation, extra) => navigateRaw(operation, extra === undefined ? { url } : { url, options: extra }),
+    back: guard('back navigation', onHandle, (h) => h.back),
+    resize: (size, operation) => resizeRaw(operation, size),
+    async switchTab(index, operation) {
+      const startedMs = Date.now();
+      const { id } = await screenAt(index, operation);
+      await focusScreenRaw(leftSince(operation, startedMs), { id });
+    },
+    closeTab,
+    reset: guard('app state reset', onHandle, (h) => h.reset),
   };
 
+  let screenshots = 0;
+  let videos = 0;
+  const stopVideo = async (operation: EngineCall, stopOptions?: { readonly discard?: boolean }): Promise<readonly SessionVideoSegment[]> => {
+    const segments: readonly VideoSegment[] = await stopVideoRaw(operation);
+    const written: SessionVideoSegment[] = [];
+    for (const segment of segments) {
+      if (!('data' in segment)) {
+        written.push(segment);
+        continue;
+      }
+      if (!(segment.data instanceof Blob)) throw new EngineError('ENGINE_FAILURE', `engine ${engine.name} answered stopVideo with a segment whose data is not a Blob`, { retryable: false });
+      if (stopOptions?.discard === true) continue;
+      videos += 1;
+      const relative = path.join('video', `${String(videos).padStart(3, '0')}${baseMediaType(segment.data) === 'video/mp4' ? '.mp4' : '.webm'}`);
+      try {
+        await mkdir(path.join(artifactsDir, 'video'), { recursive: true });
+        await writeBlob(path.join(artifactsDir, relative), segment.data, { signal: operation.signal });
+      } catch (cause) {
+        await Promise.all(
+          written.flatMap((entry) => 'path' in entry ? [rm(path.join(artifactsDir, entry.path), { force: true }).catch(() => undefined)] : []),
+        );
+        throw cause;
+      }
+      written.push({ path: relative, startedAt: segment.startedAt });
+    }
+    return written;
+  };
+  const startVideo = (operation: SessionCall): Promise<void> => startVideoRaw(operation);
+  const screenshot = async (label: string | undefined, operation: SessionCall, screenshotOptions?: EngineScreenshotOptions): Promise<string> => {
+    const png = await screenshotRaw(operation, screenshotOptions ?? {});
+    if (!(png instanceof Blob) || png.size === 0) throw new EngineError('ENGINE_FAILURE', `engine ${engine.name} answered a screenshot with something other than a non-empty PNG Blob`, { retryable: false });
+    const bytes = new Uint8Array(await png.arrayBuffer());
+    screenshots += 1;
+    const named = label === undefined || options.redact === undefined ? label : options.redact(label);
+    const relative = path.join('screenshots', `${String(screenshots).padStart(3, '0')}-${fileLabel(named, 'screenshot')}.png`);
+    await mkdir(path.join(artifactsDir, 'screenshots'), { recursive: true });
+    await writeFile(path.join(artifactsDir, relative), bytes);
+    return relative;
+  };
   const artifacts: SessionArtifacts = {
-    screenshot: guard('screenshots', engine?.artifacts?.screenshot),
-    ...(engine?.artifacts?.startVideo === undefined || engine.artifacts.stopVideo === undefined
-      ? {}
-      : {
-          startVideo: guard('video recording', engine.artifacts.startVideo),
-          stopVideo: guard('video recording', engine.artifacts.stopVideo),
-        }),
+    get screenshot() {
+      return handle?.artifacts === undefined ? undefined : screenshot;
+    },
+    get startVideo() {
+      return declared.video ? startVideo : undefined;
+    },
+    get stopVideo() {
+      return declared.video ? stopVideo : undefined;
+    },
   };
 
   let ended = false;
   let screenSink: ((observation: Observation) => void) | undefined;
   let screenRevision = 0;
-  /** Hands one screen to the trace; a sink that throws never fails what the session was doing. */
   const traced = options.traced === true;
   const showScreen = (observation: Observation): void => {
     if (!traced) return;
     try {
       screenSink?.(observation);
     } catch {
-      // The trace is a reader; it never fails an action.
+    }
+  };
+  const appLog = createAppLogRoute();
+  const downloads = createDownloadRoute((cause) => {
+    if (unkeptDownloads.length < MAX_UNSETTLED) unkeptDownloads.push(cause);
+  });
+  const environment = createEnvironmentFacts();
+  const pending = new PendingErrors();
+  const unkeptDownloads: unknown[] = [];
+
+  let closing: Promise<void> | undefined;
+  const disposeHandle = async (operation: EngineCall): Promise<void> => {
+    if (handle === undefined) return;
+    const current = handle;
+    const { call, done } = engineCall(operation);
+    let unkept: { readonly failure: unknown } | undefined;
+    try {
+      try {
+        await raceAbort(downloads.settled(), call.signal, 'keeping the session\'s downloads');
+      } catch (cause) {
+        unkept = { failure: cause };
+      }
+      try {
+        await current.dispose({ signal: call.signal, timeoutMs: call.timeoutMs });
+      } catch (cause) {
+        normalize(cause, 'disposing the handle');
+      }
+    } finally {
+      done();
+    }
+    if (unkept !== undefined) throw unkept.failure;
+  };
+
+  const pushScreen = (snapshot: EngineSnapshot): void => {
+    if (screenSink === undefined || !isEngineSnapshot(snapshot) || snapshot.treeUnavailable === true) return;
+    screenRevision += 1;
+    const minted = `${SCREEN_REVISION_PREFIX}${screenRevision}`;
+    showScreen({
+      kind: 'semantic',
+      root: { ...snapshot.root.ref, revision: minted },
+      revision: minted,
+      capturedAt: new Date().toISOString(),
+      ...(snapshot.location === undefined ? {} : { location: snapshot.location }),
+      viewport: snapshot.viewport,
+      redaction: { secureNodeCount: countSecure(snapshot.root), maskedRegionCount: 0 },
+      tree: stampRevision(snapshot.root, minted),
+      truncated: snapshot.truncated === true,
+    });
+  };
+
+  const redacted = <T extends SessionEvent>(event: T): T => {
+    if (options.redact === undefined) {
+      return event;
+    }
+
+    registerProviderKeys(process.env);
+    return redactHeardEvent(event, options.redact);
+  };
+  const tellRedacted = (event: SessionEvent): void => {
+    if (options.onEvent !== undefined) tell(options.onEvent, event);
+  };
+  const hear = (event: SessionEvent): void => {
+    if (options.onEvent !== undefined) tellRedacted(redacted(event));
+  };
+  const route = (event: EngineEvent): void => {
+    if (typeof event !== 'object' || event === null) return;
+    switch (event.type) {
+      case 'notice': {
+        const message: unknown = event.message;
+        hear({ type: 'notice', message: String(message) });
+        return;
+      }
+      case 'error':
+        pending.report(event.error);
+        hear({ type: 'error', error: event.error });
+        return;
+      case 'console':
+      case 'pageError': {
+        const accepted = acceptLogEvent(event);
+        if (accepted === undefined) return;
+        const safe = redacted(accepted);
+        appLog.push(logEventEntry(safe));
+        tellRedacted(safe);
+        return;
+      }
+      case 'network':
+      case 'system': {
+        const safe = redacted(event);
+        const entry = appLogEntry(safe);
+        if (entry !== undefined) appLog.push(options.redact === undefined ? entry : { ...entry, text: options.redact(entry.text) });
+        tellRedacted(safe);
+        return;
+      }
+      case 'navigation': {
+        const safe = redacted(event);
+        appLog.navigated(safe.line);
+        tellRedacted(safe);
+        return;
+      }
+      case 'download':
+        if (!(event.data instanceof Blob)) return;
+        downloads.push({ data: event.data, ...(typeof event.suggestedFilename === 'string' ? { suggestedFilename: event.suggestedFilename } : {}) });
+        return;
+      case 'snapshot':
+        if (traced) pushScreen(event.snapshot);
+        return;
     }
   };
 
+  const listWindows = async (operation: SessionCall): Promise<EngineScreenList> => {
+    const list = await retryListing(listScreensRaw, operation);
+    const listed = list.screens.map(checkScreen);
+    forgetClosedScreens(list);
+    const first = listed.findIndex((screen) => screen.id === list.primaryId);
+    return first <= 0 ? list : { ...list, screens: [listed[first]!, ...listed.slice(0, first), ...listed.slice(first + 1)] };
+  };
+
+  const captureState = (operation: EngineCall): Promise<EngineStorageData> => storageGetRaw(operation);
+  const restoreState = (state: EngineStorageData, operation: SessionCall): Promise<void> => storageSetRaw(operation, state);
+
   const session: TargetSession = {
-    verbs: declaredVerbs(engine),
-    actions,
-    pointerActions,
-    tapModifiers,
-    measuresViewport: engine?.viewportIntersection !== undefined,
+    get verbs() {
+      return declared.verbs;
+    },
+    get actions() {
+      return declared.actions;
+    },
+    get pointerActions() {
+      return declared.pointerActions;
+    },
+    get tapModifiers() {
+      return handle?.actions?.modifiers === true;
+    },
+    get domClasses() {
+      return handle?.domClasses === true;
+    },
+    get reportsLogs() {
+      return handle?.logs === true;
+    },
+    get reportsErrors() {
+      return handle?.errors === true;
+    },
+    get measuresViewport() {
+      return handle?.measureViewportIntersection !== undefined;
+    },
     app,
     artifacts,
-    appLog: createAppLogRoute(),
+    appLog,
     screens: {
       traced,
-      push(snapshot) {
-        if (screenSink === undefined || !isEngineSnapshot(snapshot) || snapshot.treeUnavailable === true) return;
-        screenRevision += 1;
-        const minted = `${SCREEN_REVISION_PREFIX}${screenRevision}`;
-        showScreen({
-          kind: 'semantic',
-          root: { ...snapshot.root.ref, revision: minted },
-          revision: minted,
-          capturedAt: new Date().toISOString(),
-          ...(snapshot.location === undefined ? {} : { location: snapshot.location }),
-          viewport: snapshot.viewport,
-          redaction: { secureNodeCount: countSecure(snapshot.root), maskedRegionCount: 0 },
-          tree: stampRevision(snapshot.root, minted),
-          truncated: snapshot.truncated === true,
-        });
-      },
+      push: pushScreen,
       route(sink) {
         screenSink = sink;
       },
     },
-    environment: createEnvironmentFacts(),
-    ...(engine?.state === undefined
-      ? {}
-      : {
-          captureState: guard('state capture', engine.state.capture),
-          restoreState: guard('state restore', engine.state.restore),
-        }),
+    environment,
+    downloads,
+    throwPending: () => pending.throwFirst(),
+    verify: (operation, run) => pending.step(operation, run, true),
+    get captureState() {
+      return handle?.storage === undefined ? undefined : captureState;
+    },
+    get restoreState() {
+      return handle?.storage === undefined ? undefined : restoreState;
+    },
     async observe(operation, observeOptions) {
-      const snapshot = await observeRaw(
-        operation,
-        {
-          ...(observeOptions?.pixels === true ? { pixels: true } : {}),
-          ...(observeOptions?.pixelFallback === true ? { pixelFallback: true } : {}),
-          ...(observeOptions?.comparable === true ? { comparable: true } : {}),
-        },
-      );
+      const snapshot = await observeRaw(operation, {
+        ...(observeOptions?.pixels === true ? { pixels: true } : {}),
+        ...(observeOptions?.pixelFallback === true ? { pixelFallback: true } : {}),
+        ...(observeOptions?.comparable === true ? { comparable: true } : {}),
+        ...(observeOptions?.fullPage === true ? { fullPage: true } : {}),
+        ...(observeOptions?.scale === undefined ? {} : { scale: observeOptions.scale }),
+      });
+      const tabs = observedTabs(snapshot.screens);
       const minted = `${OBSERVE_REVISION_PREFIX}${revision + 1}`;
       const metadata = {
         root: { ...snapshot.root.ref, revision: minted },
         revision: minted,
         capturedAt: new Date().toISOString(),
         ...(snapshot.location === undefined ? {} : { location: snapshot.location }),
-        ...(validTabs(snapshot.tabs) ? { tabs: { count: snapshot.tabs.count, active: snapshot.tabs.active } } : {}),
+        ...(tabs === undefined ? {} : { tabs }),
         viewport: snapshot.viewport,
         redaction: {
           secureNodeCount: countSecure(snapshot.root),
@@ -420,134 +625,217 @@ export function createEngineSession(options: EngineSessionOptions): TargetSessio
         if (Object.keys(snapshot.root).some((key) => key !== 'ref')) {
           throw new EngineError('INVALID_STATE', 'an unavailable semantic tree must contain only the stable root reference', { retryable: false });
         }
-        located.clear();
+        const pixels = screenPixels(snapshot.pixels, snapshot.viewport);
+        memory(operation).located.clear();
         revision += 1;
-        root = metadata.root;
-        return { ...metadata, kind: 'pixels', pixels: snapshot.pixels };
+        memory(operation).root = metadata.root;
+        return { ...metadata, kind: 'pixels', pixels };
       }
-      revision += 1;
-      root = metadata.root;
-      // Pixels stay only when their masked regions cover every secure node.
-      // Pixels or a count the engine answered a pixels request with, short of
-      // that proof, are marked instead, so no reader of the observation checks
-      // it again. A count with no pixels is the engine withholding them itself,
-      // even when the tree it read shows no secure node: a tree read only in
-      // part can leave one out. An unavailable tree above has no secure node
-      // to count, so its fallback pixels rest on the engine's own proof.
       const captured = observeOptions?.pixels === true && (snapshot.pixels !== undefined || snapshot.maskedRegionCount !== undefined);
       const proven = snapshot.pixels !== undefined && pixelsProvenMasked(metadata.redaction);
+      const pixels = proven ? screenPixels(snapshot.pixels, snapshot.viewport) : undefined;
+      revision += 1;
+      memory(operation).root = metadata.root;
       const observation: Observation = {
         ...metadata,
         kind: 'semantic',
         tree: stampRevision(snapshot.root, minted),
         truncated: snapshot.truncated === true,
         ...(snapshot.keyboardVisible === undefined ? {} : { keyboardVisible: snapshot.keyboardVisible }),
-        ...(snapshot.pixels === undefined || !proven ? {} : { pixels: snapshot.pixels }),
+        ...(pixels === undefined ? {} : { pixels }),
         ...(captured && !proven ? { pixelsWithheld: 'MASKING_UNPROVEN' as const } : {}),
       };
       showScreen(observation);
       return observation;
     },
-    async locate(expression, operation) {
-      // An engine answers `visible` inside scopes, filters, and indices, where
-      // only it can; the harness holds a top-level query to the same predicate
-      // so a direct query never resolves to a node its own state calls hidden.
-      const nodes = (await locateRaw(expression, operation)).filter(
-        (node) =>
-          !(expression.kind === 'query' && expression.query.visible === true) ||
-          node.states?.hidden !== true,
-      );
+    async locateNodes(expression, operation) {
+      const nodes = await locateRaw(operation, expression);
+      const visible = expression.kind === 'query' && expression.query.visible === true;
       locateRevision += 1;
       const locateRev = `${LOCATE_REVISION_PREFIX}${locateRevision}`;
-      const refs: NodeRef[] = [];
+      const stamped: SemanticNode[] = [];
+      const { located } = memory(operation);
       for (const node of nodes) {
-        const stamped = stampRevision(node, locateRev);
-        located.delete(stamped.ref.id);
-        located.set(stamped.ref.id, stamped);
-        refs.push(stamped.ref);
+        if (visible && node.states?.hidden === true) continue;
+        const { children: _children, ...match } = node;
+        match.ref = { id: node.ref.id, revision: locateRev };
+        stamped.push(match);
+        located.delete(node.ref.id);
+        located.set(node.ref.id, locateRev);
       }
-      // The refs just added are the newest, so pruning oldest-first down to
-      // this locate's size never evicts them; reading them back as a set works.
-      const keep = Math.max(MAX_LOCATED_REFS, refs.length);
+      const keep = Math.max(MAX_LOCATED_REFS, stamped.length);
       for (const oldest of located.keys()) {
         if (located.size <= keep) break;
         located.delete(oldest);
       }
-      return refs;
+      return stamped;
     },
-    async read(ref) {
-      if (engine?.locate === undefined) unsupported('locators (screen)');
-      const node = located.get(ref.id);
-      if (node === undefined || node.ref.revision !== ref.revision) throw stale(ref);
-      return node;
-    },
-    readStyle: readStyleRaw,
     async viewportIntersection(ref, operation) {
-      rejectSupersededLocate(ref);
-      return checkIntersection(await viewportIntersectionRaw(ref, operation), engine?.name ?? targetName);
+      rejectSupersededLocate(ref, operation);
+      return checkIntersection(await viewportIntersectionRaw(operation, ref), engine.name);
     },
     async perform(ref, action, operation) {
-      if (!actions.has(action.kind)) unsupported(`the "${action.kind}" action`);
-      if ('modifiers' in action && action.modifiers !== undefined && !tapModifiers) {
+      if (!declared.actions.has(action.kind)) unsupported(`the "${action.kind}" action`);
+      if ('modifiers' in action && action.modifiers !== undefined && !session.tapModifiers) {
         unsupported(`modifiers on the "${action.kind}" action`);
       }
       if (action.kind === 'press') requireKey(action.key);
-      rejectSupersededLocate(ref);
-      if (action.kind === 'dragTo') rejectSupersededLocate(action.target);
-      await performRaw(ref, action, operation);
+      rejectSupersededLocate(ref, operation);
+      if (action.kind === 'dragTo') rejectSupersededLocate(action.target, operation);
+      await performRaw(operation, ref, action);
     },
-    async swipe(direction, momentum, operation) {
-      if (!actions.has('swipe')) unsupported('swipe gestures');
-      const swipe = { kind: 'swipe', direction, ...(momentum === undefined ? {} : { momentum }) } as const;
-      if (root !== undefined) return performRaw(root, swipe, operation);
+    async swipe(swipe, operation) {
+      if (!declared.actions.has('swipe')) unsupported('swipe gestures');
+      const { root } = memory(operation);
+      if (root !== undefined) return performRaw(operation, root, swipe);
       const startedMs = Date.now();
       const observed = (await session.observe(operation)).root;
-      await performRaw(observed, swipe, leftSince(operation, startedMs));
+      await performRaw(leftSince(operation, startedMs), observed, swipe);
     },
     async rootRef(operation) {
-      return root ?? (await session.observe(operation)).root;
+      return memory(operation).root ?? (await session.observe(operation)).root;
     },
     async performAt(point, action, operation) {
-      if (!pointerActions.has(action.kind)) unsupported(`the "${action.kind}" action at a point`);
-      await performAtRaw(point, action, operation);
+      if (!declared.pointerActions.has(action.kind)) unsupported(`the "${action.kind}" action at a point`);
+      await performAtRaw(operation, point, action);
+    },
+    windows: {
+      get addressable() {
+        return handle?.screens !== undefined;
+      },
+      get opens() {
+        return handle?.screens?.open !== undefined;
+      },
+      list: listWindows,
+      focus: (id, operation) => focusScreenRaw(operation, { id }),
+      async close(id, operation) {
+        await closeScreenRaw(operation, { id });
+        memories.delete(id);
+      },
+      open: async (operation) => checkScreen(await openScreenRaw(operation)),
+      get hasUrl() {
+        return handle?.screens?.url !== undefined;
+      },
+      url: guard('screen URL', (h) => h.screens, (screens) => screens.url, { bound: true }),
+      async title(operation) {
+        if (handle?.screens?.title !== undefined) return screenTitle(operation);
+        const listed = await listWindows(operation);
+        const { screenId } = operation;
+        const id = screenId === FIRST_SCREEN ? listed.primaryId : screenId ?? listed.activeId;
+        const found = listed.screens.find((each) => each.id === id);
+        if (found === undefined) throw new TestError('ACTION_FAILED', 'the screen has closed; context.screens() lists the open ones');
+        return found.title;
+      },
     },
     keyboard: {
-      type: guard('keyboard input', engine?.keyboard?.type),
+      type: (text, typeOptions, operation) => typeRaw(operation, { text, ...(typeOptions.replace ? { replace: true } : {}) }),
       press: (key, operation) => {
         requireKey(key);
-        return guard('keyboard input', engine?.keyboard?.press)(key, operation);
+        return pressRaw(operation, { key });
       },
-      dismiss: guard('keyboard dismissal', engine?.keyboard?.dismiss),
+      dismiss: guard('keyboard dismissal', (h) => h.keyboard, (keyboard) => keyboard.dismiss),
     },
-    settle: guard('attempt settle', async (operation) => {
-      await engine?.settleAttempt?.({ signal: operation.signal, timeoutMs: operation.timeoutMs });
-    }),
-    // The engine outlives the attempt; only the per-attempt isolation ends
-    // here, exactly once. dispose() belongs to the worker.
-    close: guard('attempt end', async (operation) => {
-      if (ended) return;
+    async settle(operation, settlement) {
+      let flushed: { readonly failure: unknown } | undefined;
+      if (handle?.flush !== undefined && !pending.waiting) {
+        try {
+          await flushRaw(operation);
+        } catch (cause) {
+          flushed = { failure: cause };
+        }
+      }
+      await downloads.settled();
+      if (settlement?.refreshFacts !== false) await readFacts(operation.signal);
+      const reported = pending.drain();
+      if (reported !== undefined) throw reported.error;
+      if (unkeptDownloads.length > 0) throw unkeptDownloads.shift();
+      if (flushed !== undefined) throw flushed.failure;
+    },
+    extend(step, screen) {
+      const current = requireHandle();
+      if (current.extend === undefined) return undefined;
+      const extension = checkExtension(current.extend(pendingFirst(step), screen), engine.name);
+      return withScreenSteps(extension, pendingFirst);
+    },
+    close(operation) {
       ended = true;
-      await engine?.endAttempt?.({ signal: operation.signal, timeoutMs: operation.timeoutMs });
-    }),
+      closing ??= disposeHandle(operation);
+      return closing;
+    },
   };
-  return session;
+
+  return {
+    session,
+    async open(runtime, openOptions) {
+      if (ended) throw new EngineError('INVALID_STATE', `the session on target "${targetName}" is already closed`, { retryable: false });
+      if (handle !== undefined) throw new EngineError('INVALID_STATE', `the session on target "${targetName}" is already open`, { retryable: false });
+      let opened: unknown;
+      try {
+        opened = await runtime.launch({
+          ...(openOptions.overrides === undefined ? {} : { overrides: openOptions.overrides }),
+          ...(openOptions.id === undefined ? {} : { id: openOptions.id }),
+          ...(openOptions.basicAuth === undefined ? {} : { basicAuth: openOptions.basicAuth }),
+          ...(traced ? { traced: true } : {}),
+          ...(options.onTiming === undefined ? {} : { onTiming: options.onTiming }),
+          onEvent: route,
+          signal: openOptions.signal,
+        });
+      } catch (cause) {
+        return normalize(cause, `opening a handle on engine ${engine.name}`);
+      }
+      if (typeof opened !== 'object' || opened === null || typeof (opened as { dispose?: unknown }).dispose !== 'function') {
+        throw new EngineError('ENGINE_FAILURE', `engine ${engine.name} launched a handle without dispose()`, { retryable: false });
+      }
+      const opening = opened as EngineSessionHandle;
+      if (ended) {
+        await disposeLate(opening);
+        throw new EngineError('INVALID_STATE', `the session on target "${targetName}" closed while its handle was opening`, { retryable: false });
+      }
+      handle = opening;
+      let problem: string | undefined;
+      try {
+        problem = handleShapeProblem(opening);
+      } catch (cause) {
+        problem = `could not be read: ${errorMessage(cause)}`;
+      }
+      if (problem !== undefined) {
+        throw new EngineError('ENGINE_FAILURE', `engine ${engine.name} opened a handle that ${problem}`, { retryable: false });
+      }
+      declared = declaredOf(opening);
+      await readFacts(openOptions.signal);
+      if (ended) {
+        throw new EngineError('INVALID_STATE', `the session on target "${targetName}" closed while its handle was opening`, { retryable: false });
+      }
+    },
+  };
 }
 
-/**
- * An engine's `viewportIntersection` answer, held to the contract: a matcher
- * must never pass on a ratio outside 0 to 1, a missing verdict, or a ratio
- * that contradicts the verdict (`{ intersects: false, ratio: 1 }`).
- */
-function checkIntersection(value: ViewportIntersection, engineName: string): ViewportIntersection {
-  const { intersects, ratio } = (value ?? {}) as Partial<Record<keyof ViewportIntersection, unknown>>;
-  const validRatio =
-    ratio === undefined || (typeof ratio === 'number' && ratio >= 0 && ratio <= 1 && ratio > 0 === intersects);
-  if (typeof intersects !== 'boolean' || !validRatio) {
-    throw new EngineError(
-      'ENGINE_FAILURE',
-      `engine ${engineName} returned an invalid viewport intersection: intersects must be a boolean, and ratio a number from 0 to 1 that is above 0 exactly when intersects is true`,
-      { retryable: false },
-    );
-  }
-  return ratio === undefined ? { intersects } : { intersects, ratio };
+interface Declared {
+  readonly verbs: ReadonlySet<GrammarVerb>;
+  readonly actions: ReadonlySet<LocatorActionKind>;
+  readonly pointerActions: ReadonlySet<PointerActionKind>;
+  readonly video: boolean;
 }
+
+const NOTHING_DECLARED: Declared = { verbs: new Set(), actions: new Set(), pointerActions: new Set(), video: false };
+
+function declaredOf(handle: EngineSessionHandle): Declared {
+  return {
+    verbs: declaredVerbs(handle),
+    actions: new Set(handle.actions?.kinds ?? []),
+    pointerActions: new Set(handle.pointerActions?.kinds ?? []),
+    video: handle.artifacts?.startVideo !== undefined && handle.artifacts.stopVideo !== undefined,
+  };
+}
+
+async function inMemory(state: EngineStorageData): Promise<EngineStorageData> {
+  const bytes = await state.data.arrayBuffer();
+  return { ...state, data: new Blob([bytes], { type: state.data.type }) };
+}
+
+async function disposeLate(handle: EngineSessionHandle): Promise<void> {
+  const options: EngineDisposeOptions = { signal: AbortSignal.timeout(LATE_HANDLE_DISPOSE_MS), timeoutMs: LATE_HANDLE_DISPOSE_MS };
+  await handle.dispose(options).catch(() => undefined);
+}
+
+const LATE_HANDLE_DISPOSE_MS = 10_000;

@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { main } from '../../src/cli.ts';
 
-/** Runs `e2e-web` with recorded output and a fake Playwright CLI that exits with `exitCode`. */
 async function run(args: readonly string[], exitCode = 0) {
   const calls: (readonly string[])[] = [];
   let stdout = '';

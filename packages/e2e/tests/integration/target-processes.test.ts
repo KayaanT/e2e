@@ -2,7 +2,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { RunEvent } from '../../src/run/events.ts';
-import type { Target, TargetApp } from '@e2e-dev/core/lib/types';
+import type { TargetApp } from '../../src/types/project.ts';
+import type { Target } from '../../src/types/project.ts';
 import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { freePort } from '../helpers/free-port.ts';
 import { createProject, runExisting } from '../helpers/run-project.ts';
@@ -16,22 +17,19 @@ test('selected test', async () => {});
   ...STARTUP_SCRIPTS,
 };
 
-/** Two targets sharing one app command and a third whose command must stay stopped. */
 function targets(port: number): Target[] {
   const app: TargetApp = { url: `http://127.0.0.1:${port}`, command: { executable: process.execPath, args: ['server.cjs', String(port)] } };
   return [
     {
       name: 'unused',
-      platform: 'fake',
       engine: createFakeEngine().engine,
       app: { url: 'http://127.0.0.1:1', command: { executable: process.execPath, args: ['service.cjs', 'unused-command'] } },
     },
-    { name: 'selected-a', platform: 'fake', engine: createFakeEngine().engine, app },
-    { name: 'selected-b', platform: 'fake', engine: createFakeEngine().engine, app },
+    { name: 'selected-a', engine: createFakeEngine().engine, app },
+    { name: 'selected-b', engine: createFakeEngine().engine, app },
   ];
 }
 
-/** The target names `run-started` carried, which the list reporter prints in its header. */
 function startedTargets(events: readonly RunEvent[]): readonly string[] | undefined {
   const started = events.find((event) => event.type === 'run-started');
   return started?.type === 'run-started' ? started.targets : undefined;
@@ -92,7 +90,7 @@ require('node:http').createServer((_request, response) => response.end('ready'))
     try {
       const outcome = await runExisting(project, {
         appUrl: url,
-        config: { targets: [{ name: 'fake', platform: 'fake', engine: createFakeEngine().engine, app }] },
+        config: { targets: [{ name: 'fake', engine: createFakeEngine().engine, app }] },
         runOptions: { env: { ...process.env, CI: '', E2E_TEST_RUN_VALUE: 'per-run' } },
       });
       expect(outcome.report.run.errors).toEqual([]);

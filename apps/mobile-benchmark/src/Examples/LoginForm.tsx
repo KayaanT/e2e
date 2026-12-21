@@ -10,10 +10,6 @@ export default function LoginForm() {
   const [error, setError] = useState<string | null>(null);
   const [loggedIn, setLoggedIn] = useState(false);
 
-  /**
-   * Validates the credentials against the hardcoded benchmark account and
-   * moves the screen into the logged-in success state on match.
-   */
   const handleSubmit = () => {
     if (!email.includes("@")) {
       setError("Enter a valid email address");

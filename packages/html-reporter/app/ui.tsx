@@ -1,8 +1,3 @@
-/**
- * The design system pieces the page uses, copied from e2e-site's
- * apps/design-system (`Logo`, `Tag`), and its icons, which are Lucide's.
- */
-
 import {
   ArrowLeft,
   Check,
@@ -43,7 +38,6 @@ const ICONS = {
 
 export type IconName = keyof typeof ICONS;
 
-/** A Lucide icon at 16px in `currentColor`. Decorative unless `label` names it. */
 export function Icon({ name, label }: { name: IconName; label?: string }) {
   const Glyph = ICONS[name];
   return (
@@ -66,7 +60,6 @@ const LOGOTYPE = [
   [26.94, 122.57, 82.4, 19.05], [145.32, 122.57, 113.33, 19.05], [297.82, 122.57, 82.43, 19.05],
 ] as const;
 
-/** The e2e logotype, filled with `currentColor`; size it by width or height. */
 export function Logo({ className }: { className: string }) {
   return (
     <svg viewBox="0 0 407 142" fill="currentColor" className={className} role="img" aria-label="e2e">
@@ -95,7 +88,6 @@ function resultTone(status: ResultStatus): Tone {
 
 const STEP_TONE: Record<Step['status'], Tone> = { passed: 'passed', failed: 'failed', blocked: 'failed', 'timed-out': 'failed', cancelled: 'skipped' };
 
-/** A result or attempt status as a colored icon, named for screen readers unless a `StatusTag` beside it already says it. */
 export function StatusIcon({ status, named = true }: { status: ResultStatus; named?: boolean }) {
   const tone = resultTone(status);
   return (
@@ -114,13 +106,14 @@ export function StepStatusIcon({ status }: { status: Step['status'] }) {
   );
 }
 
-/** Which edge of its tag a hint lines up with; tags near the right of the page use `end` so the hint stays on screen. */
+function tagColor(tone: Tone | 'mint' | undefined): string {
+  if (tone === undefined) return 'bg-shade-700 text-shade-300';
+  if (tone === 'mint') return 'bg-mint/15 text-mint';
+  return `bg-current/15 ${TONE_TEXT[tone]}`;
+}
+
 type HintAlign = 'start' | 'end';
 
-/**
- * The design system's tag: a caption-size chip. `tone` tints it with a status
- * color; `hint` explains it in a tooltip on hover, and to screen readers.
- */
 export function Tag({
   children,
   tone,
@@ -132,8 +125,7 @@ export function Tag({
   hint?: string | undefined;
   align?: HintAlign;
 }) {
-  const color =
-    tone === undefined ? 'bg-shade-700 text-shade-300' : tone === 'mint' ? 'bg-mint/15 text-mint' : `bg-current/15 ${TONE_TEXT[tone]}`;
+  const color = tagColor(tone);
   if (hint === undefined) return <span className={`e2e-tag ${color}`}>{children}</span>;
   return (
     <span className={`e2e-tag group/tag relative cursor-help ${color}`} aria-description={hint}>
@@ -148,7 +140,6 @@ export function Tag({
   );
 }
 
-/** What a status means, for the ones whose name alone does not say. */
 const STATUS_HINT: Partial<Record<ResultStatus, string>> = {
   flaky: 'Failed at first, then passed on a retry.',
   'timed-out': 'Ran past its time limit and was stopped.',

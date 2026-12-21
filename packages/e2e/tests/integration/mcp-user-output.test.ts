@@ -1,13 +1,3 @@
-/**
- * `e2e mcp` with user code that prints a configured secret: the config's
- * top-level code and a project tool writing to stdout and stderr. Stdout is
- * the protocol stream, so what they write there must land on stderr and the
- * protocol must keep working; either way the secret never reaches stderr in
- * the clear. A config that prints a secret and then fails to load has no
- * secrets anyone knows, so what it printed is withheld, not passed on raw.
- * An error nobody caught is logged redacted, and the server shuts down.
- */
-
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +14,7 @@ const TOKEN = 'user-output-token-42';
 const KIOSK = `import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 export const kiosk = createFakeEngine({
+  platform: 'kiosk',
   tree: { ref: { id: 'root', revision: '' }, role: 'root', children: [
     { ref: { id: 'k-1', revision: '' }, role: 'button', name: 'Start order', states: { hidden: false } },
   ] },
@@ -39,7 +30,7 @@ const token = '${TOKEN}';
 console.log(\`config top level: \${token}\`);
 
 export default {
-  targets: [{ name: 'kiosk', platform: 'kiosk', engine: kiosk.engine }],
+  targets: [{ name: 'kiosk', engine: kiosk.engine, app: { url: 'http://127.0.0.1:4599' } }],
   secrets: { apiToken: token },
   agents: { default: {
     tools: {
@@ -79,17 +70,14 @@ console.log(\`broken config: \${token}\`);
 throw new Error('config refuses to load');
 `;
 
-/** A provider key only `.env` holds, which a config loads and then quotes in its failure. */
 const DOTENV_KEY = `gsk-mcp-dotenv-${randomBytes(12).toString('hex')}`;
 
 const DOTENV_CONFIG = `process.loadEnvFile('.env');
 throw new Error('config failed with ' + process.env.GROQ_API_KEY);
 `;
 
-/** Another key, in a file of its own, so neither case can register the other's key first. */
 const INVALID_KEY = `gsk-mcp-invalid-${randomBytes(12).toString('hex')}`;
 
-/** A config that loads that key and exports it where a target belongs, which the config check quotes. */
 const DOTENV_INVALID_CONFIG = `process.loadEnvFile('invalid.env');
 export default { targets: [process.env.MISTRAL_API_KEY] };
 `;
@@ -128,7 +116,7 @@ describe('e2e mcp redacts what user code prints', { timeout: 120_000 }, () => {
     });
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: [CLI, 'mcp', '--headless'],
+      args: [CLI, 'mcp'],
       cwd: project.dir,
       env: Object.fromEntries(Object.entries({ ...(process.env as Record<string, string>), CI: '' }).filter(([name]) => name !== 'GROQ_API_KEY' && name !== 'MISTRAL_API_KEY')),
       stderr: 'pipe',
@@ -176,7 +164,6 @@ describe('e2e mcp redacts what user code prints', { timeout: 120_000 }, () => {
     const leaked = await invoke('call', { tool: 'leak' });
     expect(leaked.isError, leaked.text).toBe(false);
     expect(leaked.text).toBe('printed');
-    // The line printed without a newline is released when its call ends.
     await vi.waitFor(() => expect(stderr).toContain('tool stdout no newline: <secret:apiToken>'));
     const stray = await invoke('call', { tool: 'stray' });
     expect(stray.text).toBe('rejected');

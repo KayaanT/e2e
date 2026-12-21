@@ -1,29 +1,11 @@
-/**
- * Free ports for app URLs declared with port 0. The runner picks them once,
- * after the config loads and before anything spawns, and hands the
- * assignments (`config.ports`, by target name) to every worker in its
- * bootstrap, so each process resolves the same app URLs from the same file.
- */
-
 import net from 'node:net';
-import { assignPorts, type ResolvedConfig, type ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
+import { assignPorts, type ResolvedConfig, type ResolvedTarget } from '../config/project.ts';
 import { ConfigurationError, errorMessage } from '@e2e-dev/core/lib/internal/errors';
 
-/**
- * The config with a free port assigned to every target whose URL asked for
- * one and has none yet; the same config when none did. Every port is held
- * until all are chosen, so two targets never receive the same one. A
- * loopback host this machine cannot bind is a bad app URL, reported before
- * anything starts.
- */
 export async function allocateAppPorts<Config extends ResolvedConfig>(config: Config): Promise<Config> {
   return allocatePorts(config, config.targets);
 }
 
-/**
- * A port for one target alone, for a session that opens it and must not
- * fail on another target's URL. Returns the config and the target as it now reads.
- */
 export async function allocateTargetPorts<Config extends ResolvedConfig>(config: Config, target: ResolvedTarget): Promise<{ config: Config; target: ResolvedTarget }> {
   const allocated = await allocatePorts(config, [target]);
   return { config: allocated, target: allocated.targets.find((candidate) => candidate.name === target.name)! };
@@ -57,12 +39,10 @@ async function allocatePorts<Config extends ResolvedConfig>(config: Config, amon
   return assignPorts(config, ports);
 }
 
-/** Binds an ephemeral port on `host` and keeps it until released. */
 function reserve(host: string): Promise<net.Server> {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
     server.once('error', reject);
-    // A URL spells an IPv6 host in brackets; the socket API wants it bare.
     server.listen(0, host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host, () => resolve(server));
   });
 }

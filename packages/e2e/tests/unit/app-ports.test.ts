@@ -1,22 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { engineAppInfo } from '@e2e-dev/core/lib/config/app';
-import { assignPorts, type PortAssignments } from '@e2e-dev/core/lib/config/resolve';
+import { engineApp } from '@e2e-dev/core/lib/config/app';
+import { assignPorts, type PortAssignments } from '../../src/config/project.ts';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
-import { defineEngine } from '@e2e-dev/core/lib/engine/index';
-import type { TargetApp } from '@e2e-dev/core/lib/types';
+import { stubEngine } from '../helpers/fake-engine.ts';
+import type { TargetApp } from '../../src/types/project.ts';
 import { allocateAppPorts, allocateTargetPorts } from '../../src/run/app-ports.ts';
-import { snapshot } from '../helpers/snapshot.ts';
 
 const ROOT = '/tmp/e2e-app-ports';
 
-/** Resolves one web target per declaration, named after its key, then assigns `ports`. */
 function configOf(apps: Readonly<Record<string, TargetApp>>, ports: PortAssignments = {}) {
   const config = resolveConfig(
     {
       targets: Object.entries(apps).map(([name, app]) => ({
         name,
-        platform: 'web',
-        engine: defineEngine({ name: 'fake', version: '1.0.0', spiVersion: 1, observe: async () => snapshot([]) }),
+        engine: stubEngine('web', 'fake'),
         app,
       })),
     },
@@ -25,7 +22,6 @@ function configOf(apps: Readonly<Record<string, TargetApp>>, ports: PortAssignme
   return assignPorts(config, ports);
 }
 
-/** One target named web, with its free port assigned `port`. */
 function webOf(app: TargetApp, port?: number) {
   return configOf({ web: app }, port === undefined ? {} : { web: port });
 }
@@ -51,14 +47,14 @@ describe('an app URL on a free port', () => {
     expect(app.base).toEqual({ href: 'http://127.0.0.1:4321/shop/', origin: 'http://127.0.0.1:4321', basePath: '/shop/' });
     expect(app.portRequest).toEqual({ host: '127.0.0.1', port: 4321 });
     expect(app.readyUrl).toBe('http://127.0.0.1:4321/shop/');
-    // Engines scope injected credentials to the origin on the assigned port, never the declared :0.
-    expect(engineAppInfo(app).origin).toBe('http://127.0.0.1:4321');
-    expect(engineAppInfo(pending.targets[0]!.app).origin).toBeUndefined();
+    expect(engineApp(app).origin).toBe('http://127.0.0.1:4321');
+    expect(engineApp(app).base?.href).toBe('http://127.0.0.1:4321/shop/');
+    expect(engineApp(pending.targets[0]!.app).origin).toBeUndefined();
+    expect(engineApp(pending.targets[0]!.app).base).toBeUndefined();
     expect(app.identity).toBe(pending.targets[0]!.app.identity);
     expect(app.identity).toBe('http://127.0.0.1:0/shop/');
     expect(assigned.configDigest).toBe(pending.configDigest);
     expect(assigned.ports).toEqual({ web: 4321 });
-    // A target that named its port ignores an assignment.
     expect(webOf({ url: 'http://localhost:3000' }, 4321).targets[0]!.app.base?.origin).toBe('http://localhost:3000');
   });
 
@@ -108,7 +104,6 @@ describe('allocateAppPorts', () => {
   it('reserves a distinct free port per target and leaves the rest alone', async () => {
     const declared: Record<string, TargetApp> = {
       a: { url: 'http://127.0.0.1:0', command: { executable: 'pnpm', env: { PORT: '{port}' } } },
-      // Only IPv4 loopback is bound here: a CI host without ::1 must not fail this.
       b: { url: 'http://127.0.0.1:0', command: { executable: 'pnpm', args: ['b'] } },
       fixed: { url: 'http://127.0.0.1:3000' },
       none: {},
@@ -128,9 +123,7 @@ describe('allocateAppPorts', () => {
     expect(fixed!.base?.origin).toBe('http://127.0.0.1:3000');
     expect(none!.base).toBeUndefined();
     expect(allocated.configDigest).toBe(config.configDigest);
-    // Nothing left to assign: the config passes through untouched.
     expect(await allocateAppPorts(allocated)).toBe(allocated);
-    // A worker handed the same ports resolves the same URLs.
     expect(configOf(declared, allocated.ports).targets.map((target) => target.app)).toEqual(allocated.targets.map((target) => target.app));
   });
 

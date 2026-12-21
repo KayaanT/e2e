@@ -5,10 +5,6 @@ export default function ModalFlow() {
   const [modalVisible, setModalVisible] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
 
-  /**
-   * Presents a native alert on top of the modal; accepting it closes the
-   * modal and moves the screen into the success state.
-   */
   const handleConfirm = () => {
     Alert.alert("Confirm action", "Do you want to complete this flow?", [
       { text: "Cancel", style: "cancel" },

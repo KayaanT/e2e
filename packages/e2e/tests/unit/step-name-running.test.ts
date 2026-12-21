@@ -1,5 +1,3 @@
-/** StepRecorder.nameRunning: the steps a close cut, each failing by its own name. */
-
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { E2EError } from '@e2e-dev/core/lib/internal/errors';
@@ -35,11 +33,11 @@ describe('StepRecorder.nameRunning', () => {
 
   it('names a step that has no label by its api alone', async () => {
     const { steps, end } = recorder();
-    const back = failure(steps.run('app', 'app.back', '', never));
+    const back = failure(steps.run('app', 'screen.back', '', never));
     const reason = closed();
     steps.nameRunning(reason, cut);
     end.abort(reason);
-    expect((await back)?.message).toBe('the session closed while app.back was running');
+    expect((await back)?.message).toBe('the session closed while screen.back was running');
   });
 
   it('leaves a step started after the abort with the reason itself', async () => {

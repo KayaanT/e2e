@@ -1,0 +1,261 @@
+import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { launch, prepare, type Context, type Engine } from '@e2e-dev/core';
+import { AgentError } from '@e2e-dev/core/lib/agent/error';
+import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
+import { gate } from '../helpers/gate.ts';
+import type { ScriptedNode } from '../helpers/scripted-scene.ts';
+
+const PROJECTS = path.join(import.meta.dirname, '..', 'tmp-projects');
+
+const TOKEN = 'carried-token-7741';
+const echoing = (): ScriptedNode[] => [{ id: 'echo', role: 'paragraph', name: '', text: `signed in as ${TOKEN}` }];
+
+describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
+  let dir = '';
+  let launched: { dispose(): Promise<void> }[] = [];
+
+  beforeEach(() => {
+    mkdirSync(PROJECTS, { recursive: true });
+    dir = mkdtempSync(path.join(PROJECTS, 'core-opening-'));
+    launched = [];
+  });
+
+  afterEach(async () => {
+    for (const opened of launched) await opened.dispose().catch(() => undefined);
+  });
+
+  async function host<E extends Engine>(engine: E, options: Parameters<typeof launch>[1] = {}): Promise<Context<E>> {
+    const opened = await launch(engine, { cwd: dir, ...options });
+    launched.push(opened);
+    return opened;
+  }
+
+  async function savedStorage(): Promise<Blob> {
+    const saving = await launch(createFakeEngine({ scene: echoing, storage: true }).engine, { cwd: dir, app: FAKE_APP, secrets: { TOKEN } });
+    const storage = await saving.storage.get();
+    await saving.dispose();
+    return storage;
+  }
+
+  it('redacts the secrets a storage Blob carries in a context restored with it through launch({ storage })', async () => {
+    const storage = await savedStorage();
+    const restored = await host(createFakeEngine({ scene: echoing, storage: true }).engine, { app: FAKE_APP, storage });
+    await restored.screen.navigate('/');
+    const tree = await restored.screen.tree();
+    expect(tree).toContain('signed in as <secret:TOKEN>');
+    expect(tree).not.toContain(TOKEN);
+  });
+
+  it('redacts them after storage.set() and on another launch with the same storage', async () => {
+    const storage = await savedStorage();
+    await using runtime = prepare(createFakeEngine({ scene: echoing, storage: true }).engine, { cwd: dir, app: FAKE_APP });
+    const plain = await launch(runtime);
+    await plain.screen.navigate('/');
+    expect(await plain.screen.tree()).toContain(TOKEN);
+
+    const sibling = await launch(runtime, { storage });
+    await sibling.screen.navigate('/');
+    expect(await sibling.screen.tree()).not.toContain(TOKEN);
+    await sibling.dispose();
+    expect(await plain.screen.tree()).toContain('signed in as <secret:TOKEN>');
+    await plain.dispose();
+    await runtime.dispose();
+
+    const other = await host(createFakeEngine({ scene: echoing, storage: true }).engine, { app: FAKE_APP });
+    await other.storage.set(storage);
+    await other.screen.navigate('/');
+    expect(await other.screen.tree()).toContain('signed in as <secret:TOKEN>');
+  });
+
+  it.each(['launch', 'extend'])('redacts %s errors on direct and shared launches', async (stage) => {
+    const SECRET = 'proxy-password-90210';
+    const options = { cwd: dir, app: FAKE_APP, secrets: { SECRET } };
+    const fail = () => { throw Object.assign(new Error(`proxy refused user:${SECRET}`, { cause: new Error(SECRET) }), { cookie: SECRET }); };
+    const fake = createFakeEngine(stage === 'launch' ? { onOpen: fail } : { extend: () => fail });
+    await using runtime = prepare(fake.engine, options);
+    for (const open of [() => launch(fake.engine, options), () => launch(runtime)]) {
+      const error = await open().then(() => undefined, (cause: Error) => cause);
+      expect(error?.message).toContain('<secret:SECRET>');
+      expect(error?.cause).toBeUndefined();
+      expect(`${error?.message} ${error?.stack} ${JSON.stringify(error)}`).not.toContain(SECRET);
+    }
+    expect(fake.stats()).toMatchObject({ opens: 2, closes: 2, disposes: 1 });
+  });
+
+  it('redacts the screenshot path of an agent error an opening throws', async () => {
+    const SECRET = 'opening-secret-5521';
+    const fake = createFakeEngine({ onOpen: () => { throw new AgentError('ACTION_FAILED', 'opening failed', { screenshot: `/artifacts/${SECRET}.png` }); } });
+    const error = await launch(fake.engine, { cwd: dir, app: FAKE_APP, secrets: { SECRET } }).then(() => undefined, (cause: unknown) => cause);
+    expect(error).toMatchObject({ code: 'ACTION_FAILED', screenshot: '/artifacts/<secret:SECRET>.png' });
+  });
+
+  it('keeps the successful parallel launch open when another rejects, until its caller closes it', async () => {
+    const fake = createFakeEngine({
+      artifacts: true,
+      onOpen: (_options, index) => {
+        if (index === 1) throw new Error('open refused');
+      },
+    });
+    await using runtime = prepare(fake.engine, { cwd: dir, app: FAKE_APP });
+    const first = await launch(runtime);
+    await first.app.open();
+    const screenshot = await first.screen.screenshot('first');
+    const results = await Promise.allSettled([launch(runtime), launch(runtime)]);
+    await first.dispose();
+    expect(results.map((result) => result.status).toSorted()).toEqual(['fulfilled', 'rejected']);
+    const refused = results.find((result) => result.status === 'rejected');
+    expect(refused?.reason).toMatchObject({ message: expect.stringContaining('open refused') });
+    {
+      const opened = results.find((result) => result.status === 'fulfilled');
+      await using sibling = opened!.value;
+      expect(fake.stats()).toMatchObject({ opens: 3, closes: 2, disposes: 0 });
+      expect(existsSync(screenshot)).toBe(true);
+      await sibling.app.open();
+    }
+    expect(fake.stats()).toMatchObject({ closes: 3, disposes: 0 });
+    await runtime.dispose();
+    expect(fake.stats().disposes).toBe(1);
+    expect(existsSync(screenshot)).toBe(false);
+  });
+
+  it('lets the first close finish while a sibling is still closing and waits for both before ending the runtime', async () => {
+    const closing = gate();
+    const release = gate();
+    const fake = createFakeEngine({
+      onClose: async (index) => {
+        if (index !== 1) return;
+        closing.open();
+        await release.promise;
+      },
+    });
+    await using runtime = prepare(fake.engine, { cwd: dir, app: FAKE_APP });
+    const context = await launch(runtime);
+    const sibling = await launch(runtime);
+    const pending = sibling.dispose();
+    await closing.promise;
+    await context.dispose();
+    const ending = runtime.dispose();
+    expect(fake.stats().disposes).toBe(0);
+    expect(sibling.dispose()).toBe(pending);
+    release.open();
+    await pending;
+    await ending;
+    expect(fake.stats()).toMatchObject({ closes: 2, disposes: 1 });
+  });
+
+  it.each([
+    { channel: 'onEvent', engineFails: false },
+    { channel: 'process', engineFails: false },
+    { channel: 'onEvent', engineFails: true },
+  ])('warns via $channel when removal fails and preserves the disposal result (engineFails=$engineFails)', async ({ channel, engineFails }) => {
+    const onEvent = vi.fn();
+    const fake = createFakeEngine({
+      onDispose: () => { if (engineFails) throw new Error('runtime cleanup failed'); },
+    });
+    const context = await host(fake.engine, { app: FAKE_APP, onEvent: channel === 'onEvent' ? onEvent : undefined });
+    const warning = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+    const remove = vi.spyOn(fs, 'rm').mockRejectedValueOnce(new Error('EPERM'));
+    syncBuiltinESMExports();
+    try {
+      const [disposed] = await Promise.allSettled([context.dispose()]);
+      expect(disposed.status).toBe(engineFails ? 'rejected' : 'fulfilled');
+      const failures = disposed.status === 'rejected' ? [disposed.reason] : [];
+      for (const failure of failures) {
+        expect(failure).toMatchObject({
+          name: 'AggregateError',
+          errors: [{ message: expect.stringContaining('runtime cleanup failed') }],
+        });
+      }
+      const directory = String(remove.mock.calls[0]![0]);
+      const warnings = channel === 'onEvent' ? onEvent.mock.calls.filter(([event]) => event.type === 'notice').map(([event]) => event.message)
+        : warning.mock.calls.map(([message]) => message);
+      expect(warnings).toContainEqual(expect.stringContaining(directory));
+      expect(warnings).toContainEqual(expect.stringContaining('EPERM'));
+      expect(channel === 'onEvent' ? warning.mock.calls : onEvent.mock.calls).toEqual([]);
+    } finally {
+      const directory = remove.mock.calls[0]?.[0];
+      remove.mockRestore();
+      warning.mockRestore();
+      syncBuiltinESMExports();
+      if (directory !== undefined) await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps temporary artifacts until the prepared runtime closes', async () => {
+    const fake = createFakeEngine({ artifacts: true });
+    await using runtime = prepare(fake.engine, { cwd: dir, app: FAKE_APP });
+    const first = await launch(runtime);
+    await first.app.open();
+    const screenshot = await first.screen.screenshot('first');
+    {
+      await using sibling = await launch(runtime);
+      await first.dispose();
+      expect(existsSync(screenshot)).toBe(true);
+      await sibling.app.open();
+    }
+    expect(existsSync(screenshot)).toBe(true);
+    await runtime.dispose();
+    expect(existsSync(screenshot)).toBe(false);
+    expect(fake.stats()).toMatchObject({ closes: 2, disposes: 1 });
+  });
+
+  it('refuses an expired or mismatched storage Blob before the engine prepares or starts', async () => {
+    const expiring = createFakeEngine({ storage: true, storageExpiresAt: '2000-01-01T00:00:00Z' });
+    const expired = await (await host(expiring.engine, { app: FAKE_APP })).storage.get();
+    const other = createFakeEngine({ storage: true });
+    const mismatched = await (await host(other.engine, { app: { url: 'http://127.0.0.1:9/other' } })).storage.get();
+    for (const [storage, code] of [[expired, 'SESSION_EXPIRED'], [mismatched, 'SESSION_MISMATCH']] as const) {
+      const fresh = createFakeEngine({ storage: true, preparedWorkers: 1 });
+      await expect(launch(fresh.engine, { cwd: dir, app: FAKE_APP, storage })).rejects.toMatchObject({ code });
+      expect(fresh.events).toEqual([]);
+    }
+  });
+
+  it('allows a fresh launch after the first launch rejects storage from another app', async () => {
+    const source = await host(createFakeEngine({ storage: true }).engine, { app: { url: 'http://127.0.0.1:9/other' } });
+    const storage = await source.storage.get();
+    const fake = createFakeEngine({ storage: true, preparedWorkers: 1 });
+    await using runtime = prepare(fake.engine, { cwd: dir, app: FAKE_APP });
+    await expect(launch(runtime, { storage })).rejects.toMatchObject({ code: 'SESSION_MISMATCH' });
+    expect(fake.events).toEqual([]);
+    await using context = await launch(runtime);
+    await context.app.open();
+    expect(fake.stats()).toMatchObject({ starts: 1, opens: 1 });
+    expect(fake.restoredStates).toEqual([]);
+  });
+
+  it.each([true, false])('keeps the runtime while another context is opening, even if opening fails: %s', async (fail) => {
+    const started = gate();
+    const release = gate();
+    const fake = createFakeEngine({
+      onOpen: async (_options, index) => {
+        if (index !== 1) return;
+        started.open();
+        await release.promise;
+        if (fail) throw new Error('open refused');
+      },
+    });
+    await using runtime = prepare(fake.engine, { cwd: dir, app: FAKE_APP });
+    const context = await launch(runtime);
+    const opening = launch(runtime);
+    await started.promise;
+    await context.dispose();
+    expect(fake.stats()).toMatchObject({ closes: 1, disposes: 0 });
+    release.open();
+    const [opened] = await Promise.allSettled([opening]);
+    expect(opened.status).toBe(fail ? 'rejected' : 'fulfilled');
+    const refusal = expect.objectContaining({ message: expect.stringContaining('open refused') });
+    expect(opened.status === 'rejected' ? opened.reason : undefined).toEqual(fail ? refusal : undefined);
+    if (opened.status === 'fulfilled') {
+      await using sibling = opened.value;
+      await sibling.app.open();
+    }
+    expect(fake.stats().disposes).toBe(0);
+    await runtime.dispose();
+    expect(fake.stats()).toMatchObject({ opens: 2, closes: 2, disposes: 1 });
+  });
+});

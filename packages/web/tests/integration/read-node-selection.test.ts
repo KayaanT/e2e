@@ -1,5 +1,3 @@
-/** The real reader reports the text selected inside the focused field, and only there. */
-
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { SemanticNode } from '@e2e-dev/core/engine';
@@ -18,13 +16,12 @@ afterAll(async () => {
   await browser.close();
 });
 
-/** One observation of the page through the same capture the engine uses, keyed by test id. */
 async function captureByTestId(): Promise<Map<string | undefined, SemanticNode>> {
   let nextId = 1;
   const published = new Published();
   const { tree } = await captureDocument(
     {
-      testIdAttribute: 'data-testid',
+      testIdAttribute: 'data-testid', base64Transfer: true,
       site: undefined,
       reserveIds: (count) => { const first = nextId; nextId += count; return first; },
       commit: published.commit,
@@ -59,7 +56,6 @@ describe('selection', () => {
     await page.getByTestId('note').evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(6, 10));
     nodes = await captureByTestId();
     expect(nodes.get('note')?.selection).toBe('line');
-    // The input keeps its range while unfocused; only the focused field reports one.
     expect(nodes.get('field')?.selection).toBeUndefined();
 
     await page.getByTestId('editor').click();
@@ -78,5 +74,21 @@ describe('selection', () => {
     expect(nodes.get('secret')?.states?.secure).toBe(true);
     expect(nodes.get('secret')?.value).toBeUndefined();
     expect(nodes.get('secret')?.selection).toBeUndefined();
+  });
+
+  it('reports the text selected in a focused editing host inside a shadow root, and nothing for its caret', async () => {
+    await page.setContent(`
+      <token-editor></token-editor>
+      <script>
+        document.querySelector('token-editor').attachShadow({ mode: 'open' }).innerHTML = '<div data-testid="editor" contenteditable>Ocean blue</div>';
+      </script>
+    `);
+
+    await page.getByTestId('editor').click();
+    await page.keyboard.press('End');
+    expect((await captureByTestId()).get('editor')?.selection).toBeUndefined();
+
+    await page.keyboard.press('ControlOrMeta+a');
+    expect((await captureByTestId()).get('editor')).toMatchObject({ value: 'Ocean blue', selection: 'Ocean blue', states: { focused: true } });
   });
 });

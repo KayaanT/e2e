@@ -1,12 +1,3 @@
-/**
- * The failure the runner hints exist for happened on the second turn of a
- * step: with storage on, the AI SDK replays a reasoning model's first turn
- * by item id, which a provider that stored nothing cannot resolve. This pins
- * the second request's shape against the installed `@ai-sdk/openai`, driven
- * the way the act loop drives it: a tool-loop agent whose first turn came
- * back as reasoning plus a tool call.
- */
-
 import { createOpenAI } from '@ai-sdk/openai';
 import { jsonSchema, stepCountIs, tool, ToolLoopAgent } from 'ai';
 import { describe, expect, it } from 'vitest';
@@ -31,7 +22,6 @@ const SECOND_TURN = response([
   { type: 'message', id: 'msg_1', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'done', annotations: [] }] },
 ]);
 
-/** Runs two turns and returns the request bodies, in order. */
 async function twoTurns(): Promise<Record<string, unknown>[]> {
   const bodies: Record<string, unknown>[] = [];
   const fetch: typeof globalThis.fetch = (_url, init) => {
@@ -54,7 +44,6 @@ async function twoTurns(): Promise<Record<string, unknown>[]> {
   return bodies;
 }
 
-/** The typed items of a request's input: what follows the instruction and prompt messages, which carry a role only. */
 function typedItems(body: Record<string, unknown>): Record<string, unknown>[] {
   return (body['input'] as Record<string, unknown>[]).filter((item) => 'type' in item);
 }

@@ -1,16 +1,8 @@
-/**
- * Dogfood app: a small expense-claims tool with the rough edges of a real
- * product — async saves with a spinner, client-side validation, a confirm
- * modal, a filter, a password-gated admin panel, and a drag-only archive
- * zone. Server-backed state so project tools can seed and reset it.
- */
-
 import { createServer } from 'node:http';
 
 const PORT = Number(process.env.PORT ?? 4310);
 const SAVE_DELAY_MS = 1_200;
 
-/** @type {{ id: number; description: string; amount: number; category: string }[]} */
 let expenses = [];
 let nextId = 1;
 

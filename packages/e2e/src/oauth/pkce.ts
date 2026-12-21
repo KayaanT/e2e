@@ -1,5 +1,3 @@
-/** PKCE (RFC 7636) verifier and S256 challenge, plus an opaque state, over Web Crypto. */
-
 export interface Pkce {
   readonly verifier: string;
   readonly challenge: string;

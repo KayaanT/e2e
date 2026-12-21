@@ -20,6 +20,9 @@ list its source below.
 - `kotlin.svg`: https://kotlinlang.org/images/favicon/favicon.svg
 - `flutter.svg`: https://docs.flutter.dev/assets/images/branding/flutter/logo/default.svg
 - `dotnet.svg`: https://github.com/dotnet/brand/blob/main/logo/dotnet-logo.svg
+- `electron.svg`: the Electron mark from [Simple Icons](https://simpleicons.org) (CC0),
+  https://cdn.simpleicons.org/electron, recolored from `#47848F` to the light
+  cyan `#9FEAF9` of Electron's logo, which reads on the site's dark background
 - `expo.svg`: a copy of `docs/images/integrations/expo.svg`
 - `clerk.svg`: https://clerk.com/v2/downloads/symbol-primary.svg, from
   https://clerk.com/brand-assets
@@ -37,3 +40,5 @@ list its source below.
 - `moli.png`: a copy of `docs/images/integrations/moli.png`
 - `e2b.svg`: a copy of `docs/images/integrations/e2b.svg`
 - `notte.svg`: a copy of `docs/images/integrations/notte.svg`
+- `codemagic.svg`: a copy of `docs/images/integrations/codemagic.svg`
+- `resend.svg`: a copy of `docs/images/integrations/resend.svg`

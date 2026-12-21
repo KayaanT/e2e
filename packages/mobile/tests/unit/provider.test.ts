@@ -1,28 +1,14 @@
-/**
- * The device provider seam through the engine contract, with a scripted
- * provider and client: leases per slot, the hand-off to workers, the daemon
- * each worker drives, the install skip, release on every path, and the
- * provider's own recording of an attempt.
- */
-
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppError } from 'agent-device';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { OperationContext, ProviderRecordContext, ProviderRecording, ProviderRecordingResult, ProviderRecordingStopContext } from '@e2e-dev/core/engine';
+import { ConfigurationError, type EngineCall, type EngineProvisionResult } from '@e2e-dev/core/engine';
+import type { MobileResource } from '../../src/bindings.ts';
 import type { DeviceLease, DeviceProvider, DeviceReleaseContext, DeviceRequest } from '../../src/provider.ts';
-import { boot, harness, poolVariableIn, PROJECT_ROOT, type Harness } from '../helpers/harness.ts';
-import { ignoreTrace, noSecrets } from '../helpers/secrets.ts';
+import { installedPackage } from '../../src/lease/package.ts';
+import { cleanup, harness, PROJECT_ROOT, type Harness, type HarnessOptions, IOS_TARGET, OWNER } from '../helpers/harness.ts';
+import { deferred } from '../helpers/engine.ts';
 
-/** A promise the test releases after observing a lifecycle event. */
-function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T | PromiseLike<T>) => void } {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
-  return { promise, resolve };
-}
-
-/** A scripted provider: leases `lease-n` against `https://n.example`, remembering every call. */
 function provider(options: { failSlot?: number; installedApp?: string; failRelease?: boolean } = {}) {
   const acquired: DeviceRequest[] = [];
   const released: DeviceLease[] = [];
@@ -49,55 +35,68 @@ function provider(options: { failSlot?: number; installedApp?: string; failRelea
   return { impl, acquired, released, releaseContexts };
 }
 
-const prepareInfo = (env: NodeJS.ProcessEnv, slots: number, log: (line: string) => void = () => undefined) => ({
-  runId: 'run-1',
-  targetName: 'ios',
-  projectRoot: PROJECT_ROOT,
-  slots,
-  env,
-  signal: new AbortController().signal,
-  headed: false,
-  log,
-});
-const finishInfo = (log: (line: string) => void = () => undefined) => ({
-  runId: 'run-1',
-  targetName: 'ios',
-  env: {},
-  signal: new AbortController().signal,
-  headed: false,
-  timeoutMs: 5_000,
-  log,
+const foreignError = (category: string, code: string, text: string) =>
+  Object.assign(new Error(text), { [Symbol.for('e2e.error.v1')]: true, category, code, retryable: false });
+
+function prepare(h: Harness, slots: number, log: (line: string) => void = () => undefined): Promise<EngineProvisionResult<MobileResource>> {
+  return h.prepare({ demand: slots, onEvent: (event) => log(event.message) });
+}
+
+function release(prepared: EngineProvisionResult<MobileResource>): Promise<void> {
+  return prepared.dispose!({ signal: new AbortController().signal, timeoutMs: 5_000 });
+}
+
+function resourceAt(prepared: EngineProvisionResult<MobileResource>, slot: number): MobileResource {
+  const data = prepared.resources?.[slot];
+  if (data === undefined) throw new Error(`no prepared resource for slot ${slot}`);
+  return data;
+}
+
+async function startedWorker(options: HarnessOptions, prepared: EngineProvisionResult<MobileResource>, slot = 0): Promise<Harness> {
+  const worker = harness(options);
+  await worker.start({ resource: resourceAt(prepared, slot) });
+  return worker;
+}
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 describe('device provider', () => {
   it('rejects a provider without a name or the two methods', () => {
     expect(() => harness({ device: { name: '' } as unknown as DeviceProvider })).toThrow(/non-empty `name`/);
-    expect(() => harness({ device: null as unknown as DeviceProvider })).toThrow(/non-empty `name`/);
     expect(() => harness({ device: { name: 'x', acquire: async () => ({}) } as unknown as DeviceProvider })).toThrow(
       /provider "x" must implement release\(\)/,
     );
   });
 
-  it('declares no device to select, so the runner refuses --device before any lease', () => {
-    expect(harness({ device: provider().impl }).engine.selectsDevice).toBeUndefined();
-  });
-
-  it('leases one device per slot at prepare, warms each through its own daemon, and hands the bindings to the workers', async () => {
+  it('leases as usual when E2E_DEVICE names a device, since a lease has no local device to name', async () => {
+    vi.stubEnv('E2E_DEVICE', 'iPhone 17');
     const cloud = provider();
     const h = harness({ device: cloud.impl });
-    // A provider serves as many workers as the run has slots; the cap is only known once leased.
-    expect(h.engine.workers).toBeUndefined();
+    const prepared = await prepare(h, 1);
+    expect(cloud.acquired.map((request) => request.slot)).toEqual([0]);
+    expect(resourceAt(prepared, 0).binding.leaseId).toBe('lease-0');
+  });
+
+  it('leases one device per slot at prepare, warms each through its own daemon, and hands each worker its lease', async () => {
+    vi.stubEnv('DEVICE_SERVICE_TOKEN', 't');
+    const cloud = provider();
+    const h = harness({ device: cloud.impl });
     const lines: string[] = [];
-    const result = await h.prepare(prepareInfo({ DEVICE_SERVICE_TOKEN: 't' }, 2, (line) => lines.push(line)));
-    expect(result?.workers).toBe(2);
+    const firstBoot = deferred<object>();
+    h.fake.respond('devices.boot', vi.fn().mockReturnValueOnce(firstBoot.promise).mockReturnValue({}));
+    const prepared = await prepare(h, 2, (line) => {
+      lines.push(line);
+      if (line.startsWith('sim-1: boot')) firstBoot.resolve({});
+    });
     expect(cloud.acquired.map((request) => [request.slot, request.slots, request.platform, request.app, request.appPath])).toEqual([
       [0, 2, 'ios', 'Settings', undefined],
       [1, 2, 'ios', 'Settings', undefined],
     ]);
-    expect(cloud.acquired[0]!.env).toEqual({ DEVICE_SERVICE_TOKEN: 't' });
+    expect(cloud.acquired[0]!.env['DEVICE_SERVICE_TOKEN']).toBe('t');
     expect(cloud.acquired[0]!.projectRoot).toBe(PROJECT_ROOT);
-    // The agent-device the package pins, so a provider can start a daemon of the same version.
-    expect(cloud.acquired[0]!.agentDeviceVersion).toBe((JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { dependencies: Record<string, string> }).dependencies['agent-device']);
+    expect(cloud.acquired[0]!.agentDeviceVersion).toBe(installedPackage(import.meta.resolve('agent-device')).version);
     expect(lines).toEqual([
       'leasing 2 ios device(s) from toy-cloud',
       'toy-cloud (1 of 2): starting',
@@ -105,58 +104,77 @@ describe('device provider', () => {
       'toy-cloud: leased lease-0 (sim-0)',
       'toy-cloud: leased lease-1 (sim-1)',
       'booting sim-0 (1 of 2)',
-      expect.stringMatching(/^sim-0: boot \d+\.\ds, iOS runner \d+\.\ds, open Settings \d+\.\ds$/),
       'booting sim-1 (2 of 2)',
-      expect.stringMatching(/^sim-1: boot \d+\.\ds, iOS runner \d+\.\ds, open Settings \d+\.\ds$/),
+      expect.stringMatching(/^sim-1: boot \d+\.\ds, iOS runner \d+\.\ds$/),
+      expect.stringMatching(/^sim-0: boot \d+\.\ds, iOS runner \d+\.\ds$/),
     ]);
-    // Warmed like a local device, through the leased daemon: a fresh hosted simulator is the coldest device there is.
     expect(h.connections.map((connection) => connection?.daemon)).toEqual([
       { baseUrl: 'https://0.example', authToken: 'token-0' },
       { baseUrl: 'https://1.example', authToken: 'token-1' },
     ]);
-    expect(h.fake.methods()).toEqual(['devices.boot', 'command.prepare', 'apps.open', 'devices.boot', 'command.prepare', 'apps.open']);
-    expect(h.fake.calls[2]!.args).toEqual({ app: 'Settings', platform: 'ios', device: 'sim-0' });
-    const handed = result?.env ?? {};
-    const variable = poolVariableIn(handed, 'IOS');
-    expect(JSON.parse(handed[variable]!)).toEqual([
-      { leaseId: 'lease-0', device: 'sim-0', daemon: { baseUrl: 'https://0.example', authToken: 'token-0' } },
-      { leaseId: 'lease-1', device: 'sim-1', daemon: { baseUrl: 'https://1.example', authToken: 'token-1' } },
-    ]);
+    expect(h.sessions).toEqual([`e2e-${OWNER}-run_1-${IOS_TARGET}-0`, `e2e-${OWNER}-run_1-${IOS_TARGET}-1`]);
+    expect(h.fake.methods()).toEqual(['devices.boot', 'devices.boot', 'command.prepare', 'command.prepare']);
+    expect(h.fake.calls[3]!.args).toEqual({ action: 'ios-runner', platform: 'ios', device: 'sim-0' });
+    expect(prepared.resources).toEqual([0, 1].map((slot) => ({
+      binding: { leaseId: `lease-${slot}`, device: `sim-${slot}`, daemon: { baseUrl: `https://${slot}.example`, authToken: `token-${slot}` }, session: `e2e-${OWNER}-run_1-${IOS_TARGET}-${slot}` },
+      session: `e2e-${OWNER}-run_1-${IOS_TARGET}-${slot}`,
+      runId: 'run-1',
+      targetName: 'ios',
+      receiptDir: expect.any(String),
+    })));
+    expect(JSON.parse(JSON.stringify(prepared.resources))).toEqual(prepared.resources);
 
-    // A child worker reads its binding from the environment and drives that daemon and device.
-    const worker = harness({ device: cloud.impl });
-    await boot(worker, 'ios', 1, { [variable]: handed[variable] });
+    const worker = await startedWorker({ device: cloud.impl }, prepared, 1);
     expect(worker.connections.map((connection) => connection?.daemon)).toEqual([{ baseUrl: 'https://1.example', authToken: 'token-1' }]);
-    expect(worker.sessions).toEqual(['e2e-ios-1']);
+    expect(worker.sessions).toEqual([`e2e-${OWNER}-run_1-${IOS_TARGET}-1`]);
     expect(worker.fake.lastArgs('devices.boot')).toEqual({ platform: 'ios', device: 'sim-1' });
 
-    // The runner-side handle reads its own bindings and releases the leases at finish.
-    await boot(h, 'ios', 0);
+    await h.start({ resource: resourceAt(prepared, 0) });
     expect(h.connections.at(-1)?.daemon).toEqual({ baseUrl: 'https://0.example', authToken: 'token-0' });
-    const finished: string[] = [];
-    await h.engine.finish!(finishInfo((line) => finished.push(line)));
+    await release(prepared);
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0', 'lease-1']);
-    expect(finished).toEqual(['toy-cloud: released 2 device(s)']);
-    // Nothing left: a second finish releases nothing, and no released lease's daemon is handed out again.
-    await h.engine.finish!(finishInfo());
+    expect(lines.at(-1)).toBe('toy-cloud: released 2 device(s)');
+    await release(prepared);
     expect(cloud.released).toHaveLength(2);
-    expect(h.surface.pool.binding({ targetName: 'ios' }, 0, {})).toBeUndefined();
+  });
+
+  it('releases each prepared run\'s own leases when two hosts share one engine and target name', async () => {
+    let next = 0;
+    const released: string[] = [];
+    const impl: DeviceProvider = {
+      name: 'toy-cloud',
+      async acquire() {
+        const id = `lease-${next++}`;
+        return { id, daemon: { baseUrl: `https://${id}.example` }, device: id };
+      },
+      async release(lease) {
+        released.push(lease.id);
+      },
+    };
+    const h = harness({ device: impl });
+    const first = await prepare(h, 1);
+    const second = await prepare(h, 1);
+    expect([resourceAt(first, 0).binding.leaseId, resourceAt(second, 0).binding.leaseId]).toEqual(['lease-0', 'lease-1']);
+    await release(first);
+    expect(released).toEqual(['lease-0']);
+    await release(second);
+    expect(released).toEqual(['lease-0', 'lease-1']);
   });
 
   it('releases the provider lease while a retained session close is pending', async () => {
     const cloud = provider();
     const runner = harness({ device: cloud.impl });
-    await runner.prepare(prepareInfo({}, 1));
-    const closing = deferred<void>();
+    const prepared = await prepare(runner, 1);
+    const closing = deferred();
     const closed = deferred<object>();
     runner.fake.respond('sessions.close', () => { closing.resolve(); return closed.promise; });
-    const finishing = runner.engine.finish!(finishInfo());
+    const releasing = release(prepared);
     await closing.promise;
     try {
       expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
     } finally {
       closed.resolve({});
-      await finishing;
+      await releasing;
     }
     expect(runner.fake.calls.at(-1)).toEqual({ method: 'sessions.close', args: undefined });
   });
@@ -164,131 +182,133 @@ describe('device provider', () => {
   it('asks the provider for the resolved build and leaves the install to the suite when the lease did not', async () => {
     const cloud = provider();
     const h = harness({ device: cloud.impl, appPath: 'build/App.app' });
-    const result = await h.prepare(prepareInfo({}, 1));
+    const prepared = await prepare(h, 1);
     expect(cloud.acquired[0]!.appPath).toBe(path.join(PROJECT_ROOT, 'build/App.app'));
-    // The lease installed nothing: the build is not on the device, so warm-up boots and starts the runner only, and the worker installs nothing.
     expect(h.fake.methods()).toEqual(['devices.boot', 'command.prepare']);
-    const handed = result?.env ?? {};
-    const worker = harness({ device: cloud.impl, appPath: 'build/App.app' });
-    await boot(worker, 'ios', 0, handed);
+    const worker = await startedWorker({ device: cloud.impl, appPath: 'build/App.app' }, prepared);
     expect(worker.fake.methods()).toEqual(['devices.boot']);
     await worker.surface.installApp(undefined, {}, new AbortController().signal);
     expect(worker.fake.lastArgs('apps.install')).toMatchObject({ device: 'sim-0', app: 'Settings', appPath: path.join(PROJECT_ROOT, 'build/App.app') });
   });
 
-  it("warms a leased device whose runtime refuses the runner step as unsupported as one with its runner up: no log line, and the app opens", async () => {
+  it('warms a leased device whose runtime refuses the runner step as unsupported without a runner log line', async () => {
     const cloud = provider();
     const h = harness({ device: cloud.impl });
     h.fake.respond('command.prepare', () => {
       throw new AppError('UNSUPPORTED_OPERATION', 'This lifecycle operation is unavailable for Revyl.', { reason: 'unsupported-provider-mode' });
     });
     const lines: string[] = [];
-    await h.prepare(prepareInfo({}, 1, (line) => lines.push(line)));
-    expect(h.fake.methods()).toEqual(['devices.boot', 'command.prepare', 'apps.open']);
+    const prepared = await prepare(h, 1, (line) => lines.push(line));
+    expect(h.fake.methods()).toEqual(['devices.boot', 'command.prepare']);
     expect(lines.filter((line) => line.includes('runner not prepared'))).toEqual([]);
-    await h.engine.finish!(finishInfo());
+    await release(prepared);
   });
 
-  it('keeps a leased session for a replacement worker until the run finishes', async () => {
+  it('keeps a leased session for a replacement worker until the prepared run is disposed', async () => {
     const cloud = provider();
     const runner = harness({ device: cloud.impl });
-    const prepared = await runner.prepare(prepareInfo({}, 1));
-    const env = prepared?.env ?? {};
-    const retired = harness({ device: cloud.impl });
-    await boot(retired, 'ios', 0, env);
-    await retired.engine.dispose!({ signal: new AbortController().signal, timeoutMs: 5_000, reuseSignal: new AbortController().signal });
+    const prepared = await prepare(runner, 1);
+    const retired = await startedWorker({ device: cloud.impl }, prepared);
+    await retired.worker.dispose(cleanup(true));
     expect(retired.fake.calls).toEqual([{ method: 'devices.boot', args: { platform: 'ios', device: 'sim-0' } }]);
 
-    const replacement = harness({ device: cloud.impl });
-    await boot(replacement, 'ios', 0, env);
-    expect(retired.sessions).toEqual(['e2e-ios-0']);
-    expect(replacement.sessions).toEqual(['e2e-ios-0']);
+    const replacement = await startedWorker({ device: cloud.impl }, prepared);
+    expect(retired.sessions).toEqual([`e2e-${OWNER}-run_1-${IOS_TARGET}-0`]);
+    expect(replacement.sessions).toEqual([`e2e-${OWNER}-run_1-${IOS_TARGET}-0`]);
     expect(replacement.connections).toEqual([
-      { leaseId: 'lease-0', device: 'sim-0', daemon: { baseUrl: 'https://0.example', authToken: 'token-0' } },
+      { leaseId: 'lease-0', device: 'sim-0', daemon: { baseUrl: 'https://0.example', authToken: 'token-0' }, session: `e2e-${OWNER}-run_1-${IOS_TARGET}-0` },
     ]);
     expect(replacement.fake.calls).toEqual([{ method: 'devices.boot', args: { platform: 'ios', device: 'sim-0' } }]);
-    await replacement.engine.dispose!({ signal: new AbortController().signal, timeoutMs: 5_000, reuseSignal: new AbortController().signal });
+    await replacement.worker.dispose(cleanup(true));
     expect(replacement.fake.calls).toEqual([{ method: 'devices.boot', args: { platform: 'ios', device: 'sim-0' } }]);
 
-    await runner.engine.finish!(finishInfo());
+    await release(prepared);
     expect(runner.fake.calls).toEqual([
       { method: 'devices.boot', args: { platform: 'ios', device: 'sim-0' } },
       { method: 'command.prepare', args: { action: 'ios-runner', platform: 'ios', device: 'sim-0' } },
-      { method: 'apps.open', args: { app: 'Settings', platform: 'ios', device: 'sim-0' } },
       { method: 'sessions.close', args: undefined },
     ]);
     expect(cloud.acquired.map((request) => request.slot)).toEqual([0]);
     expect(cloud.released).toEqual([
       { id: 'lease-0', device: 'sim-0', daemon: { baseUrl: 'https://0.example', authToken: 'token-0' } },
     ]);
-    expect(cloud.releaseContexts.map((releaseContext) => releaseContext.timeoutMs)).toEqual([5_000]);
+    expect(cloud.releaseContexts.map(({ runId, targetName, signal, timeoutMs }) => [runId, targetName, signal instanceof AbortSignal, timeoutMs])).toEqual([['run-1', 'ios', true, 5_000]]);
   });
 
-  it.each(['missing', 'revoked'] as const)('closes a leased session when reuse permission is %s', async (permission) => {
+  it('closes a leased session it was allowed to keep, and fails the dispose, when a device locale cannot be put back', async () => {
     const cloud = provider();
     const runner = harness({ device: cloud.impl });
-    const prepared = await runner.prepare(prepareInfo({}, 1));
+    const prepared = await prepare(runner, 1);
     const worker = harness({ device: cloud.impl });
-    await boot(worker, 'ios', 0, prepared?.env ?? {});
-    const reuse = new AbortController();
-    reuse.abort();
-    await worker.engine.dispose!({
-      signal: new AbortController().signal,
-      timeoutMs: 5_000,
-      ...(permission === 'revoked' ? { reuseSignal: reuse.signal } : {}),
+    worker.fake.respond('settings.update', (args) => {
+      const { state } = args as { state: string };
+      if (state === 'en-GB') throw new AppError('COMMAND_FAILED', 'simctl spawn failed');
+      return { locale: state, previousLocale: 'en-GB' };
     });
+    await worker.start({ resource: resourceAt(prepared, 0) });
+    await worker.open();
+    await worker.surface.setLocale('fr-FR', new AbortController().signal);
+    await expect(worker.handle.dispose(cleanup())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    await expect(worker.worker.dispose({ ...cleanup(true), timeoutMs: 5_000 })).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    expect(worker.fake.calls.map((call) => [call.method, (call.args as { state?: string } | undefined)?.state])).toEqual([
+      ['devices.boot', undefined],
+      ['settings.update', 'fr-FR'],
+      ['settings.update', 'en-GB'],
+      ['settings.update', 'en-GB'],
+      ['sessions.close', undefined],
+    ]);
+    await release(prepared);
+  });
+
+  it.each([undefined, false])('closes a leased session when the worker is disposed with reuseSignal %j', async (reuseSignal) => {
+    const cloud = provider();
+    const runner = harness({ device: cloud.impl });
+    const prepared = await prepare(runner, 1);
+    const worker = await startedWorker({ device: cloud.impl }, prepared);
+    await worker.worker.dispose(cleanup(reuseSignal));
     expect(worker.fake.calls).toEqual([
       { method: 'devices.boot', args: { platform: 'ios', device: 'sim-0' } },
       { method: 'sessions.close', args: undefined },
     ]);
     expect(cloud.released).toEqual([]);
-    await runner.engine.finish!(finishInfo());
+    await release(prepared);
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
   });
 
   it('skips the build install when the lease says the provider installed it, and opens that app', async () => {
     const cloud = provider({ installedApp: 'com.example.app' });
     const h = harness({ device: cloud.impl, appPath: 'build/App.app' }, false);
-    await h.prepare(prepareInfo({}, 1));
-    // Installed by the provider: warm-up opens it right away.
-    expect(h.fake.methods()).toEqual(['devices.boot', 'command.prepare', 'apps.open']);
-    expect(h.fake.lastArgs('apps.open')).toEqual({ app: 'com.example.app', platform: 'ios', device: 'sim-0' });
-    await boot(h, 'ios', 0);
+    const prepared = await prepare(h, 1);
+    expect(h.fake.methods()).toEqual(['devices.boot', 'command.prepare']);
+    await h.start({ resource: resourceAt(prepared, 0) });
     expect(h.fake.methods().filter((method) => method === 'apps.install')).toEqual([]);
-    await h.engine.startAttempt!({ attemptId: 'a1', artifactsDir: '', signal: new AbortController().signal, resolveSecret: noSecrets, ...ignoreTrace });
-    await h.engine.session!.restart!({ signal: new AbortController().signal, timeoutMs: 30_000, runId: 'run-1', attemptId: 'a1', origin: 'test' });
+    await h.open();
+    await h.handle.openApp!({ restart: true }, { signal: new AbortController().signal, timeoutMs: 30_000, origin: 'test' });
     expect(h.fake.lastArgs('apps.open')).toMatchObject({ app: 'com.example.app', device: 'sim-0', relaunch: true });
   });
 
-  it('rejects a lease that reports an installed app for a request without appPath', async () => {
-    const cloud = provider({ installedApp: 'com.example.app' });
-    const h = harness({ device: cloud.impl });
-    await expect(h.prepare(prepareInfo({}, 1))).rejects.toMatchObject({
+  it('rejects a lease with an invalid installedApp (without appPath or a link) and releases it without warming', async () => {
+    const withoutPath = provider({ installedApp: 'com.example.app' });
+    await expect(prepare(harness({ device: withoutPath.impl }), 1)).rejects.toMatchObject({
       message: expect.stringContaining('reported an installed app for a request without `appPath`'),
     });
-    // The lease was granted, so it is still released.
-    await h.engine.finish!(finishInfo());
-    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
-  });
+    expect(withoutPath.released.map((lease) => lease.id)).toEqual(['lease-0']);
 
-  it('rejects a lease whose installed app is a link, before the pool opens it on the device', async () => {
-    const cloud = provider({ installedApp: 'file:///etc/passwd' });
-    const h = harness({ device: cloud.impl, appPath: 'build/App.app' }, false);
-    await expect(h.prepare(prepareInfo({}, 1))).rejects.toMatchObject({
+    const withLink = provider({ installedApp: 'file:///etc/passwd' });
+    const h = harness({ device: withLink.impl, appPath: 'build/App.app' }, false);
+    await expect(prepare(h, 1)).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
       message: expect.stringContaining('reported an installed app that is a link'),
     });
     expect(h.fake.methods()).toEqual([]);
-    await h.engine.finish!(finishInfo());
-    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
+    expect(withLink.released.map((lease) => lease.id)).toEqual(['lease-0']);
   });
 
   it('leases nothing for a target with no slots', async () => {
     const cloud = provider();
     const h = harness({ device: cloud.impl });
-    expect(await h.prepare(prepareInfo({}, 0))).toEqual({});
+    expect(await prepare(h, 0)).toEqual({});
     expect(cloud.acquired).toEqual([]);
-    await h.engine.finish!(finishInfo());
     expect(cloud.released).toEqual([]);
   });
 
@@ -298,7 +318,6 @@ describe('device provider', () => {
     const bookkeeping: DeviceProvider = {
       name: 'notes',
       async acquire(request) {
-        // A provider may keep a `leaseId` of its own on the lease; the worker's comes from `id`.
         const lease = { id: `l-${request.slot}`, leaseId: 42, daemon: { baseUrl: 'https://d.example' }, session: { secret: 'x'.repeat(100) } };
         acquiredLeases.push(lease);
         return lease;
@@ -308,10 +327,9 @@ describe('device provider', () => {
       },
     };
     const h = harness({ device: bookkeeping });
-    const result = await h.prepare(prepareInfo({}, 1));
-    const handed = result?.env ?? {};
-    expect(JSON.parse(handed[poolVariableIn(handed, 'IOS')]!)).toEqual([{ leaseId: 'l-0', daemon: { baseUrl: 'https://d.example' } }]);
-    await h.engine.finish!(finishInfo());
+    const prepared = await prepare(h, 1);
+    expect(resourceAt(prepared, 0).binding).toEqual({ leaseId: 'l-0', daemon: { baseUrl: 'https://d.example' }, session: `e2e-${OWNER}-run_1-${IOS_TARGET}-0` });
+    await release(prepared);
     expect(releasedLeases).toEqual(acquiredLeases);
   });
 
@@ -327,33 +345,53 @@ describe('device provider', () => {
       async release() {},
     };
     const h = harness({ device: scoped });
-    const result = await h.prepare(prepareInfo({}, 2));
-    // Warm-up already drives each device with its lease's configuration.
+    const prepared = await prepare(h, 2);
     expect(h.connections).toEqual([
       { leaseId: 'l-0', client: scope },
       { leaseId: 'l-1', daemon: { baseUrl: 'https://1.example' }, client: { providerOsVersion: '18.0' } },
     ]);
-    const handed = result?.env ?? {};
-    const variable = poolVariableIn(handed, 'IOS');
-    expect(JSON.parse(handed[variable]!)).toEqual([
-      { leaseId: 'l-0', client: scope },
-      { leaseId: 'l-1', daemon: { baseUrl: 'https://1.example' }, client: { providerOsVersion: '18.0' } },
+    expect(prepared.resources?.map((data) => data.binding)).toEqual([
+      { leaseId: 'l-0', client: scope, session: `e2e-${OWNER}-run_1-${IOS_TARGET}-0` },
+      { leaseId: 'l-1', daemon: { baseUrl: 'https://1.example' }, client: { providerOsVersion: '18.0' }, session: `e2e-${OWNER}-run_1-${IOS_TARGET}-1` },
     ]);
-    const worker = harness({ device: scoped });
-    await boot(worker, 'ios', 0, { [variable]: handed[variable] });
+    const worker = await startedWorker({ device: scoped }, prepared);
     expect(worker.connections.map((connection) => connection?.client)).toEqual([scope]);
   });
 
-  it('refuses a lease that names neither a daemon nor client configuration, or a client with reserved keys, and still releases it', async () => {
+  it.each([
+    ['android', 'browserstack', [] as unknown[][]],
+    ['ios', 'browserstack', [['interactions.type', { text: '\b' }]]],
+    ['android', 'limrun', [['interactions.type', { text: '\b' }]]],
+  ] as const)('on %s, Backspace on a device %s leases through agent-device sends %j', async (platform, leaseProvider, sent) => {
+    const cloud: DeviceProvider = {
+      name: 'cloud',
+      async acquire() {
+        return { id: 'l-0', client: { leaseProvider, leaseBackend: platform === 'ios' ? 'ios-instance' : 'android-instance' } };
+      },
+      async release() {},
+    };
+    const h = harness({ platform, device: cloud });
+    const prepared = await h.prepare({ targetName: platform });
+    await h.start({ resource: resourceAt(prepared, 0) });
+    await h.open();
+    const operation: EngineCall = { signal: new AbortController().signal, timeoutMs: 30_000, origin: 'test' };
+    await h.handle.openApp!(undefined, operation);
+    const before = h.fake.calls.length;
+    const pressed = h.handle.keyboard!.press({ key: 'Backspace' }, operation);
+    const [result] = await Promise.allSettled([pressed]);
+    const unsupported = expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining(`leased from ${leaseProvider}`) });
+    expect(result).toMatchObject(sent.length === 0 ? { status: 'rejected', reason: unsupported } : { status: 'fulfilled' });
+    expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual(sent);
+  });
+
+  it('refuses invalid leases (missing endpoint, reserved client keys, non-JSON, or missing id) and releases only granted ones', async () => {
     for (const lease of [
       { id: 'bare' },
       { id: 'session', client: { session: 'mine', leaseId: 'x' } },
       { id: 'daemon-keys', client: { daemonBaseUrl: 'https://d.example' } },
-      { id: 'transport', client: { leaseId: 'x', daemonTransport: 'http' } },
+      { id: 'coordinate-unit', client: { leaseId: 'x', coordinateUnit: 'native' } },
       { id: 'not-json', client: { leaseId: 'x', onReady: () => undefined } },
       { id: 'nan', client: { leaseId: 'x', leaseTtlMs: Number.NaN } },
-      { id: 'infinity', client: { leaseId: 'x', leaseTtlMs: Number.POSITIVE_INFINITY } },
-      { id: 'negative-infinity', client: { leaseId: 'x', leaseTtlMs: Number.NEGATIVE_INFINITY } },
     ]) {
       const released: DeviceLease[] = [];
       const odd: DeviceProvider = {
@@ -364,17 +402,15 @@ describe('device provider', () => {
         },
       };
       const h = harness({ device: odd });
-      await expect(h.prepare(prepareInfo({}, 1))).rejects.toMatchObject({
-        message: expect.stringContaining('returned a lease without an id and a daemon baseUrl or JSON client configuration'),
+      await expect(prepare(h, 1)).rejects.toMatchObject({
+        message: expect.stringContaining(
+          'returned a lease without an id and a daemon baseUrl or JSON client configuration (no `session`, daemon keys, `coordinateUnit`, or `coordinateDensity`, since the coordinates follow `mobile({ coordinates })`)',
+        ),
       });
-      // The provider allocated a device for it, so it is billed until released: finish hands back the very object.
-      await h.engine.finish!(finishInfo());
       expect(released).toHaveLength(1);
       expect(released[0]).toBe(lease);
     }
-  });
 
-  it('has nothing to release for a lease without an id', async () => {
     const released: DeviceLease[] = [];
     const nameless: DeviceProvider = {
       name: 'nameless',
@@ -383,11 +419,9 @@ describe('device provider', () => {
         released.push(granted);
       },
     };
-    const h = harness({ device: nameless });
-    await expect(h.prepare(prepareInfo({}, 1))).rejects.toMatchObject({
+    await expect(prepare(harness({ device: nameless }), 1)).rejects.toMatchObject({
       message: expect.stringContaining('returned a lease without an id and a daemon baseUrl or JSON client configuration'),
     });
-    await h.engine.finish!(finishInfo());
     expect(released).toEqual([]);
   });
 
@@ -403,543 +437,320 @@ describe('device provider', () => {
       },
     };
     const h = harness({ device: mixed });
-    await expect(h.prepare(prepareInfo({}, 2))).rejects.toMatchObject({
+    await expect(prepare(h, 2)).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
       message: expect.stringContaining('returned a lease without an id and a daemon baseUrl or JSON client configuration'),
     });
-    // The bind failed before the warm-up, so no device was booted or opened, and nothing is left to close.
     expect(h.fake.methods()).toEqual([]);
-    await h.engine.finish!(finishInfo());
     expect(released.map((lease) => lease.id)).toEqual(['lease-0', 'bad']);
     expect(released[1]).toBe(bad);
-    expect(h.fake.methods()).toEqual([]);
   });
 
-  it('rejects bindings too large for a worker environment, by bytes', async () => {
-    const oversized: DeviceProvider = {
-      name: 'huge',
-      async acquire(request) {
-        // Multi-byte characters: the cap is on bytes, not string length.
-        return { id: `l-${request.slot}`, daemon: { baseUrl: 'https://d.example', authToken: 'ż'.repeat(9_000) } };
-      },
-      async release() {},
-    };
-    const h = harness({ device: oversized });
-    await expect(h.prepare(prepareInfo({}, 1))).rejects.toMatchObject({
-      message: expect.stringContaining('the worker environment carries at most 16384'),
-    });
-  });
-
-  it('holds the slots that leased when another fails, so finish releases them, and fails the run before any test', async () => {
+  it('releases the slots that leased when another fails asynchronously or synchronously, and fails the run before any test', async () => {
     const cloud = provider({ failSlot: 1 });
-    const h = harness({ device: cloud.impl });
-    await expect(h.prepare(prepareInfo({}, 2))).rejects.toMatchObject({
+    await expect(prepare(harness({ device: cloud.impl }), 2)).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
       message: expect.stringContaining('device provider "toy-cloud" could not lease a device: no capacity for slot 1'),
     });
-    await h.engine.finish!(finishInfo());
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
-  });
 
-  it('treats an acquire that throws before its first await like any other failed slot', async () => {
+    const released: DeviceLease[] = [];
     const sync: DeviceProvider = {
       name: 'sync',
       acquire(request) {
         if (request.slot === 1) throw new Error('token missing');
         return Promise.resolve({ id: `l-${request.slot}`, daemon: { baseUrl: 'https://d.example' } });
       },
-      async release() {},
+      async release(lease) {
+        released.push(lease);
+      },
     };
-    const h = harness({ device: sync });
-    await expect(h.prepare(prepareInfo({}, 2))).rejects.toMatchObject({
+    await expect(prepare(harness({ device: sync }), 2)).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
       message: expect.stringContaining('could not lease a device: token missing'),
     });
+    expect(released.map((lease) => lease.id)).toEqual(['l-0']);
+
+    const late: DeviceLease[] = [];
+    const queued: DeviceProvider = {
+      name: 'queued',
+      async acquire(request) {
+        if (request.slot === 1) throw new Error('no capacity');
+        if (request.slot === 3) await delay(5_000, undefined, { signal: request.signal });
+        await new Promise((resolve) => request.signal.addEventListener('abort', resolve, { once: true }));
+        if (request.slot === 0) throw new Error('could not stop queued session');
+        return { id: `q-${request.slot}`, daemon: { baseUrl: 'https://d.example' } };
+      },
+      async release(lease) {
+        late.push(lease);
+      },
+    };
+    const log = vi.fn();
+    const preparing = prepare(harness({ device: queued }), 4, log);
+    await expect(preparing).rejects.toThrow('could not lease a device: no capacity');
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('could not stop queued session'));
+    expect(log).not.toHaveBeenCalledWith(expect.stringContaining('slot 4'));
+    await expect(preparing).rejects.toThrow('could not stop queued session');
+    await expect(preparing).rejects.not.toThrow('slot 4');
+    expect(late.map((lease) => lease.id)).toEqual(['q-2']);
   });
 
-  it('reports a release failure once every lease was tried, and a slot outside the leases as an engine defect', async () => {
+  it('cancels a pending acquire on run interruption and releases its late lease without booting', async () => {
+    const cloud = provider();
+    const queued = deferred();
+    const device: DeviceProvider = {
+      ...cloud.impl,
+      async acquire(request) {
+        queued.resolve();
+        await new Promise((resolve) => request.signal.addEventListener('abort', resolve, { once: true }));
+        return cloud.impl.acquire(request);
+      },
+    };
+    const h = harness({ device });
+    const abort = new AbortController();
+    const preparing = h.prepare({ demand: 1, signal: abort.signal });
+    await queued.promise;
+    abort.abort();
+    await expect(preparing).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
+    expect(h.fake.methods()).toEqual([]);
+  });
+
+  it('keeps the first failure while cancelling a stalled sibling and closing its late boot', async () => {
+    const cloud = provider();
+    const h = harness({ device: cloud.impl });
+    const boot = deferred<object>();
+    const abort = new AbortController();
+    h.fake.respond('devices.boot', vi.fn()
+      .mockReturnValueOnce(boot.promise)
+      .mockRejectedValueOnce(new Error('slot 1 refused'))
+      .mockRejectedValueOnce(new Error('slot 2 refused')));
+    vi.useFakeTimers();
+    try {
+      const preparing = h.prepare({
+        demand: 3,
+        signal: abort.signal,
+        onEvent: ({ message }) => {
+          if (message.startsWith('sim-0: boot')) abort.abort();
+        },
+      }).catch((cause: unknown) => cause);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(abort.signal.aborted).toBe(true);
+      expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0', 'lease-1', 'lease-2']);
+      expect(h.fake.methods()).toEqual(['devices.boot', 'devices.boot', 'devices.boot', 'sessions.close', 'sessions.close', 'sessions.close']);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(await preparing).toMatchObject({
+        message: `boot failed: slot 1 refused\nagent-device could not close session "e2e-${OWNER}-run_1-${IOS_TARGET}-0" (the close did not finish in time)`,
+      });
+      boot.resolve({});
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.fake.methods().slice(6)).toEqual(['sessions.close']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('honors run cancellation before a warm-up throws and skips unstarted slots', async () => {
+    const cloud = provider();
+    const h = harness({ device: cloud.impl });
+    const abort = new AbortController();
+    const preparing = h.prepare({
+      demand: 2,
+      signal: abort.signal,
+      onEvent: ({ message }) => {
+        if (message.startsWith('booting ')) {
+          abort.abort();
+          throw new Error('late failure');
+        }
+      },
+    });
+    await expect(preparing).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(h.fake.methods()).toEqual(['sessions.close']);
+    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0', 'lease-1']);
+  });
+
+  it('names a rejected rollback release in the acquisition failure, keeping its class and code', async () => {
+    const cloud = provider({ failRelease: true });
+    const missing = new ConfigurationError('INVALID_CONFIG', 'token missing');
+    const device: DeviceProvider = { ...cloud.impl, acquire: (request) => (request.slot === 1 ? Promise.reject(missing) : cloud.impl.acquire(request)) };
+    const log = vi.fn();
+    const detail = 'device provider "toy-cloud" could not release device lease-0: stop failed';
+    const rejection = prepare(harness({ device }), 2, log);
+    await expect(rejection).rejects.toBeInstanceOf(ConfigurationError);
+    await expect(rejection).rejects.toMatchObject({ code: 'INVALID_CONFIG', cause: expect.objectContaining({ cause: missing }), message: `device provider "toy-cloud" could not lease a device: token missing\n${detail}` });
+    expect(log).toHaveBeenCalledWith(`cleanup after failed prepare: ${detail}`);
+    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
+  });
+
+  it('names both unclosed sessions and every rejected release when a warm-up fails', async () => {
+    const releaseLease = vi.fn<DeviceProvider['release']>()
+      .mockRejectedValueOnce(new Error('access denied'))
+      .mockRejectedValueOnce(new Error('service unavailable'));
+    const h = harness({ device: { ...provider().impl, release: releaseLease } });
+    h.fake.respond('devices.boot', () => { throw new Error('boot refused'); });
+    h.fake.respond('sessions.close', () => { throw new Error('close refused'); });
+    const detail = [
+      `agent-device could not close session "e2e-${OWNER}-run_1-${IOS_TARGET}-0" (close refused), "e2e-${OWNER}-run_1-${IOS_TARGET}-1" (close refused)`,
+      'device provider "toy-cloud" could not release device lease-0: access denied; could not release device lease-1: service unavailable',
+    ].join('\n');
+    await expect(prepare(h, 2)).rejects.toThrow(`boot refused\n${detail}`);
+  });
+
+  it('drops a refused close from a warm-up failure once the rollback released the lease', async () => {
+    const cloud = provider();
+    const h = harness({ device: cloud.impl });
+    h.fake.respond('devices.boot', () => { throw new Error('boot refused'); });
+    h.fake.respond('sessions.close', () => { throw new Error('close refused'); });
+    const log = vi.fn();
+    await expect(prepare(h, 1, log)).rejects.toHaveProperty('message', 'boot failed: boot refused');
+    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
+    expect(log).not.toHaveBeenCalledWith(expect.stringMatching(/^cleanup after failed prepare/));
+  });
+
+  it('releases the leases at once when a warm-up fails, and names a session whose close outlasts the 30 second rollback', async () => {
+    const cloud = provider();
+    const h = harness({ device: cloud.impl });
+    h.fake.respond('devices.boot', () => { throw new Error('boot refused'); });
+    h.fake.respond('sessions.close', () => new Promise(() => undefined));
+    const log = vi.fn();
+    vi.useFakeTimers();
+    try {
+      const preparing = prepare(h, 1, log).catch((cause: unknown) => cause);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
+      await vi.advanceTimersByTimeAsync(29_749);
+      expect(cloud.releaseContexts[0]!.signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const detail = `agent-device could not close session "e2e-${OWNER}-run_1-${IOS_TARGET}-0" (the close did not finish in time)`;
+      expect(await preparing).toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringMatching(new RegExp(`boot refused\\n${detail.replace(/[()]/g, '\\$&')}$`)) });
+      expect(log).toHaveBeenCalledWith(`cleanup after failed prepare: ${detail}`);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])('stops waiting for a prepared release once the dispose signal aborts (close pending: %s)', async (closePending) => {
+    const cloud = provider();
+    const h = harness({ device: { ...cloud.impl, release: () => new Promise(() => undefined) } });
+    const prepared = await prepare(h, 1);
+    if (closePending) h.fake.respond('sessions.close', () => new Promise(() => undefined));
+    const abort = new AbortController();
+    const disposing = prepared.dispose!({ signal: abort.signal });
+    abort.abort();
+    const timedOut = 'device provider "toy-cloud" did not release device lease-0 before cleanup was cancelled';
+    await expect(disposing).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: closePending ? `${timedOut}\nagent-device could not close session "${resourceAt(prepared, 0).session}" (the close did not finish in time)` : timedOut,
+    });
+  });
+
+  it('preserves configuration errors from acquire (including cross-realm copies) and wraps other errors as ENGINE_FAILURE', async () => {
+    const local = new ConfigurationError('INVALID_CONFIG', 'TOY_API_KEY is not set');
+    const foreign = foreignError('configuration', 'MISSING_KEY', 'LIMRUN_API_KEY is not set');
+    for (const [thrown, code] of [[local, 'INVALID_CONFIG'], [foreign, 'MISSING_KEY']] as const) {
+      const unconfigured: DeviceProvider = { name: 'unconfigured', acquire: async () => { throw thrown; }, release: async () => undefined };
+      const rejection = prepare(harness({ device: unconfigured }), 1);
+      await expect(rejection).rejects.toBeInstanceOf(ConfigurationError);
+      await expect(rejection).rejects.toMatchObject({
+        code,
+        message: `device provider "unconfigured" could not lease a device: ${thrown.message}`,
+        cause: thrown,
+      });
+    }
+
+    const lookAlike = Object.assign(new Error('not from e2e'), { category: 'configuration', code: 'INVALID_CONFIG' });
+    for (const thrown of [foreignError('infrastructure', 'QUOTA_EXCEEDED', 'no devices left'), lookAlike]) {
+      const failing: DeviceProvider = { name: 'failing', acquire: async () => { throw thrown; }, release: async () => undefined };
+      const rejection = prepare(harness({ device: failing }), 1);
+      await expect(rejection).rejects.not.toBeInstanceOf(ConfigurationError);
+      await expect(rejection).rejects.toMatchObject({
+        code: 'ENGINE_FAILURE',
+        message: `device provider "failing" could not lease a device: ${thrown.message}`,
+      });
+    }
+  });
+
+  it('tries every lease on release failure, keeping ConfigurationError only when every failure is one', async () => {
+    const allConfig = provider();
+    const releaseAllConfig = allConfig.impl.release;
+    allConfig.impl.release = async (lease, context) => {
+      await releaseAllConfig(lease, context);
+      throw new ConfigurationError('INVALID_CONFIG', 'TOY_API_KEY was revoked');
+    };
+    const preparedConfig = await prepare(harness({ device: allConfig.impl }), 2);
+    const configRejection = release(preparedConfig);
+    await expect(configRejection).rejects.toBeInstanceOf(ConfigurationError);
+    await expect(configRejection).rejects.toMatchObject({
+      code: 'INVALID_CONFIG',
+      message: 'device provider "toy-cloud" could not release device lease-0: TOY_API_KEY was revoked; could not release device lease-1: TOY_API_KEY was revoked',
+    });
+    expect(allConfig.released.map((lease) => lease.id)).toEqual(['lease-0', 'lease-1']);
+
+    const mixed = provider();
+    const releaseMixed = mixed.impl.release;
+    mixed.impl.release = async (lease, context) => {
+      await releaseMixed(lease, context);
+      if (lease.id === 'lease-0') throw new ConfigurationError('INVALID_CONFIG', 'TOY_API_KEY was revoked');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      throw new Error('stop failed');
+    };
+    const preparedMixed = await prepare(harness({ device: mixed.impl }), 2);
+    const mixedRejection = release(preparedMixed);
+    await expect(mixedRejection).rejects.not.toBeInstanceOf(ConfigurationError);
+    await expect(mixedRejection).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: 'device provider "toy-cloud" could not release device lease-0: TOY_API_KEY was revoked; could not release device lease-1: stop failed',
+    });
+    expect(mixed.released.map((lease) => lease.id)).toEqual(['lease-0', 'lease-1']);
+  });
+
+  it('accepts a session close refused after the provider releases its daemon', async () => {
+    const cloud = provider();
+    const h = harness({ device: cloud.impl });
+    const prepared = await prepare(h, 1);
+    const released = deferred();
+    h.fake.respond('sessions.close', async () => {
+      await released.promise;
+      throw new Error('daemon stopped');
+    });
+    const disposing = release(prepared);
+    await vi.waitFor(() => expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']));
+    released.resolve();
+    await expect(disposing).resolves.toBeUndefined();
+  });
+
+  it('preserves both the failed release and the session whose close was refused', async () => {
     const cloud = provider({ failRelease: true });
     const h = harness({ device: cloud.impl });
-    await h.prepare(prepareInfo({}, 2));
-    await expect(h.engine.finish!(finishInfo())).rejects.toMatchObject({
-      message: expect.stringContaining('could not release a device: stop failed'),
+    const prepared = await prepare(h, 1);
+    const released = deferred();
+    h.fake.respond('sessions.close', async () => {
+      await released.promise;
+      throw new Error('close refused');
     });
-    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0', 'lease-1']);
-
-    const again = harness({ device: cloud.impl });
-    await again.prepare(prepareInfo({}, 1));
-    await expect(boot(again, 'ios', 1)).rejects.toMatchObject({
-      message: expect.stringContaining('worker slot 1 is outside a device pool of 1'),
+    const disposing = release(prepared).catch((cause: unknown) => cause);
+    await vi.waitFor(() => expect(cloud.released).toHaveLength(1));
+    released.resolve();
+    const error = await disposing;
+    expect(error).toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringContaining(`"${resourceAt(prepared, 0).session}" (close refused)`),
+      cause: expect.objectContaining({ message: expect.stringContaining('stop failed') }),
     });
+    expect(error).toHaveProperty('message', expect.stringContaining('could not release device lease-0: stop failed'));
+    expect(error).toHaveProperty('message', expect.not.stringContaining('npx agent-device'));
   });
 
-  it('without a prepared lease a provider-backed worker falls back to the local daemon, and finish has nothing to release', async () => {
+  it('refuses to start a worker without the lease prepare hands it, since a provider leases only there', async () => {
     const cloud = provider();
     const h = harness({ device: cloud.impl });
-    await boot(h, 'ios', 0);
-    expect(h.connections).toEqual([undefined]);
-    expect(h.fake.lastArgs('devices.boot')).toEqual({ platform: 'ios', pick: 'newest' });
-    await h.engine.dispose!({ signal: new AbortController().signal, timeoutMs: 5_000 });
-    expect(h.fake.calls).toEqual([
-      { method: 'devices.boot', args: { platform: 'ios', pick: 'newest' } },
-      { method: 'sessions.close', args: undefined },
-    ]);
-    await h.engine.finish!(finishInfo());
+    await expect(h.start({ resource: null })).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringContaining('a device provider leases only when the run prepares the target'),
+    });
+    expect(h.fake.calls).toEqual([]);
+    expect(cloud.acquired).toEqual([]);
     expect(cloud.released).toEqual([]);
-  });
-});
-
-describe('device provider recording', () => {
-  let artifactsDir: string;
-
-  beforeEach(() => {
-    artifactsDir = mkdtempSync(path.join(tmpdir(), 'e2e-device-provider-'));
-  });
-
-  afterEach(() => {
-    rmSync(artifactsDir, { recursive: true, force: true });
-  });
-
-  const operation = (signal = new AbortController().signal): OperationContext => ({ signal, timeoutMs: 30_000, runId: 'run-1', attemptId: 'a1', origin: 'test' });
-  const cleanup = () => ({ signal: new AbortController().signal, timeoutMs: 5_000 });
-  const records = (h: Harness) => h.fake.methods().filter((method) => method === 'recording.record');
-
-  /**
-   * A scripted provider whose service records: `start` answers `record`, and
-   * each `stop` of a started recording answers what `stop` resolves to.
-   */
-  function recordingProvider(options: {
-    start?: (lease: DeviceLease, context: ProviderRecordContext) => Promise<void>;
-    stop?: (context: ProviderRecordingStopContext) => Promise<ProviderRecordingResult>;
-  } = {}) {
-    const recorded: { lease: DeviceLease; context: ProviderRecordContext }[] = [];
-    const stopped: ProviderRecordingStopContext[] = [];
-    const impl: DeviceProvider = {
-      name: 'toy-cloud',
-      async acquire(request) {
-        const lease = { id: `lease-${request.slot}`, daemon: { baseUrl: `https://${request.slot}.example` }, device: `sim-${request.slot}`, session: 'kept by the provider' };
-        return lease;
-      },
-      async release() {},
-      async record(lease, context): Promise<ProviderRecording> {
-        recorded.push({ lease, context });
-        await options.start?.(lease, context);
-        return {
-          startedAt: '2026-09-28T10:00:00.000Z',
-          async stop(stopContext) {
-            stopped.push(stopContext);
-            if (options.stop !== undefined) return options.stop(stopContext);
-            writeFileSync(path.join(stopContext.dir, 'replay.mp4'), 'mp4 bytes');
-            return { file: 'replay.mp4' };
-          },
-        };
-      },
-    };
-    return { impl, recorded, stopped };
-  }
-
-  /** Prepares one leased slot in the runner, then boots a child worker on it from the environment `prepare` returned. */
-  async function leasedWorker(impl: DeviceProvider): Promise<Harness> {
-    const runner = harness({ device: impl });
-    const result = await runner.prepare(prepareInfo({ DEVICE_SERVICE_TOKEN: 't' }, 1));
-    const worker = harness({ device: impl });
-    await boot(worker, 'ios', 0, { ...result?.env, DEVICE_SERVICE_TOKEN: 't' });
-    await worker.engine.startAttempt!({ attemptId: 'a1', artifactsDir, signal: new AbortController().signal, resolveSecret: noSecrets, ...ignoreTrace });
-    return worker;
-  }
-
-  it('refuses a provider whose record is not a function', () => {
-    const odd = { name: 'x', acquire: async () => ({}), release: async () => undefined, record: 'yes' } as unknown as DeviceProvider;
-    expect(() => harness({ device: odd })).toThrow(/mobile: device provider "x" has a record that is not a function/);
-  });
-
-  it('records through the provider instead of agent-device, from the worker, with the lease id and the declared lease fields', async () => {
-    const cloud = recordingProvider();
-    const worker = await leasedWorker(cloud.impl);
-    await worker.engine.artifacts!.startVideo!(operation());
-    // The lease as it traveled to the worker: the id rode the binding, the provider's own field stayed behind.
-    expect(cloud.recorded).toHaveLength(1);
-    expect(cloud.recorded[0]!.lease).toEqual({ id: 'lease-0', device: 'sim-0', daemon: { baseUrl: 'https://0.example' } });
-    const { signal, ...context } = cloud.recorded[0]!.context;
-    expect(context).toEqual({ runId: 'run-1', targetName: 'ios', attemptId: 'a1', env: expect.objectContaining({ DEVICE_SERVICE_TOKEN: 't' }) });
-    expect(signal).toBeInstanceOf(AbortSignal);
-    const segments = await worker.engine.artifacts!.stopVideo!(operation());
-    expect(segments).toEqual([{ path: path.posix.join('video', 'replay.mp4'), startedAt: '2026-09-28T10:00:00.000Z' }]);
-    expect(cloud.stopped.map((stop) => stop.dir)).toEqual([path.join(artifactsDir, 'video')]);
-    expect(existsSync(path.join(artifactsDir, 'video', 'replay.mp4'))).toBe(true);
-    await worker.engine.endAttempt!(cleanup());
-    // agent-device recorded nothing, and nothing is left for endAttempt to stop.
-    expect(records(worker)).toEqual([]);
-    expect(cloud.stopped).toHaveLength(1);
-  });
-
-  it('reports a recording the service keeps as a link', async () => {
-    const cloud = recordingProvider({ stop: async () => ({ url: 'https://toy.example/replays/lease-0.mp4', mediaType: 'video/mp4' }) });
-    const worker = await leasedWorker(cloud.impl);
-    await worker.engine.artifacts!.startVideo!(operation());
-    expect(await worker.engine.artifacts!.stopVideo!(operation())).toEqual([
-      { url: 'https://toy.example/replays/lease-0.mp4', mediaType: 'video/mp4', startedAt: '2026-09-28T10:00:00.000Z' },
-    ]);
-  });
-
-  it('keeps the agent-device recording for a provider without record', async () => {
-    const worker = await leasedWorker(provider().impl);
-    await worker.engine.artifacts!.startVideo!(operation());
-    expect(worker.fake.lastArgs('recording.record')).toEqual({ platform: 'ios', device: 'sim-0', action: 'start', path: path.join(artifactsDir, 'video', 'video.mp4'), quality: 'medium', recordingScope: 'device' });
-    await worker.engine.artifacts!.stopVideo!(operation());
-    expect(records(worker)).toHaveLength(2);
-  });
-
-  it('keeps the agent-device recording for a worker without a lease, when no prepare ran', async () => {
-    const cloud = recordingProvider();
-    const worker = harness({ device: cloud.impl });
-    await boot(worker, 'ios', 0);
-    await worker.engine.startAttempt!({ attemptId: 'a1', artifactsDir, signal: new AbortController().signal, resolveSecret: noSecrets, ...ignoreTrace });
-    await worker.engine.artifacts!.startVideo!(operation());
-    expect(cloud.recorded).toEqual([]);
-    expect(records(worker)).toHaveLength(1);
-  });
-
-  it('names the provider and the lease when record fails, and has nothing to stop at attempt end', async () => {
-    const cloud = recordingProvider({
-      start: async () => {
-        throw new Error('recording quota exceeded');
-      },
-    });
-    const worker = await leasedWorker(cloud.impl);
-    await expect(worker.engine.artifacts!.startVideo!(operation())).rejects.toMatchObject({
-      code: 'ENGINE_FAILURE',
-      message: 'device provider "toy-cloud" could not start recording: recording quota exceeded for lease lease-0',
-    });
-    await worker.engine.endAttempt!(cleanup());
-    expect(cloud.stopped).toEqual([]);
-    expect(records(worker)).toEqual([]);
-  });
-
-  it('cancels a start whose budget ran out, and stops the recording that came up anyway at attempt end', async () => {
-    let arrive: (() => void) | undefined;
-    const cloud = recordingProvider({ start: () => new Promise<void>((resolve) => (arrive = resolve)) });
-    const worker = await leasedWorker(cloud.impl);
-    const budget = new AbortController();
-    const starting = worker.engine.artifacts!.startVideo!(operation(budget.signal));
-    budget.abort();
-    await expect(starting).rejects.toMatchObject({ code: 'CANCELLED' });
-    arrive!();
-    await worker.engine.endAttempt!(cleanup());
-    expect(cloud.stopped).toHaveLength(1);
-  });
-
-  it('never asks the provider to record for an operation already cancelled', async () => {
-    const cloud = recordingProvider();
-    const worker = await leasedWorker(cloud.impl);
-    const cancelled = new AbortController();
-    cancelled.abort();
-    await expect(worker.engine.artifacts!.startVideo!(operation(cancelled.signal))).rejects.toMatchObject({ code: 'CANCELLED' });
-    expect(cloud.recorded).toEqual([]);
-  });
-
-  it('stops a provider recording without closing its leased session when the worker is disposed mid-attempt', async () => {
-    const cloud = recordingProvider();
-    const worker = await leasedWorker(cloud.impl);
-    await worker.engine.artifacts!.startVideo!(operation());
-    await worker.engine.dispose!({ ...cleanup(), reuseSignal: new AbortController().signal });
-    expect(cloud.stopped.map((stop) => stop.dir)).toEqual([path.join(artifactsDir, 'video')]);
-    expect(worker.fake.calls).toEqual([{ method: 'devices.boot', args: { platform: 'ios', device: 'sim-0' } }]);
-  });
-
-  it('keeps a reusable leased session when the provider recording still cannot stop during disposal', async () => {
-    const cloud = recordingProvider({ stop: async () => { throw new Error('stop unavailable'); } });
-    const worker = await leasedWorker(cloud.impl);
-    await worker.engine.artifacts!.startVideo!(operation());
-    await expect(worker.engine.artifacts!.stopVideo!(operation())).rejects.toThrow('stop unavailable');
-    await worker.engine.endAttempt!(cleanup());
-    await worker.engine.dispose!({ ...cleanup(), reuseSignal: new AbortController().signal });
-    expect(cloud.stopped.map((stop) => stop.dir)).toEqual(Array(3).fill(path.join(artifactsDir, 'video')));
-    expect(worker.fake.methods()).toEqual(['devices.boot']);
-  });
-
-  it('keeps a recording whose stop failed, so endAttempt stops it once more', async () => {
-    let failures = 1;
-    const cloud = recordingProvider({
-      stop: async (context) => {
-        if (failures-- > 0) throw new Error('replay not ready');
-        writeFileSync(path.join(context.dir, 'replay.mp4'), 'mp4 bytes');
-        return { file: 'replay.mp4' };
-      },
-    });
-    const worker = await leasedWorker(cloud.impl);
-    await worker.engine.artifacts!.startVideo!(operation());
-    await expect(worker.engine.artifacts!.stopVideo!(operation())).rejects.toMatchObject({
-      code: 'ENGINE_FAILURE',
-      message: 'device provider "toy-cloud" recording lease lease-0 could not finish: replay not ready',
-    });
-    expect(cloud.stopped).toHaveLength(1);
-    await worker.engine.endAttempt!(cleanup());
-    expect(cloud.stopped).toHaveLength(2);
-    // Stopped for good: the next attempt starts with nothing recording.
-    await worker.engine.startAttempt!({ attemptId: 'a2', artifactsDir, signal: new AbortController().signal, resolveSecret: noSecrets, ...ignoreTrace });
-    await worker.engine.endAttempt!(cleanup());
-    expect(cloud.stopped).toHaveLength(2);
-  });
-
-  it('finishes a retained provider recording before the next attempt records in the same worker', async () => {
-    const stopped = deferred<ProviderRecordingResult>();
-    const events: string[] = [];
-    const cloud = recordingProvider({
-      start: async (_lease, context) => { events.push(`record ${context.attemptId}`); },
-      stop: async () => {
-        if (cloud.stopped.length < 3) throw new Error('stop unavailable');
-        const result = await stopped.promise;
-        events.push('stopped a1');
-        return result;
-      },
-    });
-    const worker = await leasedWorker(cloud.impl);
-    await worker.engine.artifacts!.startVideo!(operation());
-    await expect(worker.engine.artifacts!.stopVideo!(operation())).rejects.toThrow('stop unavailable');
-    await worker.engine.endAttempt!(cleanup());
-    const nextDir = path.join(artifactsDir, 'retry');
-    const starting = worker.engine.startAttempt!({ attemptId: 'a2', artifactsDir: nextDir, signal: operation().signal, resolveSecret: noSecrets, ...ignoreTrace });
-    try {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(cloud.stopped.map((context) => context.dir)).toEqual(Array(3).fill(path.join(artifactsDir, 'video')));
-      expect(cloud.recorded).toHaveLength(1);
-      await expect(worker.engine.artifacts!.startVideo!(operation())).rejects.toThrow('startVideo outside an attempt');
-    } finally {
-      stopped.resolve({ url: 'https://toy.example/a1.mp4', mediaType: 'video/mp4' });
-      await starting;
-    }
-    await worker.engine.artifacts!.startVideo!({ ...operation(), attemptId: 'a2' });
-    expect(events).toEqual(['record a1', 'stopped a1', 'record a2']);
-    await worker.engine.artifacts!.stopVideo!({ ...operation(), attemptId: 'a2' });
-    expect(cloud.stopped.at(-1)!.dir).toBe(path.join(nextDir, 'video'));
-    expect(records(worker)).toEqual([]);
-  });
-
-  it('blocks the next attempt while its retained provider recording cannot stop and preserves its owner', async () => {
-    let unavailable = true;
-    const cloud = recordingProvider({ stop: async () => {
-      if (unavailable) throw new Error('stop unavailable');
-      return { url: 'https://toy.example/a1.mp4', mediaType: 'video/mp4' };
-    } });
-    const worker = await leasedWorker(cloud.impl);
-    await worker.engine.artifacts!.startVideo!(operation());
-    await expect(worker.engine.artifacts!.stopVideo!(operation())).rejects.toThrow('stop unavailable');
-    await worker.engine.endAttempt!(cleanup());
-    const nextAttempt = { attemptId: 'a2', artifactsDir: path.join(artifactsDir, 'retry'), signal: operation().signal, resolveSecret: noSecrets, ...ignoreTrace };
-    await expect(worker.engine.startAttempt!(nextAttempt)).rejects.toThrow('stop unavailable');
-    await expect(worker.engine.artifacts!.startVideo!(operation())).rejects.toThrow('startVideo outside an attempt');
-    expect(cloud.recorded).toHaveLength(1);
-    expect(cloud.stopped.map((context) => context.dir)).toEqual(Array(3).fill(path.join(artifactsDir, 'video')));
-    unavailable = false;
-    await worker.engine.startAttempt!(nextAttempt);
-    expect(cloud.stopped.map((context) => context.dir)).toEqual(Array(4).fill(path.join(artifactsDir, 'video')));
-    await worker.engine.artifacts!.startVideo!({ ...operation(), attemptId: 'a2' });
-    await worker.engine.artifacts!.stopVideo!({ ...operation(), attemptId: 'a2' });
-    expect(cloud.recorded.map(({ context }) => context.attemptId)).toEqual(['a1', 'a2']);
-  });
-
-  it('ends a provider recording that stops with no video, so the next attempt starts and records', async () => {
-    const cloud = recordingProvider({ stop: async () => ({ none: 'the service discarded an empty recording' }) });
-    const worker = await leasedWorker(cloud.impl);
-    await worker.engine.artifacts!.startVideo!(operation());
-    await expect(worker.engine.artifacts!.stopVideo!(operation())).rejects.toMatchObject({
-      code: 'ENGINE_FAILURE',
-      message: expect.stringContaining('ended without a video: the service discarded an empty recording'),
-    });
-    await worker.engine.endAttempt!(cleanup());
-    expect(cloud.stopped).toHaveLength(1);
-    await worker.engine.startAttempt!({ attemptId: 'a2', artifactsDir: path.join(artifactsDir, 'retry'), signal: operation().signal, resolveSecret: noSecrets, ...ignoreTrace });
-    expect(cloud.stopped).toHaveLength(1);
-    await worker.engine.artifacts!.startVideo!({ ...operation(), attemptId: 'a2' });
-    expect(cloud.recorded.map(({ context }) => context.attemptId)).toEqual(['a1', 'a2']);
-  });
-
-  it('does not begin another attempt or record when a retained provider stop wait is cancelled', async () => {
-    const stopped = deferred<ProviderRecordingResult>();
-    const cloud = recordingProvider({ stop: async () => {
-      if (cloud.stopped.length < 3) throw new Error('stop unavailable');
-      return stopped.promise;
-    } });
-    const worker = await leasedWorker(cloud.impl);
-    await worker.engine.artifacts!.startVideo!(operation());
-    await expect(worker.engine.artifacts!.stopVideo!(operation())).rejects.toThrow('stop unavailable');
-    await worker.engine.endAttempt!(cleanup());
-    const budget = new AbortController();
-    const starting = worker.engine.startAttempt!({ attemptId: 'a2', artifactsDir: path.join(artifactsDir, 'retry'), signal: budget.signal, resolveSecret: noSecrets, ...ignoreTrace });
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    budget.abort();
-    try {
-      await expect(starting).rejects.toMatchObject({ code: 'CANCELLED' });
-      await expect(worker.engine.artifacts!.startVideo!(operation())).rejects.toThrow('startVideo outside an attempt');
-      expect(cloud.recorded).toHaveLength(1);
-      expect(cloud.stopped.map((context) => context.dir)).toEqual(Array(3).fill(path.join(artifactsDir, 'video')));
-    } finally {
-      stopped.resolve({ url: 'https://toy.example/a1.mp4', mediaType: 'video/mp4' });
-    }
-  });
-
-  it('resets a leased session whose native recording still cannot stop after endAttempt', async () => {
-    const cloud = provider();
-    const runner = harness({ device: cloud.impl });
-    const prepared = await runner.prepare(prepareInfo({}, 1));
-    const worker = harness({ device: cloud.impl });
-    await boot(worker, 'ios', 0, prepared?.env ?? {});
-    let active = false;
-    let failStop = true;
-    const recording = (args: unknown) => {
-      if ((args as { action: string }).action === 'start') {
-        if (active) throw new Error('recording already active');
-        active = true;
-      } else {
-        if (failStop) throw new Error('native recorder busy');
-        active = false;
-      }
-      return {};
-    };
-    worker.fake.respond('recording.record', recording);
-    worker.fake.respond('sessions.close', () => { active = false; return {}; });
-    await worker.engine.startAttempt!({ attemptId: 'a1', artifactsDir, signal: operation().signal, resolveSecret: noSecrets, ...ignoreTrace });
-    await worker.engine.artifacts!.startVideo!(operation());
-    await expect(worker.engine.artifacts!.stopVideo!(operation())).rejects.toThrow('native recorder busy');
-    await worker.engine.endAttempt!(cleanup());
-    await worker.engine.dispose!({ ...cleanup(), reuseSignal: new AbortController().signal });
-    expect(worker.fake.calls.at(-1)).toEqual({ method: 'sessions.close', args: undefined });
-
-    const replacement = harness({ device: cloud.impl });
-    replacement.fake.respond('recording.record', recording);
-    failStop = false;
-    await boot(replacement, 'ios', 0, prepared?.env ?? {});
-    await replacement.engine.startAttempt!({ attemptId: 'a2', artifactsDir, signal: operation().signal, resolveSecret: noSecrets, ...ignoreTrace });
-    await replacement.engine.artifacts!.startVideo!(operation());
-    expect(await replacement.engine.artifacts!.stopVideo!(operation())).toEqual([]);
-    expect(replacement.fake.lastArgs('recording.record')).toEqual({ platform: 'ios', device: 'sim-0', action: 'stop' });
-  });
-
-  it('resets an unconfirmed native recording before another attempt in the same worker', async () => {
-    const worker = await leasedWorker(provider().impl);
-    worker.fake.respond('recording.record', (args) => {
-      if ((args as { action: string }).action === 'stop') throw new Error('native recorder busy');
-      return {};
-    });
-    await worker.engine.artifacts!.startVideo!(operation());
-    await worker.engine.endAttempt!(cleanup());
-    await worker.engine.startAttempt!({ attemptId: 'a2', artifactsDir, signal: operation().signal, resolveSecret: noSecrets, ...ignoreTrace });
-    await worker.engine.artifacts!.startVideo!(operation());
-    expect(worker.fake.methods()).toEqual(['devices.boot', 'recording.record', 'recording.record', 'sessions.close', 'recording.record']);
-  });
-
-  it('fails the next attempt when its native recording reset cannot close the session', async () => {
-    const worker = await leasedWorker(provider().impl);
-    worker.fake.respond('recording.record', (args) => {
-      if ((args as { action: string }).action === 'stop') throw new Error('native recorder busy');
-      return {};
-    });
-    worker.fake.respond('sessions.close', () => { throw new Error('reset failed'); });
-    await worker.engine.artifacts!.startVideo!(operation());
-    await worker.engine.endAttempt!(cleanup());
-    await expect(worker.engine.startAttempt!({ attemptId: 'a2', artifactsDir, signal: operation().signal, resolveSecret: noSecrets, ...ignoreTrace })).rejects.toThrow('reset failed');
-    await expect(worker.engine.artifacts!.startVideo!(operation())).rejects.toThrow('startVideo outside an attempt');
-    expect(worker.fake.methods()).toEqual(['devices.boot', 'recording.record', 'recording.record', 'sessions.close']);
-  });
-
-  it('keeps an unconfirmed native recording after its stop wait was cancelled', async () => {
-    const worker = await leasedWorker(provider().impl);
-    const stopping = deferred<void>();
-    const stopped = deferred<object>();
-    worker.fake.respond('recording.record', (args) => {
-      if ((args as { action: string }).action !== 'stop') return {};
-      stopping.resolve();
-      return stopped.promise;
-    });
-    await worker.engine.artifacts!.startVideo!(operation());
-    const budget = new AbortController();
-    const pending = worker.engine.artifacts!.stopVideo!(operation(budget.signal));
-    await stopping.promise;
-    budget.abort();
-    await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
-    await worker.engine.endAttempt!({ signal: budget.signal, timeoutMs: 0 });
-    await worker.engine.dispose!({ ...cleanup(), reuseSignal: new AbortController().signal });
-    try {
-      expect(worker.fake.calls.at(-1)).toEqual({ method: 'sessions.close', args: undefined });
-    } finally {
-      stopped.resolve({});
-    }
-  });
-
-  it('preserves a session after native stop succeeded even when moving its artifact fails', async () => {
-    const worker = await leasedWorker(provider().impl);
-    const elsewhere = path.join(artifactsDir, 'elsewhere.mp4');
-    worker.fake.respond('recording.record', (args) => {
-      if ((args as { action: string }).action === 'stop') {
-        writeFileSync(elsewhere, 'video');
-        mkdirSync(path.join(artifactsDir, 'video', 'video.mp4'));
-        return { outPath: elsewhere };
-      }
-      return {};
-    });
-    await worker.engine.artifacts!.startVideo!(operation());
-    await expect(worker.engine.artifacts!.stopVideo!(operation())).rejects.toThrow();
-    await worker.engine.endAttempt!(cleanup());
-    await worker.engine.dispose!({ ...cleanup(), reuseSignal: new AbortController().signal });
-    expect(worker.fake.methods()).toEqual(['devices.boot', 'recording.record', 'recording.record']);
-  });
-
-  it('clears a confirmed provider stop before rejecting its invalid artifact', async () => {
-    let stops = 0;
-    const cloud = recordingProvider({ stop: async () => ++stops === 1 ? { file: 'missing.mp4' } : { url: 'https://toy.example/replay.mp4', mediaType: 'video/mp4' } });
-    const worker = await leasedWorker(cloud.impl);
-    await worker.engine.artifacts!.startVideo!(operation());
-    await expect(worker.engine.artifacts!.stopVideo!(operation())).rejects.toThrow('finished without naming a file');
-    await worker.engine.endAttempt!(cleanup());
-    await worker.engine.startAttempt!({ attemptId: 'a2', artifactsDir, signal: operation().signal, resolveSecret: noSecrets, ...ignoreTrace });
-    await worker.engine.artifacts!.startVideo!(operation());
-    expect(await worker.engine.artifacts!.stopVideo!(operation())).toEqual([
-      { url: 'https://toy.example/replay.mp4', mediaType: 'video/mp4', startedAt: '2026-09-28T10:00:00.000Z' },
-    ]);
-    await worker.engine.dispose!({ ...cleanup(), reuseSignal: new AbortController().signal });
-    expect(cloud.stopped).toHaveLength(2);
-    expect(worker.fake.methods()).toEqual(['devices.boot']);
-  });
-
-  it('retries an unconfirmed provider stop after endAttempt during disposal', async () => {
-    let stops = 0;
-    const cloud = recordingProvider({ stop: async () => {
-      if (++stops < 3) throw new Error('stop unavailable');
-      return { url: 'https://toy.example/replay.mp4', mediaType: 'video/mp4' };
-    } });
-    const worker = await leasedWorker(cloud.impl);
-    await worker.engine.artifacts!.startVideo!(operation());
-    await expect(worker.engine.artifacts!.stopVideo!(operation())).rejects.toThrow('stop unavailable');
-    await worker.engine.endAttempt!(cleanup());
-    await worker.engine.dispose!({ ...cleanup(), reuseSignal: new AbortController().signal });
-    expect(cloud.stopped.map((context) => context.dir)).toEqual(Array(3).fill(path.join(artifactsDir, 'video')));
-    expect(worker.fake.methods()).toEqual(['devices.boot']);
-  });
-
-  it('shares a pending provider stop and closes on reuse revocation before the stop resolves', async () => {
-    const stopping = deferred<void>();
-    const stopped = deferred<ProviderRecordingResult>();
-    const cloud = recordingProvider({ stop: () => { stopping.resolve(); return stopped.promise; } });
-    const worker = await leasedWorker(cloud.impl);
-    await worker.engine.artifacts!.startVideo!(operation());
-    const budget = new AbortController();
-    const pending = worker.engine.artifacts!.stopVideo!(operation(budget.signal));
-    await stopping.promise;
-    budget.abort();
-    await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
-    await worker.engine.endAttempt!({ signal: budget.signal, timeoutMs: 0 });
-    const reuse = new AbortController();
-    worker.fake.respond('sessions.close', () => ({}));
-    const disposing = worker.engine.dispose!({ ...cleanup(), reuseSignal: reuse.signal });
-    reuse.abort();
-    try {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(worker.fake.calls.at(-1)).toEqual({ method: 'sessions.close', args: undefined });
-      expect(cloud.stopped.map((context) => context.dir)).toEqual([path.join(artifactsDir, 'video')]);
-    } finally {
-      stopped.resolve({ url: 'https://toy.example/replay.mp4', mediaType: 'video/mp4' });
-      await disposing;
-    }
   });
 });

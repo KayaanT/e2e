@@ -1,13 +1,9 @@
-/** The summary `scripts/microbench.ts` prints and writes to `summary.md`. */
-
 import { format, type Assessment, type TrialSpread, type Tool } from './stats.ts';
 
 export type Mode = 'jit' | 'jitless';
 
 export interface SideResult {
-  /** The checkout's commit, or `unknown` outside git. */
   readonly sha: string;
-  /** One per-iteration cost per trial, in run order. */
   readonly perIteration: readonly number[];
   readonly spread: TrialSpread;
 }
@@ -25,7 +21,6 @@ export interface Result {
   readonly trials: number;
   readonly multiplier: number;
   readonly thresholdPercent: number;
-  /** Base and head hold the same code (`--expect-same`, or one directory twice): the run is a repeatability check. */
   readonly expectSame: boolean;
   readonly flags: Readonly<Record<Mode, readonly string[]>>;
   readonly machine: string;
@@ -34,7 +29,6 @@ export interface Result {
 
 const MARKS: Record<Assessment['verdict'], string> = { lower: '🟢', higher: '🔴', same: '⚪', inconclusive: '⚪' };
 
-/** A per-iteration cost: whole instructions, or nanoseconds shown as µs. */
 function cost(tool: Tool, value: number): string {
   return tool === 'cachegrind' ? Math.round(value).toLocaleString('en-US') : `${(value / 1000).toFixed(2)} µs`;
 }
@@ -47,12 +41,6 @@ function spreadText(spread: TrialSpread): string {
   return `${spread.spreadPercent.toFixed(3)}%`;
 }
 
-/**
- * Rows that fail a repeatability check. Instruction counts fail on any
- * separation, below the noise floor too: two builds of the same code must
- * not land apart at all. Wall time fails only on a direction, since a few
- * rounds agree by chance.
- */
 export function repeatabilityFailures(result: Result): BenchRow[] {
   if (!result.expectSame) return [];
   return result.rows.filter((row) =>
@@ -62,7 +50,6 @@ export function repeatabilityFailures(result: Result): BenchRow[] {
   );
 }
 
-/** How a result was measured: the unit, the trials, the machine, and each mode's Node flags. */
 export function methodLines(result: Result): string[] {
   const unit = result.tool === 'cachegrind' ? 'instructions per iteration' : 'wall time per iteration';
   return [
@@ -77,7 +64,6 @@ export function methodLines(result: Result): string[] {
   ];
 }
 
-/** A line naming both commits, and the rule a direction follows. */
 export function comparisonIntro(result: Result): string[] {
   const { tool } = result;
   const first = result.rows[0];
@@ -91,7 +77,6 @@ export function comparisonIntro(result: Result): string[] {
   ];
 }
 
-/** The base-against-head table of `rows`; a row with no base or no assessment is left out. */
 export function comparisonTable(result: Result, rows: readonly BenchRow[]): string[] {
   const { tool } = result;
   const lines = ['| Case | Mode | Base | Head | Change | Direction | Base spread | Head spread |', '| --- | --- | ---: | ---: | ---: | --- | ---: | ---: |'];

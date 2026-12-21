@@ -1,5 +1,3 @@
-/** A target only a minted test id identifies: counted among the nodes of its shape, and re-found by that shape once its own id is gone. */
-
 import { describe, expect, it } from 'vitest';
 import { describePosition, relocateDescriptor } from '@e2e-dev/core/lib/cache/relocate';
 import type { SemanticNode } from '@e2e-dev/core/lib/engine/surface';
@@ -14,7 +12,6 @@ function canvasNode(id: string, testId: string, fields: Partial<SemanticNode> = 
   return { ref: { id, revision: 'r' }, role: 'box', testId, ...fields };
 }
 
-/** A named row holding one node: the container key (`within`) is its label. */
 function row(id: string, label: string, node: SemanticNode): SemanticNode[] {
   const cell = { ref: { id: `${id}-label`, revision: 'r' }, text: label };
   return [{ ref: { id, revision: 'r' }, role: 'row', children: [cell, node] }, cell, node];
@@ -78,7 +75,6 @@ describe('relocation by test id shape', () => {
       failure: 'target-ambiguous',
       candidates: ['x', 'y'],
     });
-    // Two of a shape with no container are an order, which a replay may render the other way.
     expect(relocateDescriptor({ role: 'box', testId: B, position: { index: 1, of: 2 } }, screen(canvasNode('x', A), canvasNode('y', C)))).toEqual(notFound);
     const recorded = screen(...row('r1', 'Start', canvasNode('a', A)), ...row('r2', 'End', canvasNode('b', B)));
     expect(describePosition(recorded.get('b')!, 'End', recorded)).toEqual({ index: 0, of: 1 });

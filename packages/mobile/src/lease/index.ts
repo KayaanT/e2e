@@ -1,11 +1,3 @@
-/**
- * `@e2e-dev/mobile/lease`: what a device-cloud provider package builds on
- * when agent-device runs the cloud's sessions itself (`leaseProvider`). Each
- * lease comes from its own agent-device daemon, in a private state directory
- * and home with the service's credentials, which this package's agent-device
- * starts, renews, and stops.
- */
-
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -63,14 +55,11 @@ export interface AgentDeviceLeases {
 
 const DEFAULT_RELEASE_BUDGET_MS = 30_000;
 const RELEASE_RPC_TIMEOUT_MS = 12_000;
-/** Skip the RPC when less than this remains, because a cancelled RPC can delete the daemon's lease record just before `daemon stop` inspects it. */
 const MIN_RELEASE_RPC_MS = 5_000;
-/** Reserve time `daemon stop` may need after a hung provider DELETE: graceful drain, then SIGTERM and SIGKILL. */
 const STOP_RESERVE_MS = 15_000;
 
 function releaseRpcBudgetMs(timeoutMs: number | undefined): number {
   if (timeoutMs === undefined) return 0;
-  // Above 30 s, keep the 18 s (DEFAULT_RELEASE_BUDGET_MS - RELEASE_RPC_TIMEOUT_MS) stop reserve and give the rest to slow provider DELETEs.
   const rpc = Math.max(
     Math.min(RELEASE_RPC_TIMEOUT_MS, timeoutMs - STOP_RESERVE_MS),
     timeoutMs - (DEFAULT_RELEASE_BUDGET_MS - RELEASE_RPC_TIMEOUT_MS),
@@ -83,7 +72,6 @@ type LeaseLifecycle =
   | { stage: 'held' | 'session-ended'; readonly scope: LeaseScopedOptions }
   | { stage: 'stopped' };
 
-/** One lease's daemon lifecycle: RPC release moves `'held'` to `'session-ended'`, stop moves it to `'stopped'`, so a retry skips finished steps. */
 interface Held {
   readonly dir: string;
   readonly stateDir: string;
@@ -102,7 +90,6 @@ interface Held {
 export function agentDeviceLeases({ provider, label }: AgentDeviceLeaseOptions): AgentDeviceLeases {
   const held = new Map<string, Held>();
 
-  /** One release per lease, shared by every caller; a failed one may be tried again. */
   function release(id: string | undefined, resource: Held, signal: AbortSignal, timeoutMs: number | undefined): Promise<void> {
     resource.releasing ??= (async () => {
       await resource.stopHeartbeat?.();
@@ -136,8 +123,6 @@ export function agentDeviceLeases({ provider, label }: AgentDeviceLeaseOptions):
             leaseBackend,
             leaseProvider: provider,
             ttlMs: LEASE_TTL_MS,
-            // Retain the provider lease when closeApp or cleanup closes the engine session.
-            // The provider releases the lease at run end.
             retainOnClose: true,
             ...allocated,
           },
@@ -150,12 +135,10 @@ export function agentDeviceLeases({ provider, label }: AgentDeviceLeaseOptions):
         if (!grant.retainOnClose) throw new Error(`agent-device did not acknowledge retainOnClose. Closing the engine session could end the ${label} lease before run-end release`);
         resource.stopHeartbeat = await startHeartbeat(resource.stateDir, scope, request.log);
         request.log(`lease ${id}: ${summary}`);
-        // The worker's client is created with these fields: the scope picks the lease, and the selectors match the session it holds.
         const { device: _device, ...clientSelectors } = allocated;
         const lease: DeviceLease = { id, client: { stateDir: resource.stateDir, ...scope, ...clientSelectors } };
         return installAppPath === true ? await installLeasedApp(request, lease) : lease;
       } catch (cause) {
-        // The engine releases only leases `acquire` returned.
         try {
           await release(id, resource, AbortSignal.timeout(DEFAULT_RELEASE_BUDGET_MS), DEFAULT_RELEASE_BUDGET_MS);
         } catch (cleanup) {
@@ -186,7 +169,6 @@ export async function installLeasedApp(request: DeviceRequest, lease: DeviceLeas
   const installer = createAgentDeviceClient({
     ...lease.client,
     session: `e2e-install-${lease.id}`,
-    // Without a daemon address, an explicit empty URL selects the lease's stateDir instead of an ambient remote daemon.
     ...(daemon === undefined
       ? { daemonBaseUrl: '', daemonAuthToken: '', daemonTransport: 'auto' as const }
       : { daemonBaseUrl: daemon.baseUrl, ...(daemon.authToken === undefined ? {} : { daemonAuthToken: daemon.authToken }) }),
@@ -204,11 +186,9 @@ export async function installLeasedApp(request: DeviceRequest, lease: DeviceLeas
   }
 }
 
-/** `env` for a daemon in `home`: no daemon setting in it may select a different daemon, home, or connection profile. */
 function daemonEnv(env: DeviceRequest['env'], home: string): NodeJS.ProcessEnv {
   const result = { ...env };
   for (const key of Object.keys(result)) {
-    // Keep the user's security policy on both the daemon and its clients.
     if (key === 'AGENT_DEVICE_DAEMON_POLICY') continue;
     if (key.startsWith('AGENT_DEVICE_')) delete result[key];
   }
@@ -227,7 +207,6 @@ async function endLeaseDaemon(
   const { lifecycle } = resource;
   const rpcBudgetMs = releaseRpcBudgetMs(timeoutMs);
   if (lifecycle.stage === 'held' && rpcBudgetMs > 0) {
-    // Reserve STOP_RESERVE_MS for `stopDriver` so a hung provider DELETE never exhausts `signal` before `daemon stop` spawns and exits.
     const rpcTimeout = new AbortController();
     const timer = setTimeout(
       () => rpcTimeout.abort(new DOMException('Timed out waiting for lease RPC release', 'TimeoutError')),
@@ -252,7 +231,6 @@ async function endLeaseDaemon(
       sessionEnded: lifecycle.stage === 'session-ended',
     });
   } catch (stopError) {
-    // When the daemon died mid-run, `stopDriver` already reports the missing daemon for the lease.
     const daemonNotRunning =
       isAgentDeviceError(releaseError) && releaseError.details?.reason === 'daemon-not-running';
     if (releaseError !== undefined && !daemonNotRunning) {
@@ -264,7 +242,6 @@ async function endLeaseDaemon(
     }
     throw stopError;
   }
-  // Warnings from `leases.release` mean agent-device already ran provider teardown and the service rejected it; daemon stop cannot retry it.
   if (releaseError instanceof ProviderReleaseWarningError) throw releaseError;
 }
 

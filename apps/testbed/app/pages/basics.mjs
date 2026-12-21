@@ -1,11 +1,3 @@
-/**
- * The everyday pages: the landing page, a plans page of copy with inline
- * links and emphasis (unlisted in the nav), a todo list kept in localStorage, a
- * profile form, the cookie-session login and the dashboard behind it, a
- * three-step wizard, and a checkout with one planted bug. What queries,
- * fills, sessions, polling assertions, and judgments are dogfooded against.
- */
-
 const nav = [
   { path: '/', label: 'Home' },
   { path: '/todos', label: 'Todos' },
@@ -194,8 +186,6 @@ const pages = {
        <a href="/logout">Sign out</a>`,
   }),
 
-  // Planted bug: the pay button keeps the total from page load, so after a
-  // quantity change the summary and the button show different totals.
   '/checkout': () => ({
     title: 'Checkout',
     body: `<h1>Checkout</h1>
@@ -278,5 +268,4 @@ const pages = {
   }),
 };
 
-/** This group's routes and the nav entries it contributes, in order. */
 export const basics = { nav, pages };

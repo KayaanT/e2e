@@ -5,15 +5,6 @@ const SECTION_COUNT = 14;
 
 const sections = Array.from({ length: SECTION_COUNT }, (_, i) => i + 1);
 
-/**
- * An off-screen target under sticky chrome. The agreement content is a plain
- * (non-virtualized) ScrollView, so every section — including the "Accept
- * terms" button roughly three screens down — is present in the accessibility
- * tree as an off-screen node from the first snapshot. A sticky footer overlaps
- * the bottom of the scroll area, so bringing the accept button into view is
- * not enough: a tap must land it clear of the footer, and the footer's
- * Continue button stays a decoy until the terms are accepted.
- */
 export default function StickyChrome() {
   const [accepted, setAccepted] = useState(false);
   const [decoyTapped, setDecoyTapped] = useState(false);

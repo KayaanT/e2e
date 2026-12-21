@@ -1,19 +1,11 @@
-/**
- * A restored session redacts what the session that saved it learned: a
- * provider-resolved secret filled during setup, stored by the app, and
- * echoed back after restore never reaches the failure message, the report,
- * or the failure screen. A static config secret is the control: every
- * session registers those itself.
- */
-
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { defineEngine, LOCATOR_ACTION_KINDS } from '@e2e-dev/core/lib/engine/index';
-import type { EngineState } from '@e2e-dev/core/lib/engine/index';
+import type { EngineStorageData } from '@e2e-dev/core/lib/engine/index';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { createProject, runExisting } from '../helpers/run-project.ts';
-import { snapshot } from '../helpers/snapshot.ts';
+import { snapshot, TINY_PIXELS } from '../helpers/snapshot.ts';
 
 const SENTINEL = 'synthetic-session-token-3141';
 
@@ -39,38 +31,44 @@ describe('session secrecy across save and restore', () => {
       const engine = defineEngine({
         name: 'fake',
         version: '1',
-        spiVersion: 1,
-        startAttempt: async () => {
-          echo = '';
-        },
-        observe: async (_operation, options) =>
-          snapshot(
-            [{ ref: { id: 'echo', revision: '' }, role: 'status', text: echo }],
-            options?.pixels
-              ? { pixels: { data: new Uint8Array([1]), mediaType: 'image/png' as const, width: 1, height: 1, scale: 1 }, maskedRegionCount: 0 }
-              : {},
-          ),
-        locate: async () =>
-          echo === ''
-            ? [{ ref: { id: 'field', revision: '' }, role: 'textbox' }]
-            : [{ ref: { id: 'echo', revision: '' }, role: 'status', text: echo }],
-        actions: LOCATOR_ACTION_KINDS,
-        perform: async (_ref, action) => {
-          if (action.kind === 'fill') echo = action.value;
-        },
-        state: {
-          capture: async (): Promise<EngineState> => ({ format: 'fake-state', version: 1, data: { stored: echo } }),
-          restore: async (state) => {
-            echo = (state.data as { stored: string }).stored;
+        platform: 'custom',
+        start: async () => ({
+          launch: async () => {
+            echo = '';
+            return {
+              observe: async (options) =>
+                snapshot(
+                  [{ ref: { id: 'echo', revision: '' }, role: 'status', text: echo }],
+                  options?.pixels
+                    ? { pixels: TINY_PIXELS, maskedRegionCount: 0 }
+                    : {},
+                ),
+              locate: async () =>
+                echo === ''
+                  ? [{ ref: { id: 'field', revision: '' }, role: 'textbox' }]
+                  : [{ ref: { id: 'echo', revision: '' }, role: 'status', text: echo }],
+              actions: { kinds: LOCATOR_ACTION_KINDS },
+              perform: async (_ref, action) => {
+                if (action.kind === 'fill') echo = action.value;
+              },
+              storage: {
+                get: async (): Promise<EngineStorageData> => ({ data: new Blob([echo]) }),
+                set: async (storage) => {
+                  echo = await storage.data.text();
+                },
+              },
+              dispose: async () => undefined,
+            };
           },
-        },
+          dispose: async () => undefined,
+        }),
       });
       const project = createProject(files);
       try {
         const outcome = await runExisting(project, {
           appUrl: 'http://127.0.0.1:4599',
           config: {
-            targets: [{ name: 'fake', platform: 'custom', engine }],
+            targets: [{ name: 'fake', engine }],
             cache: 'off',
             secrets: { token: source === 'static' ? SENTINEL : () => SENTINEL },
             agents: {

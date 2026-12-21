@@ -1,8 +1,8 @@
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
-test('buys a deal once the promo chrome is out of the way', async ({ app, screen }) => {
-  await app.open('/e/promo-storefront');
+test('buys a deal once the promo chrome is out of the way', async ({ screen }) => {
+  await screen.navigate('/e/promo-storefront');
 
   await screen.getByRole('button', 'Accept').tap();
   await expect(screen.getByTestId('cookie-banner')).toBeHidden();
@@ -12,7 +12,6 @@ test('buys a deal once the promo chrome is out of the way', async ({ app, screen
   await screen.getByRole('button', 'Close').tap();
   await expect(screen.getByTestId('chat-panel')).toBeHidden();
 
-  // The review skeletons resolve 1.2 s after load; the assertion waits them out.
   await expect(screen.getByTestId('reviews-section')).toContainText('Great bass');
 
   const headphones = screen.getByTestId('deal-headphones');

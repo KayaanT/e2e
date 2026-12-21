@@ -1,12 +1,5 @@
-/**
- * Native dialog routing for one attempt. Handlers are registered by the `web`
- * fixture; the surface owns the router so a dialog that fires before a test
- * ever touches `web` is still accounted for instead of silently dismissed.
- */
-
-import type { Dialog as PwDialog } from 'playwright-core';
 import { EngineError } from '@e2e-dev/core/engine';
-import { ErrorLatch, isClassified, message } from './support.ts';
+import { BackgroundHandlers, isClassified, message } from './support.ts';
 
 /** A native dialog as a test's handler sees it. */
 export interface Dialog {
@@ -22,6 +15,13 @@ export interface Dialog {
 
 export type DialogHandler = 'accept' | 'dismiss' | ((dialog: Dialog) => void | Promise<void>);
 
+interface NativeDialog {
+  type(): string;
+  message(): string;
+  accept(promptText?: string): Promise<void>;
+  dismiss(): Promise<void>;
+}
+
 interface Registration {
   readonly handler: DialogHandler;
 }
@@ -29,17 +29,8 @@ interface Registration {
 export class DialogRouter {
   private registrations: Registration[] = [];
 
-  /**
-   * `latch` is shared with the surface: a dialog failure and a route-handler
-   * failure surface through one check at the next step.
-   */
-  constructor(private readonly latch: ErrorLatch = new ErrorLatch()) {}
+  constructor(private readonly handlers: BackgroundHandlers = new BackgroundHandlers()) {}
 
-  /**
-   * Registers a handler (the newest wins) and returns its idempotent
-   * unsubscribe. Registrations are tracked by identity, so registering the
-   * same handler twice and unsubscribing once leaves one in place.
-   */
   add(handler: DialogHandler): () => void {
     const registration: Registration = { handler };
     this.registrations.push(registration);
@@ -48,22 +39,16 @@ export class DialogRouter {
     };
   }
 
-  /** Rethrows an error latched by an unhandled or failing dialog handler. */
-  throwPending(): void {
-    this.latch.throwPending();
-  }
-
-  /** Routes one native dialog to the newest registered handler; the attempt end waits for it. */
-  dispatch(dialog: PwDialog): Promise<void> {
+  dispatch(dialog: NativeDialog): Promise<void> {
     const work = this.route(dialog);
-    this.latch.track('dialog', work);
+    this.handlers.track('dialog', work);
     return work;
   }
 
-  private async route(dialog: PwDialog): Promise<void> {
+  private async route(dialog: NativeDialog): Promise<void> {
     const handler = this.registrations.at(-1)?.handler;
     if (handler === undefined) {
-      this.latch.latch(
+      this.handlers.fail(
         new EngineError(
           'INVALID_STATE',
           `unhandled ${dialog.type()} dialog: ${dialog.message()}`,
@@ -90,16 +75,13 @@ export class DialogRouter {
       },
     };
     try {
-      if (handler === 'accept') await dialog.accept();
-      else if (handler === 'dismiss') await dialog.dismiss();
+      if (handler === 'accept') {await dialog.accept();}
+      else if (handler === 'dismiss') {await dialog.dismiss();}
       else {
         await handler(publicDialog);
-        // A dialog left open blocks the page, and the failure would surface
-        // later as an unrelated action timeout. The handler contract is the
-        // same as a route handler's: decide, or the step fails naming you.
         if (!decided) {
           await dialog.dismiss().catch(() => undefined);
-          this.latch.latch(
+          this.handlers.fail(
             new EngineError(
               'INVALID_STATE',
               `dialog handler returned without calling accept or dismiss for ${dialog.type()} dialog: ${dialog.message()}`,
@@ -109,9 +91,7 @@ export class DialogRouter {
         }
       }
     } catch (cause) {
-      // A failed assertion or a policy refusal keeps its code; only an
-      // unclassified throw is the engine's to name.
-      this.latch.latch(
+      this.handlers.fail(
         isClassified(cause)
           ? cause
           : new EngineError('ENGINE_FAILURE', `dialog handler failed: ${message(cause)}`, {

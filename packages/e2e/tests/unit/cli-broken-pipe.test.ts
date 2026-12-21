@@ -2,7 +2,6 @@ import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import { ignoreBrokenPipes } from '../../src/cli/broken-pipe.ts';
 
-/** An errno error as a failed write reports it. */
 function errno(code: string): NodeJS.ErrnoException {
   return Object.assign(new Error(`write ${code}`), { code });
 }

@@ -1,0 +1,255 @@
+import path from 'node:path';
+import { addMembers } from './context.ts';
+import { asEngineError, classifyError, ConfigurationError, E2EError, errorMessage, InfrastructureError, isE2EError, TestError } from '../internal/errors.ts';
+import { isPlainObject, rejectUnknownOptions } from '../internal/options.ts';
+import { stepTimeout } from '../internal/time.ts';
+import { containsSensitiveUrl, hasResidualSensitiveUrl, navigationLabel, printableUrl, redactUrlsInText } from '../internal/urls.ts';
+import type { LocatorEngine } from '../locator/engine.ts';
+import type { ResolvedTarget } from '../config/resolve.ts';
+import type { ActionOptions, App, ScreenScreenshotOptions, RecordedVideo, RecordingOptions } from '../types.ts';
+import { captureAppScreenshot, describeAppScreenshot, parseAppScreenshotCall } from './app-screenshot.ts';
+import type { ClientEnvironment } from './client.ts';
+import { sessionRecordings } from './recordings.ts';
+import { adoptSecrets, sessionLedger } from './secrecy.ts';
+import { rememberStorage, restorableStorage } from './storage-blob.ts';
+
+export interface AppLifecycle extends App {
+  openInitial(): Promise<boolean>;
+  navigate(url: string, options?: ActionOptions): Promise<void>;
+  clear(): Promise<void>;
+  back(options?: ActionOptions): Promise<void>;
+  screenshot(labelOrOptions?: string | ScreenScreenshotOptions, options?: ScreenScreenshotOptions): Promise<string>;
+  startRecording(options?: RecordingOptions): Promise<void>;
+  stopRecording(): Promise<readonly [RecordedVideo, ...RecordedVideo[]]>;
+  readStorage(): Promise<Blob>;
+  writeStorage(storage: unknown): Promise<void>;
+}
+
+function unreachableApp(cause: unknown, url: string, hint = 'check that the app is running at this URL'): InfrastructureError | undefined {
+  const error = isE2EError(cause) && cause.code === 'APP_UNREACHABLE' ? cause : asEngineError(cause);
+  if (error?.code !== 'APP_UNREACHABLE') return undefined;
+  const trimmed = error.message.trim();
+  const detail = /^[A-Za-z0-9_.-]{1,64}$/.test(trimmed) ? trimmed : '';
+  return new InfrastructureError(
+    'APP_UNREACHABLE',
+    detail === '' ? `nothing answered at ${url}; ${hint}` : `nothing answered at ${url} (${detail}); ${hint}`,
+    { cause: new Error(detail === '' ? 'APP_UNREACHABLE' : detail) },
+  );
+}
+
+function labelBaseOf(app: ResolvedTarget['app']): string | undefined {
+  if (app.base !== undefined) return app.base.href;
+  const linkBase = app.declared['linkBase'];
+  return typeof linkBase === 'string' && linkBase.trim() !== '' ? linkBase : undefined;
+}
+
+function stackWithoutModuleFrames(stack: string): string {
+  return stack
+    .split('\n')
+    .map((line) => (/^\s+at\s/.test(line) ? line.replace(/file:\/\/[^\s)]+:\d+:\d+/g, '') : line))
+    .join('\n');
+}
+
+function causeHasSensitiveUrl(cause: unknown, seen = new WeakSet<object>()): boolean {
+  if (cause === null || cause === undefined) return false;
+  if (typeof cause === 'object') {
+    if (seen.has(cause)) return false;
+    seen.add(cause);
+  }
+  if (containsSensitiveUrl(errorMessage(cause))) return true;
+  if (cause instanceof Error) {
+    if (cause.stack !== undefined && containsSensitiveUrl(stackWithoutModuleFrames(cause.stack))) return true;
+    if ('cause' in cause && cause.cause !== undefined && causeHasSensitiveUrl(cause.cause, seen)) return true;
+    if (cause instanceof AggregateError && cause.errors.some((each) => causeHasSensitiveUrl(each, seen))) return true;
+  }
+  return false;
+}
+
+function echoesNavigation(message: string, input: string): boolean {
+  if (message.includes(input)) return true;
+  return ['?', '#'].some((delimiter) => {
+    const start = input.indexOf(delimiter);
+    return start !== -1 && message.includes(input.slice(start));
+  });
+}
+
+const SETUP_DIAGNOSTICS = new Set(['APP_URL_REQUIRED', 'TEST_SETUP_FAILED', 'POLICY_DENIED', 'INVALID_ARGUMENT']);
+
+function failedOpen(target: Pick<ResolvedTarget, 'app'>, url: string, cause: unknown): unknown {
+  const { base } = target.app;
+  const resolved = URL.parse(url, base?.href);
+  if (resolved !== null && ['http:', 'https:'].includes(resolved.protocol)) {
+    const unreachable = unreachableApp(cause, printableUrl(resolved.href), target.app.unreachableHint);
+    if (unreachable !== undefined) return unreachable;
+  }
+  const label = navigationLabel(url, labelBaseOf(target.app));
+  const trimmed = url.trim();
+  const resolvedSensitive =
+    resolved !== null && (resolved.username !== '' || resolved.password !== '' || resolved.search !== '' || resolved.hash !== '');
+  const sensitiveInput = label !== trimmed || resolvedSensitive;
+  const setupDiagnostic = isE2EError(cause) && SETUP_DIAGNOSTICS.has(cause.code) && !echoesNavigation(cause.message, trimmed);
+  if ((!sensitiveInput || setupDiagnostic) && !causeHasSensitiveUrl(cause)) return cause;
+  const { category, code, retryable } = classifyError(cause);
+  const fallback = label === '' ? 'navigation failed' : `navigation to ${label} failed`;
+  if (sensitiveInput) return new E2EError(category, code, fallback, { retryable });
+  const scrubbed = redactUrlsInText(errorMessage(cause));
+  const safe = scrubbed.trim() === '' || hasResidualSensitiveUrl(scrubbed) ? fallback : scrubbed;
+  return new E2EError(category, code, safe, { retryable });
+}
+
+export type LifecycleEnvironment = Pick<ClientEnvironment, 'config' | 'steps' | 'target' | 'session' | 'artifacts'>;
+
+export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorEngine): AppLifecycle {
+  const { config, steps, target } = environment;
+  const recordings = sessionRecordings(environment.session, target.name);
+  const recordingOperation = () => {
+    const { screenId: _screen, ...operation } = engine.operation();
+    return operation;
+  };
+  const lifecycleMs = (): number => engine.lifecycleTimeout ?? config.timeout;
+
+  const storage = (operation: 'get' | 'set') => {
+    const { captureState, restoreState } = engine.session;
+    if (captureState === undefined || restoreState === undefined) {
+      throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `context.storage.${operation}() cannot run on target "${target.name}": engine ${target.engine.name} has no storage capability`);
+    }
+    return { capture: captureState, restore: restoreState };
+  };
+
+  const { logs, errors } = steps.appLogs.streams({ owner: 'app', steps, session: environment.session });
+
+  return {
+    async openInitial() {
+      const { base } = target.app;
+      if (engine.session.app.hasOpen) {
+        try {
+          await this.open();
+          return true;
+        } catch (cause) {
+          if (base !== undefined || !isE2EError(cause)) throw cause;
+          if (cause.code === 'APP_URL_REQUIRED') return false;
+          if (target.app.appIdentity === undefined && cause.code === 'UNSUPPORTED_CAPABILITY') return false;
+          throw cause;
+        }
+      }
+      if (base !== undefined) {
+        if (engine.session.verbs.has('navigate')) {
+          await this.navigate(base.href);
+          return true;
+        }
+        throw new ConfigurationError(
+          'UNSUPPORTED_CAPABILITY',
+          `target "${target.name}" sets app.url, but engine ${target.engine.name} can neither open the app nor navigate to ${base.href}`,
+        );
+      }
+      return false;
+    },
+    async open(options) {
+      if (typeof options === 'string') {
+        const hint = engine.session.verbs.has('navigate') ? ': open one with screen.navigate(path)' : '';
+        throw new TestError('INVALID_ARGUMENT', `app.open() takes an options object, not a path${hint}`);
+      }
+      if (options !== undefined && !isPlainObject(options)) throw new TestError('INVALID_ARGUMENT', 'app.open() takes an options object');
+      if (options?.restart !== undefined && typeof options.restart !== 'boolean') throw new TestError('INVALID_ARGUMENT', 'app.open() option restart must be a boolean');
+      const { timeout: requested, ...given } = options ?? {};
+      const timeout = stepTimeout(requested, 'app.open') ?? lifecycleMs();
+      await steps.run('app', 'app.open', options?.restart === true ? '{ restart: true }' : '', async () => {
+        try {
+          await engine.session.app.open(engine.operation(timeout), options === undefined ? undefined : given);
+        } catch (cause) {
+          throw target.app.base === undefined ? cause : failedOpen(target, target.app.base.href, cause);
+        }
+      });
+    },
+    async close(options) {
+      rejectUnknownOptions('app.close', options, ['timeout']);
+      const timeout = stepTimeout(options?.timeout, 'app.close') ?? lifecycleMs();
+      await steps.run('app', 'app.close', '', () => engine.session.app.close(engine.operation(timeout)));
+    },
+    navigate: (url, options) => {
+      const api = 'screen.navigate';
+      return steps.run('app', api, navigationLabel(url, labelBaseOf(target.app)), async () => {
+        if (typeof url !== 'string') throw new TestError('INVALID_ARGUMENT', `${api} takes the URL to open, as a string`);
+        if (options !== undefined && !isPlainObject(options)) throw new TestError('INVALID_ARGUMENT', `${api} takes an options object`);
+        if (!engine.session.verbs.has('navigate')) {
+          throw new ConfigurationError(
+            'UNSUPPORTED_CAPABILITY',
+            `${api}() cannot run on target "${target.name}": engine ${target.engine.name} opens no URL or link, it launches the app and takes no path`,
+          );
+        }
+        const { timeout: requested, ...given } = (options ?? {}) as ActionOptions & Record<string, unknown>;
+        const extra = Object.keys(given).length > 0 ? given : undefined;
+        try {
+          await engine.session.app.navigate(
+            url,
+            engine.operation(stepTimeout(requested, api) ?? engine.navigationTimeout ?? lifecycleMs()),
+            extra,
+          );
+        } catch (cause) {
+          throw failedOpen(target, url, cause);
+        }
+      });
+    },
+    clear: () => steps.run('app', 'context.storage.clear', '', () => engine.session.app.reset(engine.operation(lifecycleMs()))),
+    back: (options) => steps.run('app', 'screen.back', '', async () => {
+      const api = 'screen.back';
+      rejectUnknownOptions(api, options, ['timeout']);
+      if (!engine.session.verbs.has('back')) {
+        throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `${api}() is unavailable on target "${target.name}"`);
+      }
+      await engine.session.app.back(engine.operation(stepTimeout(options?.timeout, api) ?? engine.actionTimeout));
+    }),
+    screenshot: async (labelOrOptions, options) => {
+      const call = parseAppScreenshotCall(labelOrOptions, options);
+      return steps.run('app', 'screen.screenshot', describeAppScreenshot(call), async () => {
+        const relative = await captureAppScreenshot(engine, environment.artifacts.dir, call);
+        environment.steps.attachArtifact(environment.artifacts.register('screenshot', relative));
+        return path.join(environment.artifacts.dir, relative);
+      });
+    },
+    startRecording: (options) => {
+      const name = options?.name;
+      return steps.run('app', 'screen.startRecording', typeof name === 'string' ? name : '', async () => {
+        await recordings.startSpan(name, recordingOperation());
+      });
+    },
+    stopRecording: () =>
+      steps.run('app', 'screen.stopRecording', '', async () => {
+        const { ids, videos } = await recordings.stopSpan(recordingOperation(), environment.artifacts);
+        for (const id of ids) environment.steps.attachArtifact(id);
+        engine.session.throwPending();
+        return videos;
+      }),
+    readStorage: () =>
+      steps.run('app', 'context.storage.get', '', async () => {
+        const { capture } = storage('get');
+        const { data, expiresAt } = await capture(engine.operation(lifecycleMs()));
+        rememberStorage(data, sessionLedger(environment.session, config.allSecrets), target, expiresAt);
+        return data;
+      }),
+    writeStorage: (data) =>
+      steps.run('app', 'context.storage.set', '', async () => {
+        const api = 'context.storage.set';
+        if (!(data instanceof Blob)) throw new TestError('INVALID_ARGUMENT', `${api}() takes the Blob storage.get() returned`);
+        const secrets = restorableStorage(`${api}()`, data, target);
+        const { restore } = storage('set');
+        adoptSecrets(sessionLedger(environment.session, config.allSecrets), secrets);
+        await restore({ data }, engine.operation(lifecycleMs()));
+      }),
+    logs,
+    errors,
+  };
+}
+
+const lifecycles = new WeakMap<object, AppLifecycle>();
+
+export async function openInitialApp(app: App): Promise<boolean> {
+  return (await lifecycles.get(app)?.openInitial()) ?? false;
+}
+
+export function createApp(lifecycle: AppLifecycle, members: object | undefined): App {
+  const app: App = { open: lifecycle.open, close: lifecycle.close, logs: lifecycle.logs, errors: lifecycle.errors };
+  if (members !== undefined) addMembers(app, members, 'app');
+  lifecycles.set(app, lifecycle);
+  return app;
+}

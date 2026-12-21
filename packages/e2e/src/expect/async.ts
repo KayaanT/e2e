@@ -1,5 +1,3 @@
-/** Runner-owned polling locator assertions. */
-
 import type { SemanticNode, ViewportIntersection } from '@e2e-dev/core/lib/engine/surface';
 import { ConfigurationError, TestError } from '@e2e-dev/core/lib/internal/errors';
 import { rejectUnknownOptions } from '@e2e-dev/core/lib/internal/options';
@@ -19,61 +17,28 @@ import { SampleHistory } from '@e2e-dev/core/lib/expect/samples';
 import { attributeOf, denySecureRead, isNodeVisible } from '@e2e-dev/core/lib/locator/engine';
 import { canonicalRole, describeExpression } from '@e2e-dev/core/lib/locator/expression';
 import type { LocatorInternals } from '@e2e-dev/core/lib/locator/screen';
-import type {
-  AsyncExpectation,
-  Role,
-  RoleAlias,
-  ScreenshotOptions,
-  TextMatch,
-  TextMatcherOptions,
-} from '@e2e-dev/core/lib/types';
+import type { Role, RoleAlias, ScreenshotOptions, TextMatch } from '@e2e-dev/core/lib/types';
+import { createClassMatcher } from '@e2e-dev/dom/testing';
+import type { AsyncExpectation, TextMatcherOptions } from '../types/expect.ts';
 import { labelAmbiguous, withMessage } from './heading.ts';
 import { expectScreenshot } from './screenshot.ts';
 
-/** Slack on a measured share, so `ratio: 0.5` passes on a box measured at 0.4999999999. */
 const RATIO_TOLERANCE = 1e-9;
 
 interface Sample {
   readonly count: number;
   readonly node: SemanticNode | null;
-  /** Every current match, read; only a `wholeSet: 'read'` matcher asks for them. */
   readonly nodes: readonly SemanticNode[];
-  /** How much of `node` is inside the viewport, for a `measuresViewport` matcher. */
   readonly intersection?: ViewportIntersection;
-  /**
-   * The ref went stale before it was read or measured. Such a sample is never
-   * evaluated, negated or not: a node a race superseded is not a gone one.
-   */
   readonly stale?: boolean;
 }
 
 interface MatcherSpec {
   readonly name: string;
-  /** Also measures how much of the one match is inside the viewport (`Sample.intersection`). */
   readonly measuresViewport?: boolean;
-  /**
-   * Evaluates the whole sample instead of requiring one node: `true` counts
-   * the matches, `'read'` also reads each of them.
-   */
   readonly wholeSet?: boolean | 'read';
-  /**
-   * The predicate is meaningful even when zero nodes match, so a locator
-   * under a frame that is not in the document samples as zero matches
-   * instead of waiting for the frame.
-   */
   readonly evaluableWithoutNode?: boolean;
-  /**
-   * Whether the one matched node can answer the predicate at all. A node it
-   * rejects keeps the poll waiting, negated or not: `not.toHaveValue` on a
-   * heading is not a pass.
-   */
   readonly evaluableNode?: (node: SemanticNode) => boolean;
-  /**
-   * The matcher reads what an engine withholds on a secure field, its value,
-   * text, or attributes; a name is never withheld. A secure node in the sample
-   * is denied like the locator getters, negated or not, before the predicate
-   * or the failure message reads it: withheld is redacted, not empty or absent.
-   */
   readonly readsWithheld?: boolean;
   readonly predicate: (sample: Sample) => boolean;
   readonly describeExpected: string;
@@ -86,7 +51,6 @@ interface StateMatcherDef {
   readonly key: StateKey;
   readonly expected: boolean;
   readonly describeExpected: string;
-  /** Playwright's boolean option that flips the matcher, `{ checked: false }`, and what it then expects. */
   readonly flag?: { readonly option: string; readonly describeExpected: string };
 }
 
@@ -109,15 +73,9 @@ const STATE_MATCHERS = {
   toBeFocused: { key: 'focused', expected: true, describeExpected: 'focused' },
 } as const satisfies Record<string, StateMatcherDef>;
 
-/**
- * One text matcher: the node field it reads and how `compareText` reads the
- * two strings. `normalize: false` compares the raw field, as a form control's
- * value is, and the failure message prints it raw.
- */
 interface TextMatcherDef extends TextComparison {
   readonly field: 'text' | 'value' | 'name';
   readonly describeExpected: (pattern: string) => string;
-  /** Whether the matcher takes Playwright's `ignoreCase`. */
   readonly takesIgnoreCase: boolean;
 }
 
@@ -156,7 +114,6 @@ class AsyncExpectationImpl implements AsyncExpectation {
   constructor(
     private readonly internals: LocatorInternals,
     private readonly negated: boolean,
-    /** The caller's label for this check, opening every failure message. */
     private readonly message: string | undefined,
   ) {}
 
@@ -168,16 +125,10 @@ class AsyncExpectationImpl implements AsyncExpectation {
     return describeExpression(this.internals.expression);
   }
 
-  /** The matcher's name as its step and its errors print it: `expect.not.toBeChecked`. */
   private api(name: string): string {
     return `expect.${this.negated ? 'not.' : ''}${name}`;
   }
 
-  /**
-   * Refuses an option `name` does not take before anything is read: a
-   * JavaScript caller's Playwright option must fail, not run as if absent.
-   * Returns the boolean `flag` option, `undefined` when absent.
-   */
   private readOptions(name: string, options: object | undefined, flag?: string): boolean | undefined {
     const api = this.api(name);
     rejectUnknownOptions(api, options, flag === undefined ? ['timeout'] : [flag, 'timeout']);
@@ -191,55 +142,56 @@ class AsyncExpectationImpl implements AsyncExpectation {
     const { engine } = this.internals.context;
     const api = this.api(spec.name);
     await this.internals.context.steps.run('assertion', api, this.label, async () => {
+      if (spec.name === 'toHaveClass' && !engine.session.domClasses) {
+        throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `${api} requires a target that exposes DOM classes`);
+      }
       const deadline = engine.deadline(timeout ?? engine.assertionTimeout);
       let lastSample: Sample = { count: 0, node: null, nodes: [] };
       const samples = new SampleHistory('expect', (text) => engine.redact(text));
       await samples.record(engine, () =>
-        pollReads({
-          deadline,
-          reads: engine.reads(deadline),
-          signal: engine.signal,
-          negated: this.negated,
-          evaluate: async (reads) => {
-            const sample = await this.sample(spec, reads).catch((error: unknown) => {
-              throw labelAmbiguous(error, this.message);
-            });
-            lastSample = sample;
-            if (spec.readsWithheld === true) {
-              denySecureRead(sample.node === null ? sample.nodes : [sample.node], this.label);
-            }
-            samples.add(`${observedOf(spec, sample)} (${sample.count} ${sample.count === 1 ? 'match' : 'matches'})`);
-            if (!this.conditionEvaluable(spec, sample)) return undefined;
-            return spec.predicate(sample);
-          },
-          onTimeout: (cause) => {
-            const expected = `${this.negated ? 'not ' : ''}${spec.describeExpected}`;
-            const observed = observedOf(spec, lastSample);
-            return new TestError(
-              'ASSERTION_FAILED',
-              [
-                withMessage(this.message, `${api} failed`),
-                `locator: ${this.label}`,
-                `expected: ${expected}`,
-                `observed: ${observed} (match count ${lastSample.count})`,
-              ].join('\n'),
-              {
-                // The same facts, one per field, for a reporter that lays them out.
-                details: { locator: this.label, expected, observed, matches: lastSample.count },
-                ...(cause === undefined ? {} : { cause }),
-              },
-            );
-          },
-        }),
+        engine.session.verify(engine.operationWithin(deadline), ({ signal }) =>
+          pollReads({
+            deadline,
+            reads: engine.reads(deadline),
+            signal,
+            negated: this.negated,
+            evaluate: async (reads) => {
+              const sample = await this.sample(spec, reads, signal).catch((error: unknown) => {
+                throw labelAmbiguous(error, this.message);
+              });
+              lastSample = sample;
+              if (spec.readsWithheld === true) {
+                denySecureRead(sample.node === null ? sample.nodes : [sample.node], this.label);
+              }
+              samples.add(`${observedOf(spec, sample)} (${sample.count} ${sample.count === 1 ? 'match' : 'matches'})`);
+              if (!this.conditionEvaluable(spec, sample)) return undefined;
+              return spec.predicate(sample);
+            },
+            onTimeout: async (cause) => {
+              const expected = `${this.negated ? 'not ' : ''}${spec.describeExpected}`;
+              const observed = observedOf(spec, lastSample);
+              const hint = lastSample.count === 0 ? await engine.missHint() : '';
+              return new TestError(
+                'ASSERTION_FAILED',
+                [
+                  withMessage(this.message, `${api} failed`),
+                  `locator: ${this.label}`,
+                  `expected: ${expected}`,
+                  `observed: ${observed} (match count ${lastSample.count})`,
+                  ...(hint === '' ? [] : [hint]),
+                ].join('\n'),
+                {
+                  details: { locator: this.label, expected, observed, matches: lastSample.count },
+                  ...(cause === undefined ? {} : { cause }),
+                },
+              );
+            },
+          }),
+        ),
       );
     }, { verifies: true });
   }
 
-  /**
-   * Single-node matchers require an unambiguous node before their predicate
-   * means anything, and may refuse a node that lacks what they read;
-   * visibility matchers also accept zero matches.
-   */
   private conditionEvaluable(spec: MatcherSpec, sample: Sample): boolean {
     if (sample.stale === true) return false;
     if (spec.wholeSet !== undefined) return true;
@@ -247,26 +199,21 @@ class AsyncExpectationImpl implements AsyncExpectation {
     return spec.evaluableNode?.(sample.node) ?? true;
   }
 
-  private async sample(spec: MatcherSpec, reads: ReadWindow): Promise<Sample> {
+  private async sample(spec: MatcherSpec, reads: ReadWindow, signal: AbortSignal): Promise<Sample> {
     const { engine } = this.internals.context;
     if (spec.measuresViewport === true) {
-      const { node, count, stale, intersection } = await engine.readViewport(this.internals.expression, reads);
+      const { node, count, stale, intersection } = await engine.readViewport(this.internals.expression, reads, signal);
       return { count, node, nodes: [], stale, ...(intersection === undefined ? {} : { intersection }) };
     }
-    if (spec.wholeSet === 'read') {
-      const nodes = await engine.readAllNow(this.internals.expression, reads);
-      return { count: nodes.length, node: null, nodes };
-    }
-    if (spec.wholeSet === true) {
-      const refs = await engine.resolveNow(this.internals.expression, reads);
-      return { count: refs.length, node: null, nodes: [] };
+    if (spec.wholeSet === 'read' || spec.wholeSet === true) {
+      const nodes = await engine.readAllNow(this.internals.expression, reads, signal);
+      return { count: nodes.length, node: null, nodes: spec.wholeSet === 'read' ? nodes : [] };
     }
     const missingFrame = spec.evaluableWithoutNode === true ? 'empty' : 'wait';
-    const { node, count, stale } = await engine.tryRead(this.internals.expression, reads, missingFrame);
-    return { count, node, nodes: [], stale };
+    const { node, count } = await engine.tryRead(this.internals.expression, reads, missingFrame, signal);
+    return { count, node, nodes: [] };
   }
 
-  /** A state matcher; its Playwright flag set to `false` expects the opposite state. */
   private stateMatcher(name: keyof typeof STATE_MATCHERS, options: { timeout?: number } | undefined): Promise<void> {
     const def: StateMatcherDef = STATE_MATCHERS[name];
     const holds = this.readOptions(name, options, def.flag?.option) ?? true;
@@ -283,7 +230,6 @@ class AsyncExpectationImpl implements AsyncExpectation {
     );
   }
 
-  /** `toBeVisible` and `toBeHidden`: not visible means hidden or absent. */
   private visibilityMatcher(
     name: 'toBeVisible' | 'toBeHidden',
     visible: boolean,
@@ -332,11 +278,6 @@ class AsyncExpectationImpl implements AsyncExpectation {
     );
   }
 
-  /**
-   * The list form. `toHaveText` needs exactly as many matches as entries,
-   * each match satisfying the entry at its position; `toContainText` needs
-   * each entry contained by a distinct match, in order, as Playwright's does.
-   */
   private textListMatcher(
     name: keyof typeof TEXT_MATCHERS,
     expected: readonly TextMatch[],
@@ -388,13 +329,11 @@ class AsyncExpectationImpl implements AsyncExpectation {
     if (ratio !== undefined && !(typeof ratio === 'number' && ratio >= 0 && ratio <= 1)) {
       throw new TestError('INVALID_ARGUMENT', `${api} option ratio must be a number from 0 to 1`);
     }
-    // 0 asks for any area inside, as the default does.
     const minimum = ratio === 0 ? undefined : ratio;
     return this.poll(
       {
         name: 'toBeInViewport',
         measuresViewport: true,
-        // No match is outside the viewport: a device leaves offscreen nodes out of its tree.
         evaluableWithoutNode: true,
         predicate: ({ node, intersection }) => {
           if (node === null || intersection === undefined || !intersection.intersects) return false;
@@ -516,8 +455,7 @@ class AsyncExpectationImpl implements AsyncExpectation {
     options?: TextMatcherOptions,
   ): Promise<void> {
     const hasValue = isTextMatch(valueOrOptions);
-    // Presence reads the third argument too when the value is `undefined`, as Playwright does.
-    const bag = hasValue ? options : valueOrOptions === undefined ? options : valueOrOptions;
+    const bag = hasValue || valueOrOptions === undefined ? options : valueOrOptions;
     const ignoreCase = this.readOptions('toHaveAttribute', bag, hasValue ? 'ignoreCase' : undefined);
     const pattern = hasValue ? withIgnoreCase(toTextPattern(valueOrOptions, { exact: true }), ignoreCase) : undefined;
     const comparison: TextComparison = { mode: 'equals', normalize: true, ignoreCase };
@@ -543,6 +481,22 @@ class AsyncExpectationImpl implements AsyncExpectation {
         },
       },
       bag?.timeout,
+    );
+  }
+
+  toHaveClass(expected: TextMatch, options?: { readonly timeout?: number }): Promise<void> {
+    this.readOptions('toHaveClass', options);
+    const matcher = createClassMatcher(expected);
+    return this.poll(
+      {
+        name: 'toHaveClass',
+        readsWithheld: true,
+        predicate: (sample) => sample.node !== null && matcher.evaluate(attributeOf(sample.node, 'class')).matches,
+        describeExpected: matcher.expected,
+        observed: (sample) =>
+          sample.node === null ? 'no node' : matcher.evaluate(attributeOf(sample.node, 'class')).observed,
+      },
+      options?.timeout,
     );
   }
 
@@ -584,6 +538,9 @@ class AsyncExpectationImpl implements AsyncExpectation {
 
   toHaveCount(expected: number, options?: { timeout?: number }): Promise<void> {
     this.readOptions('toHaveCount', options);
+    if (!Number.isInteger(expected) || expected < 0) {
+      throw new TestError('INVALID_ARGUMENT', `${this.api('toHaveCount')} count must be a non-negative integer`);
+    }
     return this.poll(
       {
         name: 'toHaveCount',
@@ -597,11 +554,6 @@ class AsyncExpectationImpl implements AsyncExpectation {
   }
 }
 
-/**
- * A measured share as a failure message prints it: three decimals, unless
- * rounding would put it on the other side of `minimum` than the comparison
- * did (0.99975 against 1 would print as 1), then in full.
- */
 function describeRatio(ratio: number, minimum: number | undefined): string {
   const rounded = Number(ratio.toFixed(3));
   if (minimum === undefined) return String(rounded);
@@ -609,14 +561,12 @@ function describeRatio(ratio: number, minimum: number | undefined): string {
   return rounded >= minimum === met ? String(rounded) : String(ratio);
 }
 
-/** A list of text matches, as opposed to one string or RegExp. */
 function isTextMatchList(expected: TextMatch | readonly TextMatch[]): expected is readonly TextMatch[] {
   return Array.isArray(expected);
 }
 
 type NodeSatisfies = (node: SemanticNode, pattern: TextPattern) => boolean;
 
-/** Whether there are exactly as many nodes as patterns, each satisfying the pattern at its position. */
 function matchesPositionally(
   nodes: readonly SemanticNode[],
   patterns: readonly TextPattern[],
@@ -625,11 +575,6 @@ function matchesPositionally(
   return nodes.length === patterns.length && patterns.every((pattern, index) => satisfies(nodes[index]!, pattern));
 }
 
-/**
- * Whether every pattern is satisfied by a distinct node, in order. Greedy:
- * each pattern takes the first node after the previous pattern's that
- * satisfies it, which finds a subsequence whenever one exists.
- */
 function matchesSubsequence(
   nodes: readonly SemanticNode[],
   patterns: readonly TextPattern[],
@@ -643,13 +588,6 @@ function matchesSubsequence(
   return next === patterns.length;
 }
 
-/**
- * The node's field as the matcher reads it. Text and name read as the empty
- * string when absent, since a node without text has none. A value reads as
- * the empty string only on a control whose role carries one, because a
- * device engine omits an empty value; any other node is not a form control
- * and cannot answer `toHaveValue` at all.
- */
 function readField(def: TextMatcherDef, node: SemanticNode): string | undefined {
   const raw = node[def.field];
   if (raw !== undefined) return raw;
@@ -657,22 +595,15 @@ function readField(def: TextMatcherDef, node: SemanticNode): string | undefined 
   return isValueControl(node) ? '' : undefined;
 }
 
-/** A pattern as a failure message prints it, marking a string compared ignoring case. */
 function describeText(pattern: TextPattern, ignoreCase: boolean | undefined): string {
   const described = describePattern(pattern);
   return pattern.kind === 'string' && ignoreCase === true ? `${described} (ignoring case)` : described;
 }
 
-/** The field as the failure message prints it: normalized when the comparison was, so the message shows what got compared. */
 function printField(def: TextMatcherDef, actual: string): string {
   return JSON.stringify(def.normalize ? normalizeText(actual) : actual);
 }
 
-/**
- * What `toBeEditable` reads: undefined for a node the engine reports no
- * read-only state for, which the matcher cannot judge; else disabled first,
- * as Playwright reads it, then read-only.
- */
 function editState(node: SemanticNode): 'disabled' | 'read-only' | 'editable' | undefined {
   const readonly = node.states?.readonly;
   if (readonly === undefined) return undefined;
@@ -680,11 +611,9 @@ function editState(node: SemanticNode): 'disabled' | 'read-only' | 'editable' | 
   return readonly ? 'read-only' : 'editable';
 }
 
-/** The node's true states for a state matcher's failure; `empty` is `toBeEmpty`'s alone and says nothing about the others. */
-/** What the failure and the poll readings say a sample saw; a stale one saw nothing of the node. */
 function observedOf(spec: MatcherSpec, sample: Sample): string {
   if (sample.stale !== true) return spec.observed(sample);
-  return `a node that went stale before it was ${spec.measuresViewport === true ? 'measured' : 'read'}`;
+  return 'a node that went stale before it was measured';
 }
 
 function observedState(sample: Sample): string {

@@ -1,6 +1,6 @@
 ---
 title: Reporters
-description: Receba os eventos da execução e publique os resultados com um reporter personalizado.
+description: "Referência dos reporters do e2e, com os reporters embutidos, os eventos da execução que um reporter personalizado recebe e como publicar os resultados dos testes."
 "og:image": "https://e2e.com/docs/images/og/reference/reporters.png?v=6f74d2a2a5"
 "twitter:image": "https://e2e.com/docs/images/og/reference/reporters.png?v=6f74d2a2a5"
 ---
@@ -71,9 +71,15 @@ reporters: ['list'], // default
   teste é impresso ao terminar.
 - O [`onSummary`](#onsummary) dele imprime as linhas de resumo de todos os
   reporters abaixo do próprio resumo.
+- A seção `Failed Tests` dele mostra o erro de cada falha, a linha que falhou,
+  as correspondências próximas de um localizador que falhou, o que o app
+  registrou no log e a página de trace. Ela cita os 3 primeiros erros do app
+  (erros do console, exceções não capturadas, requisições que falharam,
+  respostas 5xx), ocultados como na
+  [página de trace](/reference/config#what-a-trace-page-holds).
 - A saída termina com uma linha `Failed` por teste que falhou: o arquivo e a
   linha do teste, a primeira linha do erro e a página de trace, quando uma foi
-  escrita, então `e2e run | tail` mesmo assim nomeia o que quebrou.
+  escrita.
 
 #### `dot`
 
@@ -92,12 +98,9 @@ terminal; `NO_COLOR` as desativa. O cabeçalho da execução, os detalhes e os
 locais das falhas, o resumo e os prompts dos passos usam o mesmo formato do
 `list`.
 
-Por padrão, ele imprime no stdout; `dot({ stream: 'stderr' })` muda o destino.
-Junto com `json`, como em `--reporter dot,json`, `dot` imprime tudo no
-stderr, então o stdout fica com o relatório JSON.
-
-Ao contrário do Playwright, o e2e usa marcas ASCII e imprime só o resultado
-final depois das novas tentativas, sem marca para cada tentativa repetida.
+Ele imprime no stdout, ou no stderr junto com `json`;
+`dot({ stream: 'stderr' })` muda o destino. Um teste recebe uma única marca,
+para o resultado final depois das novas tentativas.
 
 #### `line`
 
@@ -116,7 +119,7 @@ reporters: ['line'],
   teste imprime a própria linha ao terminar.
 - `[3/12]` conta os testes selecionados com um resultado final, depois das
   novas tentativas. O total é `?` quando a execução é encerrada antes de
-  conhecer os próprios testes.
+  conhecer os próprios testes. A linha não nomeia nenhum passo.
 - Um teste que falhou ou excedeu o tempo limite imprime os detalhes da falha
   na hora, não em `Failed Tests` no final. Esses detalhes não nomeiam nenhuma
   página de trace, que é escrita quando a execução termina: as linhas
@@ -124,13 +127,8 @@ reporters: ['line'],
 - O cabeçalho da execução, o resumo e os prompts dos passos usam o mesmo
   formato do `list`, assim como o que o seu código imprime.
 
-Por padrão, ele imprime no stdout; `line({ stream: 'stderr' })` muda o destino.
-Junto com `json`, como em `--reporter line,json`, `line` imprime tudo no
-stderr, então o stdout fica com o relatório JSON.
-
-Ao contrário do Playwright, o e2e conta um teste quando chega o resultado
-final dele, não cada tentativa quando ela começa, e a linha não nomeia nenhum
-passo.
+Ele imprime no stdout, ou no stderr junto com `json`;
+`line({ stream: 'stderr' })` muda o destino.
 
 #### `json`
 
@@ -141,7 +139,8 @@ reporters: ['json'],
 ```
 
 Ele não é [interativo](#interactive). Sem `list`, `dot` ou `line` junto com ele,
-o que o seu código imprime vai para o stderr.
+o que o seu código imprime vai para o stderr. [`report.json`](#report-json)
+lista os campos que um script lê.
 
 #### `junit`
 
@@ -155,8 +154,8 @@ reporters: ['list', 'junit'],
   arquivo em outro lugar, como um caminho a partir da raiz do projeto. Padrão:
   `junit.xml` no [diretório de saída](/reference/config#output).
 - O [`reportFiles`](#reportfiles) dele renderiza `run.report` como um arquivo
-  com uma linha `JUnit`. É o menor exemplo completo de um reporter, e não
-  escreve nada quando o relatório não foi escrito.
+  com uma linha `JUnit`. Ele não escreve nada quando o relatório não foi
+  escrito.
 - Quando um teste que falhou, excedeu o tempo limite, passou só em uma nova
   tentativa ou falhou como [`test.fail`](/reference/test#fail) esperava
   registrou uma captura de tela da falha, o `<testcase>` dele a vincula como
@@ -175,7 +174,8 @@ reporters: ['list', 'markdown'],
 
 Ele faz o que o `junit` faz, mas com `summary.md`, por meio de
 [`renderMarkdownReport`](#rendermarkdownreport), e aceita o mesmo
-`outputFile`: `markdown({ outputFile: 'reports/summary.md' })`.
+`outputFile`: `markdown({ outputFile: 'reports/summary.md' })`. Para cada
+falha, ele cita os 3 primeiros erros do app, como o [`list`](#list) faz.
 
 <a id="rendermarkdownreport" />
 
@@ -203,9 +203,7 @@ const reporter: Reporter = {
 #### `ctrf`
 
 Escreve `ctrf.json` ao lado do relatório, no
-[Common Test Report Format](https://ctrf.io) 0.3.0. Qualquer ferramenta CTRF
-consegue lê-lo: actions de relatório de testes, notificadores de chat,
-dashboards.
+[Common Test Report Format](https://ctrf.io) 0.3.0.
 
 ```ts
 reporters: ['list', 'ctrf'],
@@ -241,16 +239,15 @@ reporters: ['list', 'ctrf'],
   `results.errors` e nunca contam como teste. Uma ferramenta que conta só os
   testes que falharam lê essa execução como verde, então
   [condicione o job](/ci#gate-pull-requests) ao código de saída.
-- Os anexos vinculam capturas de tela, vídeos e logs, como a tela em uma
-  falha, pela URL hospedada, depois pela referência `http(s)` do armazenamento
-  de artefatos, depois pelo caminho a partir da raiz do projeto
-  (`$CI_PROJECT_DIR` quando definida). Um arquivo fora dessa raiz, e todo
-  download, fica de fora. Um teste em um grupo serial lista só os próprios
-  arquivos, mais os arquivos do grupo, como o vídeo do grupo, que não
-  pertencem a nenhum teste. Um vídeo de uma segunda sessão que um teste abriu
-  com `launch()` conta como do grupo. Os arquivos de uma nova tentativa
-  cortada, ou de uma tentativa do grupo em que nenhum teste rodou, ficam só
-  no `report.json`.
+- Os anexos vinculam capturas de tela, vídeos e logs, como a tela em uma falha,
+  pela URL hospedada, depois pela referência `http(s)` do armazenamento de
+  artefatos, depois pelo caminho a partir da raiz do projeto (`$CI_PROJECT_DIR`
+  quando definida). Um arquivo fora dessa raiz, e todo download, fica de fora.
+  Um teste em um grupo serial lista só os próprios arquivos, mais os arquivos do
+  grupo, como o vídeo do grupo, que não pertencem a um teste específico. Um
+  vídeo de um contexto que um teste criou com `launch({ name })` conta como do
+  grupo. Os arquivos de uma nova tentativa cortada, ou de uma tentativa do grupo
+  em que nenhum teste rodou, ficam só no `report.json`.
 - Todo texto copiado do relatório passa de novo pela ocultação de segredos
   da execução. Um link que a ocultação mudaria fica de fora.
 - Os dados para os quais o CTRF não tem campo, como o status e2e de cada
@@ -260,25 +257,53 @@ reporters: ['list', 'ctrf'],
 #### `github()`
 
 `@e2e-dev/github` publica a execução como um comentário no pull request a
-partir do GitHub Actions, mantém esse comentário atualizado nas reexecuções e
-escreve o mesmo texto no resumo do job.
+partir do GitHub Actions, mantém esse comentário atualizado nas reexecuções,
+escreve o mesmo texto no resumo do job e pode publicar um relatório HTML ou
+Markdown na aba **Artifacts** do pull request.
 
 ```ts
 import { github } from '@e2e-dev/github';
+import { htmlReport } from '@e2e-dev/html-reporter';
 
-const reporter = github({ key: 'chromium' });
+const reporter = github({ key: 'chromium', artifact: htmlReport() });
 ```
 
-- `key` diferencia o comentário de um job do comentário de outro quando o
-  workflow, o job e o projeto são os mesmos, como em uma matriz. Sem ela, as
-  réplicas de um job na matriz compartilham um comentário, e a última a
-  terminar prevalece. Nunca use o id da execução: uma reexecução precisa
-  encontrar o comentário antigo. A chave também nomeia o comentário no
+- `key` diferencia o comentário (e o artefato do pull request) de um job dos de
+  outro quando o workflow, o job e o projeto são os mesmos, como em uma matriz.
+  Sem ela, as réplicas de um job na matriz compartilham um comentário, e a
+  última a terminar prevalece. Nunca use o id da execução: uma reexecução
+  precisa encontrar o comentário antigo. A chave também nomeia o comentário no
   título: `e2e chromium: 77 passed`.
+- `comment` tem `true` como padrão. Defina `comment: false` para não publicar o
+  comentário no pull request (ficam o resumo do job e o `artifact`, se
+  configurado).
+- `artifact` publica um documento na aba **Artifacts** do pull request,
+  associado ao commit head do pull request quando ele é conhecido:
+  - `'markdown'`: publica o resumo em Markdown embutido (`type: 'generic'`).
+  - `(run, signal) => { format: 'html' | 'markdown', body, name? } | undefined`:
+    uma função de renderização, como `htmlReport()` de
+    `@e2e-dev/html-reporter`, ou uma função personalizada que renderiza o seu
+    próprio HTML ou Markdown (retornar `undefined` pula a publicação). Ela
+    recebe a execução de `--last-failed` já incorporada, então as reexecuções
+    correspondem ao comentário.
+  - `{ report, name? }`: combina `'markdown'` ou uma função de renderização com
+    um nome de artefato explícito (que substitui qualquer `name` que a função
+    retorne). Nomes explícitos precisam seguir as regras do GitHub (de 1 a 231
+    caracteres Unicode, começando com uma letra ou um número, terminando com uma
+    letra, um número ou uma marca de combinação, usando só letras, números,
+    marcas de combinação ligadas a letras ou números, espaços, pontos, hifens e
+    sublinhados, e sem ser só dígitos ASCII).
+  - Os nomes padrão diferenciam o HTML (`e2e report`) do Markdown
+    (`e2e summary`), separam as execuções de `e2e explore` e acrescentam `key`
+    (ou o nome do job do Actions quando `key` não está definida e o job não é
+    `e2e`). Jobs que compartilham a mesma `key` compartilham um nome de artefato,
+    a menos que cada um defina um `artifact.name` distinto.
+  - O comentário e o artefato rodam de forma independente, então um erro em um
+    deles imprime a própria linha de resumo sem esconder o outro.
 - Ele lê o token, o evento e o repositório quando a execução termina, nunca
   quando a configuração carrega.
 - Com `--last-failed`, ele incorpora a reexecução a [`lastRun`](#onrunfinished)
-  para mostrar todas as execuções como um só comentário.
+  para mostrar todas as execuções como um só comentário e um só artefato.
 - A configuração e as permissões estão em
   [Comentários em pull requests](/github).
 
@@ -287,12 +312,14 @@ const reporter = github({ key: 'chromium' });
 `@e2e-dev/html-reporter` escreve a execução como uma página que você abre em
 um navegador: os testes por arquivo, com abas de status e uma caixa de busca,
 e, para cada teste, as tentativas, o erro, os passos, as capturas de tela e o
-vídeo.
+vídeo. O pacote também exporta `htmlReport()`, que renderiza a mesma página em
+memória para [`github({ artifact })`](#github). Veja
+[Relatório HTML](/html-report) para a configuração e capturas de tela.
 
 ```ts
 import { htmlReporter } from '@e2e-dev/html-reporter';
 
-const reporter = htmlReporter({ media: 'embed' });
+const reporter = htmlReporter({ media: 'screenshots' });
 ```
 
 - O [`reportFiles`](#reportfiles) dele escreve `report.html` ao lado do
@@ -306,7 +333,8 @@ const reporter = htmlReporter({ media: 'embed' });
   | `media` | A página | Para compartilhá-la |
   |---|---|---|
   | `'link'` (padrão) | vincula os arquivos a partir de `<output>/results/` por caminho relativo | mantenha o diretório de saída junto, como um só artefato de CI |
-  | `'embed'` | contém os arquivos, então esse único arquivo é o relatório inteiro | envie o arquivo; vídeos de dispositivos o deixam com dezenas de megabytes por minuto |
+  | `'screenshots'` | embute só os arquivos de captura de tela e deixa de fora os de vídeo, download e log (as entradas ocultadas de `appLog` no relatório permanecem) | envie o arquivo |
+  | `'embed'` | contém todos os arquivos elegíveis, então esse único arquivo é o relatório inteiro | envie o arquivo; vídeos de dispositivos o deixam com dezenas de megabytes por minuto |
   | `'none'` | deixa os arquivos de fora e mostra só texto | envie o arquivo |
 
   Um link de download salva o arquivo em vez de abri-lo. Um download que o
@@ -314,41 +342,26 @@ const reporter = htmlReporter({ media: 'embed' });
   fica fora de uma página com os arquivos embutidos, e um vídeo que um serviço
   de navegadores ou dispositivos hospedados mantém continua sendo um link
   para o vídeo nesse serviço.
+- `htmlReport({ media?, name? })` retorna uma função de renderização para quem a
+  consome em memória, como `github({ artifact: htmlReport() })`. `media` aceita
+  `'screenshots'` (padrão), `'embed'` ou `'none'`, e a função retorna `undefined`
+  quando a execução não escreveu nenhum relatório.
 - `outputFile` coloca a página em outro lugar, como um caminho a partir da
   raiz do projeto (passe esse caminho para `e2e report <path>` ao rodar a
   partir da raiz do projeto).
 - A página mostra só a execução que a escreveu: depois de `--last-failed`, os
   testes da reexecução sem as falhas que ela carregou das execuções
   anteriores, e no `e2e explore`, a exploração sem os achados.
-- Os testes aparecem como uma árvore: cada arquivo, os blocos describe dele e
-  depois os testes desses blocos, com as falhas primeiro. Selecionar o
-  caminho de um arquivo recolhe os testes dele.
-- Uma execução que selecionou mais de um alvo ganha abas de alvo acima das
-  abas de status. Escolher uma delas mostra só os testes desse alvo e as
-  contagens deles; a URL carrega a escolha, então uma visualização filtrada
-  continua funcionando como link.
-- Cada passo mostra onde começa no vídeo da tentativa; selecionar o tempo
-  reproduz o vídeo a partir dali, e o passo em que o vídeo está fica
-  destacado. A linha do tempo do vídeo marca o início de cada passo, e o
-  botão de velocidade vai de 0.25× a 4×; uma gravação com menos de cinco
-  segundos começa em câmera lenta. A gravação de um celular fica ao lado dos
-  passos em vez de acima deles.
-- Uma asserção que falhou e informa os valores esperado e recebido (uma
-  asserção de localizador, por exemplo) mostra esses valores com os
-  caracteres diferentes marcados. Quando o arquivo de teste está no projeto,
-  a falha mostra o código em volta da chamada que falhou, e cada passo abre no
-  código que o rodou. Para isso, a página guarda algumas linhas dos arquivos
-  de teste em volta de cada passo, então um relatório compartilhado também
-  as mostra.
+- Uma execução que selecionou mais de um alvo ganha abas de alvo. A URL
+  carrega a escolha, então uma visualização filtrada continua funcionando
+  como link.
+- Quando o arquivo de teste está no projeto, a página guarda algumas linhas
+  dos arquivos de teste em volta de cada passo, então um relatório
+  compartilhado também as mostra.
 - **copy prompt** no erro de uma tentativa que falhou copia a falha para um
   agente de código: o erro, os passos, o que o passo que falhou fez e os
   caminhos, a partir da raiz do projeto, do que existir entre a página de
   trace, a árvore da tela, a captura de tela e o vídeo dessa tentativa.
-- Os passos do agente mostram a explicação, as ações que tomaram, o modelo,
-  os tokens e o custo, se o passo foi reproduzido do cache e os últimos
-  turnos.
-- A página segue o tema claro ou escuro do sistema. O sol e a lua no topo
-  fixam um deles, e o navegador guarda a escolha para todo relatório que abrir.
 
 ### Reporters personalizados
 
@@ -492,8 +505,7 @@ interface ReportFile {
 ```
 
 - Tem o mesmo prazo de um minuto e o mesmo `signal` que `onRunFinished`.
-  Depois de um segundo Ctrl-C, restam 5 segundos, então raramente um arquivo
-  da execução anterior fica ao lado do novo relatório.
+  Depois de um segundo Ctrl-C, restam 5 segundos.
 - Um arquivo no caminho do `report.json`, um arquivo que não pode ser escrito
   ou um valor de retorno que não é uma lista de arquivos vira uma linha no
   stderr.
@@ -532,10 +544,11 @@ type ReporterSummary = readonly { label: string; text: string }[];
 - Um tempo limite excedido, uma exceção ou um valor de retorno inválido é
   informado no stderr. O status, o código de saída e o relatório da execução
   não mudam.
-- Um Ctrl-C não impede os reporters de terminar. Um segundo Ctrl-C deixa de
-  esperar por eles, exceto pelos [interativos](#interactive).
-- `signal` é abortado quando o orçamento se esgota ou quando a execução é
-  interrompida à força.
+- Um Ctrl-C não impede os reporters de terminar. Um segundo Ctrl-C dá a
+  eles 5 segundos, o bastante para informar como a execução terminou. Ele não
+  interrompe antes da hora os [interativos](#interactive).
+- `signal` é abortado quando o orçamento se esgota, ou 5 segundos depois de a
+  execução ser interrompida à força.
 - O runner escreve as páginas de trace, `results/<test>/trace.md`, antes de
   chamar `onRunFinished`.
 
@@ -600,7 +613,10 @@ reporter `json` não as inclui.
   tem `run.shard`. O `run.merge` dele contém `shardDurationMs`, a soma das
   durações dos shards de origem, e `shards`, em ordem crescente de índice.
   Cada entrada traz `index`, `id`, `status`, `exitCode` e `configDigest` de
-  um shard de origem, mais `changes` e `filters` quando esse shard os tinha.
+  um shard de origem, mais `ci`, `changes`, `filters` e
+  [`systemLoad`](#system-load) quando esse shard os tinha. O `run.ci` do
+  próprio relatório mesclado é a execução de CI do job que rodou
+  `e2e merge-reports`, ausente quando esse job rodou fora da CI.
 - As tentativas trazem o índice `shard` de origem. Os resultados de teste
   trazem `shard` quando um único shard é dono deles. Para testes de preparação
   compartilhados, leia o índice em cada tentativa. Uma reexecução com
@@ -659,7 +675,7 @@ sequência, `seq`, e um timestamp ISO, `at`.
 
 ```ts
 type RunEventFact =
-  | { type: 'run-started'; runId; projectId; projectRoot; artifactsRoot; ci; targets; agents?; model?; judge?; stepping? }
+  | { type: 'run-started'; runId; projectId; projectRoot; artifactsRoot; runner; environment; git?; ci?; shard?; targets; agents?; model?; judge?; stepping? }
   | { type: 'plan'; total; files: { file; target; tests }[] } // deprecated
   | { type: 'collected'; total; files: { file; target; tests }[]; repeatEach; tests: CollectedTestInfo[] }
   | { type: 'notice'; target; message }
@@ -671,13 +687,15 @@ type RunEventFact =
   | { type: 'step'; testId; agent; repeat; target; progress: StepProgress }
   | { type: 'paused'; testId; agent; repeat; target; titlePath; reason: 'step' | 'pause'; attachId; steps: PausedStep[]; keys: { key; does }[] }
   | { type: 'resumed'; testId; agent; repeat; target }
+  | { type: 'attempt-started'; testId; agent; repeat; target; index }
+  | { type: 'attempt-finished'; testId; agent; repeat; target; attempt: { id; index; status; startedAt; durationMs; error? } }
   | { type: 'test-finished'; result: RunEventResult }
   | { type: 'serial-group'; group: SerialGroupRecord }
   | { type: 'explore'; progress: ExploreProgress }
   | { type: 'run-error'; error: SerializedError }
   | { type: 'run-interrupted'; mode: 'graceful' | 'forced' }
   | { type: 'run-stopped'; failures; limit }
-  | { type: 'run-finished'; status; exitCode; durationMs?; reportPath?; aiTracePath?; traces? };
+  | { type: 'run-finished'; status; exitCode; durationMs?; reportPath?; aiTracePath?; traces?; systemLoad? };
 ```
 
 - `run-started` vem primeiro. Depois de `run-finished`, só dois eventos podem
@@ -691,6 +709,30 @@ type RunEventFact =
 - `judge` em `run-started` é o modelo juiz do agente da execução, presente só
   quando os julgamentos usam um modelo diferente de `model`. `stepping` é
   `true` quando a execução retém cada passo para `--step`.
+- `runner`, `environment` (`os`, `arch`, `runtime`), `git`, `ci` e `shard` em
+  `run-started` contêm o que o relatório registra sob os mesmos nomes em
+  `run`, então um reporter pode descrever a execução antes do primeiro teste.
+  `runner.version` é a versão do e2e, que diz quais eventos esperar.
+- `git` é o `commit` do checkout, e o `branch` e o `dirty` dele quando o git
+  os informa. Fica ausente fora do git, exceto no GitHub Actions, que nomeia
+  o commit e o branch por conta própria.
+- `ci` está presente quando [`CI`](/reference/environment#ci) ativa o modo CI,
+  ou quando um dos provedores abaixo nomeia a execução. Nesses provedores ele
+  contém `provider` (`github-actions`, `gitlab`, `circleci` ou `buildkite`) e
+  o `runId` da execução, e, quando o provedor os define, `attempt`, `job`,
+  `url` (a página da execução) e `pullRequest`. No modo CI sem um id de
+  execução de um deles, ele é `{}`. `provider` é uma string simples, e versões
+  futuras podem adicionar nomes, então não trate a lista como fechada.
+- Uma chave de provedor ou um segredo com valor fixo na configuração, citado
+  em `git.branch`, `ci.job` ou `ci.url`, é substituído pelo marcador dele.
+- Os shards de uma mesma execução de CI compartilham `runId`. Uma reexecução
+  dos jobs que falharam no GitHub aumenta `attempt` só nesses jobs, então
+  agrupe os shards por `runId` e mantenha a tentativa mais recente de cada um.
+  Uma reexecução no CircleCI começa um novo `runId`.
+- `pullRequest` no GitHub Actions vem do evento de uma execução
+  `pull_request` ou `pull_request_target`, senão de uma ref
+  `refs/pull/N/*`, como em uma execução `pull_request_review`. Uma execução
+  `issue_comment` faz checkout do branch padrão, então não tem nenhum.
 - `setup` delimita o trabalho antes de os testes começarem. O `step.kind`
   dele é `collect`, `filter` (um [filtro de testes](/filters), pelo `name`
   dele), `prepare`, `service` ou `app`. Em um passo `app`, `url` é a URL que
@@ -714,7 +756,8 @@ type RunEventFact =
   todos os workers em andamento ficaram retidos.
   `heldSince` é o início do intervalo atual em milissegundos Unix, ou `null`
   quando nenhum intervalo desses está aberto.
-- `durationMs` em `run-finished` corresponde ao `run.durationMs` do relatório.
+- `durationMs` e [`systemLoad`](#system-load) em `run-finished` correspondem
+  ao `run.durationMs` e ao `run.systemLoad` do relatório.
 - `test-finished` traz o registro completo do resultado, incluindo os
   artefatos de todas as tentativas.
 - `explore` aparece só em uma execução de `e2e explore`: `started`, `planning`,
@@ -766,6 +809,13 @@ interface CollectedTestInfo {
   andamento.
 - Testes comuns emitem `test-started` uma vez para essa combinação. Membros
   seriais o emitem em cada tentativa do grupo em que rodam.
+- Cada tentativa de um teste comum ou de preparação
+  emite `attempt-started`, depois `attempt-finished` com o resultado dela,
+  antes da próxima nova tentativa e antes de `test-finished`. `index` conta a
+  partir de 0. Uma tentativa não tem `attempt-finished` quando o worker dela
+  caiu, um hook `beforeAll` ou `beforeEach` falhou, ou o teste tinha sumido
+  na reimportação: `test-finished` diz o motivo.
+  Membros seriais informam por `serial-group`.
 - Use a [identidade](#step-progress) do progresso dos passos para distinguir
   novas tentativas.
 - Uma tentativa que falha antes de qualquer passo não emite progresso de
@@ -820,7 +870,7 @@ Em uma fase `end`, `error` e `explanation` passam pela ocultação. Mantenha o
 não passou como uma falha do produto.
 
 Em uma fase `end`, o `cache` é o `mode` e o `reason` do
-[`StepCacheInfo`](/reference/agent#types) do passo: o
+[`StepCacheInfo`](/reference/agent#agent-act) do passo: o
 [papel do cache de replay](/cache#why-a-step-was-not-replayed) em um passo de
 `agent.act`. Ele fica ausente quando o cache não foi consultado.
 
@@ -837,8 +887,9 @@ Toda fase de passo que o runner emite inclui `progress.identity`:
   grupo. Os IDs de passo de cada membro continuam distintos.
 - Use `stepId` para associar as fases de início, atividade, evento, replay e
   fim, incluindo passos aninhados.
-- `actor` nomeia a sessão em que um passo rodou quando ela não é a do próprio
-  teste: uma que o teste abriu com [`launch()`](/core#open-a-host-inside-a-test).
+- `actor` nomeia o contexto em que um passo rodou quando ele não é o do próprio
+  teste: um que o teste abriu com
+  [`launch({ name })`](/reference/context#launch).
 - `parentStepId` é o `stepId` do [`test.step`](/reference/test#test-step)
   dentro do qual o passo roda. Um `test.step` é ele mesmo um passo do tipo
   `step`, com a api `test.step` e o título dele como rótulo.
@@ -898,7 +949,7 @@ interface PausedStep {
   `Promise.all`.
 - `keys` lista o que o teclado faz agora, na ordem em que um prompt as mostra,
   como `{ key: 'enter', does: 'run this step' }`. Fica vazio quando nenhum
-  teclado é lido, como em uma execução [avançada por comandos](/debugging#step-through-a-test-without-a-terminal).
+  teclado é lido, como em uma execução [avançada por comandos](/reference/cli#step-commands).
 - Testes que esperam aparecem um de cada vez. Um segundo `paused` para o
   mesmo teste substitui o primeiro: um passo se juntou a ele, ou as teclas
   mudaram.
@@ -910,6 +961,109 @@ interface PausedStep {
   Ele continua o mesmo entre as pausas da tentativa.
 - A menos que um reporter [interativo](#interactive) rode, uma pausa que o
   teclado responde também é impressa no stderr como uma linha.
+
+## Saída do console
+
+`console.log` e `console.error` em um teste são impressos enquanto ele roda,
+sob um cabeçalho que nomeia o stream, o alvo, o arquivo e o teste:
+
+```text
+stdout | |web| tests/todos.e2e.ts > adds a todo
+hello from the test
+```
+
+- A saída de fora de um teste, como do nível superior de um arquivo ou de um
+  reporter, é impressa sob `stdout | runner` ou `stderr | runner`.
+- Os dois streams são impressos onde o `list` imprime: no stdout, ou no
+  stderr junto com `json`. Sem um reporter [interativo](#interactive), a
+  saída é impressa no stderr como foi escrita.
+- A saída do carregamento da configuração é impressa no stderr antes do
+  cabeçalho da execução, ou um aviso a substitui se o carregamento falhar.
+- O runner [oculta](/reference/security#redaction) os valores de segredos.
+- O relatório não inclui a saída do console, então use `expect` ou um
+  artefato para tudo de que um leitor posterior precise.
+
+Um reporter recebe essas mesmas escritas como eventos [`output`](#output).
+
+## `report.json`
+
+Toda execução que chega aos testes escreve `report.json` no
+[diretório de saída](/reference/config#output), `.e2e` por padrão. Ele
+guarda todos os resultados da execução em um schema versionado.
+`--reporter json` o imprime no stdout.
+
+```bash
+jq '.run | {status, exitCode, errors}' .e2e/report.json
+jq '.run.results[] | select(.status != "passed") | .attempts[-1] | select(. != null)
+    | {status, error, failure, steps: [.steps[] | select(.status != "passed") | {api, label, source, status, error}], artifacts}' .e2e/report.json
+```
+
+`run.errors` guarda as falhas no nível da execução. A última tentativa de
+cada resultado com falha guarda:
+
+| Campo | Guarda |
+| --- | --- |
+| `error` | O código, a mensagem, a linha do código-fonte e os detalhes da asserção |
+| `failure` | Os artefatos de tela e de captura de tela, e quaisquer candidatos do localizador |
+| `steps` | As chamadas que levaram à falha. Os `events` de cada passo guardam o que ele fez (`engine`), o que ele consultou em polling (`poll`) e para onde o app foi (`navigation`). Os passos do agente acrescentam `cache` e os turnos recentes do modelo. `observationTruncated: true` significa que pelo menos uma observação semântica ficou incompleta. |
+| `appLog` | Os eventos do app capturados. O `step` de cada linha é o `index` do passo dela, ausente antes do primeiro passo. |
+| `artifacts` | Os arquivos capturados |
+
+Em `web()`, o `appLog` registra como erros as exceções não capturadas, as
+requisições que falharam e as respostas HTTP 5xx. As respostas HTTP 4xx
+aparecem como avisos. O log ignora as respostas 404 para `/favicon.ico` e as
+requisições que o navegador informa como canceladas (`net::ERR_ABORTED`,
+`NS_BINDING_ABORTED` ou um erro que contém `cancelled`).
+
+Na saída do console, `web()` captura `log`, `info`, `warn`, `error` e as
+chamadas de `assert` que falharam. Ele ignora os outros métodos, como `debug`,
+e qualquer mensagem do console que comece com `Failed to load resource:`.
+
+Os testes de um grupo serial não têm `attempts` próprios. Os resultados
+deles ficam em `run.serialGroups`, um membro para cada teste em cada
+tentativa. Uma nova tentativa que a execução interrompeu ou que nunca chegou
+aos membros tem `cutRetry: true` e não guarda os vereditos, então pule-a:
+
+```bash
+jq '.run.serialGroups[] | (.attempts | map(select(.cutRetry != true)) | last).members[]? | select(.status != "passed")
+    | {testId, status, error, failure}' .e2e/report.json
+```
+
+- [`FinishedRun`](#onrunfinished) entrega o mesmo documento a um reporter,
+  como `run.report`.
+- [O que uma execução captura](/reference/config#what-a-run-captures) lista
+  os arquivos que `artifacts` nomeia.
+
+### Carga do sistema
+
+Enquanto os testes rodam, o e2e mede por amostragem o quanto a máquina está
+carregada. `run.systemLoad` guarda o resultado, ausente quando nenhuma amostra
+foi coletada. Quando a carga foi alta o bastante para arriscar tempos limite
+esgotados e testes instáveis, `warning` avisa, e o resumo no terminal, o
+relatório em markdown e o relatório HTML mostram o mesmo aviso.
+Reduza [`workers`](/reference/config#workers), divida a execução em
+[shards](/ci#sharding) ou use uma máquina maior.
+
+```bash
+jq '.run.systemLoad' .e2e/report.json
+```
+
+| Campo | Guarda |
+| --- | --- |
+| `workers` | O pico de workers que rodaram ao mesmo tempo |
+| `cpus` | As CPUs disponíveis para a execução |
+| `samples` | As amostras coletadas enquanto os testes rodavam |
+| `saturatedPercent` | A porcentagem de amostras em que a máquina estava saturada, de 0 a 100 |
+| `peakCpuPercent` | O maior uso de CPU, de 0 a 100 |
+| `peakEventLoopDelayMs` | O maior atraso p99 do event loop por amostra, em milissegundos |
+| `peakMemoryPercent` | O maior uso de memória, de 0 a 100, quando conhecido |
+| `peakCgroupThrottledPercent` | A maior fração de períodos da cota de CPU limitados (throttled), de 0 a 100, em contêineres com uma cota de CPU |
+| `warning` | Por que a carga arriscava falhas, com até 1024 caracteres. Ausente quando não arriscava. |
+
+Um [relatório mesclado](#merged-shard-reports) mantém o `systemLoad` de cada
+shard na entrada dele em `run.merge.shards`. Incorporar uma reexecução com
+`--last-failed` mantém o `systemLoad` de uma execução anterior quando essa
+execução avisou e a reexecução não.
 
 ## O que `--reporter` faz com objetos reporter
 
@@ -950,20 +1104,6 @@ uma começando pelo primeiro evento dela.
 - Leia tokens e inicie requisições dentro dos handlers.
 - Adicionar um reporter mantém válidos os
   [gravações em cache](/cache#what-must-match).
-
-## Tipos
-
-`Reporter`, `FinishedRun`, `ReportFile`, `ReporterSummary`, `Report`,
-`RunEvent`, `RunEventOf`, `CollectedTestInfo`, `PausedStep` e `PausedKey` são
-exportados pelo ponto de entrada principal, assim como
-`renderMarkdownReport(report, options)`. `e2e/reporters` exporta `list`,
-`dot`, `line`, `json`, `junit`, `markdown` e `ctrf`, com
-`ListReporterOptions`, `DotReporterOptions`, `LineReporterOptions`,
-`JunitReporterOptions`, `MarkdownReporterOptions` e `CtrfReporterOptions`.
-
-`foldLastRun(report, lastRun)`, também do ponto de entrada principal,
-incorpora uma reexecução com `--last-failed` às execuções anteriores a ela,
-como o `@e2e-dev/github` faz.
 
 ## Relacionados
 

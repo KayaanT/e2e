@@ -8,7 +8,6 @@ import { explainModuleError, RUNTIME_EXPORTS } from '../../src/config/diagnose.t
 let dir: string;
 let importer: string;
 
-/** A loader failure as Node raises it: an Error carrying a `code`. */
 function nodeError(code: string, message: string): Error {
   return Object.assign(new Error(message), { code });
 }
@@ -97,7 +96,6 @@ describe('explainModuleError', () => {
 });
 
 describe('explainModuleError on Bun', () => {
-  /** A syntax error as Bun's transpiler raises it: a `BuildMessage`, its position beside the message. */
   function buildMessage(message: string, line: number, column: number): Error {
     return Object.assign(new Error(message), { name: 'BuildMessage', position: { file: importer, line, column, lineText: '' } });
   }

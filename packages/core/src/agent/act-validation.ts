@@ -1,32 +1,28 @@
-/**
- * Input and verdict validation for the act dispatch (spec 02, 16). Pure
- * functions with no dispatch state: everything a step's arguments and an
- * executor's verdict must satisfy before the harness trusts them.
- */
-
 import { ConfigurationError, TestError } from '../internal/errors.ts';
 import { validateJsonValue } from '../internal/json-value.ts';
+import { isReadonlyArray } from '../internal/objects.ts';
 import { paramPointer, type ParamTemplate } from '../cache/template.ts';
-import { isSecret } from '../secrets.ts';
+import { isSecret, requireSecret, type SecretStore } from '../secrets.ts';
 import { isUnique } from '../params.ts';
-import type { ActOptions, AgentErrorCode, AgentParams, JsonValue, Secret } from '../types.ts';
-import { AgentError, CATEGORY_BY_CODE } from './error.ts';
+import type { ActOptions, AgentParams, JsonValue, Secret } from '../types.ts';
+import { AgentError, isAgentErrorCode } from './error.ts';
 import { BLOCKABLE_CODES, type StepVerdict } from './executor.ts';
 
 const MAX_SUMMARY_CHARS = 2_000;
 
-/** Spec 02: instructions are 1 through 8 KiB UTF-8 after NFC. */
 const MAX_INSTRUCTION_BYTES = 8_192;
 
-/** Spec 02: canonical non-secret parameters are capped at 64 KiB, 32 levels. */
 export const MAX_PARAMS_BYTES = 65_536;
 const MAX_PARAMS_DEPTH = 32;
 
-/** Normalizes and bounds the instruction per spec 02. */
-export function validateInstruction(instruction: string, api: string): string {
+export function requireInstruction(instruction: unknown, api: string): asserts instruction is string {
   if (typeof instruction !== 'string' || instruction.trim() === '') {
     throw new TestError('INVALID_ARGUMENT', `${api} requires a non-empty instruction`);
   }
+}
+
+export function validateInstruction(instruction: string, api: string): string {
+  requireInstruction(instruction, api);
   const normalized = instruction.normalize('NFC');
   const bytes = new TextEncoder().encode(normalized).byteLength;
   if (bytes > MAX_INSTRUCTION_BYTES) {
@@ -38,22 +34,9 @@ export function validateInstruction(instruction: string, api: string): string {
   return normalized;
 }
 
-const ACT_OPTION_KEYS: ReadonlySet<string> = new Set(['params', 'timeout', 'maxSteps', 'maxModelCalls', 'agent', 'onAction', 'onBeforeAction']);
+const ACT_OPTION_KEYS: ReadonlySet<string> = new Set(['params', 'timeout', 'maxSteps', 'maxModelCalls', 'agent', 'tools', 'onAction', 'onBeforeAction']);
 
-/**
- * The `act` type has no `schema` and no `vision`, and no key outside
- * `ActOptions`; a caller outside the type checker who passes one still fails
- * loudly instead of being silently ignored. The pre-0.8 shapes land here too: `act(instruction,
- * params)` arrives as an options bag of the caller's own keys, and
- * `act(instruction, params, options)` as a third argument.
- */
-export function validateActOptions(options: ActOptions | undefined, extraArguments: number): void {
-  if (extraArguments > 0) {
-    throw new TestError(
-      'INVALID_ARGUMENT',
-      'agent.act takes two arguments: act(instruction, { params, timeout, maxSteps, maxModelCalls })',
-    );
-  }
+export function validateActOptions(options: ActOptions | undefined): void {
   if (options === undefined) return;
   if (typeof options !== 'object' || options === null || Array.isArray(options)) {
     throw new TestError('INVALID_ARGUMENT', 'agent.act options must be a plain object');
@@ -62,7 +45,7 @@ export function validateActOptions(options: ActOptions | undefined, extraArgumen
   if (loose.schema !== undefined) {
     throw new ConfigurationError(
       'UNSUPPORTED_CAPABILITY',
-      'agent.act structured output (options.schema) is not part of this milestone',
+      'agent.act takes no schema option: use agent.extract for structured output',
     );
   }
   if (loose.vision !== undefined) {
@@ -89,19 +72,7 @@ export function validateActOptions(options: ActOptions | undefined, extraArgumen
   }
 }
 
-/**
- * Validates parameters and returns an inert, secret-free snapshot plus what
- * the walk found in it: the declared secrets and the `unique()` values. A
- * `Secret` is projected to `{ kind: 'secret', name, purpose }` — its
- * plaintext never enters the snapshot, the prompt, or any log — and is
- * fillable only through `actions.typeSecret`. A `Unique` is projected to its
- * string, so the model and the executor see a plain value, and is listed by
- * JSON Pointer for the trace cache to template. The JSON round-trip is
- * deliberate: it bounds the canonical size (spec 02) and freezes what the
- * executor sees, so a getter or proxy cannot change values — or run code —
- * during later serialization. `api` names the call in error messages.
- */
-export function validateParams(params: AgentParams | undefined, api: string): {
+export function validateParams(params: AgentParams | undefined, api: string, store?: SecretStore): {
   projected: Readonly<Record<string, JsonValue>> | undefined;
   secrets: ReadonlyMap<string, Secret>;
   templates: readonly ParamTemplate[];
@@ -110,7 +81,7 @@ export function validateParams(params: AgentParams | undefined, api: string): {
   if (typeof params !== 'object' || params === null || Array.isArray(params)) {
     throw new TestError('INVALID_ARGUMENT', `${api} params must be a plain object`);
   }
-  const found: FoundParams = { secrets: new Map(), templates: [] };
+  const found: FoundParams = { secrets: new Map(), secretOccurrences: [], templates: [], minBytes: 0 };
   const projectedRaw = projectParams(params, '', found, new Set(), api);
   validateJsonValue(projectedRaw, `${api} params`, { maxDepth: MAX_PARAMS_DEPTH });
   const canonical = JSON.stringify(projectedRaw);
@@ -121,6 +92,9 @@ export function validateParams(params: AgentParams | undefined, api: string): {
       `${api} params are ${bytes} canonical bytes; the maximum is ${MAX_PARAMS_BYTES}`,
     );
   }
+  if (store !== undefined) {
+    for (const secret of found.secretOccurrences) requireSecret(secret, store);
+  }
   return {
     // oxlint-disable-next-line e2e/no-unchecked-json -- canonical is this function's own JSON.stringify of a plain object validateJsonValue just checked
     projected: JSON.parse(canonical) as Readonly<Record<string, JsonValue>>,
@@ -129,13 +103,6 @@ export function validateParams(params: AgentParams | undefined, api: string): {
   };
 }
 
-/**
- * Projected params with `redact` applied to every string in them, object
- * keys included, and their `unique()` templates moved with their leaves: a
- * template's pointer follows the redacted keys and its value is redacted as
- * the leaf is, so the trace cache slots what the params hold. `api` names
- * the call in error messages.
- */
 export function redactParams(
   params: Readonly<Record<string, JsonValue>>,
   templates: readonly ParamTemplate[],
@@ -153,12 +120,6 @@ export function redactParams(
   };
 }
 
-/**
- * `value` with `redact` applied to every string in it, object keys included.
- * Records in `pointers` where each node's pointer (`at.from`) lands once its
- * keys are redacted (`at.to`). Two keys of one object that redact alike would
- * leave one value standing for both, so that is `INVALID_ARGUMENT`.
- */
 function redactJson(
   value: JsonValue,
   redact: (text: string) => string,
@@ -168,7 +129,7 @@ function redactJson(
 ): JsonValue {
   pointers.set(at.from, at.to);
   if (typeof value === 'string') return redact(value);
-  if (Array.isArray(value)) {
+  if (isReadonlyArray(value)) {
     return value.map((entry, index) =>
       redactJson(entry, redact, { from: paramPointer(at.from, index), to: paramPointer(at.to, index) }, pointers, api),
     );
@@ -183,7 +144,6 @@ function redactJson(
         `${api} params has two keys that read ${JSON.stringify(clean)} once secret values are redacted; a key cannot be told apart by a secret`,
       );
     }
-    // Defined, not assigned, so a `__proto__` key stays an own property.
     Object.defineProperty(out, clean, {
       value: redactJson(entry, redact, { from: paramPointer(at.from, key), to: paramPointer(at.to, clean) }, pointers, api),
       enumerable: true,
@@ -194,15 +154,32 @@ function redactJson(
   return out;
 }
 
-/** The marked leaves one walk of the params found. */
 interface FoundParams {
   readonly secrets: Map<string, Secret>;
+  readonly secretOccurrences: Secret[];
   readonly templates: ParamTemplate[];
+  minBytes: number;
 }
 
-/** Replaces every Secret leaf with its placeholder and every Unique leaf with its value, collecting both. */
-function projectParams(value: unknown, pointer: string, found: FoundParams, seen: Set<unknown>, api: string): unknown {
+function minJsonBytes(value: unknown): number {
+  if (value === undefined || typeof value === 'function' || typeof value === 'symbol') return 0;
+  if (typeof value === 'string') return value.length + 2;
+  if (isUnique(value)) return value.value.length + 2;
+  if (isSecret(value)) return value.name.length + value.purpose.length + 40;
+  if (typeof value !== 'object' || value === null) return 1;
+  return Array.isArray(value) ? 1 + Math.max(1, value.length) : 2;
+}
+
+function projectParams(value: unknown, pointer: string, found: FoundParams, ancestors: Set<unknown>, api: string, keyBytes = 0): unknown {
+  const bytes = minJsonBytes(value);
+  if (bytes > 0) {
+    found.minBytes += bytes + keyBytes;
+    if (found.minBytes > MAX_PARAMS_BYTES) {
+      throw new TestError('INVALID_ARGUMENT', `${api} params exceed ${MAX_PARAMS_BYTES} canonical bytes`);
+    }
+  }
   if (isSecret(value)) {
+    found.secretOccurrences.push(value);
     found.secrets.set(value.name, value);
     return { kind: 'secret', name: value.name, purpose: value.purpose };
   }
@@ -211,19 +188,19 @@ function projectParams(value: unknown, pointer: string, found: FoundParams, seen
     return value.value;
   }
   if (typeof value !== 'object' || value === null) return value;
-  if (seen.has(value)) {
+  if (ancestors.has(value)) {
     throw new TestError('INVALID_ARGUMENT', `${api} params contains a cycle`);
   }
-  seen.add(value);
-  if (Array.isArray(value)) {
-    return value.map((entry, index) => projectParams(entry, paramPointer(pointer, index), found, seen, api));
-  }
-  return Object.fromEntries(
-    Object.entries(value).map(([key, entry]) => [key, projectParams(entry, paramPointer(pointer, key), found, seen, api)]),
-  );
+  ancestors.add(value);
+  const projected = Array.isArray(value)
+    ? value.map((entry, index) => projectParams(entry, paramPointer(pointer, index), found, ancestors, api))
+    : Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [key, projectParams(entry, paramPointer(pointer, key), found, ancestors, api, key.length + 3)]),
+    );
+  ancestors.delete(value);
+  return projected;
 }
 
-/** Closes the verdict grammar: the executor cannot invent statuses or codes. The summary is redacted here, before it is cut to its limit. */
 export function validateVerdict(verdict: unknown, executorName: string, redact: (text: string) => string): StepVerdict {
   const invalid = (issue: string): never => {
     throw new AgentError(
@@ -242,12 +219,10 @@ export function validateVerdict(verdict: unknown, executorName: string, redact: 
     return invalid('summary must be a non-empty string');
   }
   const errorCode = candidate['errorCode'];
-  if (errorCode !== undefined) {
-    if (typeof errorCode !== 'string' || !(errorCode in CATEGORY_BY_CODE)) {
-      return invalid(`unknown errorCode ${JSON.stringify(errorCode)}`);
-    }
-  }
-  const code = errorCode as AgentErrorCode | undefined;
+  const code =
+    errorCode === undefined || isAgentErrorCode(errorCode)
+      ? errorCode
+      : invalid(`unknown errorCode ${JSON.stringify(errorCode)}`);
   if (status === 'passed' && code !== undefined) {
     return invalid('a passed verdict cannot carry an errorCode');
   }
@@ -258,7 +233,6 @@ export function validateVerdict(verdict: unknown, executorName: string, redact: 
   }
   return {
     status,
-    // Redacted before the cut: half a value is no longer a match.
     summary: redact(summary.trim()).slice(0, MAX_SUMMARY_CHARS),
     ...(code === undefined ? {} : { errorCode: code }),
   };

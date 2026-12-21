@@ -1,5 +1,3 @@
-/** `e2e cache ls`, `clear`, and `stats` over a real store directory. */
-
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,10 +21,11 @@ function writeConfig(body: string): void {
   writeFileSync(path.join(root, 'e2e.config.ts'), body, 'utf8');
 }
 
-/** The default config of these tests: one target, cache in `store/`. */
+const ENGINE = `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nconst engine = defineEngine({ name: 'stub', version: '1.0.0', platform: 'web', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) });\n`;
+
 function writeDefaultConfig(): void {
   writeConfig(
-    `export default { targets: [{ name: 'web', platform: 'web' }], cache: { dir: ${JSON.stringify(CACHE_DIR)} } };\n`,
+    `${ENGINE}export default { targets: [{ name: 'web', engine }], cache: { dir: ${JSON.stringify(CACHE_DIR)} } };\n`,
   );
 }
 
@@ -58,7 +57,6 @@ async function invoke(...args: string[]): Promise<void> {
 
 beforeEach(() => {
   root = mkdtempSync(path.join(os.tmpdir(), 'e2e-cache-cli-'));
-  // The config loader reads .ts config only from an ES module project.
   writeFileSync(path.join(root, 'package.json'), '{ "type": "module" }\n', 'utf8');
   writeDefaultConfig();
   process.exitCode = undefined;
@@ -89,7 +87,6 @@ describe('e2e cache ls', () => {
     const lines = written(stdoutSpy).trimEnd().split('\n');
     expect(process.exitCode).toBe(0);
     expect(lines[0]).toMatch(/^TEST +TARGET +INSTRUCTION +AGE +ACTIONS$/);
-    // Sorted by test, so billing precedes signup whatever the file order was.
     expect(lines[1]).toMatch(/^tests\/billing\.e2e\.ts::upgrades +safari +eeeeeeeeeeee +<1m +1$/);
     expect(lines[2]).toMatch(/^tests\/signup\.e2e\.ts::signs up +web +dddddddddddd +<1m +3$/);
   });
@@ -205,8 +202,9 @@ describe('e2e cache configuration', () => {
   it('refuses a custom store it cannot enumerate', async () => {
     writeConfig(
       [
+        ENGINE,
         "const store = { writable: false, read: async () => ({ status: 'miss' }), write: async () => undefined };",
-        "export default { targets: [{ name: 'web', platform: 'web' }], cache: { store } };",
+        "export default { targets: [{ name: 'web', engine }], cache: { store } };",
         '',
       ].join('\n'),
     );

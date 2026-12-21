@@ -1,12 +1,9 @@
-/** The real reader names unlabeled text controls by placeholder, controls by their descendants, and reports a cut walk. */
-
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { SemanticNode } from '@e2e-dev/core/engine';
 import { CLOSED_SHADOW_ROOTS_INIT_SCRIPT } from '../../src/closed-shadow.ts';
 import { captureDocument } from '../../src/observation.ts';
-import { readSemanticsFunction } from '../../src/in-page/read-semantics.ts';
-import { SECURE_FIELD_SELECTOR } from '../../src/read-node.ts';
+import { readSemanticsFunction, SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
 import { Published } from '../helpers/published.ts';
 
 let browser: Browser;
@@ -21,13 +18,12 @@ afterAll(async () => {
   await browser.close();
 });
 
-/** One observation of the page through the same capture the engine uses. */
 async function capture(budget = 100) {
   let nextId = 1;
   const published = new Published();
   const captured = await captureDocument(
     {
-      testIdAttribute: 'data-testid',
+      testIdAttribute: 'data-testid', base64Transfer: true,
       site: undefined,
       reserveIds: (count) => { const first = nextId; nextId += count; return first; },
       commit: published.commit,
@@ -62,13 +58,10 @@ describe('placeholder names', () => {
     expect(byTestId.get('search')).toMatchObject({ role: 'searchbox', name: 'Search products' });
     expect(byTestId.get('search')?.attributes?.['placeholder']).toBe('Search products');
     expect(byTestId.get('note')).toMatchObject({ role: 'textbox', name: 'Leave a note' });
-    // A label wins over the placeholder; the placeholder still rides along as an attribute.
     expect(email).toMatchObject({ role: 'textbox', name: 'Email' });
     expect(email?.attributes?.['placeholder']).toBe('you@example.test');
-    // The title comes before the placeholder, the aria-placeholder after it.
     expect(byTestId.get('promo')?.name).toBe('Promo code');
     expect(byTestId.get('amount')?.name).toBe('Amount');
-    // Only text-like controls are placeholder-named.
     expect(byTestId.get('check')?.name).toBeUndefined();
     expect(truncated).toBe(false);
   });
@@ -98,14 +91,12 @@ describe('truncated flag', () => {
     expect(whole.truncated).toBe(false);
     expect(flatten(whole.tree).some((node) => node.name === 'Inside')).toBe(true);
 
-    // Root, button, iframe: exactly the budget, nothing left for the frame's document.
     const cut = await capture(3);
     expect(cut.truncated).toBe(true);
     expect(flatten(cut.tree).some((node) => node.name === 'Inside')).toBe(false);
   });
 
   it('does not count an off-site frame it leaves out by design, even with no budget left', async () => {
-    // With no site every non-blank URL is off-site; a data: document is never entered.
     await page.setContent(`
       <button>One</button>
       <iframe src="data:text/html,<button>Ad</button>"></iframe>
@@ -118,7 +109,6 @@ describe('truncated flag', () => {
 
   it('reports an on-site frame past the depth limit as truncation', async () => {
     await page.setContent('<button>Top</button>');
-    // Nest same-origin srcdoc frames one deeper than the capture follows.
     const nest = async (depth: number): Promise<void> => {
       await page.evaluate(async (levels) => {
         let doc = document;
@@ -147,7 +137,6 @@ describe('truncated flag', () => {
 const PIXEL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAAAAAAALAAAAAABAAEAAAIBRAA7';
 
 describe('names from content and precedence', () => {
-  /** The test id of the one element Playwright's role selector resolves for this role and exact name. */
   async function locatedTestId(role: string, name: string): Promise<string | null> {
     return page.getByRole(role as Parameters<Page['getByRole']>[0], { name, exact: true }).getAttribute('data-testid');
   }
@@ -165,6 +154,10 @@ describe('names from content and precedence', () => {
       <button data-testid="hidden"><img src="${PIXEL}" alt="Hidden" style="display:none"><span aria-hidden="true">x</span><img src="${PIXEL}" alt="Kept"></button>
       <a href="#" data-testid="link"><img src="${PIXEL}" alt="Home"></a>
       <input type="image" src="${PIXEL}" alt="Go" data-testid="image-input">
+      <button data-testid="presentational-alt"><img src="${PIXEL}" role="presentation" alt="icon">Dismiss</button>
+      <button data-testid="presentational-title"><span role="none" title="Tip"></span>Open</button>
+      <button data-testid="presentational-svg"><svg role="presentation" width="10" height="10"><title>Star icon</title></svg>Bookmark guide</button>
+      <button data-testid="svg-desc"><svg role="presentation" width="10" height="10"><desc>Five points</desc></svg>Save</button>
     `);
     const { tree } = await capture();
     const byTestId = new Map(flatten(tree).map((node) => [node.testId, node]));
@@ -180,6 +173,10 @@ describe('names from content and precedence', () => {
       ['hidden', 'button', 'Kept'],
       ['link', 'link', 'Home'],
       ['image-input', 'button', 'Go'],
+      ['presentational-alt', 'button', 'Dismiss'],
+      ['presentational-title', 'button', 'Open'],
+      ['presentational-svg', 'button', 'Bookmark guide'],
+      ['svg-desc', 'button', 'Save'],
     ];
     for (const [testId, role, name] of cases) {
       expect(byTestId.get(testId), testId).toMatchObject({ role, name });
@@ -194,6 +191,7 @@ describe('names from content and precedence', () => {
       <button data-testid="textarea">Note <textarea>hi</textarea> end</button>
       <button data-testid="aria-label-ignored">Name <input aria-label="ignored" value="v"> end</button>
       <button data-testid="select">Pick <select><option>A</option><option selected>B</option></select> now</button>
+      <button data-testid="option-label">Pick <select><option label="Large">L</option></select> now</button>
       <div role="button" data-testid="no-selection">Choose <select><option>A</option><option>B</option></select> now</div>
       <div role="button" data-testid="multiple">Pick <select multiple><option selected>A</option><option selected>B</option></select> now</div>
       <div role="button" data-testid="aria-listbox">Pick <div role="listbox"><div role="option" aria-selected="true">X</div><div role="option">Y</div></div> now</div>
@@ -209,16 +207,21 @@ describe('names from content and precedence', () => {
       <span id="count">Count <input value="2"> rows</span><button aria-labelledby="count" data-testid="referenced">z</button>
       <label for="qty">Qty <input value="5"> items</label><input id="qty" data-testid="label-for">
       <label>Inside <input value="9" data-testid="own-label"></label>
+      <table>
+        <tr data-testid="labelled-checkbox"><td><input type="checkbox" id="done"></td><td>Audit</td></tr>
+        <tr data-testid="file"><td>Report</td><td><input type="file"></td></tr>
+      </table>
+      <label for="done">Done</label>
     `);
     const { tree } = await capture();
     const byTestId = new Map(flatten(tree).map((node) => [node.testId, node]));
-    const cases: readonly [testId: string, role: 'button' | 'textbox', name: string][] = [
+    const cases: readonly [testId: string, role: 'button' | 'textbox' | 'row', name: string][] = [
       ['textbox', 'button', 'Flash the screen 3 times'],
       ['search', 'button', 'Find q now'],
       ['textarea', 'button', 'Note hi end'],
-      // An embedded control's value comes before its aria-label.
       ['aria-label-ignored', 'button', 'Name v end'],
       ['select', 'button', 'Pick B now'],
+      ['option-label', 'button', 'Pick Large now'],
       ['no-selection', 'button', 'Choose A now'],
       ['multiple', 'button', 'Pick A B now'],
       ['aria-listbox', 'button', 'Pick X now'],
@@ -233,8 +236,9 @@ describe('names from content and precedence', () => {
       ['aria-hidden-control', 'button', 'Level end'],
       ['referenced', 'button', 'Count 2 rows'],
       ['label-for', 'textbox', 'Qty 5 items'],
-      // A control inside its own label is the name's subject, never part of it.
       ['own-label', 'textbox', 'Inside'],
+      ['labelled-checkbox', 'row', 'Done Audit'],
+      ['file', 'row', 'Report Choose File'],
     ];
     for (const [testId, role, name] of cases) {
       expect(byTestId.get(testId), testId).toMatchObject({ role, name });
@@ -253,12 +257,36 @@ describe('names from content and precedence', () => {
       (await page.locator('[data-testid]').all()).map((locator) => locator.evaluate(readSemanticsFunction<typeof options.mode>, options)),
     );
     const byTestId = new Map(reads.map((raw) => [raw.testId, raw] as const));
-    // Label text is what Playwright's getByLabel matches, which reads no control value.
     expect(byTestId.get('label-for')?.labels).toEqual(['Qty items']);
     expect(await page.getByLabel('Qty items', { exact: true }).getAttribute('data-testid')).toBe('label-for');
     expect(byTestId.get('secure')?.name).toBe('Unlock now');
     expect(byTestId.get('secure-label')?.name).toBe('PIN field');
     expect(JSON.stringify(reads)).not.toContain('hunter2');
+  });
+
+  it('leaves noscript fallback markup out of names and label text, as the role and label selectors do', async () => {
+    await page.setContent(`
+      <a href="#" data-testid="lazy-image"><img alt=""><noscript><img src="shoe.jpg" alt="Running shoe"></noscript>Running shoe</a>
+      <button data-testid="button"><noscript>Enable JavaScript</noscript>Buy</button>
+      <span id="coupon">Coupon<noscript> code</noscript></span><input aria-labelledby="coupon" data-testid="referenced">
+      <label for="q">Search<noscript> (needs JavaScript)</noscript></label><input id="q" data-testid="label-for">
+    `);
+    const { tree } = await capture();
+    const byTestId = new Map(flatten(tree).map((node) => [node.testId, node]));
+    const cases: readonly [testId: string, role: 'link' | 'button' | 'textbox', name: string][] = [
+      ['lazy-image', 'link', 'Running shoe'],
+      ['button', 'button', 'Buy'],
+      ['referenced', 'textbox', 'Coupon'],
+      ['label-for', 'textbox', 'Search'],
+    ];
+    for (const [testId, role, name] of cases) {
+      expect(byTestId.get(testId), testId).toMatchObject({ role, name });
+      expect(await locatedTestId(role, name), name).toBe(testId);
+    }
+    const options = { testIdAttribute: 'data-testid', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' as const } };
+    const labelFor = await page.locator('[data-testid="label-for"]').evaluate(readSemanticsFunction<typeof options.mode>, options);
+    expect(labelFor.labels).toEqual(['Search']);
+    expect(await page.getByLabel('Search', { exact: true }).getAttribute('data-testid')).toBe('label-for');
   });
 
   it('reads aria-labelledby before aria-label, and either before a label element', async () => {
@@ -301,7 +329,6 @@ describe('names from content and precedence', () => {
       ['nested-hidden-reference', 'Deep gone label'],
       ['shown-reference', 'Shown'],
       ['labelled-reference', 'Own label'],
-      // An aria-hidden ancestor hides the target as its own attribute would, so it is read whole.
       ['aria-hidden-ancestor-reference', 'Label gone'],
     ];
     for (const [testId, name] of cases) {
@@ -400,7 +427,6 @@ describe('names from content and precedence', () => {
   });
 
   it('names every role accname allows from content, a shadow tree included, and a reset input by its value or default', async () => {
-    // The init script that records closed roots runs on a navigation; setContent alone is none.
     await page.addInitScript(CLOSED_SHADOW_ROOTS_INIT_SCRIPT);
     await page.goto('about:blank');
     await page.setContent(`
@@ -448,10 +474,57 @@ describe('names from content and precedence', () => {
       expect(byTestId.get(testId), testId).toMatchObject({ role, name });
       expect(await locatedTestId(role, name), name).toBe(testId);
     }
-    // A closed root's slot lists its assigned nodes while the light child's
-    // `assignedSlot` reads null from outside, so the slotted text is read once,
-    // at the slot. Playwright's role selector cannot see a closed root and
-    // names the host "Save", so there is no locator to compare against.
     expect(byTestId.get('closed-slotted-button')).toMatchObject({ role: 'button', name: '[ Save ]' });
+  });
+});
+
+describe('label associations', () => {
+  it('reads every label once per read, never each control\'s labels, which Chromium finds by walking the whole document', async () => {
+    const rows = Array.from({ length: 300 }, (_, index) => `<p><input type="checkbox" aria-label="Select ${String(index)}"><button>Details</button></p>`).join('');
+    await page.setContent(`
+      <label>Filter <input data-testid="filter"></label>
+      <labelled-field id="host"></labelled-field>
+      ${rows}
+      <script>
+        document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<label for="code">Code</label><input id="code" data-testid="code">';
+      </script>
+    `);
+    await page.evaluate(() => {
+      const counter = { reads: 0 };
+      (globalThis as unknown as { counter: typeof counter }).counter = counter;
+      for (const type of [HTMLInputElement, HTMLButtonElement]) {
+        const property = Object.getOwnPropertyDescriptor(type.prototype, 'labels')!;
+        Object.defineProperty(type.prototype, 'labels', {
+          configurable: true,
+          get(this: HTMLElement) {
+            counter.reads += 1;
+            return property.get!.call(this) as unknown;
+          },
+        });
+      }
+    });
+    const read = (filter: { kind: 'label' } | { kind: 'role'; role: string }) => page.locator('html').evaluate(readSemanticsFunction<{ kind: 'all'; maxNodes: number; idSeed: number; filter: typeof filter }>, {
+      testIdAttribute: 'data-testid',
+      secureFieldSelector: SECURE_FIELD_SELECTOR,
+      mode: { kind: 'all' as const, maxNodes: 10_000, idSeed: 1, filter },
+    });
+    const labelled = (await read({ kind: 'label' })).nodes.filter((node) => node.testId !== null);
+    expect(labelled.map((node) => [node.testId, node.name])).toEqual([['filter', 'Filter'], ['code', 'Code']]);
+    expect((await read({ kind: 'role', role: 'checkbox' })).nodes.filter((node) => node.role === 'checkbox')).toHaveLength(300);
+    expect(await page.evaluate(() => (globalThis as unknown as { counter: { reads: number } }).counter.reads)).toBe(0);
+  });
+
+  it('reads labels on a page that replaced the global Document, as MooTools does', async () => {
+    await page.setContent(`
+      <label>Name <input data-testid="name"></label>
+      <label for="email">Email</label><input id="email" data-testid="email">
+      <script>window.Document = function Document() {};</script>
+    `);
+    const { nodes } = await page.locator('html').evaluate(readSemanticsFunction<{ kind: 'all'; maxNodes: number; idSeed: number; filter: { kind: 'label' } }>, {
+      testIdAttribute: 'data-testid',
+      secureFieldSelector: SECURE_FIELD_SELECTOR,
+      mode: { kind: 'all' as const, maxNodes: 1_000, idSeed: 1, filter: { kind: 'label' as const } },
+    });
+    expect(nodes.filter((node) => node.testId !== null).map((node) => [node.testId, node.name])).toEqual([['name', 'Name'], ['email', 'Email']]);
   });
 });

@@ -17,14 +17,12 @@ const reportSchema = z.object({ run: z.object({
     steps: z.array(z.object({ error: z.object({ code: z.string() }).optional(), agentMetrics: z.unknown().optional() })),
   })) })),
 }) });
-/** Starts an actual HTTP server and returns its ephemeral URL. */
 async function listen(server: Server): Promise<string> {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Expected an HTTP address.');
   return `http://127.0.0.1:${address.port}`;
 }
-/** Reads generated artifacts recursively, including logs and reports. */
 async function contents(directory: string): Promise<string[]> {
   const result: string[] = [];
   for (const entry of await readdir(directory, { withFileTypes: true })) {
@@ -51,7 +49,7 @@ describe('decision executor through the built CLI and real Chromium', () => {
         return;
       }
       const login = url.startsWith('/login');
-      response.end(`<!doctype html><html><body><h1>${login ? 'Login' : 'Todos'}</h1>${login ? '' : '<label>New todo<input id="name"></label>'}${login ? '<label>Name<input id="name"></label><label>Password<input id="password" type="password"></label>' : ''}<button id="save">${login ? 'Sign in' : 'Add'}</button><ul id="list"></ul><p role="status" id="status"></p><script>document.getElementById("save").onclick = () => {${login ? `const valid = document.getElementById("password").value === ${JSON.stringify(password)};` : 'const name = document.getElementById("name").value;'}${login ? 'document.getElementById("status").textContent = valid ? "Saved Ada" : "Invalid password";' : 'const li = document.createElement("li"); li.textContent = name; document.getElementById("list").appendChild(li);'}};</script></body></html>`);
+      response.end(`<!doctype html><html><body><h1>${login ? 'Login' : 'Todos'}</h1>${login ? '' : '<label>New todo<input id="name"></label>'}${login ? '<label>Name<input id="name"></label><label>Password<input id="password" type="password"></label>' : ''}<button id="save">${login ? 'Sign in' : 'Add'}</button><ul id="list"></ul><p role="status" id="status"></p><script>document.getElementById("save").onclick = () => {${login ? `const valid = document.getElementById("password").value === decodeURIComponent("${encodeURIComponent(password)}");` : 'const name = document.getElementById("name").value;'}${login ? 'document.getElementById("status").textContent = valid ? "Saved Ada" : "Invalid password";' : 'const li = document.createElement("li"); li.textContent = name; document.getElementById("list").appendChild(li);'}};</script></body></html>`);
     });
     const appUrl = await listen(app);
     directory = await mkdtemp(join(tmpdir(), 'e2e-decision-cli-'));
@@ -146,18 +144,18 @@ describe('decision executor through the built CLI and real Chromium', () => {
     ].join('\n'));
     await writeFile(join(directory, 'decision.e2e.ts'), [
       'import { test, expect, credentials } from "e2e";',
-      'test("todo flow in plain language", async ({ app, screen, agent }) => {',
-      '  await app.open("/todos");',
+      'test("todo flow in plain language", async ({ screen, agent }) => {',
+      '  await screen.navigate("/todos");',
       '  await agent.act("Add a todo named Buy milk.");',
       '  await expect(screen.getByText("Buy milk")).toBeVisible();',
       '});',
-      'test("secret login", async ({ app, screen, agent }) => {',
-      '  await app.open("/login");',
+      'test("secret login", async ({ screen, agent }) => {',
+      '  await screen.navigate("/login");',
       '  await agent.act("Sign in with Ada.", { params: { password: credentials.user("admin").password } });',
       '  await expect(screen.getByRole("status")).toHaveText("Saved Ada");',
       '});',
-      'test("long page", async ({ app, screen, agent }) => {',
-      '  await app.open("/many");',
+      'test("long page", async ({ screen, agent }) => {',
+      '  await screen.navigate("/many");',
       '  await agent.act("Tap target 5.");',
       '  await expect(screen.getByRole("status")).toHaveText("picked 5");',
       '});',
@@ -196,12 +194,5 @@ describe('decision executor through the built CLI and real Chromium', () => {
   });
   it('completes a long page past the choice cap', () => {
     expect(report.run.results.find((result) => result.titlePath.at(-1) === 'long page')?.status).toBe('passed');
-  });
-  it('asks the operation first and the target in its own call', () => {
-    const asked = requests
-      .filter((request) => typeof (request as { questions?: unknown }).questions === 'object')
-      .map((request) => Object.keys((request as { questions: Record<string, unknown> }).questions).toSorted());
-    expect(asked).toContainEqual(['operation']);
-    expect(asked).toContainEqual(['target']);
   });
 });

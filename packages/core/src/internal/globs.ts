@@ -1,5 +1,3 @@
-/** Test glob grammar. */
-
 import { readdirSync } from 'node:fs';
 import path from 'node:path';
 import { ConfigurationError } from './errors.ts';
@@ -9,34 +7,13 @@ interface CompiledGlob {
   readonly segments: readonly GlobSegment[];
 }
 
-/**
- * One `/`-separated part of a glob: `**`, a name matched exactly, or a
- * wildcard pattern (`*`, `?`) compiled to a regexp. Names stay names, so the
- * directory a glob starts in can be read off its segments.
- */
 type GlobSegment =
   | { kind: 'globstar' }
   | { kind: 'literal'; name: string }
   | { kind: 'wildcard'; regexp: RegExp; allowsDot: boolean };
 
-/**
- * Syntax that marks a string as a glob rather than a path: the grammar's
- * wildcards, and the forms `compileGlob` rejects with a hint (braces,
- * character classes, extglobs), so `e2e run 'tests/{a,b}.e2e.ts'` is told
- * what is wrong instead of being read as a file name.
- */
 export const GLOB_SYNTAX = /[*?{}[\]]|[+@!]\(/;
 
-/**
- * Compiles one glob string. Supported: `*` (zero or more non-`/`), `?` (one
- * non-`/`), a complete `**` segment (zero or more path segments). A leading
- * `./`, a `.` segment, and a doubled `/` are dropped. The syntax other glob
- * dialects add (braces, character classes, extglobs, a `!` anywhere but the
- * start of a glob list entry, see `compileGlobList`) and the forms that name
- * no file (an absolute path, a backslash separator, a `..` segment, a
- * trailing `/` or `.`) are `INVALID_GLOB` with a hint: taken literally each
- * would match nothing, and an empty selection is a poor way to learn that.
- */
 export function compileGlob(pattern: string): CompiledGlob {
   if (pattern.length === 0) throw invalidGlob('empty glob pattern');
   if (pattern.includes('\\')) throw invalidGlob(`globs use "/" as the separator on every OS: ${pattern}`);
@@ -72,17 +49,11 @@ export function compileGlob(pattern: string): CompiledGlob {
   return { segments: parts.map((segment) => compileSegment(segment, pattern)) };
 }
 
-/** A glob list split into the globs that select files and the `!`-prefixed ones that take files out again. */
 export interface CompiledGlobList {
   readonly include: readonly CompiledGlob[];
   readonly exclude: readonly CompiledGlob[];
 }
 
-/**
- * Compiles a glob list in which a leading `!` marks an exclusion. A file is
- * selected when an including glob matches it and no excluding glob does,
- * whatever order the list is written in.
- */
 export function compileGlobList(patterns: readonly string[]): CompiledGlobList {
   const include: CompiledGlob[] = [];
   const exclude: CompiledGlob[] = [];
@@ -103,7 +74,6 @@ function invalidGlob(message: string): ConfigurationError {
 
 const WILDCARD = /[*?]/;
 
-/** One segment as a matcher; `**` inside a name is a whole-segment `**` mistyped. */
 function compileSegment(segment: string, pattern: string): GlobSegment {
   if (segment === '**') return { kind: 'globstar' };
   if (segment.includes('**')) throw invalidGlob(`'**' must be a complete path segment: ${pattern}`);
@@ -117,7 +87,6 @@ function compileSegment(segment: string, pattern: string): GlobSegment {
   return { kind: 'wildcard', regexp: new RegExp(`${source}$`, 'u'), allowsDot: segment.startsWith('.') };
 }
 
-/** The names a glob starts with before its first wildcard or `**`: the directory a scan for it can stay inside. */
 export function literalPrefix(glob: CompiledGlob): string[] {
   const names: string[] = [];
   for (const segment of glob.segments) {
@@ -127,22 +96,12 @@ export function literalPrefix(glob: CompiledGlob): string[] {
   return names;
 }
 
-/**
- * Matching runs a glob as a small state machine over a path's segments. A
- * state is the index of the segment to satisfy next, `segments.length` once
- * the glob is fully matched. A `**` keeps its own index while it consumes
- * parts and also lets the segment after it start, so one step function serves
- * the matcher and the discovery walk alike: the walk carries each glob's
- * states down the tree instead of matching every directory from the root.
- */
 type States = ReadonlySet<number>;
 
-/** The states a glob starts in: its first segment, and past any leading `**`. */
 function initialStates(segments: readonly GlobSegment[]): States {
   return pastGlobstars(segments, new Set([0]));
 }
 
-/** Adds, for every `**` state, the state after it: `**` matches zero parts too. Set iteration visits entries added during it. */
 function pastGlobstars(segments: readonly GlobSegment[], states: Set<number>): Set<number> {
   for (const index of states) {
     if (segments[index]?.kind === 'globstar') states.add(index + 1);
@@ -150,13 +109,11 @@ function pastGlobstars(segments: readonly GlobSegment[], states: Set<number>): S
   return states;
 }
 
-/** The states after one more path part. A part no state accepts empties the set; a dot name needs a segment spelled with the dot. */
 function advance(segments: readonly GlobSegment[], states: States, part: string): States {
   const next = new Set<number>();
   const dot = part.startsWith('.');
   for (const index of states) {
     const segment = segments[index];
-    // A fully matched glob names a file; nothing follows it.
     if (segment === undefined) continue;
     switch (segment.kind) {
       case 'globstar':
@@ -173,12 +130,10 @@ function advance(segments: readonly GlobSegment[], states: States, part: string)
   return pastGlobstars(segments, next);
 }
 
-/** Whether the parts consumed so far are a file the glob names. */
 function isMatch(glob: CompiledGlob, states: States): boolean {
   return states.has(glob.segments.length);
 }
 
-/** Whether a file beneath the directory consumed so far could still match: a segment is left to satisfy. */
 function canMatchBeneath(glob: CompiledGlob, states: States): boolean {
   for (const index of states) {
     if (index < glob.segments.length) return true;
@@ -186,13 +141,11 @@ function canMatchBeneath(glob: CompiledGlob, states: States): boolean {
   return false;
 }
 
-/** Whether the glob sits on its trailing `**`, which matches every file beneath whose parts do not start with a dot. */
 function matchesAllBeneath(glob: CompiledGlob, states: States): boolean {
   const last = glob.segments.length - 1;
   return glob.segments[last]?.kind === 'globstar' && states.has(last);
 }
 
-/** Whether a segment the glob has left to satisfy is spelled with a leading dot, so it could match a dot-named part beneath. */
 function reachesDotBeneath(glob: CompiledGlob, states: States): boolean {
   for (const index of states) {
     for (const segment of glob.segments.slice(index)) {
@@ -202,25 +155,12 @@ function reachesDotBeneath(glob: CompiledGlob, states: States): boolean {
   return false;
 }
 
-/** Matches one already-normalized relative path (with `/` separators). */
 export function matchesGlob(glob: CompiledGlob, relativePath: string): boolean {
   let states = initialStates(glob.segments);
   for (const part of relativePath.split('/')) states = advance(glob.segments, states, part);
   return isMatch(glob, states);
 }
 
-/**
- * Discovers regular files under `root` matching any including glob and no
- * `!` exclusion. Matching is case-sensitive and results are sorted by Unicode
- * code point. The walk lists the project root and then enters a directory
- * only while some including glob has a segment left to satisfy beneath it and
- * no exclusion takes every file it could, so `tests/**\/*.e2e.ts` reads
- * `tests/` and its subdirectories and nothing else of a large repository, and
- * `!tests/wip/**` never reads `tests/wip/`; a dot directory is entered only
- * when a segment written with a leading dot matches it, and `node_modules`
- * never. Symlinks are not followed: a symlinked directory or test file is not
- * discovered.
- */
 export function discoverFiles(root: string, patterns: readonly string[]): string[] {
   const { include, exclude } = compileGlobList(patterns);
   const matched: string[] = [];
@@ -239,17 +179,13 @@ export function discoverFiles(root: string, patterns: readonly string[]): string
         if (include.some((glob, i) => isMatch(glob, next[i]!)) && !exclude.some((glob, i) => isMatch(glob, nextExcluded[i]!))) {
           matched.push(relative);
         }
-      } else if (
-        entry.isDirectory() &&
-        entry.name !== 'node_modules' &&
-        include.some((glob, i) => canMatchBeneath(glob, next[i]!)) &&
-        !(
-          exclude.some((glob, i) => matchesAllBeneath(glob, nextExcluded[i]!)) &&
-          !include.some((glob, i) => reachesDotBeneath(glob, next[i]!))
-        )
-      ) {
-        visit(path.join(dir, entry.name), relative, next, nextExcluded);
+        continue;
       }
+      if (!entry.isDirectory() || entry.name === 'node_modules') continue;
+      if (!include.some((glob, i) => canMatchBeneath(glob, next[i]!))) continue;
+      const excludedBelow = exclude.some((glob, i) => matchesAllBeneath(glob, nextExcluded[i]!));
+      if (excludedBelow && !include.some((glob, i) => reachesDotBeneath(glob, next[i]!))) continue;
+      visit(path.join(dir, entry.name), relative, next, nextExcluded);
     }
   };
   visit(
@@ -261,9 +197,7 @@ export function discoverFiles(root: string, patterns: readonly string[]): string
   return matched.toSorted(compareCodePoints);
 }
 
-/** Sorts strings by Unicode code point, the order collection is defined in. */
 export function compareCodePoints(a: string, b: string): number {
-  // Equal code points take the same number of code units, so one index walks both strings.
   const length = Math.min(a.length, b.length);
   for (let i = 0; i < length; ) {
     const point = a.codePointAt(i)!;

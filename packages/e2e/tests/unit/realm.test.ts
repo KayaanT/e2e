@@ -1,31 +1,24 @@
 import { describe, expect, it } from 'vitest';
+import { testId } from '@e2e-dev/core/lib/internal/ids';
+import { collectFromRegistration } from '../../src/collect/collect.ts';
 import { collectModule, test } from '../../src/collect/registry.ts';
 import type { TestTargetPair } from '../../src/collect/select.ts';
 import { RealmManager, findRegistered, type Realm } from '../../src/run/realm.ts';
-import type { RunError } from '@e2e-dev/core/lib/run/records';
+import type { RunError } from '../../src/run/records.ts';
 import { plainSuiteHooks } from '../helpers/suite-hooks.ts';
-
-/**
- * The hook lifecycle contract, checked on the realm
- * manager alone: no browser, no runner. The integration suite in
- * runner-lifecycle.test.ts proves the executor drives these in the right
- * places; this file pins the ordering rules themselves.
- */
 
 const noop = async () => {};
 
-/** The test module every realm here stands for; `collectModule` never reads it. */
 const FILE = { file: 'tests/realm.e2e.ts', absolutePath: '/project/tests/realm.e2e.ts' };
 
 function manager(runErrors: RunError[] = [], timeouts = { timeout: 1000, cleanupTimeout: 1000 }) {
-  return new RealmManager({ targetName: 'web', openSuiteHooks: plainSuiteHooks(), runErrors, redactTitle: (title) => title, ...timeouts });
+  return new RealmManager({ targetName: 'web', suiteHooks: plainSuiteHooks(), runErrors, redactTitle: (title) => title, ...timeouts });
 }
 
-/** The pairs still to run, as `leaveFinished` sees them: only the title path matters here. */
 function remaining(realm: Realm, ...titlePaths: string[][]): TestTargetPair[] {
   return titlePaths.map((titlePath) => {
-    const collected = { titlePath };
-    if (findRegistered(realm, collected as never) === undefined) {
+    const collected = { id: testId(FILE.file, titlePath), titlePath };
+    if (findRegistered(realm, collected) === undefined) {
       throw new Error(`unknown test ${titlePath.join(' > ')}`);
     }
     return { test: collected } as unknown as TestTargetPair;
@@ -33,7 +26,7 @@ function remaining(realm: Realm, ...titlePaths: string[][]): TestTargetPair[] {
 }
 
 function registered(realm: Realm, ...titlePath: string[]) {
-  const found = findRegistered(realm, { titlePath } as never);
+  const found = findRegistered(realm, { id: testId(FILE.file, titlePath) });
   if (found === undefined) throw new Error(`unknown test ${titlePath.join(' > ')}`);
   return found;
 }
@@ -51,11 +44,9 @@ describe('realm hook lifecycle', () => {
             test.afterEach(() => void log.push('afterEach:inner'));
             test('t', noop);
           });
-          // Declared after the nested group: still this scope's hook, after the earlier one.
           test.beforeEach(() => void log.push('beforeEach:group-late'));
           test.afterEach(() => void log.push('afterEach:group-late'));
         });
-        // File-scope hooks declared below every group still run outermost.
         test.beforeEach(() => void log.push('beforeEach:file'));
         test.afterEach(() => void log.push('afterEach:file'));
       }),
@@ -95,7 +86,6 @@ describe('realm hook lifecycle', () => {
           });
           test('a2', noop);
         });
-        // A second group titled "A" is a scope of its own.
         test.describe('A', () => {
           test.beforeAll(() => void log.push('beforeAll:A2'));
           test.afterAll(() => void log.push('afterAll:A2'));
@@ -124,7 +114,6 @@ describe('realm hook lifecycle', () => {
       'body:a1',
       'afterAll:inner',
       'body:a2',
-      // Teardown hooks of one scope run in reverse declaration order.
       'afterAll:A-late',
       'afterAll:A',
       'beforeAll:A2',
@@ -158,9 +147,7 @@ describe('realm hook lifecycle', () => {
     const failure = await realms.enterScopes(realm, registered(realm, 'broken', 'one'));
     expect(failure).toMatchObject({ code: 'HOOK_FAILED', phase: 'beforeAll', scopeId: 'broken', scope: { file: 'tests/realm.e2e.ts', targetId: 'web', titlePath: ['broken'] } });
     expect(failure?.message).toContain('suite setup exploded');
-    // The scope stays entered as failed: the next test in it is skipped by the same failure.
     expect(await realms.enterScopes(realm, registered(realm, 'broken', 'two'))).toBe(failure);
-    // An unrelated scope is unaffected.
     expect(await realms.enterScopes(realm, registered(realm, 'independent'))).toBeUndefined();
     await realms.leave(realm);
     expect(log).toEqual(['afterAll:broken']);
@@ -212,5 +199,46 @@ describe('realm hook lifecycle', () => {
       ['afterAll', 'file'],
     ]);
     expect(runErrors[1]!.error.message).toContain('afterAll hook timed out');
+  });
+
+  it('resolves same-titled tests with disjoint platforms to their own registered body and scope', async () => {
+    const log: string[] = [];
+    const realms = manager();
+    const registration = await collectModule(async () => {
+      test.describe('native', { platforms: ['ios'] }, () => {
+        test.beforeAll(() => void log.push('beforeAll:ios'));
+        test.afterAll(() => void log.push('afterAll:ios'));
+        test('returns value', async () => void log.push('body:ios'));
+      });
+      test.describe('native', { platforms: ['android'] }, () => {
+        test.beforeAll(() => void log.push('beforeAll:android'));
+        test.afterAll(() => void log.push('afterAll:android'));
+        test('returns value', async () => void log.push('body:android'));
+      });
+    });
+    const collected = collectFromRegistration('/project', FILE.absolutePath, registration);
+    const realm = realms.adopt(registration, FILE);
+    const [iosTest, androidTest] = collected.tests;
+    const iosRegistered = findRegistered(realm, iosTest!);
+    const androidRegistered = findRegistered(realm, androidTest!);
+    expect(iosRegistered).toBeDefined();
+    expect(androidRegistered).toBeDefined();
+    expect(iosRegistered).not.toBe(androidRegistered);
+
+    await realms.enterScopes(realm, iosRegistered!);
+    await iosRegistered!.fn({} as never);
+    await realms.leaveFinished(realm, [{ test: androidTest! } as unknown as TestTargetPair]);
+    await realms.enterScopes(realm, androidRegistered!);
+    await androidRegistered!.fn({} as never);
+    await realms.leave(realm);
+
+    expect(log).toEqual([
+      'beforeAll:ios',
+      'body:ios',
+      'afterAll:ios',
+      'beforeAll:android',
+      'body:android',
+      'afterAll:android',
+    ]);
   });
 });

@@ -8,6 +8,13 @@ export interface AcpAgentOptions {
    * what it does offer. Omitted, the agent's own default model runs.
    */
   readonly model?: string;
+  /**
+   * A value of the session's reasoning effort config option (category
+   * `thought_level`), set after `model`. The session fails to start with
+   * `INVALID_CONFIG`, listing the offered values, when the agent does not
+   * offer it. Omitted, the agent's own default effort runs.
+   */
+  readonly effort?: string;
   /** Appended to the built-in rules the agent gets with the first step. */
   readonly system?: string;
   /** The executor name in reports. */
@@ -27,4 +34,12 @@ export interface AcpOptions extends AcpAgentOptions {
   readonly mode?: string;
   /** `_meta` for `session/new`: options only one agent reads (its adapter documents them). */
   readonly sessionMeta?: Readonly<Record<string, unknown>>;
+}
+
+/** Options for native CLI presets. */
+export interface NativeAcpOptions extends AcpAgentOptions {
+  /** A CLI model name or alias for Devin, or an ACP model ID for Antigravity. */
+  readonly model?: string;
+  /** Global CLI arguments placed before the ACP subcommand. */
+  readonly args?: readonly string[];
 }

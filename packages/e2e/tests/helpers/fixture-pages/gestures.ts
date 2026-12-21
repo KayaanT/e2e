@@ -1,16 +1,6 @@
-/** One target per grammar verb beyond tap and type. */
-
 import { constant, type PageRenderer } from './page.ts';
 
 export const GESTURE_PAGES: Record<string, PageRenderer> = {
-  // A hover-revealed control, a right-click menu, long-press and double-tap
-  // detection, a drag target, a checkbox, a file input, a memo field whose
-  // selection the status echoes, a radio the pick replaces with its summary,
-  // and a footnote far below the fold. The hover trigger is pinned to a fixed box over nothing
-  // else, so a bare-point hover at a known coordinate reaches it alone. It
-  // sits away from the viewport origin: headless Chromium on Linux starts
-  // its pointer at (0, 0), and a move within the box it already occupies
-  // fires no mouseenter.
   '/gestures': constant(`<!doctype html>
 <html>
 <head><title>Gestures</title></head>

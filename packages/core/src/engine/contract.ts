@@ -1,14 +1,5 @@
-/**
- * The engine contract vocabulary: the platform-neutral types every
- * engine speaks and the harness consumes. An engine imports these from
- * `e2e/engine`; core never imports anything from an engine.
- *
- * Everything here is capability vocabulary - semantic nodes, locator
- * expressions, action kinds, the error contract - never a platform noun. A
- * document platform, a simulator, and a desktop shell describe themselves with the same
- * words, which is what lets `screen`, `expect`, and the agent work identically
- * on all of them.
- */
+import { captureFailureStack } from '../internal/error-classes.ts';
+import type { JsonValue } from '../types.ts';
 
 /** A swipe or scroll direction. */
 export type ScrollDirection = 'up' | 'down' | 'left' | 'right';
@@ -16,8 +7,12 @@ export type ScrollDirection = 'up' | 'down' | 'left' | 'right';
 export const SCROLL_EDGES = ['top', 'bottom', 'left', 'right'] as const;
 /** An edge of a scroll container, which `scrollTo` scrolls to. */
 export type ScrollEdge = (typeof SCROLL_EDGES)[number];
-/** Fling strength of a swipe. */
-export type Momentum = 'none' | 'slow' | 'fast';
+/**
+ * Default step for `scrollUntilVisible` and the agent's `scroll_to`. Each step
+ * scrolls `0.65` of the container, which fits in one device drag, and the
+ * `800` ms duration limits coasting after the finger lifts.
+ */
+export const SCROLL_STEP = { distance: 0.65, durationMs: 800 } as const;
 /** One option of a select: its label (a bare string too), its `value` attribute, or its zero-based index. */
 export type SelectOption =
   | string
@@ -25,27 +20,34 @@ export type SelectOption =
   | { value: string; label?: never; index?: never }
   | { index: number; label?: never; value?: never };
 
-/** The engine contract version this runner speaks. */
-export const ENGINE_SPI_VERSION = 1;
-export type EngineSpiVersion = typeof ENGINE_SPI_VERSION;
+/**
+ * Names the first screen of a handle wherever a screen id goes
+ * (`EngineCall.screenId`, `EngineScreens`): the one the app showed first
+ * since the last launch, restart, or reset. A test's `screen` is pinned to
+ * it. Closing it never promotes another screen: a call that names it fails
+ * until the engine opens a replacement, which navigating the first screen
+ * may do even while other screens stay open. It shares the namespace of
+ * `EngineScreen.id` and is never one: no engine may give a screen this id.
+ */
+export const FIRST_SCREEN = 'first';
 
-/** What every engine call carries: budget, ids, and who is acting. */
-export interface OperationContext {
+/** What every engine operation carries as its last argument. */
+export interface EngineCall {
   /**
-   * Aborts when the attempt, or the hook running the call, ends. It does not
-   * abort at `timeoutMs`: bound each call by that budget yourself.
+   * Aborts when the call's timeout expires, or when the context or hook is
+   * cancelled. On timeout, `signal.reason` is an `OPERATION_TIMEOUT`
+   * `EngineError` (`isTimeoutReason`), so an engine tells a timeout from a
+   * cancellation and still throws `ACTION_MAY_HAVE_COMMITTED` when input was
+   * already dispatched.
    */
   readonly signal: AbortSignal;
   /**
-   * Remaining operation budget when the call starts. A waiting call's last
-   * locate or read can get more than its deadline leaves: as long as the
-   * slowest one it has seen.
+   * Remaining budget when the call starts, as a hint for APIs that take a
+   * millisecond timeout. A waiting call's last locate or read can get more
+   * than its deadline leaves: as long as the slowest one it has seen. Always
+   * finite, at most 2147483647 ms.
    */
   readonly timeoutMs: number;
-  /** The run id. */
-  readonly runId: string;
-  /** The attempt id. */
-  readonly attemptId: string;
   /**
    * Who asked: a test's own deterministic step, or the agent acting on a
    * screen it observed. A deterministic step verifies its outcome with
@@ -54,6 +56,15 @@ export interface OperationContext {
    * transition to end first.
    */
   readonly origin: 'test' | 'agent';
+  /**
+   * The screen the call reads or acts on: an id `EngineScreens.list` gave,
+   * or `FIRST_SCREEN`. Omitted, the call goes to the focused screen. Only an
+   * engine that declares `screens` receives one. Naming a screen never makes
+   * it the focused one. A screen that has closed is `ACTION_FAILED`, never a
+   * read of another screen in its place. A call with no screen of its own (a
+   * restart, a storage read) ignores it.
+   */
+  readonly screenId?: string;
 }
 
 export type TextPattern =
@@ -68,14 +79,15 @@ export interface SemanticQuery {
   readonly value: TextPattern;
   readonly name?: TextPattern;
   /**
-   * States a role query requires. A role query never matches a node whose
-   * `states.hidden` is true, as a browser's role selector never does; there is
-   * no state that widens it to hidden nodes.
+   * States a role query requires. A role query never matches a node hidden
+   * from the accessibility tree (identified by `roleHidden` when an engine
+   * supplies it, or `states.hidden` otherwise, with `offTree` additive in
+   * either case); there is no state that widens it to hidden nodes.
    */
   readonly states?: Readonly<
     Partial<Record<'checked' | 'disabled' | 'selected' | 'expanded' | 'pressed', boolean>>
   >;
-  /** Heading level a role query requires; matches `SemanticNode.level` exactly. */
+  /** Level a role query requires; matches `SemanticNode.level` exactly. */
   readonly level?: number;
   /**
    * When true, an engine MUST exclude every match whose `states.hidden` would
@@ -88,10 +100,13 @@ export interface SemanticQuery {
 }
 
 /**
- * The location capability's query language. `selector` is a platform-native
- * selector string (CSS or XPath on a document platform, a predicate on a
- * device platform); `frame` scopes a query inside one nested document;
- * `union` matches either side, each node once, in document order.
+ * The location capability's query language. `union` matches either side,
+ * each node once, in document order. `custom` is the open node an engine
+ * defines for what the shared vocabulary has no word for: a platform
+ * selector, a query inside a nested document or a WebView. Core passes it to
+ * `locate` untouched and walks its `source` and `scope` for descriptions,
+ * redaction, and absence checks. An engine that resolves expressions itself
+ * must honor every `scope`: ignoring it matches the whole screen.
  */
 export type LocatorExpression =
   | {
@@ -112,20 +127,29 @@ export type LocatorExpression =
       readonly source: LocatorExpression;
       readonly index: number | 'first' | 'last';
     }
-  | {
-      readonly kind: 'selector';
-      readonly selector: string;
-    }
-  | {
-      readonly kind: 'frame';
-      readonly selector: string;
-      readonly source: LocatorExpression;
-    }
+  | CustomLocatorExpression
   | {
       readonly kind: 'union';
       readonly left: LocatorExpression;
       readonly right: LocatorExpression;
     };
+
+/**
+ * The open node of `LocatorExpression`: an engine's own query, such as a
+ * platform selector or a query inside a nested document. `type` names the
+ * engine's kind of node and `value` its JSON payload; core never reads either.
+ */
+export interface CustomLocatorExpression {
+  readonly kind: 'custom';
+  /** The engine's name for this kind of node, such as `selector` or `frame`. */
+  readonly type: string;
+  /** The node's payload, as JSON. */
+  readonly value: JsonValue;
+  /** The expression this node wraps, such as the query inside a frame or a WebView. */
+  readonly source?: LocatorExpression;
+  /** The scope this node runs within, from each node the scope matches. */
+  readonly scope?: LocatorExpression;
+}
 
 export interface NodeRef {
   readonly id: string;
@@ -177,6 +201,12 @@ export interface SemanticNode {
   /**
    * Boolean states the platform reports. `pressed` is a toggle button's
    * pressed state; `secure` marks a field whose value is never observed.
+   * `expanded` is present only when the platform reports an expand state:
+   * absent means the node cannot expand or its platform does not say (the
+   * mobile engine reads it only from React Native's iOS accessibility
+   * value, so an Android spinner has none), never that it is collapsed, so
+   * a role query's `expanded: false` skips it, as Playwright's role
+   * selector does.
    * `readonly` is present only on a node that has a read-only state, as
    * Playwright's `getReadonly` decides on the web (an input, textarea, or
    * select by its `readonly` attribute, an element whose ARIA role takes
@@ -207,7 +237,7 @@ export interface SemanticNode {
       >
     >
   >;
-  /** Heading level of a heading node (`1` through `6` on a document platform); absent elsewhere. */
+  /** Level of a heading node (`1` through `6` for a heading tag), or the one a list item, row, or tree item states; absent elsewhere. */
   readonly level?: number;
   /** Platform attributes, what `getAttribute` reads. */
   readonly attributes?: Readonly<Record<string, string>>;
@@ -248,6 +278,14 @@ export interface SemanticNode {
    * outermost first. Absent for nodes in the main document.
    */
   readonly framePath?: readonly string[];
+  /**
+   * How many children the engine left out of `children` because they lie
+   * wholly out of view, such as the rows of a long list scrolled away: a
+   * scroll brings them into a later observation. Absent when the engine
+   * listed every child it read. The harness shows the count on the node's
+   * line, so a reader knows the list goes on.
+   */
+  readonly childrenOutOfView?: number;
   /** Child nodes. */
   readonly children?: readonly SemanticNode[];
 }
@@ -255,7 +293,7 @@ export interface SemanticNode {
 /**
  * Viewport point in CSS pixels, origin at the top-left of the viewport: the
  * space `SemanticNode.rect` is in, and the space `Engine.performAt` dispatches in.
- * A point read off `ObservationPixels` is divided by its `scale` to get here.
+ * A point read off an observation's screenshot is divided by its scale to get here.
  */
 export interface ViewportPoint {
   readonly x: number;
@@ -271,7 +309,7 @@ export interface ViewportSize {
 /**
  * How much of a node's box is inside the viewport, after clipping by the
  * viewport and by every ancestor that clips its content (a scroll container,
- * `overflow: hidden`, a frame), as `Engine.viewportIntersection` measures it.
+ * `overflow: hidden`, a frame), as `Engine.measureViewportIntersection` measures it.
  * It says nothing about another node covering the box.
  */
 export interface ViewportIntersection {
@@ -288,18 +326,33 @@ export interface ViewportIntersection {
 /**
  * Masked viewport pixels captured for one observation revision.
  *
- * `width` and `height` MUST be the true dimensions of `data`, because they are
- * the space every coordinate read off the image refers to. `scale` relates that
- * space to the CSS pixels of `SemanticNode.rect`, which is the space actions
- * dispatch in: one image pixel is `1 / scale` CSS pixels.
+ * e2e reads the image's size off the PNG's header, so an engine reports only
+ * how the image relates to the CSS pixels of `SemanticNode.rect`, the space
+ * actions dispatch in. Bytes without a readable PNG header fail the observation.
  */
 export interface ObservationPixels {
   readonly data: Uint8Array;
   readonly mediaType: 'image/png';
-  readonly width: number;
-  readonly height: number;
-  /** Image pixels per CSS pixel; 1 for a CSS-scale capture. */
-  readonly scale: number;
+  /**
+   * How many logical units (CSS pixels on web, points on native) wide the
+   * image is: e2e divides the image's pixel width by it for the scale. Absent
+   * means the observation's viewport width, right for a capture of the
+   * viewport; a capture of a wider surface sets that surface's width.
+   */
+  readonly logicalWidth?: number;
+  /**
+   * Image pixels per logical unit, for an engine that knows the ratio rather
+   * than measuring it, such as a display's scale factor or 1 for a capture
+   * taken at 1:1 logical scale. When set, `logicalWidth` is not read.
+   */
+  readonly scale?: number;
+  /**
+   * How far the page is scrolled, in CSS pixels, on a capture of the whole
+   * page (`EngineObserveOptions.fullPage`): where the viewport's top-left
+   * corner, and so every node rect, sits in the image. Absent means the
+   * image starts at the viewport's corner.
+   */
+  readonly scroll?: { readonly x: number; readonly y: number };
 }
 
 /**
@@ -312,12 +365,24 @@ export interface ObservationPixels {
  */
 export type LocatorAction =
   | {
-      readonly kind: 'tap' | 'doubleTap' | 'secondaryTap';
+      readonly kind: 'tap' | 'doubleTap';
       /**
        * Keys held for the click, as a Shift-click extends a selection. Only
-       * an engine that declares `tapModifiers` receives it; the harness
+       * an engine that declares `actions.modifiers` receives it; the harness
        * refuses it for any other before dispatch.
        */
+      readonly modifiers?: readonly KeyModifier[];
+      /**
+       * Set to `'mouse'` when the test called `click()` or `dblclick()` rather
+       * than `tap()` or `doubleTap()`. An engine that emulates a touchscreen
+       * sends a mouse click for it instead of a touch. Any other engine reads
+       * it as a tap.
+       */
+      readonly pointer?: 'mouse';
+    }
+  | {
+      readonly kind: 'secondaryTap';
+      /** As on `tap`: only an engine that declares `actions.modifiers` receives it. */
       readonly modifiers?: readonly KeyModifier[];
     }
   | {
@@ -325,13 +390,15 @@ export type LocatorAction =
        * `count` taps in a row on one point: 3 or more, since 2 is
        * `doubleTap`. A browser reads them as one multi-click (a triple click
        * selects a paragraph); a device presses them at its own cadence,
-       * which a gesture detector may not read as one. Not a kind of SPI v1,
-       * so an engine lists it explicitly.
+       * which a gesture detector may not read as one. Not in
+       * `LOCATOR_ACTION_KINDS`, so an engine lists it explicitly.
        */
       readonly kind: 'multiTap';
       readonly count: number;
-      /** As on `tap`: only an engine that declares `tapModifiers` receives it. */
+      /** As on `tap`: only an engine that declares `actions.modifiers` receives it. */
       readonly modifiers?: readonly KeyModifier[];
+      /** As on `tap`: set to `'mouse'` when the test called `click({ count })`. */
+      readonly pointer?: 'mouse';
     }
   | {
       readonly kind:
@@ -350,15 +417,11 @@ export type LocatorAction =
   | { readonly kind: 'setInputFiles'; readonly paths: readonly string[] }
   | {
       readonly kind: 'setInputFilePayloads';
-      /** In-memory files; an empty array clears the input. The protocol encodes bytes only on the wire. */
+      /** In-memory files; an empty array clears the input. */
       readonly files: readonly { readonly name: string; readonly mimeType: string; readonly buffer: Uint8Array }[];
     }
   | { readonly kind: 'dragTo'; readonly target: NodeRef }
-  | {
-      readonly kind: 'swipe';
-      readonly direction: ScrollDirection;
-      readonly momentum?: Momentum;
-    }
+  | SwipeAction
   | {
       /**
        * Scrolls a container to one of its edges, as far as it goes. On a
@@ -369,17 +432,43 @@ export type LocatorAction =
        * viewport's center. The engine resolves once the container
        * cannot scroll further toward `edge`, at once when it is there already
        * or nothing scrolls along that axis, and stops when the operation's
-       * budget runs out. Not a kind of SPI v1, so an engine lists it
-       * explicitly.
+       * budget runs out. Not in `LOCATOR_ACTION_KINDS`, so an engine lists
+       * it explicitly.
        */
       readonly kind: 'scrollTo';
       readonly edge: ScrollEdge;
     };
 
+/**
+ * A directional scroll gesture. `direction` is the direction the content
+ * scrolls, so `'down'` reveals content below.
+ */
+export type SwipeAction = {
+  readonly kind: 'swipe';
+  readonly direction: ScrollDirection;
+  /**
+   * Fraction of the target box to scroll along `direction`, greater than `0`
+   * and up to `1`. The box is the node itself, or the scroll container under
+   * the viewport's center for the root. Touch engines may split a long
+   * distance into multiple drags.
+   */
+  readonly distance: number;
+  /**
+   * Duration of each touch drag in milliseconds. Wheel engines ignore this
+   * field. If the remaining timeout isn't enough for the drags, throw
+   * `OPERATION_TIMEOUT` when no drag was sent, or `ACTION_MAY_HAVE_COMMITTED`
+   * when some drags already went out. Attach an `OPERATION_TIMEOUT` cause in
+   * both cases so `scrollUntilVisible` treats it as a timeout.
+   */
+  readonly durationMs: number;
+  /** Set on follow-up viewport swipes within the same `scrollUntilVisible` search, after re-checking the target. */
+  readonly continuation?: true;
+};
+
 /** Every action kind; what an engine declares in `actions`. */
 export type LocatorActionKind = LocatorAction['kind'];
 
-/** The locator action kinds of SPI v1. List newer kinds explicitly. Use KNOWN_LOCATOR_ACTION_KINDS to check an action kind. */
+/** The base locator action kinds. An engine lists a later kind beside them explicitly. Use KNOWN_LOCATOR_ACTION_KINDS to check an action kind. */
 export const LOCATOR_ACTION_KINDS = [
   'tap',
   'doubleTap',
@@ -399,7 +488,6 @@ export const LOCATOR_ACTION_KINDS = [
   'swipe',
 ] as const satisfies readonly LocatorActionKind[];
 
-/** Every action kind understood by this version of core. */
 export const KNOWN_LOCATOR_ACTION_KINDS = [...LOCATOR_ACTION_KINDS, 'blur', 'setInputFilePayloads', 'multiTap', 'scrollTo'] as const satisfies readonly LocatorActionKind[];
 
 /**
@@ -416,14 +504,20 @@ export const KNOWN_LOCATOR_ACTION_KINDS = [...LOCATOR_ACTION_KINDS, 'blur', 'set
  * before it drags.
  */
 export type PointerAction =
-  | { readonly kind: 'tap' | 'doubleTap' | 'secondaryTap' | 'hover' }
+  | {
+      readonly kind: 'tap';
+      /**
+       * Set to `'mouse'` when the test called `click({ position })` rather
+       * than `tap({ position })` or `screen.tapAt()`. An engine that emulates
+       * a touchscreen sends a mouse click for it instead of a touch. Any
+       * other engine reads it as a tap.
+       */
+      readonly pointer?: 'mouse';
+    }
+  | { readonly kind: 'doubleTap' | 'secondaryTap' | 'hover' }
   | { readonly kind: 'longPress'; readonly durationMs?: number }
   | { readonly kind: 'dragTo'; readonly target: ViewportPoint }
-  | {
-      readonly kind: 'swipe';
-      readonly direction: ScrollDirection;
-      readonly momentum?: Momentum;
-    }
+  | Omit<SwipeAction, 'continuation'>
   | {
       readonly kind: 'swipeTo';
       readonly target: ViewportPoint;
@@ -506,12 +600,10 @@ export interface ParsedKey {
 
 const MODIFIER_SET: ReadonlySet<unknown> = new Set(KEY_MODIFIERS);
 
-/** Whether a value is one of the key grammar's modifier names. */
 export function isKeyModifier(value: unknown): value is KeyModifier {
   return MODIFIER_SET.has(value);
 }
 
-/** Control, format, surrogate, private-use, unassigned, and line or paragraph separators: never a printable key. */
 const NON_PRINTABLE = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}]/u;
 const NAME_SET: ReadonlySet<string> = new Set(KEY_NAMES);
 
@@ -524,8 +616,6 @@ const NAME_SET: ReadonlySet<string> = new Set(KEY_NAMES);
 export function parseKey(key: string): ParsedKey | undefined {
   if (key === '') return undefined;
   if (key === '+') return { modifiers: [], key: { kind: 'char', char: '+' } };
-  // A trailing `+` is the key itself, so the separator before it (the last
-  // two characters, `<sep>+`) is cut and `+` appended as the final part.
   const parts = key.endsWith('+') && key.length > 1 ? [...key.slice(0, -2).split('+'), '+'] : key.split('+');
   const last = parts.pop();
   if (last === undefined || last === '') return undefined;
@@ -550,17 +640,13 @@ export const ENGINE_ERROR_CODES = [
   'CANCELLED',
   'UNSUPPORTED_CAPABILITY',
   'INVALID_STATE',
+  'APP_UNREACHABLE',
   'ENGINE_FAILURE',
 ] as const;
 
 /** One of `ENGINE_ERROR_CODES`. */
 export type EngineErrorCode = (typeof ENGINE_ERROR_CODES)[number];
 
-/**
- * The only codes that may be retryable: both describe a repeatable read. Any
- * other retryable claim, from this module's class or a foreign copy of it, is
- * coerced to a non-retryable `ENGINE_FAILURE`.
- */
 export const RETRYABLE_ENGINE_ERROR_CODES: ReadonlySet<EngineErrorCode> = new Set([
   'NODE_STALE',
   'FRAME_NOT_FOUND',
@@ -584,6 +670,7 @@ export class EngineError extends Error {
     options: { retryable: boolean; cause?: unknown },
   ) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause });
+    captureFailureStack(this, new.target);
     this.name = 'EngineError';
     if (options.retryable && !RETRYABLE_ENGINE_ERROR_CODES.has(code)) {
       this.code = 'ENGINE_FAILURE';
@@ -595,12 +682,14 @@ export class EngineError extends Error {
   }
 }
 
-/** Who holds a target, for the lifecycle hooks: `prepare`, `init`, `finish`. */
-export interface EngineHostIdentity {
-  /**
-   * Set when a `launch()` host holds the target: a token no other host has.
-   * Hosts name their targets alike, so an engine that names what it holds
-   * after the target (a device session) adds this to keep hosts apart.
-   */
-  readonly hostId?: string | undefined;
+/**
+ * Whether an abort reason is the timeout of an `EngineCall`, as opposed to a
+ * cancellation: an `OPERATION_TIMEOUT` engine error from any copy of the
+ * contract.
+ */
+export function isTimeoutReason(reason: unknown): boolean {
+  if (typeof reason !== 'object' || reason === null) return false;
+  const { name, code } = reason as { readonly name?: unknown; readonly code?: unknown };
+  return name === 'EngineError' && code === 'OPERATION_TIMEOUT';
 }
+

@@ -6,7 +6,6 @@ export interface BrowserStackCredentials {
   readonly accessKey: string;
 }
 
-/** `BROWSERSTACK_USERNAME` and `BROWSERSTACK_ACCESS_KEY` from the run's environment; throws naming each one that is unset or blank. */
 export function browserstackCredentials(env: Readonly<Record<string, string | undefined>>): BrowserStackCredentials {
   const username = envValue(env, BROWSERSTACK_USERNAME);
   const accessKey = envValue(env, BROWSERSTACK_ACCESS_KEY);
@@ -19,7 +18,6 @@ export function browserstackCredentials(env: Readonly<Record<string, string | un
   return { username, accessKey };
 }
 
-/** A non-empty variable from the run's environment, trimmed, or `undefined`. */
 function envValue(env: Readonly<Record<string, string | undefined>>, name: string): string | undefined {
   const value = env[name]?.trim();
   return value === undefined || value === '' ? undefined : value;

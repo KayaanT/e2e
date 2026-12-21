@@ -1,9 +1,11 @@
-import { ConfigurationError, EngineError, TestError } from '@e2e-dev/core/engine';
+import { ConfigurationError, EngineError, InfrastructureError, TestError } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
 import { closedWindow, translate } from '../../src/errors.ts';
 
 function code(cause: unknown, committed: boolean): string {
-  return (translate(cause, 'tap', committed) as EngineError).code;
+  const translated = translate(cause, 'tap', committed);
+  if (!(translated instanceof EngineError)) throw translated;
+  return translated.code;
 }
 
 describe('translate', () => {
@@ -12,12 +14,15 @@ describe('translate', () => {
     const invalid = new TestError('INVALID_ARGUMENT', 'no file');
     expect(translate(denied, 'screenshot', true)).toBe(denied);
     expect(translate(invalid, 'setInputFiles', true)).toBe(invalid);
+    const download = new InfrastructureError('ELECTRON_INSTALL_FAILED', 'downloading ffmpeg failed: HTTP 500');
+    expect(translate(download, 'video start', false)).toBe(download);
   });
 
   it('maps a protocol failure by what went away', () => {
     expect(code(new Error('Accessibility.getFullAXTree: session detached'), false)).toBe('INVALID_STATE');
     expect(code(new Error('DOM.resolveNode: No node with given id found'), false)).toBe('NODE_STALE');
     expect(code(new Error('Node is detached: it is no longer in the document'), false)).toBe('NODE_STALE');
+    expect(code(new Error('Runtime.callFunctionOn: Could not find object with given id'), false)).toBe('NODE_STALE');
     expect(code(new Error('something else'), false)).toBe('ENGINE_FAILURE');
   });
 
@@ -25,12 +30,14 @@ describe('translate', () => {
     for (const cause of [
       new Error('Target closed'),
       new Error('No node with given id found'),
+      new Error('Runtime.callFunctionOn: Could not find object with given id'),
       new Error('something else'),
       new EngineError('OPERATION_TIMEOUT', 'timed out', { retryable: false }),
       new EngineError('CANCELLED', 'cancelled', { retryable: false }),
       new EngineError('NODE_STALE', 'gone', { retryable: true }),
     ]) {
-      const translated = translate(cause, 'tap', true) as EngineError;
+      const translated = translate(cause, 'tap', true);
+      if (!(translated instanceof EngineError)) throw translated;
       expect(translated.code).toBe('ACTION_MAY_HAVE_COMMITTED');
       expect(translated.retryable).toBe(false);
     }

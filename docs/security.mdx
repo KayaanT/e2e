@@ -37,7 +37,7 @@ Redaction matches strings, and screenshots mask secure fields only:
   redacted. A value a sign-in sets in a cookie is not.
 - **Request credentials.** `headers` are sent on every request that starts
   at the app's origin or one in `credentialOrigins` (even requests started
-  by a third-party page), and stay on redirects to any origin. `basicAuth`
+  by a third-party page), and stay on redirects to any origin. `app.basicAuth`
   answers a `401` from those origins, and on WebKit from any origin when one
   of them uses a default port or an IPv6 host. See
   [request credentials](/reference/security#request-credentials).
@@ -72,9 +72,12 @@ app commands run with your operating-system permissions, unsandboxed. Run
 untrusted pull request code in an external sandbox with no secrets or write
 tokens.
 
-A macOS app that [`@e2e-dev/desktop`](/desktop) launches gets only a few
-variables of the run's environment, such as `HOME` and `PATH`, so your
-secrets and model keys never reach it.
+An app that [`@e2e-dev/desktop`](/desktop) launches gets only a few
+variables of the run's environment, such as `HOME` and `PATH` on macOS or
+`SystemRoot` and `PATH` on Windows, so your secrets and model keys never
+reach it. With [`attach`](/reference/desktop#attach), an `e2e mcp` session
+drives the copy you already run, so the model reads your documents and
+accounts there.
 
 ## What leaves your computer
 

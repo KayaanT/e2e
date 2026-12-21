@@ -1,6 +1,7 @@
 # @e2e-dev/web
 
-The browser engine for [`e2e`](https://www.npmjs.com/package/e2e), built on
+The browser engine for [`e2e`](https://www.npmjs.com/package/e2e): Chromium
+directly over CDP, and Firefox and WebKit through
 [Playwright](https://playwright.dev).
 
 `e2e` ships no engine of its own: every target names the engine that drives
@@ -37,7 +38,7 @@ export default {
 ```
 
 The target declares the app; the engine only drives it. The target's `app`
-takes `url` (the base URL `app.open()` opens; required on a `web()` target),
+takes `url` (the base URL `screen.navigate()` resolves against; required on a `web()` target),
 `command` (a process the runner starts before the run and stops after it,
 with `readyUrl` to poll, default `url`), `environment` (`test`, `staging`,
 `production`; inferred from the host), and `identity` (a stable cache and
@@ -51,11 +52,17 @@ app options are `INVALID_CONFIG`. Browser options:
 `locale` and `timezoneId` (the language and time zone every attempt runs in,
 such as `de-DE` and `Europe/Berlin`), `colorScheme` and `reducedMotion` (the
 `prefers-color-scheme` and `prefers-reduced-motion` every page reports, from
-first paint; `browser.emulateMedia` changes them in a test), `initScripts` (scripts every document
-runs before the page's own), `webmcp` (`true` launches Chromium or Firefox with
-WebMCP on, for `browser.webmcp`), and
+first paint; `context.emulateMedia` changes them in a test), `initScripts` (scripts every document
+runs before the page's own), `webMcp` (`true` launches Chromium or Firefox with
+WebMCP on, for `screen.webMcp`), and
 `connect` — attach to a remote browser over CDP instead of launching a local
 one.
+
+Local contexts share one browser process by default. Set
+`web({ dedicatedProcess: true })` to give each context its own process, or
+pass `launch({ name: 'alice', overrides: { dedicatedProcess: true } })`
+to the test's `launch` fixture for one context. Closing that context closes
+its browser. The option requires a local browser.
 
 ### Attaching to a remote browser (`connect`)
 
@@ -95,11 +102,11 @@ for the lifecycle and ownership contract.
 it provisioned. Pass a `BrowserProvider` as `browser` instead and the engine
 asks for a browser when one is needed and gives it back when its scope ends,
 on every exit path. `scope: 'worker'` (the default) leases one browser per
-worker slot in `prepare` and releases them in `finish`; a worker whose browser
-drops leases a replacement itself. `scope: 'attempt'` leases a fresh browser in
-every `startAttempt` and releases it in `endAttempt`, reattaching through the
-lease's `reconnectEndpoint` after a transport drop, with the limits of
-`connect.reconnectEndpoint`. A provider implies chromium and excludes
+worker slot before the workers start and releases them after the last one
+ends; a worker whose browser drops leases a replacement itself.
+`scope: 'attempt'` leases a fresh browser for each attempt and releases it
+when the attempt ends, reattaching through the lease's `reconnectEndpoint`
+after a transport drop, with the limits of `connect.reconnectEndpoint`. A provider implies chromium and excludes
 `connect`; no vendor ships in the package. See
 [Hosted browsers](../../docs/reference/web.mdx#hosted-browsers) for the contract
 and an example against a generic session API.
@@ -114,21 +121,27 @@ engine: web({
 });
 ```
 
-## The `browser` fixture
+## Browser members on `context`
 
-The engine contributes `browser`: navigation, routes, cookies, dialogs, frames,
-downloads, keyboard and mouse, the page clock (`browser.clock`), plus `expect(browser).toHaveURL()` and
-`toHaveTitle()` and `toHaveClass()`. Import `test` from this package to have it
-typed; it is the same runtime `test` as `e2e`'s.
+The engine adds browser members to `context`, flat: routes, cookies, dialogs,
+downloads, the page clock (`context.clock`), plus
+`expect(screen).toHaveURL()`, `expect(screen).toHaveTitle()`, and
+`expect(locator).toHaveClass()`.
+Navigation (`navigate`, `reload`, `back`, `forward`), the keyboard and mouse,
+CSS and XPath selectors, and frames are on the screen: `screen.keyboard`,
+`screen.mouse`, `screen.locator()`, and `screen.frameLocator()`. Import `test` from this package to have it typed; it is
+the same runtime `test` as `e2e`'s. `context.metadata` names the browser and
+its version. `screen.navigate(url)` waits for `DOMContentLoaded`. Pass
+`{ waitUntil: 'load' }` or `{ waitUntil: 'networkidle' }` to wait longer.
 
 ```ts
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
-test('signs in', async ({ app, screen, browser }) => {
-  await app.open('/login');
+test('signs in', async ({ screen, context }) => {
+  await screen.navigate('/login');
   await screen.getByLabel('Email').fill('user@example.test');
-  await expect(browser).toHaveURL('/dashboard');
+  await expect(screen).toHaveURL('/dashboard');
 });
 ```
 

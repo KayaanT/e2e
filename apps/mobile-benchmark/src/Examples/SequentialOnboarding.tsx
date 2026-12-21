@@ -1,18 +1,6 @@
 import { useState } from "react";
 import { ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
 
-/**
- * Sequential Onboarding — distilled from a real production signup wizard:
- * a multi-step signup wizard where every step auto-focuses its first field, so
- * the keyboard is open the moment the screen appears and covers the Continue
- * button pinned at the bottom. On the name step the second field is anchored
- * low as well, so while the first field holds focus the second sits under the
- * keyboard too. Enter never submits (submitBehavior="submit" keeps the
- * keyboard up), forcing an explicit dismiss-then-tap. The success screen
- * echoes the exact entered values, so a single stray character typed by a tap
- * that landed on the keyboard fails the run.
- */
-
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PHONE_PATTERN = /^0\d{9}$/;
 
@@ -208,8 +196,6 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     fontSize: 16,
   },
-  // Pushes what follows toward the bottom so the last-name field and the
-  // Continue button sit inside the region the open keyboard covers.
   spacer: {
     flex: 1,
   },

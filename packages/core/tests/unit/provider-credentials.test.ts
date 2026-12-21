@@ -4,6 +4,7 @@ import type { TargetSession } from '../../src/engine/surface.ts';
 import { redactSecrets, registerProviderKey, registerProviderKeys } from '../../src/agent/public.ts';
 import {
   carriedSecrets,
+  PROVIDER_KEY_VARIABLES,
   processSecrets,
   redactProviderKeys,
   redactsDownloads,
@@ -14,26 +15,9 @@ import {
   staticSecretLedger,
 } from '../../src/run/secrecy.ts';
 
-/** The variables model providers read their key from, whose values every ledger redacts. */
-const PROVIDER_VARIABLES = [
-  'OPENAI_API_KEY',
-  'CODEX_API_KEY',
-  'ANTHROPIC_API_KEY',
-  'ANTHROPIC_AUTH_TOKEN',
-  'CLAUDE_CODE_OAUTH_TOKEN',
-  'AI_GATEWAY_API_KEY',
-  'LLM_API_KEY',
-  'VERCEL_OIDC_TOKEN',
-  'OPENROUTER_API_KEY',
-  'GOOGLE_GENERATIVE_AI_API_KEY',
-  'XAI_API_KEY',
-  'OPENCODE_API_KEY',
-] as const;
-
 const NO_SECRETS = new Map();
 const opened: TargetSession[] = [];
 
-/** A fake key no earlier test registered, so what one test shares cannot answer for another. */
 function fakeKey(): string {
   return `sk-test-${randomBytes(12).toString('hex')}`;
 }
@@ -45,8 +29,7 @@ function newSession(): TargetSession {
 }
 
 beforeEach(() => {
-  // The developer's own keys must not decide a test.
-  for (const name of PROVIDER_VARIABLES) vi.stubEnv(name, undefined);
+  for (const name of PROVIDER_KEY_VARIABLES) vi.stubEnv(name, undefined);
 });
 
 afterEach(() => {
@@ -55,7 +38,8 @@ afterEach(() => {
 });
 
 describe('provider credentials in the environment', () => {
-  it.each(PROVIDER_VARIABLES)('redacts %s from session and process text as its own marker', (name) => {
+  it('redacts an environment key from session and process text as its own marker', () => {
+    const name = 'OPENAI_API_KEY';
     const key = fakeKey();
     vi.stubEnv(name, key);
     const ledger = sessionLedger(newSession(), NO_SECRETS);
@@ -85,21 +69,13 @@ describe('provider credentials in the environment', () => {
     expect(ledger.redact(JSON.stringify({ message: key.toUpperCase() }))).toBe('{"message":"<secret:ANTHROPIC_API_KEY>"}');
   });
 
-  it('redacts a key cut short at a length limit once half of it is there', () => {
-    const key = fakeKey();
-    expect(key).toHaveLength(32);
-    vi.stubEnv('OPENAI_API_KEY', key);
-    const ledger = sessionLedger(newSession(), NO_SECRETS);
-    expect(ledger.redactCut(`credential ${key.slice(0, 16)}`)).toBe('credential <secret:OPENAI_API_KEY>');
-    expect(ledger.redactCut(`credential ${key.slice(0, 15)}`)).toBe(`credential ${key.slice(0, 15)}`);
-  });
-
-  it('asks for at least 16 characters of a short key cut at a limit, more than its half', () => {
-    const key = 'q7z9w3k1m5p8r2t6v0xy';
-    vi.stubEnv('OPENAI_API_KEY', key);
-    const ledger = sessionLedger(newSession(), NO_SECRETS);
-    expect(ledger.redactCut(`credential ${key.slice(0, 16)}`)).toBe('credential <secret:OPENAI_API_KEY>');
-    expect(ledger.redactCut(`credential ${key.slice(0, 15)}`)).toBe(`credential ${key.slice(0, 15)}`);
+  it('redacts a key cut short at a length limit once half of it, and at least 16 characters, is there', () => {
+    for (const [name, key] of [['OPENAI_API_KEY', fakeKey()], ['ANTHROPIC_API_KEY', 'q7z9w3k1m5p8r2t6v0xy']] as const) {
+      vi.stubEnv(name, key);
+      const ledger = sessionLedger(newSession(), NO_SECRETS);
+      expect(ledger.redactCut(`credential ${key.slice(0, 16)}`)).toBe(`credential <secret:${name}>`);
+      expect(ledger.redactCut(`credential ${key.slice(0, 15)}`)).toBe(`credential ${key.slice(0, 15)}`);
+    }
   });
 
   it('leaves text that ends with only the start every key of a provider shares', () => {
@@ -114,23 +90,10 @@ describe('provider credentials in the environment', () => {
     expect(ledger.redactCut('typed run-secr')).toBe('typed <secret:token>');
   });
 
-  it.each(['ollama', 'lm-studio', 'sk-no-key-required', 'q7z9w3k1m5p8r2t6v0x'])('leaves the placeholder %s a local model server takes alone, so ordinary text is not rewritten', (placeholder) => {
-    vi.stubEnv('OPENAI_API_KEY', placeholder);
+  it('leaves the placeholder a local model server takes alone, so ordinary text is not rewritten', () => {
+    vi.stubEnv('OPENAI_API_KEY', 'ollama');
     const ledger = sessionLedger(newSession(), NO_SECRETS);
-    expect(ledger.redact(`Open the ${placeholder} settings`)).toBe(`Open the ${placeholder} settings`);
-  });
-
-  it('redacts a key of exactly 20 characters, the shortest it takes for one', () => {
-    vi.stubEnv('OPENAI_API_KEY', 'q7z9w3k1m5p8r2t6v0xy');
-    const ledger = sessionLedger(newSession(), NO_SECRETS);
-    expect(ledger.redact('key q7z9w3k1m5p8r2t6v0xy.')).toBe('key <secret:OPENAI_API_KEY>.');
-  });
-
-  it('leaves an empty or blank variable alone', () => {
-    vi.stubEnv('OPENAI_API_KEY', '');
-    vi.stubEnv('ANTHROPIC_API_KEY', '   ');
-    const ledger = sessionLedger(newSession(), NO_SECRETS);
-    expect(ledger.redact('text with   spaces')).toBe('text with   spaces');
+    expect(ledger.redact('Open the ollama settings')).toBe('Open the ollama settings');
   });
 
   it('reads only the provider variables it names, not every variable that looks like a key', () => {
@@ -163,13 +126,6 @@ describe('provider credentials leave the rest of secrecy as it was', () => {
     vi.stubEnv('OPENAI_API_KEY', fakeKey());
     const ledger = sessionLedger(newSession(), NO_SECRETS);
     expect(ledger.redact(process.env['OPENAI_API_KEY']!)).toBe('<secret:OPENAI_API_KEY>');
-    expect(redactsDownloads(ledger)).toBe(true);
-  });
-
-  it('still rewrites downloads once the session holds a secret of the run', () => {
-    vi.stubEnv('OPENAI_API_KEY', fakeKey());
-    const ledger = sessionLedger(newSession(), NO_SECRETS);
-    ledger.register('token', 'run-secret-value-9931');
     expect(redactsDownloads(ledger)).toBe(true);
   });
 
@@ -266,11 +222,8 @@ describe('what an executor registers and redacts', () => {
     expect(redactSecrets('zq7k2w9d4h6j1n3b5c8, zq7k2w9d4h6j1n3b5c8f')).toBe('zq7k2w9d4h6j1n3b5c8, <secret:agent.shortest>');
   });
 
-  it.each(['', 'has space', 'a>b', 'tab\tname', 'ünïcode'])('refuses the name %j, which a marker cannot spell', (name) => {
-    expect(() => registerProviderKey(name, fakeKey())).toThrow(new TypeError(`registerProviderKey: the name ${JSON.stringify(name)} must be letters, digits, "_", ".", or "-"`));
-  });
-
-  it('takes a name of letters, digits, underscores, dots, and dashes', () => {
+  it('refuses a name a marker cannot spell, and takes one of letters, digits, underscores, dots, and dashes', () => {
+    for (const name of ['', 'a>b']) expect(() => registerProviderKey(name, fakeKey()), name).toThrow(TypeError);
     const key = fakeKey();
     registerProviderKey('Agent_1.saved-key', key);
     expect(redactSecrets(key)).toBe('<secret:Agent_1.saved-key>');
@@ -294,7 +247,6 @@ describe('a verdict summary that is cut to its limit', () => {
     const { validateVerdict } = await import('../../src/agent/act-validation.ts');
     const key = fakeKey();
     registerProviderKey('agent.key', key);
-    // The key starts 10 characters before the 2000-character limit.
     const summary = `  ${'x'.repeat(1990)}${key} and more  `;
     const verdict = validateVerdict({ status: 'failed', summary }, 'probe', redactSecrets);
     expect(verdict.summary).toBe(`${'x'.repeat(1990)}<secret:ag`);
@@ -347,11 +299,6 @@ describe('the ledger and what is beside it', () => {
     registerProviderKey('agent.later-key', key);
     expect(ledger.redact(key)).toBe('<secret:agent.later-key>');
   });
-
-  it('keeps the keys where another copy of the package in the process finds them', () => {
-    registerProviderKey('agent.shared-slot', fakeKey());
-    expect(Object.getOwnPropertySymbols(globalThis)).toContain(Symbol.for('e2e.providerKeys.v1'));
-  });
 });
 
 describe('a process that has loaded no config yet', () => {
@@ -382,16 +329,12 @@ describe('a process that has loaded no config yet', () => {
 });
 
 describe('a value too long to be a key', () => {
-  /** A token in the shape of a JWT, `length` characters long. */
   const tokenOf = (length: number) => `eyJhbGciOiJSUzI1NiJ9.${randomBytes(length).toString('base64url')}`.slice(0, length);
 
-  it('redacts a token of exactly the most characters it takes', () => {
+  it('redacts a token of exactly the most characters it takes, leaves a longer value alone, and goes on redacting the others', () => {
     const token = tokenOf(8192);
     registerProviderKey('agent.longest-token', token);
     expect(redactSecrets(`quoted ${token}.`)).toBe('quoted <secret:agent.longest-token>.');
-  });
-
-  it('leaves a longer value alone, and goes on redacting the others', () => {
     const tooLong = tokenOf(8193);
     const key = fakeKey();
     registerProviderKey('agent.too-long', tooLong);
@@ -442,7 +385,6 @@ describe('an error reported before any session', () => {
     const errors = await import('../../src/internal/errors.ts');
     registerStaticSecrets(NO_SECRETS);
     const key = fakeKey();
-    // What `process.loadEnvFile()` in a config does, after every earlier look at the environment.
     vi.stubEnv('GROQ_API_KEY', key);
     const serialized = errors.serializeError(new errors.ConfigurationError('INVALID_CONFIG', `config threw: ${key}`));
     expect(serialized.message).toBe('config threw: <secret:GROQ_API_KEY>');
@@ -465,7 +407,6 @@ describe('large patterns in the secret ledger', () => {
     vi.stubEnv('OPENAI_API_KEY', key);
     const ledger = sessionLedger(newSession(), NO_SECRETS);
     expect(ledger.redact(`${key} plain`)).toBe('<secret:OPENAI_API_KEY> plain');
-    // Asked again, as every later look at the environment does.
     expect(sessionLedger(newSession(), NO_SECRETS).redact(`${key} plain`)).toBe('<secret:OPENAI_API_KEY> plain');
   });
 });

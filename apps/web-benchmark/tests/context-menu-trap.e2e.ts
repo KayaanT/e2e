@@ -2,12 +2,11 @@ import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
 test.describe('context menu trap', () => {
-  test.beforeEach(async ({ app }) => {
-    await app.open('/e/context-menu-trap');
+  test.beforeEach(async ({ screen }) => {
+    await screen.navigate('/e/context-menu-trap');
   });
 
   test('right-click opens nothing; the row menu renames the file', async ({ screen }) => {
-    // The page advertises right-click but has no contextmenu handler.
     await screen.getByText('report.pdf').secondaryTap();
     await expect(screen.getByRole('button', 'Rename')).toHaveCount(0);
 

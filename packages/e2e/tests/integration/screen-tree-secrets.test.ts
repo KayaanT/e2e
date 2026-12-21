@@ -1,8 +1,3 @@
-/**
- * `screen.tree()` in a real run: a secret the screen shows reads as its
- * placeholder, as it does in the trace's screen at failure.
- */
-
 import { afterEach, describe, expect, it } from 'vitest';
 import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
 import { resultByTitle, runProject, type FixtureProject } from '../helpers/run-project.ts';
@@ -24,10 +19,10 @@ describe('screen.tree', () => {
   afterEach(() => project?.cleanup());
 
   it('redacts the secrets the run knows', async () => {
-    const fake = createFakeEngine({ tree: { ref: { id: 'root', revision: '' }, role: 'root', name: '', children: [{ ref: { id: 'label', revision: '' }, role: 'text', name: `Token ${TOKEN}` }] } });
+    const fake = createFakeEngine({ tree: { ref: { id: 'root', revision: '' }, role: 'root', name: '', children: [{ ref: { id: 'label', revision: '' }, role: 'text', name: `Token ${TOKEN}` }] }, platform: 'test' });
     const run = await runProject(
       { 'tests/tree.e2e.ts': SUITE },
-      { config: { targets: [{ name: 'fake', platform: 'test', engine: fake.engine, app: FAKE_APP }], secrets: { apiToken: TOKEN } } },
+      { config: { targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }], secrets: { apiToken: TOKEN } } },
     );
     project = run.project;
     const result = resultByTitle(run.outcome, 'reads the tree');

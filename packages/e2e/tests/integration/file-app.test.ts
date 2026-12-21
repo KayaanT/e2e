@@ -1,9 +1,3 @@
-/**
- * A target whose app is a file on disk, in a real browser through the
- * runner: the file opens with no server, navigation reaches the files beside
- * it, and a file outside its directory or a directory is refused.
- */
-
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -15,32 +9,32 @@ import { contentsUnder, createProject, resultByTitle, runExisting, type FixtureP
 const SUITE = `import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
-test('opens the file and a page beside it', async ({ app, browser, screen }) => {
+test('opens the file and a page beside it', async ({ app, context, screen }) => {
   await app.open();
   await expect(screen.getByRole('heading', 'Home')).toBeVisible();
-  await app.open('pages/about.html');
+  await screen.navigate('pages/about.html');
   await expect(screen.getByRole('heading', 'About')).toBeVisible();
   await screen.getByRole('link', 'Home').tap();
   await expect(screen.getByRole('heading', 'Home')).toBeVisible();
-  expect(await browser.url()).toMatch(/^file:.*\\/site\\/index\\.html$/);
+  expect(await screen.url()).toMatch(/^file:.*\\/site\\/index\\.html$/);
 });
 
 for (const target of ['../secret.html', '/etc/hosts', 'file:///etc/hosts', '..%2fsecret.html', 'pages']) {
-  test('app.open refuses ' + JSON.stringify(target), async ({ app }) => {
+  test('screen.navigate refuses ' + JSON.stringify(target), async ({ app, screen }) => {
     await app.open();
-    await app.open(target);
+    await screen.navigate(target);
   });
 }
 
-test('browser.goto refuses a file outside the directory', async ({ app, browser }) => {
+test('screen.navigate refuses a file outside the directory', async ({ app, screen }) => {
   await app.open();
-  await browser.goto('../secret.html');
+  await screen.navigate('../secret.html');
 });
 
-test('a failure after the page left the directory', async ({ app, browser, screen }) => {
+test('a failure after the page left the directory', async ({ app, context, screen }) => {
   await app.open();
   await screen.getByRole('link', 'Notes').tap();
-  await browser.waitForURL(/secret\\.html$/);
+  await screen.waitForURL(/secret\\.html$/);
   throw new Error('failed on the page outside');
 });
 `;
@@ -73,10 +67,10 @@ test('refuses a judgment from pixels alone', async ({ app, agent }) => {
 
 const EXECUTOR_SUITE = `import { test } from '@e2e-dev/web';
 
-test('an executor judgment after the page left the directory', async ({ app, agent, browser, screen }) => {
+test('an executor judgment after the page left the directory', async ({ app, agent, context, screen }) => {
   await app.open();
   await screen.getByRole('link', 'Notes').tap();
-  await browser.waitForURL(/secret\\.html$/);
+  await screen.waitForURL(/secret\\.html$/);
   await agent.assert('the notes are shown');
 });
 
@@ -86,7 +80,6 @@ test('an executor judgment on the app file', async ({ app, agent }) => {
 });
 `;
 
-/** Judges from one observation, and fails with what the observation was refused for. */
 const observing: StepExecutor = {
   name: 'observing',
   async runStep(context) {
@@ -124,7 +117,7 @@ describe('a file app', () => {
   });
 
   it('keeps the screen text of a failure in the directory, and no screenshot', () => {
-    const attempt = resultByTitle(outcome, 'browser.goto refuses a file outside the directory').attempts[0]!;
+    const attempt = resultByTitle(outcome, 'screen.navigate refuses a file outside the directory').attempts[0]!;
     expect(attempt.failure).toMatchObject({ url: expect.stringMatching(/index\.html$/), screen: expect.anything() });
     expect(attempt.failure).not.toHaveProperty('screenshot');
     expect(outcome.results.flatMap((result) => result.attempts.flatMap((each) => each.artifacts)).filter((artifact) => artifact.kind === 'screenshot')).toEqual([]);
@@ -137,14 +130,14 @@ describe('a file app', () => {
 
   it('refuses a file outside the directory, however it is spelled, and a directory', () => {
     for (const target of ['../secret.html', '/etc/hosts', 'file:///etc/hosts', '..%2fsecret.html']) {
-      const error = resultByTitle(outcome, `app.open refuses ${JSON.stringify(target)}`).attempts[0]!.error;
+      const error = resultByTitle(outcome, `screen.navigate refuses ${JSON.stringify(target)}`).attempts[0]!.error;
       expect(error, target).toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining("stays in the directory of the app's file") });
     }
-    expect(resultByTitle(outcome, 'app.open refuses "pages"').attempts[0]!.error).toMatchObject({
+    expect(resultByTitle(outcome, 'screen.navigate refuses "pages"').attempts[0]!.error).toMatchObject({
       code: 'POLICY_DENIED',
       message: expect.stringContaining('opens a file, not a directory'),
     });
-    expect(resultByTitle(outcome, 'browser.goto refuses a file outside the directory').attempts[0]!.error).toMatchObject({ code: 'POLICY_DENIED' });
+    expect(resultByTitle(outcome, 'screen.navigate refuses a file outside the directory').attempts[0]!.error).toMatchObject({ code: 'POLICY_DENIED' });
   });
 });
 
@@ -181,12 +174,9 @@ describe('the agent on a file app', () => {
     try {
       const outcome = await runExisting(project, { appUrl: fileUrl(project), config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } } } });
       expect(loopCalls).toHaveLength(4);
-      // A file app's pixels can show a frame of another local file, so the model is sent none, even on request.
       expect(loopCalls.map((call) => call.imageParts)).toEqual([0, 0, 0, 0]);
-      // The typed URL is the navigation rule's: the model reads the refusal and the page has not moved.
       expect(loopCalls[2]!.lastToolResult).toContain('POLICY_DENIED');
       expect(loopCalls[2]!.lastToolResult).toContain("stays in the directory of the app's file");
-      // The link is the page's own, so the browser follows it; what it shows there is refused in place of the screen.
       expect(loopCalls[3]!.lastToolResult).toContain("a file app stays in the directory of the app's file");
       expect(resultByTitle(outcome, 'the agent cannot be led out of the directory').attempts).toHaveLength(1);
       for (const call of loopCalls) {

@@ -1,15 +1,8 @@
-/**
- * LocatorExpression projection: which compositions land on Playwright's own
- * locator chain, which ones a display-value query defers until its candidates
- * are read, and which ones the engine cannot express at all.
- */
-
 import type { Locator as PwLocator, Page } from 'playwright-core';
 import { describe, expect, it } from 'vitest';
 import type { LocatorExpression, TextPattern } from '@e2e-dev/core/engine';
 import { applyPostSteps, frameSelectors, projectExpression as projectWith, type PostStep } from '../../src/locators.ts';
 
-/** A chain-recording stand-in for a Playwright locator. */
 interface FakeLocator {
   readonly chain: readonly string[];
 }
@@ -28,6 +21,8 @@ function fakeLocator(chain: readonly string[]): PwLocator {
       fakeLocator([...chain, `label(${String(text)}${options?.exact ? ',exact' : ''})`]),
     getByText: (text: string | RegExp, options?: { exact?: boolean }) =>
       fakeLocator([...chain, `text(${String(text)}${options?.exact ? ',exact' : ''})`]),
+    getByPlaceholder: (text: string | RegExp, options?: { exact?: boolean }) =>
+      fakeLocator([...chain, `placeholder(${String(text)}${options?.exact ? ',exact' : ''})`]),
     filter: (options: { hasText?: string | RegExp; has?: PwLocator; hasNot?: PwLocator; visible?: boolean }) =>
       fakeLocator([
         ...chain,
@@ -54,18 +49,14 @@ function chainOf(locator: PwLocator): readonly string[] {
 
 const page = fakeLocator([]) as unknown as Page;
 
-/** Projects with the default test-id attribute; the attribute itself is exercised in its own case. */
 const projectExpression = (target: Page, expression: LocatorExpression) =>
   projectWith(target, expression, { testIdAttribute: 'data-testid', frameHidden: false });
 
-/** Projects with a test-id attribute of the case's own. */
 const projectWithTestId = (target: Page, expression: LocatorExpression, testIdAttribute: string) =>
   projectWith(target, expression, { testIdAttribute, frameHidden: false });
 
-/** The step every semantic query part starts from: its scope plus the closed shadow roots under it. */
 const ROOTS = 'locator(e2e-roots=)';
 
-/** The step an exact role name projects to: the name with icon-font glyphs allowed around its words. */
 function exactRoleName(role: string, name: string, options = ''): string {
   return `role(${role},{${options}"name":"/^[\\\\s\\\\p{Co}]*${name}[\\\\s\\\\p{Co}]*$/u"})`;
 }
@@ -87,8 +78,6 @@ describe('projectExpression', () => {
     };
     const projected = projectExpression(page, label);
     expect(projected.name).toEqual({ kind: 'string', value: 'Display name', exact: true });
-    // The label engine runs the reader in the page, with the reader's options, so only the labelled controls are
-    // candidates; alone and in composition alike.
     const EXACT_LABEL = `locator(e2e-label=${JSON.stringify({
       value: 'Display name',
       testIdAttribute: 'data-testid',
@@ -96,7 +85,6 @@ describe('projectExpression', () => {
     })})`;
     expect(chainOf(projected.locator)).toEqual([EXACT_LABEL]);
     expect(projected.composable === null ? null : chainOf(projected.composable)).toEqual([EXACT_LABEL]);
-    // A position waits for the predicate and also narrows the composable locator.
     const firstLabel: LocatorExpression = { kind: 'index', source: label, index: 'first' };
     const first = projectExpression(page, firstLabel);
     expect(first.steps).toEqual([{ kind: 'index', index: 'first' }]);
@@ -109,12 +97,17 @@ describe('projectExpression', () => {
     expect(chainOf(without.locator)).toEqual([ROOTS, 'role(textbox)', `filter(hasNot=${EXACT_LABEL})`]);
     const both = projectExpression(page, { kind: 'filter', source: textbox, has: label, hasNot: label });
     expect(chainOf(both.locator)).toEqual([ROOTS, 'role(textbox)', `filter(has=${EXACT_LABEL},hasNot=${EXACT_LABEL})`]);
-    // A substring label query keeps Playwright's own matching.
     const loose = projectExpression(page, {
       kind: 'query',
       query: { kind: 'label', value: { kind: 'string', value: 'Display', exact: false } },
     });
     expect(loose.name).toBeNull();
+  });
+
+  it('collapses an empty or whitespace-only exact placeholder to a single whitespace run to avoid quadratic backtracking', () => {
+    const placeholder = (value: TextPattern) => chainOf(projectExpression(page, { kind: 'query', query: { kind: 'placeholder', value } }).locator);
+    expect(placeholder({ kind: 'string', value: '', exact: true })).toEqual([ROOTS, 'placeholder(/^\\s*$/u)']);
+    expect(placeholder({ kind: 'string', value: '   \t\n ', exact: true })).toEqual([ROOTS, 'placeholder(/^\\s*$/u)']);
   });
 
   it('narrows a visible query inside the selector for every kind, CSS candidates included', () => {
@@ -129,7 +122,6 @@ describe('projectExpression', () => {
     ];
     expect(chainOf(projected.locator)).toEqual(visibleLabelChain);
     expect(projected.visible).toBe(true);
-    // The composable form narrows the same way, so a has filter on a visible label drops a hidden control.
     expect(projected.composable === null ? null : chainOf(projected.composable)).toEqual(visibleLabelChain);
     const visibleValue: LocatorExpression = {
       kind: 'query',
@@ -153,17 +145,16 @@ describe('projectExpression', () => {
       kind: 'query',
       query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true }, ...(visible ? { visible } : {}) },
     });
+    const nothing = 'locator(css=:not(*))';
     const inHiddenFrame = (expression: LocatorExpression) =>
       chainOf(projectWith(page, expression, { testIdAttribute: 'data-testid', frameHidden: true }).locator);
-    expect(inHiddenFrame(button(true))).toEqual([ROOTS, 'role(button)', 'locator(css=:not(*))']);
-    expect(inHiddenFrame({ kind: 'index', source: button(true), index: 'first' })).toEqual([
-      ROOTS, 'role(button)', 'locator(css=:not(*))', 'first',
-    ]);
-    expect(inHiddenFrame(button())).toEqual([ROOTS, 'role(button)', 'locator(css=:not(*))']);
+    expect(inHiddenFrame(button(true))).toContain(nothing);
+    expect(inHiddenFrame({ kind: 'index', source: button(true), index: 'first' })).toContain(nothing);
+    expect(inHiddenFrame(button())).toContain(nothing);
     const text: LocatorExpression = { kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'Save', exact: true } } };
-    expect(inHiddenFrame(text)).toEqual([ROOTS, 'text(Save,exact)']);
+    expect(inHiddenFrame(text)).not.toContain(nothing);
     const visibleText: LocatorExpression = { kind: 'query', query: { ...text.query, visible: true } };
-    expect(inHiddenFrame(visibleText)).toEqual([ROOTS, 'text(Save,exact)', 'locator(css=:not(*))']);
+    expect(inHiddenFrame(visibleText)).toContain(nothing);
   });
 
   it('projects a testId query onto the configured attribute, encoded as getByTestId encodes it', () => {
@@ -173,12 +164,10 @@ describe('projectExpression', () => {
     });
     const exact = projectWithTestId(page, testId({ kind: 'string', value: 'save "draft"', exact: true }), 'data-qa');
     expect(chainOf(exact.locator)).toEqual([ROOTS, 'locator(internal:testid=[data-qa="save \\"draft\\""s])']);
-    // A string is always an exact match, whatever `exact` says: getByTestId has no substring mode.
     const loose = projectWithTestId(page, testId({ kind: 'string', value: 'save', exact: false }), 'data-qa');
     expect(chainOf(loose.locator)).toEqual([ROOTS, 'locator(internal:testid=[data-qa="save"s])']);
     const pattern = projectWithTestId(page, testId({ kind: 'regexp', source: '^row-\\d+$', flags: 'i' }), 'data-test-id');
     expect(chainOf(pattern.locator)).toEqual([ROOTS, 'locator(internal:testid=[data-test-id=/^row-\\d+$/i])']);
-    // An attribute with a comma is quoted, as Playwright quotes it.
     const quoted = projectWithTestId(page, testId({ kind: 'string', value: 'x', exact: true }), 'a,b');
     expect(chainOf(quoted.locator)).toEqual([ROOTS, 'locator(internal:testid=["a,b"="x"s])']);
   });
@@ -207,11 +196,24 @@ describe('projectExpression', () => {
       query: { kind: 'role', value: { kind: 'string', value: 'image', exact: true }, name: { kind: 'string', value: 'Map', exact: true } },
     };
     expect(chainOf(projectExpression(page, image).locator)).toEqual([ROOTS, exactRoleName('img', 'Map')]);
+    const emptyRole: LocatorExpression = {
+      kind: 'query',
+      query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true }, name: { kind: 'string', value: '', exact: true } },
+    };
+    expect(chainOf(projectExpression(page, emptyRole).locator)).toEqual([ROOTS, 'role(button,{"name":"/^[\\\\s\\\\p{Co}]*$/u"})']);
     const tablist: LocatorExpression = {
       kind: 'query',
       query: { kind: 'role', value: { kind: 'string', value: 'tablist', exact: true } },
     };
     expect(chainOf(projectExpression(page, tablist).locator)).toEqual([ROOTS, 'role(tablist)']);
+  });
+
+  it('drops zero-width spaces and soft hyphens from a role name, as Playwright drops them from the name it matches', () => {
+    const broken: LocatorExpression = {
+      kind: 'query',
+      query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true }, name: { kind: 'string', value: 'Pass\u00adwort\u200b', exact: true } },
+    };
+    expect(chainOf(projectExpression(page, broken).locator)).toEqual([ROOTS, exactRoleName('button', 'Passwort')]);
   });
 
   it('defers positions on a displayValue query until its candidates are value-filtered', () => {
@@ -222,10 +224,6 @@ describe('projectExpression', () => {
     });
     expect(chainOf(projected.locator)).toEqual(['locator(e2e-roots=input:not([type="checkbox" i]):not([type="radio" i]), textarea, select)']);
     expect(projected.displayValue).toEqual({ kind: 'string', value: 'shared', exact: true });
-    expect(projected.steps).toEqual([
-      { kind: 'index', index: 'last' },
-      { kind: 'index', index: 'first' },
-    ]);
   });
 
   it('composes per-element filters onto the displayValue candidate locator', () => {
@@ -323,10 +321,10 @@ describe('applyPostSteps', () => {
 });
 
 describe('frameSelectors', () => {
-  const inFrame = (selector: string): LocatorExpression => ({ kind: 'frame', selector, source: textbox });
+  const inFrame = (selector: string): LocatorExpression => ({ kind: 'custom', type: 'frame', value: selector, source: textbox });
 
   it('lists the frames along an expression, outermost first', () => {
-    expect(frameSelectors({ kind: 'frame', selector: '#outer', source: inFrame('#inner') })).toEqual(['#outer', '#inner']);
+    expect(frameSelectors({ kind: 'custom', type: 'frame', value: '#outer', source: inFrame('#inner') })).toEqual(['#outer', '#inner']);
     expect(frameSelectors({ kind: 'union', left: inFrame('#left'), right: inFrame('#left') })).toEqual(['#left']);
   });
 

@@ -11,16 +11,16 @@
     "Features": "Fitur",
     "Models and agents": "Model dan agent",
     "Run in CI": "Jalankan di CI",
-    "Hosted browsers and devices": "Browser dan perangkat cloud",
+    "Integrations": "Integrasi",
     "Extend": "Perluas",
     "Engines": "Engine",
-    "Deep dive": "Pembahasan mendalam",
+    "Guides": "Panduan",
     "Migrate": "Migrasi",
     "Test API": "API tes",
     "Project": "Proyek",
-    "Browsers": "Browser",
-    "Devices": "Perangkat",
     "Browsers and devices": "Browser dan perangkat",
+    "Email": "Email",
+    "Digital twins": "Kembaran digital",
     "Ecosystem": "Ekosistem"
   }
 }

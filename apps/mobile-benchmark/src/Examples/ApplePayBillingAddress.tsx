@@ -5,23 +5,11 @@ import { presentPaymentSheet } from "../../modules/apple-pay-lab";
 
 type PaymentState = "idle" | "presenting" | "dismissed" | "authorized" | "error";
 
-/**
- * Apple Pay drill with a required billing address: PassKit refuses to
- * authorize until a billing postal address is set, so the agent must open the
- * billing-address entry inside the out-of-process sheet, fill the address
- * form purely from vision, and then authorize. The authorized billing ZIP is
- * echoed on the success screen so the run can verify the address actually
- * made it through.
- */
 export default function ApplePayBillingAddress() {
   const [state, setState] = useState<PaymentState>("idle");
   const [billingPostalCode, setBillingPostalCode] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  /**
-   * Presents the PassKit payment sheet requiring a billing postal address and
-   * records the outcome.
-   */
   const handlePay = async () => {
     setState("presenting");
     setErrorMessage(null);

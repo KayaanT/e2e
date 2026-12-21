@@ -1,12 +1,3 @@
-/**
- * A test's reported source is where the test file declared it. The runner
- * reads it off a stack whose frames for its own code, once source-mapped,
- * point at `src/` while the running module lives in `dist/`; those frames must
- * never win, and neither may a project helper that wraps `test()`. The built
- * CLI is spawned because a vitest fork reports raw transformed positions,
- * while a plain Node process maps them as users see.
- */
-
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -25,12 +16,11 @@ export default {
   targets: [
     {
       name: 'fake',
-      platform: 'custom',
       engine: defineEngine({
         name: 'fake',
         version: '1',
-        spiVersion: 1,
-        observe: async () => snapshot([]),
+        platform: 'custom',
+        start: async () => ({ launch: async () => ({ observe: async () => snapshot([]), dispose: async () => undefined }), dispose: async () => undefined }),
       }),
     },
   ],
@@ -43,7 +33,6 @@ const DIRECT = `import { test } from 'e2e';
 test('declares its source', async () => {});
 `;
 
-/** A project helper every test goes through, as suites with shared setup have. */
 const HELPER = `import { test } from 'e2e';
 
 export function dashboardTest(title: string, body: () => Promise<void>) {
@@ -144,7 +133,6 @@ describe('test source location', () => {
       'NO_TESTS: 3 tests were collected but none is runnable: 1 not declared at a line a positional named: tests/direct.e2e.ts:2 names no test (declared at line 3), 2 file not selected by a positional argument; pass --pass-with-no-tests to allow this',
     );
 
-    // A test the file registers from an imported module is declared there; line 3 of the importer names nothing.
     const imported = await execFileAsync(process.execPath, [CLI, 'list', 'tests/imports-shared.e2e.ts:3'], { cwd: project.dir, env }).then(
       (): never => {
         throw new Error('expected the list to fail');
@@ -156,7 +144,6 @@ describe('test source location', () => {
   });
 });
 
-/** A helper that declares a whole group, so the test file's frame is the outermost of a deep stack. */
 const GROUP_HELPER = `import { test } from 'e2e';
 
 export function crud(names: string[]) {
@@ -196,6 +183,155 @@ describe('test source location of test.each and test.for rows', () => {
         title,
         { file: 'tests/grouped.e2e.ts', line: 3, column: 1 },
       ]),
+    );
+  });
+});
+
+const WRAPPING = `import { test } from 'e2e';
+import { onlyHere } from '../support/only.ts';
+
+test.each([
+  ['a'],
+  ['b'],
+])('row %s', async () => {});
+
+test.skipIf(
+  false,
+)('wrapped condition', async () => {});
+
+test.for([
+  ['c'],
+])
+('own line %s', async () => {});
+
+const kept = test.runIf(true);
+kept('kept first', async () => {});
+kept('kept second', async () => {});
+const get = () => kept;
+get()('through a getter', async () => {});
+(0, kept)('through a comma', async () => {});
+
+onlyHere('from a support module', async () => {});
+
+const rows = () => test.for([['d']]);
+rows()('from a factory %s', async () => {});
+
+test.each([
+  [/a\\)/.source],
+])('regex %s', async () => {});
+
+test.each([
+  ['e'],
+])?.('optional %s', async () => {});
+
+const wrap = (registrar: typeof kept) => registrar;
+wrap(
+  test.runIf(true),
+)('through a helper', async () => {});
+wrap(
+  test.runIf(true),
+).bind(null)('through a helper and bind', async () => {});
+const table = test.each([
+  ['g'],
+]);
+table('kept table %s', async () => {});
+`;
+
+const CARRIAGE_RETURNS = "import { test } from 'e2e';\r\rtest.each([\r  ['f'],\r])('cr %s', async () => {});\r";
+
+const ONLY = `import { test } from 'e2e';
+
+export const onlyHere = test.runIf(true);
+`;
+
+describe('test source location of a call that wraps onto more lines', () => {
+  const project = createProject({
+    'e2e.config.ts': CONFIG,
+    'support/only.ts': ONLY,
+    'tests/wrapping.e2e.ts': WRAPPING,
+    'tests/carriage-returns.e2e.ts': CARRIAGE_RETURNS,
+  });
+  const env = { ...process.env, CI: '' };
+
+  afterAll(() => {
+    project.cleanup();
+  });
+
+  it('points a wrapped test.each at the line its call opens on, and a skipIf or runIf registrar at each call', async () => {
+    const outcome = await execFileAsync(process.execPath, [CLI, 'run'], { cwd: project.dir, env }).catch(
+      (error: { stdout?: string; stderr?: string }) => error,
+    );
+    const report = JSON.parse(readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8')) as Report;
+    expect(report.run.status, `${outcome.stdout ?? ''}${outcome.stderr ?? ''}`).toBe('passed');
+    const wrapping = report.run.results.filter((result) => result.source?.file === 'tests/wrapping.e2e.ts');
+    const carriageReturns = report.run.results.filter((result) => result.source?.file === 'tests/carriage-returns.e2e.ts');
+    expect(carriageReturns.map((result) => [result.titlePath.at(-1), `${result.source?.file}:${result.source?.line}`])).toEqual([
+      ['cr f', 'tests/carriage-returns.e2e.ts:3'],
+    ]);
+    expect(wrapping.map((result) => [result.titlePath.at(-1), `${result.source?.file}:${result.source?.line}`])).toEqual([
+      ['row a', 'tests/wrapping.e2e.ts:4'],
+      ['row b', 'tests/wrapping.e2e.ts:4'],
+      ['wrapped condition', 'tests/wrapping.e2e.ts:11'],
+      ['own line c', 'tests/wrapping.e2e.ts:13'],
+      ['kept first', 'tests/wrapping.e2e.ts:19'],
+      ['kept second', 'tests/wrapping.e2e.ts:20'],
+      ['through a getter', 'tests/wrapping.e2e.ts:22'],
+      ['through a comma', 'tests/wrapping.e2e.ts:23'],
+      ['from a support module', 'tests/wrapping.e2e.ts:25'],
+      ['from a factory d', 'tests/wrapping.e2e.ts:28'],
+      ['regex a\\)', 'tests/wrapping.e2e.ts:30'],
+      ['optional e', 'tests/wrapping.e2e.ts:34'],
+      ['through a helper', 'tests/wrapping.e2e.ts:41'],
+      ['through a helper and bind', 'tests/wrapping.e2e.ts:44'],
+      ['kept table g', 'tests/wrapping.e2e.ts:45'],
+    ]);
+  });
+
+  it('selects every row of a wrapped table by the line its call opens on', async () => {
+    const listed = await execFileAsync(process.execPath, [CLI, 'list', '--reporter', 'json', 'tests/wrapping.e2e.ts:4'], {
+      cwd: project.dir,
+      env,
+    });
+    const { pairs } = JSON.parse(listed.stdout) as { pairs: { title: string }[] };
+    expect(pairs.map((pair) => pair.title)).toEqual(['row a', 'row b']);
+  });
+});
+
+describe('test source location across a module loader boundary', () => {
+  const project = createProject({
+    'e2e.config.ts': CONFIG,
+    'tests/helper.ts': `import { test } from 'e2e';\n\ntest('from dynamic helper', async () => {});\n`,
+    'tests/dynamic-a.e2e.ts': `// first importer\nawait import('./helper.ts');\n`,
+    'tests/dynamic-b.e2e.ts': `// second importer\n\nawait import('./helper.ts');\n`,
+    'tests/required-helper.ts': `import { test } from 'e2e';\n\ntest('from required helper', async () => {});\n`,
+    'tests/required.e2e.ts': `import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\nrequire('./required-helper.ts');\n`,
+    'tests/probe-child.ts': `Error.stackTraceLimit = Infinity;\nconsole.log(new Error().stack ?? '');\n`,
+    'tests/probe-entry.ts': `await import('./probe-child.ts');\n`,
+  });
+  const env = { ...process.env, CI: '' };
+
+  afterAll(() => {
+    project.cleanup();
+  });
+
+  it('attributes callers past the ESM loader to the test file and still tracks dynamic helpers as registrars', async () => {
+    const outcome = await execFileAsync(process.execPath, [CLI, 'run'], { cwd: project.dir, env }).catch(
+      (error: { stdout?: string; stderr?: string }) => error,
+    );
+    const report = JSON.parse(readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8')) as Report;
+    expect(report.run.status, `${outcome.stdout ?? ''}${outcome.stderr ?? ''}`).toBe('passed');
+    const probe = await execFileAsync(process.execPath, ['tests/probe-entry.ts'], { cwd: project.dir, env });
+    const dynamicImportKeepsCaller = probe.stdout.includes('probe-entry.ts');
+    expect(report.run.results.map((result) => [result.titlePath.at(-1), `${result.source?.file}:${result.source?.line}`])).toEqual([
+      ['from dynamic helper', dynamicImportKeepsCaller ? 'tests/dynamic-a.e2e.ts:2' : 'tests/helper.ts:3'],
+      ['from dynamic helper', dynamicImportKeepsCaller ? 'tests/dynamic-b.e2e.ts:3' : 'tests/helper.ts:3'],
+      ['from required helper', 'tests/required.e2e.ts:3'],
+    ]);
+    const positional = dynamicImportKeepsCaller ? ['tests/dynamic-a.e2e.ts:2', 'tests/required.e2e.ts:3'] : ['tests/required.e2e.ts:3'];
+    const listed = await execFileAsync(process.execPath, [CLI, 'list', '--reporter', 'json', ...positional], { cwd: project.dir, env });
+    const { pairs } = JSON.parse(listed.stdout) as { pairs: { title: string }[] };
+    expect(pairs.map((pair) => pair.title)).toEqual(
+      dynamicImportKeepsCaller ? ['from dynamic helper', 'from required helper'] : ['from required helper'],
     );
   });
 });

@@ -1,40 +1,22 @@
-/**
- * Fails when a docs page does not compile as standard MDX.
- *
- * Some markup that reads fine in the source fails the standard compiler,
- * such as a bullet list at column 0 inside an indented `<Accordion>`: the
- * indented closing tag joins the last list item, so the component never
- * closes. Any tool that builds these docs with `@mdx-js/mdx` fails on such a
- * page. Every page compiles here with
- * `@mdx-js/mdx` and `remark-gfm`, after its frontmatter, so the reported line
- * and column point into the file.
- *
- * Usage: `node scripts/check-docs-mdx.ts`, part of `pnpm docs:check`.
- * Exits 1 listing every page that fails, with the compiler's reason.
- */
-
-import { readFileSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compile } from '@mdx-js/mdx';
 import remarkGfm from 'remark-gfm';
-import { pages } from './docs-pages.ts';
+import { docsPath, pages, read } from './docs-pages.ts';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const DOCS = join(ROOT, 'docs');
 const FRONTMATTER = /^---\n[\s\S]*?\n---\n/;
 
-/** The page body with its frontmatter blanked line for line, so positions match the file. */
 function body(path: string): string {
-  const source = readFileSync(path, 'utf8').replaceAll('\r\n', '\n');
-  return source.replace(FRONTMATTER, (frontmatter) => frontmatter.replace(/[^\n]/g, ''));
+  return read(path).replace(FRONTMATTER, (frontmatter) => frontmatter.replace(/[^\n]/g, ''));
 }
 
 const problems: string[] = [];
 const all = pages(DOCS);
 
 for (const path of all) {
-  const file = relative(DOCS, path).split(sep).join('/');
+  const file = docsPath(path);
   try {
     await compile(body(path), { remarkPlugins: [remarkGfm] });
   } catch (error) {

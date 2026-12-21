@@ -1,10 +1,3 @@
-/**
- * The multi-page fixture app integration tests run against, served over HTTP.
- * The pages live under `fixture-pages/` by theme; this file is the server: the
- * route table, the patterned paths, the non-HTML responders, and the state one
- * app keeps for its lifetime.
- */
-
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { CANVAS_PAGES } from './fixture-pages/canvas.ts';
@@ -20,18 +13,12 @@ import { SETUP_TWIN_PAGES } from './fixture-pages/setup-twins.ts';
 
 export interface FixtureApp {
   readonly url: string;
-  /**
-   * Renders every page as `variant` from now on, as `?variant=` does for one
-   * request: the screen changes under a recording while its URL, which the
-   * replay cache compares query and all, stays the one the recording saw.
-   */
   setVariant(variant: string | null): void;
-  /** Lets the `/moves?key=<key>` page move its URL, at the moment a test chooses. */
   releaseMove(key: string): void;
+  hangRequests(): number;
   close(): Promise<void>;
 }
 
-/** Every page served at an exact path. */
 const ROUTES: Record<string, PageRenderer> = {
   ...HOME_PAGES,
   ...FRAME_PAGES,
@@ -44,7 +31,6 @@ const ROUTES: Record<string, PageRenderer> = {
   ...SETUP_TWIN_PAGES,
 };
 
-/** Pages whose path carries an id or a name. */
 const PATTERNS: readonly { readonly pattern: RegExp; readonly render: (match: RegExpExecArray, url: URL) => string }[] = [
   {
     pattern: /^\/(records|drafts)\/([^/]+)$/,
@@ -58,11 +44,6 @@ const PATTERNS: readonly { readonly pattern: RegExp; readonly render: (match: Re
 
 type Responder = (request: IncomingMessage, response: ServerResponse, state: FixtureState) => void;
 
-/**
- * The basic-auth user a request carries, or undefined once a challenge was
- * answered in its place: the echo pages show only to a request with
- * credentials, as a protected preview does.
- */
 function basicAuthUser(request: IncomingMessage, response: ServerResponse): { username: string; password: string } | undefined {
   const [scheme, encoded] = (request.headers.authorization ?? '').split(' ');
   const decoded = scheme === 'Basic' && encoded ? Buffer.from(encoded, 'base64').toString('utf8') : '';
@@ -75,7 +56,6 @@ function basicAuthUser(request: IncomingMessage, response: ServerResponse): { us
   return { username: decoded.slice(0, separator), password: decoded.slice(separator + 1) };
 }
 
-/** Everything that is not a page: the todo API, a download, a JSON endpoint, a basic-auth echo, and a request that never answers. */
 const RESPONDERS: Record<string, Responder> = {
   '/api/todos': (request, response, state) => {
     if (request.method !== 'POST') {
@@ -87,8 +67,14 @@ const RESPONDERS: Record<string, Responder> = {
     request.on('end', () => {
       const todo = Buffer.concat(chunks).toString('utf8').trim();
       if (todo !== '') state.todos.add(todo);
-      response.writeHead(200, { 'content-type': 'application/json' });
-      response.end(JSON.stringify([...state.todos]));
+      const answer = (): void => {
+        if (response.destroyed) return;
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify([...state.todos]));
+      };
+      const delay = Number(new URL(request.url ?? '/', 'http://localhost').searchParams.get('delay') ?? 0);
+      if (delay > 0 && delay <= 5_000) setTimeout(answer, delay);
+      else answer();
     });
   },
   '/report.csv': (_request, response) => {
@@ -106,8 +92,6 @@ const RESPONDERS: Record<string, Responder> = {
     });
     response.end(`id,key\n1,${value}\n`);
   },
-  // Basic auth that takes any account and echoes its password, so a suite can
-  // prove the value the engine sent is redacted wherever the page shows it.
   '/basic-auth': (request, response) => {
     const decoded = basicAuthUser(request, response);
     if (decoded === undefined) return;
@@ -131,9 +115,15 @@ const RESPONDERS: Record<string, Responder> = {
     response.writeHead(200, { 'content-type': 'application/json' });
     response.end(JSON.stringify({ betaBoard: false }));
   },
-  // Never responds: exercises operation timeouts on a page that never
-  // settles. The socket stays open until the client gives up.
-  '/hang': () => undefined,
+  '/api/slow': (_request, response) => {
+    setTimeout(() => {
+      response.writeHead(200, { 'content-type': 'text/plain' });
+      response.end('slow');
+    }, 400);
+  },
+  '/hang': (_request, _response, state) => {
+    state.hangRequests += 1;
+  },
 };
 
 function notFound(response: ServerResponse): void {
@@ -141,7 +131,6 @@ function notFound(response: ServerResponse): void {
   response.end('not found');
 }
 
-/** `text` as HTML text content, so an echoed value shows as written instead of becoming markup. */
 function escapeHtml(text: string): string {
   return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 }
@@ -151,7 +140,6 @@ function html(response: ServerResponse, body: string): void {
   response.end(body);
 }
 
-/** Answers one request from the tables above, or 404. */
 function serve(request: IncomingMessage, response: ServerResponse, state: FixtureState): void {
   const url = new URL(request.url ?? '/', 'http://localhost');
   if (state.variant !== null && !url.searchParams.has('variant')) url.searchParams.set('variant', state.variant);
@@ -175,9 +163,8 @@ function serve(request: IncomingMessage, response: ServerResponse, state: Fixtur
   notFound(response);
 }
 
-/** Starts the fixture app on an ephemeral loopback port. */
 export async function startFixtureApp(): Promise<FixtureApp> {
-  const state: FixtureState = { searches: 0, feedRequests: 0, todos: new Set(), variant: null, movesReleased: new Set() };
+  const state: FixtureState = { searches: 0, feedRequests: 0, hangRequests: 0, todos: new Set(), variant: null, movesReleased: new Set() };
   const server: Server = createServer((request, response) => serve(request, response, state));
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
@@ -189,6 +176,7 @@ export async function startFixtureApp(): Promise<FixtureApp> {
     releaseMove: (key) => {
       state.movesReleased.add(key);
     },
+    hangRequests: () => state.hangRequests,
     close: () =>
       new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));

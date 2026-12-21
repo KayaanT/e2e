@@ -1,5 +1,3 @@
-/** Where the `lightpanda` binary is when the config does not say. */
-
 import { accessSync, constants, statSync } from 'node:fs';
 import path from 'node:path';
 
@@ -7,12 +5,6 @@ const INSTALL_URL = 'https://lightpanda.io/docs/open-source/installation';
 const NAME = 'lightpanda';
 const PATH_VARIABLE = 'LIGHTPANDA_PATH';
 
-/**
- * The binary to start: `LIGHTPANDA_PATH` when set, else `lightpanda` on
- * `PATH`, then the places the install guides and agent-browser put it,
- * `~/.lightpanda/lightpanda` and `~/.local/bin/lightpanda`. Throws, naming
- * the install page and `LIGHTPANDA_PATH`, when none exists.
- */
 export function findBinary(env: Readonly<Record<string, string | undefined>>): string {
   const named = env[PATH_VARIABLE]?.trim();
   if (named !== undefined && named !== '') return named;
@@ -29,7 +21,6 @@ export function findBinary(env: Readonly<Record<string, string | undefined>>): s
   return found;
 }
 
-/** A regular file the process may execute; a directory of that name on `PATH` is skipped. */
 function isExecutable(file: string): boolean {
   try {
     accessSync(file, constants.X_OK);

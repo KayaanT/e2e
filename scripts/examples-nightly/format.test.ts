@@ -12,23 +12,25 @@ function report(over: Partial<ReportCounts> = {}): ReportCounts {
   return { passed: 5, failed: 0, flaky: 0, skipped: 0, interrupted: 0, durationMs: 65_000, ...over };
 }
 
-test('an all-green run says so and lists every example', () => {
+void test('an all-green run says so and lists every example', () => {
   const rows: Row[] = [
     { outcome: outcome({ id: 'flutter', name: 'Flutter', platform: 'ios', job: 'ios flutter' }), report: report() },
+    { outcome: outcome({ id: 'electron', name: 'Electron', platform: 'desktop', job: 'desktop electron' }), report: report({ durationMs: 12_000 }) },
     { outcome: outcome(), report: report({ durationMs: 9_400 }) },
   ];
   assert.equal(
     formatMessage(rows, run),
     [
-      '✅ *Nightly examples*: all 2 passed on `main@abcdef1`. <https://github.com/o/r/actions/runs/1|run>',
+      '✅ *Nightly examples*: all 3 passed on `main@abcdef1`. <https://github.com/o/r/actions/runs/1|run>',
       '',
       '✅ *Vite* · web: 5 passed (9s)',
+      '✅ *Electron* · desktop: 5 passed (12s)',
       '✅ *Flutter* · iOS: 5 passed (1m 05s)',
     ].join('\n'),
   );
 });
 
-test('failures name the stage that failed and link the log', () => {
+void test('failures name the stage that failed and link the log', () => {
   const rows: Row[] = [
     { outcome: outcome({ platform: 'android', name: '.NET MAUI', build: 'failure', test: 'skipped' }), jobUrl: 'https://x/1' },
     { outcome: outcome({ test: 'failure' }), report: report({ passed: 3, failed: 2 }), jobUrl: 'https://x/2' },
@@ -42,12 +44,12 @@ test('failures name the stage that failed and link the log', () => {
   assert.match(message, /❌ \*ios expo\*: the job ended without a result/);
 });
 
-test('a run whose tests all skipped is not green', () => {
+void test('a run whose tests all skipped is not green', () => {
   const message = formatMessage([{ outcome: outcome(), report: report({ passed: 0, skipped: 5 }) }], run);
   assert.match(message, /❌ \*Vite\* · web: no test passed: 0 passed, 5 skipped/);
 });
 
-test('a suite a second pass recovered after an infrastructure failure reads as flaky', () => {
+void test('a suite a second pass recovered after an infrastructure failure reads as flaky', () => {
   const rows: Row[] = [
     { outcome: outcome(), report: report({ passed: 1, durationMs: 15_000 }), secondPass: 'last-failed' },
     { outcome: outcome({ name: 'Next.js' }), report: report(), secondPass: 'full' },
@@ -58,21 +60,21 @@ test('a suite a second pass recovered after an infrastructure failure reads as f
   assert.match(message, /🟡 \*Next\.js\* · web: infrastructure failure before any report, then the suite once more: 5 passed/);
 });
 
-test('a suite that still fails on its second pass says it had one', () => {
+void test('a suite that still fails on its second pass says it had one', () => {
   const rows: Row[] = [{ outcome: outcome({ test: 'failure' }), report: report({ passed: 0, failed: 1 }), secondPass: 'last-failed' }];
   assert.match(formatMessage(rows, run), /❌ \*Vite\* · web: infrastructure failure, then the tests it stopped once more: 1 failed, 0 passed/);
 });
 
-test('a run that never reached the examples says why', () => {
+void test('a run that never reached the examples says why', () => {
   assert.match(formatMessage([], { ...run, blocked: 'pack' }), /building the packages from `main@abcdef1` failed/);
   assert.match(formatMessage([], { ...run, blocked: 'credential' }), /the AI_GATEWAY_API_KEY secret is missing/);
 });
 
-test('a run with no result at all is not green', () => {
+void test('a run with no result at all is not green', () => {
   assert.match(formatMessage([], run), /^❌ \*Nightly examples\*: no example reported a result/);
 });
 
-test('a run whose jobs could not be listed says a missing job may be hidden', () => {
+void test('a run whose jobs could not be listed says a missing job may be hidden', () => {
   const message = formatMessage([{ outcome: outcome(), report: report() }], { ...run, jobsUnknown: true });
   assert.match(message, /Could not list the run's jobs/);
 });

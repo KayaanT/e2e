@@ -1,21 +1,12 @@
-/**
- * Human-readable list reporter, styled after vitest's default reporter: one
- * block per test file and target with each test's agent steps nested, a
- * `Failed Tests` section with code frames, cleanup failures shown under a
- * passed test and in the summary, and a padded summary. On a TTY a
- * live window below the log shows the running tree (`RunningTree`) and the
- * counters.
- */
-
 import path from 'node:path';
 import picocolors from 'picocolors';
-import type { SkipInfo } from '@e2e-dev/core/lib/run/records';
+import type { SkipInfo } from '../run/records.ts';
 import type { SerializedError } from '@e2e-dev/core/lib/internal/errors';
 import { resultId } from '@e2e-dev/core/lib/internal/ids';
 import { packageVersion } from '@e2e-dev/core/lib/internal/package-version';
 import type { RunEventFact, RunEventOf, RunEventResult, SetupStep } from '../run/events.ts';
 import type { AppLogRecord, StepRecord } from '@e2e-dev/core/lib/run/steps';
-import { cleanupErrorsOf, expectedFailureOf, failureBeforeSkip, type ArtifactRecord, type AttemptRecord, type AttemptStatus, type FailureEvidence, type ResultStatus, type SerialGroupRecord } from '@e2e-dev/core/lib/run/records';
+import { cleanupErrorsOf, expectedFailureOf, failureBeforeSkip, type ArtifactRecord, type AttemptRecord, type AttemptStatus, type FailureEvidence, type ResultStatus, type SerialGroupRecord } from '../run/records.ts';
 import type { Reporter, ReporterSummary } from '../run-types.ts';
 import { builtin } from './builtin-id.ts';
 import { projectSource } from './build.ts';
@@ -75,80 +66,50 @@ import { RunningTree } from './running-tree.ts';
 
 const F_DOWN = '↓';
 const F_RIGHT = '→';
-/** Indentation under a badge line, matching vitest's banner padding. */
 const BADGE_PADDING = '      ';
-/** Indentation of a test line under its file line. */
 const TEST_INDENT = '   ';
-/** Indentation of a finished agent step under its test line in a file block. */
 const STEP_INDENT = '     ';
-/**
- * Badge backgrounds, assigned to targets in declaration order. Bright variants
- * because GitHub Actions renders plain yellow as dark brown, which swallows the
- * black label.
- */
 const BADGE_COLORS = ['bgYellowBright', 'bgCyanBright', 'bgGreenBright', 'bgMagentaBright'] as const;
 
-/** Indentation of the `→ first error line` under a failed test in a file block. */
 const ERROR_GLANCE_INDENT = 7;
-/** How many `app.screenshot` files the summary names before it counts the rest. */
 const SHOWN_SCREENSHOTS = 10;
 
 export interface ListReporterOutput {
   write(line: string): void;
-  /** Raw control write for live window rendering; omit to disable it. */
   raw?(text: string): void;
 }
 
 export interface ListViewOptions {
-  /** Paint the live window; defaults to whether stdout is a TTY. */
   live?: boolean;
-  /** Emit ANSI colors; defaults to picocolors' detection (TTY, CI, FORCE_COLOR). */
   colors?: boolean;
-  /** Compact progress in place of the running tree and the per-test rows, as `dot` and `line` show. */
   progress?: TerminalProgress;
 }
 
-/**
- * The identity of one pair across `test-started`, `step`, and `test-finished`:
- * a test runs once per agent it is pinned to, on each target, and once per
- * `--repeat-each` run.
- */
 function pairKey(testId: string, agent: string, target: string, repeat: number): string {
   return `${testId}@${agent}@${target}@${repeat}`;
 }
 
-/** What a test line and a failure entry need from a result's execution. */
 interface ResultDetails {
   readonly durationMs: number;
   readonly usage: AiUsage;
-  /** The models its steps reported, with their call counts. */
   readonly models: ModelTally;
   readonly cache: CacheTally;
   readonly error: SerializedError | undefined;
-  /** Where the recordings the attempts kept are, in attempt order: report-relative paths, or hosted URLs. */
   readonly videos: readonly string[];
-  /** Report-relative paths of the screenshots `app.screenshot` took, in attempt order. */
   readonly screenshots: readonly string[];
-  /** What the runner saw when the last failure landed, with the screen text's report path when it kept one. */
   readonly failure: FailureEvidence | undefined;
   readonly screenPath: string | undefined;
-  /** What the app logged during the told attempt that went wrong; undefined for nothing. */
   readonly appLog: AppLogSummary | undefined;
-  /** Cleanup-phase secondary errors of attempts whose cleanup failed; shown under a passed or flaky test. */
   readonly cleanupErrors: readonly SerializedError[];
-  /** Why the told attempt skipped itself, when it failed anyway. */
   readonly skipReason: string | undefined;
   readonly replays: readonly ReplayNotice[];
 }
 
-/** The app log lines that say something went wrong: the tally, and the errors a failure block quotes. */
 interface AppLogSummary {
-  /** `2 errors, 1 warning`. */
   readonly tally: string;
   readonly errors: AppErrors;
 }
 
-/** What went wrong in the app log, or undefined when nothing did. */
 function appLogSummary(appLog: readonly AppLogRecord[]): AppLogSummary | undefined {
   const errors = appErrorsOf(appLog);
   const warnings = appLog.filter((entry) => entry.level === 'warning').length;
@@ -159,10 +120,6 @@ function appLogSummary(appLog: readonly AppLogRecord[]): AppLogSummary | undefin
   return parts.length === 0 ? undefined : { tally: parts.join(', '), errors };
 }
 
-/**
- * The steps a passed or flaky result counts as not saved: its latest passing
- * run's, since a retry may have saved what an earlier attempt did not.
- */
 function passingRunSteps(
   runs: readonly ({ readonly status: AttemptStatus; readonly steps: readonly StepRecord[] } | undefined)[],
   passed: boolean,
@@ -170,10 +127,8 @@ function passingRunSteps(
   return (passed ? runs.findLast((run) => run?.status === 'passed')?.steps : undefined) ?? [];
 }
 
-/** Details of an ordinary result: summed over its attempts, the error from the last. */
 function attemptDetails(attempts: readonly AttemptRecord[], passed: boolean, configured: ConfiguredModel | undefined): ResultDetails {
   const steps = attempts.map((attempt) => attempt.steps);
-  // A retry the run interrupted tells nothing; the failure before it is the verdict.
   const told = attempts.findLast((attempt) => attempt.status !== 'interrupted') ?? attempts.at(-1);
   return {
     durationMs: attempts.reduce((total, attempt) => total + attempt.durationMs, 0),
@@ -191,7 +146,6 @@ function attemptDetails(attempts: readonly AttemptRecord[], passed: boolean, con
   };
 }
 
-/** The failure evidence of one attempt, and the path of the screen text it points at. */
 function failureOf(
   attempt: { readonly failure?: FailureEvidence | undefined; readonly artifacts: readonly ArtifactRecord[] } | undefined,
 ): Pick<ResultDetails, 'failure' | 'screenPath'> {
@@ -200,7 +154,6 @@ function failureOf(
   return { failure, screenPath: screen?.path };
 }
 
-/** Where each video these attempts kept is, in order: a report-relative path, or the URL of one a hosted service keeps. */
 function videoPaths(attempts: readonly { readonly artifacts: readonly ArtifactRecord[] }[]): string[] {
   const paths: string[] = [];
   for (const attempt of attempts) {
@@ -213,11 +166,10 @@ function videoPaths(attempts: readonly { readonly artifacts: readonly ArtifactRe
   return paths;
 }
 
-/** Report-relative paths of the screenshots the `app.screenshot` and `locator.screenshot` steps among `steps` attached, in step order. */
 function requestedScreenshots(steps: readonly StepRecord[], artifacts: readonly ArtifactRecord[]): string[] {
   const paths: string[] = [];
   for (const step of steps) {
-    if (step.api !== 'app.screenshot' && step.api !== 'locator.screenshot') continue;
+    if (step.api !== 'screen.screenshot' && step.api !== 'locator.screenshot') continue;
     for (const id of step.artifacts) {
       const where = artifacts.find((artifact) => artifact.id === id && artifact.kind === 'screenshot')?.path;
       if (where !== undefined) paths.push(where);
@@ -226,13 +178,6 @@ function requestedScreenshots(steps: readonly StepRecord[], artifacts: readonly 
   return paths;
 }
 
-/**
- * Details of one serial member, read from its group: member results carry no
- * attempts of their own. Duration and usage sum over every group attempt the
- * member ran in. The error is the member's own from the last attempt; a member
- * that attempt never ran (skipped, or absent after a launch failure) inherits
- * the attempt's error, since that is what stopped it.
- */
 function serialMemberDetails(group: SerialGroupRecord, testId: string, passed: boolean, configured: ConfiguredModel | undefined): ResultDetails {
   const runs = group.attempts.map((attempt) => ({
     attempt,
@@ -248,18 +193,16 @@ function serialMemberDetails(group: SerialGroupRecord, testId: string, passed: b
     models: stepsModelTally(steps),
     cache: { ...stepsCacheTally(steps), notSaved: notSavedCount(passingRunSteps(runs.map((run) => run.member), passed)) },
     error: own?.error ?? (neverRan ? last?.attempt.error : undefined),
-    // The group's recording covers every member, so a failed member points at it.
     videos: videoPaths(group.attempts),
     screenshots: runs.flatMap((run) => requestedScreenshots(run.member?.steps ?? [], run.attempt.artifacts)),
     ...failureOf(own === undefined ? undefined : { failure: own.failure, artifacts: last?.attempt.artifacts ?? [] }),
     appLog: appLogSummary(own?.appLog ?? []),
-    cleanupErrors: cleanupErrorsOf(group.attempts),
+    cleanupErrors: cleanupErrorsOf(runs.map(({ attempt, member }) => ({ cleanup: attempt.cleanup, secondaryErrors: [...(member?.secondaryErrors ?? []), ...attempt.secondaryErrors] }))),
     skipReason: neverRan ? undefined : own.skip?.reason,
     replays: replayNotices(steps, configured),
   };
 }
 
-/** The list row's mark for a result whose `test.fail` mark covered its last attempt's failure. */
 function expectedFailureLine(result: RunEventResult): Pick<TestLine, 'expectedFailure'> {
   const mark = expectedFailureOf(result);
   if (mark?.error === undefined) return {};
@@ -267,22 +210,17 @@ function expectedFailureLine(result: RunEventResult): Pick<TestLine, 'expectedFa
   return { expectedFailure: { reason: bounded(mark.reason), errorLine: first } };
 }
 
-/** One failed pair, held for the `Failed Tests` section, or a skipped one for `Skipped After Failure`. */
 interface Failure {
-  /** The report result id, which keys the result's trace page. */
   readonly id: string;
   readonly group: FileGroup;
   readonly title: string;
-  /** The line the test is declared on, where its file's run names it. */
   readonly declaredLine: number | undefined;
   readonly status: ResultStatus;
   readonly error: SerializedError | undefined;
-  /** Where the recordings the failed attempts kept are, if any: report-relative paths, or hosted URLs. */
   readonly videos: readonly string[];
   readonly failure: FailureEvidence | undefined;
   readonly screenPath: string | undefined;
   readonly appLog: AppLogSummary | undefined;
-  /** Why a failed test skipped itself: the skip did not outrank the failure. */
   readonly skipReason?: string | undefined;
 }
 
@@ -308,12 +246,6 @@ export function list(options: ListReporterOptions = {}): Reporter {
   return runView('list', stream, options.stream === undefined, (output) => new ListReporter(output, { live: process[stream].isTTY === true }));
 }
 
-/**
- * A reporter that shows the run on `stream` through a `ListReporter`, as
- * `list`, `dot`, and `line` do. A run's first event starts a fresh view, since
- * `--watch` hands one reporter every run and a run whose config fails to
- * load starts without `run-started`.
- */
 export function runView(id: 'list' | 'dot' | 'line', stream: 'stdout' | 'stderr', asId: boolean, create: (output: Required<ListReporterOutput>) => ListReporter): Reporter {
   const output = {
     write: (line: string) => void process[stream].write(`${line}\n`),
@@ -334,11 +266,6 @@ export function runView(id: 'list' | 'dot' | 'line', stream: 'stdout' | 'stderr'
   }, asId, stream);
 }
 
-/**
- * The `list` reporter's view of one run: renders the run's event stream as
- * the CLI's human-readable output. It is one sink on the run's single event
- * spine, so it can only show what every other sink receives.
- */
 export class ListReporter {
   private readonly progress: TerminalProgress | undefined;
   private readonly pc: Colors;
@@ -347,95 +274,37 @@ export class ListReporter {
   private readonly separator: string;
   private projectRoot: string | undefined;
   private artifactsRoot: string | undefined;
-  /** Selected targets in declaration order; decides each badge's color. */
   private targets: readonly string[] = [];
-  /** When the run was launched (`run-started`): what a run that never reached `collected` reports. */
   private launchedAt = new Date();
-  /**
-   * When the run began executing (`collected`): the summary's `Start at` and the
-   * origin of `Duration`. Undefined until then, so the clock never ticks
-   * while a first-run download narrates above the live window.
-   */
   private startedAt: Date | undefined;
   private holdTiming: RunEventOf<'run-hold'> | undefined;
-  /** File groups keyed `${target}\u0000${file}`, in first-seen order. */
   private readonly groups = new Map<string, FileGroup>();
-  /** Pairs that started and whose result is still to come, keyed by `pairKey`, in start order. */
   private readonly pairs = new Map<string, RunningTest>();
-  /** Whether the window paints at all: the running tree, or a compact progress's rows. */
   private readonly painted: boolean;
-  /** Whether the window paints the running tree; without it, finished steps stream permanently, unless a compact progress stands in. */
   private readonly live: boolean;
-  /** The run holds its steps (`e2e run --step`), as `run-started` says: the live window lists every finished step, not only agent ones. */
   private stepping = false;
-  /** The test waiting for a key now, shown under its test with the keys below the summary. */
   private waiting: RunEventOf<'paused'> | undefined;
-  /** Prints a wait as one permanent line, without a live window. */
   private readonly printPause = pauseLinePrinter((line) => this.print(line));
   private readonly failures: Failure[] = [];
   private readonly skippedFailures: Failure[] = [];
-  /** Every result a test filter left out, in the order they arrived, for the `Left out` row. */
   private readonly leftOut: { readonly testId: string; readonly skip: SkipInfo | undefined }[] = [];
-  /** Passed or flaky tests whose cleanup failed, for the summary's `Cleanup` row. */
   private readonly cleanupFailures: { readonly title: string; readonly error: SerializedError }[] = [];
-  /** Report-relative paths of every `app.screenshot` file, in result order, for the `Screenshots` row. */
   private readonly screenshots: string[] = [];
-  /** Every finished test's run, for the `Repeats` summary of a `--repeat-each` run. */
   private readonly runs: { key: string; label: string; run: RepeatRun }[] = [];
-  /**
-   * Serial groups whose members' results are still to come, by group id. The
-   * runner emits a group before its member results, and a member's details
-   * live only in the group.
-   */
   private readonly pendingSerial = new Map<string, { group: SerialGroupRecord; remaining: number }>();
-  /** Run-level errors, printed once at the end; the stream carries them as they happen. */
   private readonly errors: SerializedError[] = [];
-  /**
-   * Whether the run was cut short. An interrupt during service or app startup
-   * lands before discovery, so the counters stay at zero; the summary must not
-   * read that as "no test files".
-   */
   private interrupted = false;
-  /**
-   * The setup step in flight, ticking in the live window. `narrated` once a
-   * notice printed under it: a step that said something (a browser download)
-   * prints its total when done, a silent one (an instant `prepare`) does not.
-   */
   private inFlight: { readonly step: SetupStep; readonly verb: string; readonly subject: string; readonly startedMs: number; narrated: boolean } | undefined;
-  /** Time spent starting services and app commands, split out of the summary's `Duration`. */
   private startupMs = 0;
-  /** Run-wide model usage, summed from every reported result and serial group. */
   private readonly runUsage = emptyUsage();
-  /** The models every reported step named, `provider/id` to call count, for the summary's `AI` row. */
   private readonly runModels: ModelTally = new Map();
-  /** The trace cache's part in every reported step, for the summary's `Cache` row. */
   private readonly runCache = emptyCacheTally();
-  /**
-   * The configured models as the header names them, `provider/id` plus
-   * `judge provider/id` when judgments go to a separate model. The summary's
-   * `AI` row names the models the steps reported instead, since a custom
-   * executor or a pinned agent can answer on another; this label stands in
-   * there only when no step named one.
-   */
   private models: string | undefined;
   private configuredModel: ConfiguredModel | undefined;
-  /**
-   * The exploration an `e2e explore` run reports through `explore` events;
-   * while present, its view stands in for the one synthetic test's file
-   * block, live rows, failure entry, and test counters.
-   */
   private explore: ExploreView | undefined;
-  /** The target the exploration's test started on, kept past the test's end for the record. */
   private exploredTarget: string | undefined;
-  /** The stream and source of the output line printed last, while nothing else printed since. */
   private lastOutput: string | undefined;
-  /** The `Failed` rows `runFinished` leaves for `rows` to print last. */
   private closingRows: string[] = [];
-  /**
-   * Output not yet ended by a newline, by stream and source: a line written
-   * in pieces prints once whole. Flushed when its test's result arrives and
-   * when the run ends.
-   */
   private readonly pendingOutput = new Map<string, { readonly heading: string; readonly pair: string | undefined; fragment: string }>();
 
   constructor(
@@ -446,17 +315,12 @@ export class ListReporter {
     const painted = (options.live ?? process.stdout.isTTY === true) && output.raw !== undefined;
     this.painted = painted;
     this.live = painted && this.progress === undefined;
-    // picocolors reads stdout alone, and the window may paint on stderr.
     this.pc = picocolors.createColors(options.colors ?? ((painted && !process.env.NO_COLOR) || picocolors.isColorSupported));
     this.separator = this.pc.dim(' > ');
     this.tree = new RunningTree(this.pc, (target) => this.badge(target));
     this.window = new LiveWindow(painted ? output.raw?.bind(output) : undefined, (room) => this.renderWindow(room));
   }
 
-  /**
-   * The reporter as an event sink: one dispatch per fact. Bound, so it can be
-   * handed to the run's emitter directly.
-   */
   readonly handle = (event: RunEventFact): void => {
     switch (event.type) {
       case 'run-started':
@@ -486,7 +350,6 @@ export class ListReporter {
         else this.testOutput(event);
         break;
       case 'paused':
-        // With no key to press there is no prompt to draw: commands answer the wait.
         this.showPaused(event.keys.length === 0 ? undefined : event);
         break;
       case 'resumed':
@@ -503,7 +366,6 @@ export class ListReporter {
         break;
       case 'run-error':
         this.errors.push(event.error);
-        // A setup step that fails ends as a run error, with no `finished`.
         this.inFlight = undefined;
         this.window.redraw();
         break;
@@ -520,13 +382,13 @@ export class ListReporter {
       case 'run-finished':
         this.runFinished(event);
         break;
+      case 'attempt-finished':
+      case 'attempt-started':
+      case 'plan':
+        break;
     }
   };
 
-  /**
-   * Shows the held steps under their test and the keys below the summary.
-   * Without a live window, the pause is printed once as a permanent line.
-   */
   private showPaused(paused: RunEventOf<'paused'> | undefined): void {
     this.waiting = paused;
     if (!this.live) {
@@ -536,7 +398,6 @@ export class ListReporter {
     this.window.redraw();
   }
 
-  /** Writes one permanent line without disturbing the live window. */
   private print(line: string): void {
     this.progress?.settle?.();
     this.lastOutput = undefined;
@@ -546,14 +407,6 @@ export class ListReporter {
     this.window.redraw();
   }
 
-  /**
-   * Text a test wrote to stdout or stderr, printed above the live window
-   * under a `stdout | file › title` heading, as vitest does. Writes that
-   * follow one another from the same source share one heading; any other
-   * line in between brings it back. A write carries any piece of a line, so
-   * only lines a newline has ended print; the rest waits for the next write,
-   * the test's result, or the end of the run.
-   */
   private testOutput(event: Extract<RunEventOf<'output'>, { target: string }>): void {
     if (this.progress?.show !== undefined) {
       this.progress.show(event.stream, event.text);
@@ -565,12 +418,6 @@ export class ListReporter {
     this.sourcedOutput(event.stream, source, pair, event.text);
   }
 
-  /**
-   * Text user code wrote in the runner's own process (the config's top
-   * level, a test file's while it is collected, a reporter), printed like a
-   * test's output under a `stdout | runner` heading. The runner hands it
-   * here already redacted, only while this reporter shows the run.
-   */
   private processOutput(stream: 'stdout' | 'stderr', text: string): void {
     if (this.progress?.show !== undefined) {
       this.progress.show(stream, text);
@@ -579,13 +426,11 @@ export class ListReporter {
     this.sourcedOutput(stream, this.pc.dim('runner'), undefined, text);
   }
 
-  /** Prints what `processOutput` left unfinished: the runner hands nothing more once the run's events are all dispatched. */
   endProcessOutput(): void {
     this.progress?.settle?.();
     this.flushOutput();
   }
 
-  /** Prints the lines `text` ends under the heading of `stream` and `source`, holding the unfinished rest. */
   private sourcedOutput(stream: 'stdout' | 'stderr', source: string, pair: string | undefined, text: string): void {
     const { pc } = this;
     if (text === '') return;
@@ -602,7 +447,6 @@ export class ListReporter {
     this.printOutput(key, entry.heading, lines);
   }
 
-  /** Prints finished output lines under their heading, unless the heading is the one printed last. */
   private printOutput(key: string, heading: string, lines: readonly string[]): void {
     if (lines.length === 0) return;
     if (this.lastOutput !== key) this.print(heading);
@@ -610,7 +454,6 @@ export class ListReporter {
     this.lastOutput = key;
   }
 
-  /** Prints the unfinished output of `pair`, or of every source when undefined. */
   private flushOutput(pair?: string): void {
     for (const [key, entry] of this.pendingOutput) {
       if (pair !== undefined && entry.pair !== pair) continue;
@@ -619,17 +462,11 @@ export class ListReporter {
     }
   }
 
-  /**
-   * A test's title with the agent it ran as, `[buyer]`, when that is not
-   * `default`: a test pinned to several agents lists once per agent, and the
-   * tag is what tells the lines apart.
-   */
   private titledAs(title: string, agent: string, repeat: number): string {
     const bare = `${bounded(title)}${repeat === 0 ? '' : this.pc.dim(repeatSuffix(repeat))}`;
     return agent === 'default' ? bare : `${bare} ${this.pc.dim(`[${bounded(agent)}]`)}`;
   }
 
-  /** A target's colored badge, `|web|` when colors are off (vitest's convention). */
   private badge(target: string): string {
     const name = bounded(target);
     if (!this.pc.isColorSupported) return `|${name}|`;
@@ -638,14 +475,12 @@ export class ListReporter {
     return this.pc.black(this.pc[color](` ${name} `));
   }
 
-  /** A path relative to the project root when inside it, else as given. */
   private displayPath(target: string): string {
     const inside =
       this.projectRoot !== undefined && target.startsWith(`${this.projectRoot}${path.sep}`);
     return bounded(inside ? path.relative(this.projectRoot!, target) : target);
   }
 
-  /** A test as every row names it: its target's badge, its file, and its title. */
   private named(group: FileGroup, title: string): string {
     return `${this.badge(group.target)} ${bounded(group.file)}${this.separator}${title}`;
   }
@@ -677,7 +512,7 @@ export class ListReporter {
     if (event.agents !== undefined) {
       details.push(`${event.agents.length === 1 ? 'agent' : 'agents'}: ${event.agents.map(bounded).join(', ')}`);
     }
-    if (event.ci) details.push('CI');
+    if (event.ci !== undefined) details.push('CI');
     this.print(BADGE_PADDING + pc.dim(details.join(' · ')));
     if (event.model !== undefined) {
       this.models = bounded(event.model);
@@ -688,11 +523,6 @@ export class ListReporter {
     this.window.start();
   }
 
-  /**
-   * The tests are settled once collection and every target's `prepare` are
-   * done, so its arrival is when the run starts executing and the clock
-   * starts: a browser downloaded moments earlier is not on it.
-   */
   private collected(event: RunEventOf<'collected'>): void {
     this.startedAt = new Date();
     let total = 0;
@@ -704,15 +534,6 @@ export class ListReporter {
     this.window.redraw();
   }
 
-  /**
-   * The setup stretch before any test: collection, each target's `prepare`,
-   * then the services and app commands. Without this the window showed only
-   * zero counters while a database booted or a browser downloaded. The step
-   * in flight ticks in the live window; a finished process prints once with
-   * its wait, a finished collection, provisioning, or filter only when it
-   * narrated, a filter that failed or timed out in yellow and never checked
-   * off; the process waits sum into the summary's startup split.
-   */
   private setupStep(event: RunEventOf<'setup'>): void {
     const { pc } = this;
     const { verb, subject, done } = setupWording(event.step);
@@ -737,34 +558,18 @@ export class ListReporter {
     this.print(` ${pc.green(F_CHECK)} ${subject} ${pc.dim(`${outcome} ${formatTime(event.durationMs)}`)}`);
   }
 
-  /**
-   * Acknowledged immediately, so a bounded teardown is not mistaken for a
-   * hang. An interrupt that lands during setup names the step it cut short
-   * (`interrupted while starting service "postgres"`), since no test was
-   * running to stop.
-   */
   private runInterrupted(event: RunEventOf<'run-interrupted'>): void {
     this.interrupted = true;
-    const during = this.inFlight === undefined ? undefined : `${this.inFlight.verb} ${this.inFlight.subject}`;
-    this.print(
-      this.pc.yellow(
-        event.mode === 'forced'
-          ? 'interrupted again: tearing every worker down now'
-          : during === undefined
-            ? 'interrupted: stopping the running test and tearing down (interrupt again to force)'
-            : `interrupted while ${during}: tearing down (interrupt again to force)`,
-      ),
-    );
+    if (event.mode === 'forced') {
+      this.print(this.pc.yellow('interrupted again: tearing every worker down now'));
+      return;
+    }
+    const message = this.inFlight === undefined
+      ? 'interrupted: stopping the running test and tearing down (interrupt again to force)'
+      : `interrupted while ${this.inFlight.verb} ${this.inFlight.subject}: tearing down (interrupt again to force)`;
+    this.print(this.pc.yellow(message));
   }
 
-  /**
-   * A worker began one test-target pair: show it in the live window. A serial
-   * member replaces the previous member of its group, which has finished
-   * executing even though its result only arrives with the whole group. A
-   * serial group retries as a whole, so a member starts once per group
-   * attempt; its steps from earlier attempts stay with it, as an ordinary
-   * test's do.
-   */
   private testStarted(event: RunEventOf<'test-started'>): void {
     if (event.serialId !== undefined) {
       for (const test of this.pairs.values()) {
@@ -792,20 +597,10 @@ export class ListReporter {
     this.window.redraw();
   }
 
-  /**
-   * Tracks step progress of a running pair. With a live window the pair's
-   * agent steps and `test.step` calls accumulate under its row there and print
-   * once, nested under its line, when the file block prints - so every name
-   * appears exactly once in the scrollback. Without a window (CI logs) nothing
-   * is transient, so each prints at once as it ends, prefixed with its test.
-   * Other deterministic steps are fast and many, so they only ever show in the
-   * live window.
-   */
   private step(event: RunEventOf<'step'>): void {
     const running = this.pairs.get(pairKey(event.testId, event.agent, event.target, event.repeat));
     if (running === undefined) return;
     const { progress } = event;
-    // A stream without identity has one step open at a time, as before identity existed.
     const stepId = progress.identity?.stepId ?? '';
     const current = running.open.get(stepId);
     switch (progress.phase) {
@@ -830,8 +625,6 @@ export class ListReporter {
       case 'event': {
         this.explore?.action(progress.event);
         if (current === undefined) break;
-        // The event ends whatever was announced; until the next announcement
-        // the model has the turn.
         const announced = current.activity !== undefined;
         current.activity = undefined;
         const shown = isShownEvent(progress.event);
@@ -854,7 +647,6 @@ export class ListReporter {
       case 'end': {
         running.open.delete(stepId);
         const { api, label, kind } = progress;
-        // A step whose start was not shown (a timed-out attempt began it after the retry did) is listed by its own indexes, outside any `test.step`.
         const identity = progress.identity;
         const call: StepCall = current ?? {
           api, label, kind, actor: identity?.actor, groups: [],
@@ -865,7 +657,6 @@ export class ListReporter {
         if (this.live || !printsAtEnd(kind)) {
           this.window.redraw();
         } else if (this.explore === undefined && this.progress === undefined) {
-          // Printed as it ends, away from the `test.step` calls around it, so the line names them.
           const context = [running.title, ...step.groups.map((title) => fitLabel(title)), ''].map((name) => this.pc.dim(name)).join(this.separator);
           this.print(`${TEST_INDENT}${stepLine(this.pc, step, { context })}`);
         }
@@ -874,26 +665,15 @@ export class ListReporter {
     }
   }
 
-  /**
-   * Lists a step under its running test: every step in a stepped run's
-   * `ran`, and in the live window the kinds the scrollback keeps. An
-   * exploration's planner and charter steps show as the exploration's own rows.
-   */
   private list(running: RunningTest, step: ListedStep): void {
     if (running.ran !== undefined) listStep(running.ran, step);
     if (this.live && this.explore === undefined && listsUnderTest(step.kind)) listStep(running.steps, step);
   }
 
-  /** Holds a serial group until each of its members' results has read its details. */
   private serialGroup(group: SerialGroupRecord): void {
     this.pendingSerial.set(group.id, { group, remaining: group.memberTestIds.length });
   }
 
-  /**
-   * The details behind one result. A serial member's come from its group; a
-   * group that never arrived (a stream out of contract) leaves them empty
-   * rather than failing the run.
-   */
   private detailsOf(result: RunEventResult): ResultDetails {
     const configured = this.configuredModel?.agent === result.agent ? this.configuredModel : undefined;
     const passed = result.status === 'passed' || result.status === 'flaky';
@@ -906,8 +686,6 @@ export class ListReporter {
   }
 
   private testFinished(result: RunEventResult): void {
-    // Unselected pairs are report-only: they never print and the plan never
-    // counted them. The ones a filter left out are counted for the summary.
     if (result.skip?.filter !== undefined) this.leftOut.push({ testId: result.test.id, skip: result.skip });
     if (!result.selected) return;
     const key = pairKey(result.test.id, result.agent, result.target.name, result.repeat);
@@ -915,7 +693,6 @@ export class ListReporter {
     const steps = recordedSteps(this.pairs.get(key)?.steps ?? []);
     this.pairs.delete(key);
     const group = this.group(result.test.file, result.target.name);
-    // Read before `detailsOf` releases the result's serial group.
     const skippedAfter = failureBeforeSkip(result, (id) => this.pendingSerial.get(id)?.group);
     const id = resultId(result.test.id, result.target.name, result.agent, result.repeat);
     const { durationMs, usage, models, cache, error, videos, screenshots, failure, screenPath, appLog, skipReason, replays, cleanupErrors } =
@@ -933,7 +710,6 @@ export class ListReporter {
       this.cleanupFailures.push({ title, error: cleanupErrors[0]! });
     }
     if (this.explore !== undefined) {
-      // The exploration's verdict is its findings; any other error is a failure of its own, unless the run stopped it.
       this.explore.result(result.attempts.flatMap((attempt) => attempt.artifacts));
       if (error !== undefined && result.status !== 'interrupted' && !this.explore.isVerdict(error)) {
         this.recordFailure({ id, group, title, declaredLine, status: result.status, error, videos, failure, screenPath, appLog });
@@ -959,7 +735,6 @@ export class ListReporter {
     this.runs.push({
       key: `${result.test.id}@${result.agent}@${result.target.name}`,
       label: this.named(group, this.titledAs(result.test.titlePath.join(' > '), result.agent, 0)),
-      // A flaky run's final attempt passed; the code is the one its retry recovered from.
       run: { repeat: result.repeat, status: result.status, code: error?.code ?? result.attempts.findLast((attempt) => attempt.status !== 'passed')?.error?.code },
     });
     if (statusBucket(result.status) === 'failed') {
@@ -972,7 +747,6 @@ export class ListReporter {
     this.window.redraw();
   }
 
-  /** Counters over every reported result; the total is the plan's once it has arrived. */
   private testCounters(): Counters {
     const counters = tally([...this.groups.values()].flatMap((group) => group.lines));
     counters.total = 0;
@@ -980,7 +754,6 @@ export class ListReporter {
     return counters;
   }
 
-  /** Counters over test files; a file lands in an outcome once its block has printed. */
   private fileCounters(): Counters {
     const counters = emptyCounters();
     for (const group of this.groups.values()) {
@@ -990,15 +763,6 @@ export class ListReporter {
     return counters;
   }
 
-  /**
-   * Prints one file's block: the file line with its counts, then - when the
-   * file failed, had a flaky pass, or is the run's only file - one line per
-   * test with the steps it keeps (`recordedSteps`) nested, as vitest lists
-   * tests for a failed module. With a live window the block is also the only
-   * permanent record of those steps, so a file that has any lists its tests
-   * too. Without one each test already printed as it finished, so the block
-   * is the file line alone.
-   */
   private printGroup(group: FileGroup): void {
     if (group.printed) return;
     group.printed = true;
@@ -1006,14 +770,12 @@ export class ListReporter {
     const { pc } = this;
     const counts = tally(group.lines);
     const outcome = fileOutcome(counts);
-    const symbol =
-      outcome === 'failed'
-        ? pc.red(F_POINTER)
-        : outcome === 'interrupted'
-          ? pc.yellow(F_POINTER)
-          : outcome === 'skipped'
-            ? pc.dim(pc.gray(F_DOWN))
-            : pc.green(F_CHECK);
+    const symbol = {
+      failed: pc.red(F_POINTER),
+      interrupted: pc.yellow(F_POINTER),
+      skipped: pc.dim(pc.gray(F_DOWN)),
+      passed: pc.green(F_CHECK),
+    }[outcome];
     const state = [
       pc.dim(`${counts.total} test${counts.total === 1 ? '' : 's'}`),
       counts.failed > 0 ? pc.red(`${counts.failed} failed`) : undefined,
@@ -1029,7 +791,6 @@ export class ListReporter {
       ` ${symbol} ${this.badge(group.target)} ${bounded(group.file)}`,
       `${pc.dim('(')}${state}${pc.dim(')')}`,
     ];
-    // A file whose tests all skipped never ran; `0ms` would only invite a question.
     if (durationMs > 0) parts.push(pc.dim(formatTime(durationMs)));
     if (ai !== undefined) parts.push(pc.dim(ai));
     this.print(parts.join(' '));
@@ -1046,14 +807,12 @@ export class ListReporter {
     for (const line of ordered) this.printTestRows(line);
   }
 
-  /** Prints a test's row, prefixed with `context`, then its finished agent steps and replay notices. */
   private printTestRows(line: TestLine, context = ''): void {
     for (const rendered of this.testLine(line, context)) this.print(rendered);
     for (const step of line.steps) this.print(`${STEP_INDENT}${stepLine(this.pc, step, { depth: step.groups.length })}`);
     for (const replay of line.replays) this.print(`${STEP_INDENT}${replayLine(this.pc, replay)}`);
   }
 
-  /** One test row, its title after `context`, plus the first error line for a failure. */
   private testLine(line: TestLine, context = ''): string[] {
     const { pc } = this;
     const title = `${context}${line.title}`;
@@ -1074,7 +833,6 @@ export class ListReporter {
           ...this.cleanupLines(line),
         ];
       case 'skipped': {
-        // `test.skip` without a message records the bare word; repeating it adds nothing.
         const reason =
           line.skipReason === undefined || line.skipReason === 'skipped'
             ? ''
@@ -1087,7 +845,6 @@ export class ListReporter {
         const status = line.status === 'failed' ? '' : pc.red(` (${line.status})`);
         const rows = [`   ${pc.red(`${F_CROSS} ${title}`)}${status} ${duration}${ai}`];
         if (line.firstErrorLine !== undefined) {
-          // A glance line; the `Failed Tests` section carries the whole message.
           const glance = fitColumns(line.firstErrorLine, terminalColumns() - ERROR_GLANCE_INDENT);
           rows.push(`     ${pc.red(`${F_RIGHT} ${glance}`)}`);
         }
@@ -1096,12 +853,10 @@ export class ListReporter {
     }
   }
 
-  /** ` (failed as expected)` after the title of a test whose `test.fail` mark covered its failure. */
   private expectedTag(line: TestLine): string {
     return line.expectedFailure === undefined ? '' : ` ${this.pc.dim('(failed as expected)')}`;
   }
 
-  /** The reason and the covered failure's first line under a test that failed as expected. */
   private expectedFailureLines(line: TestLine): string[] {
     const mark = line.expectedFailure;
     if (mark === undefined) return [];
@@ -1109,7 +864,6 @@ export class ListReporter {
     return [`     ${this.pc.dim(`${F_RIGHT} ${glance}`)}`];
   }
 
-  /** One yellow glance line per cleanup failure under the test. */
   private cleanupLines(line: TestLine): string[] {
     const { pc } = this;
     return line.cleanupErrors.map((error) => {
@@ -1118,15 +872,7 @@ export class ListReporter {
     });
   }
 
-  /**
-   * vitest's padded summary, shared by the live window and the final report:
-   * files, tests, model usage, the trace cache's part, run errors, start
-   * time, and elapsed time. The
-   * clock rows wait for `collected`; the final summary of a run that never got
-   * there (a config or collection failure, a failed download) counts from
-   * the launch instead, so the time it took to fail is still on record.
-   */
-  private summaryRows(final: boolean, durationMs?: number): string[] {
+  private summaryRows(final: boolean, durationMs?: number, loadWarning?: string): string[] {
     const { pc } = this;
     const files = this.fileCounters();
     const tests = this.testCounters();
@@ -1145,9 +891,11 @@ export class ListReporter {
     const cache = cacheText(pc, this.runCache);
     if (cache !== undefined) rows.push(padTitle(pc, 'Cache') + cache);
     if (final) rows.push(...this.repeatRows());
-    if (this.skippedFailures.length > 0) {
-      rows.push(padTitle(pc, 'Warnings') + pc.yellow(`${this.skippedFailures.length} skipped after failure`));
-    }
+    const warnings = [
+      ...(this.skippedFailures.length > 0 ? [`${this.skippedFailures.length} skipped after failure`] : []),
+      ...(loadWarning === undefined ? [] : [loadWarning]),
+    ];
+    rows.push(...warnings.map((warning, index) => padTitle(pc, index === 0 ? 'Warnings' : '') + pc.yellow(bounded(warning))));
     if (this.errors.length > 0) {
       const count = this.errors.length;
       rows.push(padTitle(pc, 'Errors') + pc.bold(pc.red(`${count} error${count === 1 ? '' : 's'}`)));
@@ -1171,11 +919,6 @@ export class ListReporter {
     return rows;
   }
 
-  /**
-   * The `Left out` row: how many tests each test filter left out, as its
-   * line counts them (`35 tests by affected`, `35 by affected, 3 by
-   * areas`); undefined when none did.
-   */
   private leftOutText(): string | undefined {
     const counts = [...leftOutTests(this.leftOut)].map(([name, count]) => ({ name: bounded(name), count }));
     if (counts.length === 0) return undefined;
@@ -1186,15 +929,10 @@ export class ListReporter {
     return counts.map(({ name, count }) => `${count} by ${name}`).join(', ');
   }
 
-  /**
-   * The `Repeats` row of a `--repeat-each` run: how many tests passed every
-   * run, then one line per test that did not, naming the runs that failed.
-   */
   private repeatRows(): string[] {
     const { pc } = this;
     const groups = repeatGroups(this.runs, (entry) => entry);
     if (groups.length === 0) return [];
-    // A test is listed when it missed a run: a flake first, then one the run cut short.
     const missed = groups.filter((group) => group.passed < group.runs.length).toSorted((a, b) => Number(b.unstable) - Number(a.unstable));
     const summary = repeatSummary(groups);
     return [
@@ -1203,13 +941,11 @@ export class ListReporter {
     ];
   }
 
-  /** A zero counter's label: the plain text, or the interrupt when that is why nothing is counted. */
   private emptyState(none: string, cut: string): string {
     const { pc } = this;
     return this.interrupted ? pc.yellow(`${cut} (interrupted)`) : pc.dim(none);
   }
 
-  /** Formats the running tree, summary, and keys for `room` rows under the permanent log; a compact progress paints its own rows there. */
   private renderWindow(room: number): readonly string[] {
     if (this.progress !== undefined) return this.progress.rows?.() ?? [];
     const running = [...this.pairs.values()].filter((test) => test.executing);
@@ -1222,7 +958,6 @@ export class ListReporter {
     return this.tree.render(running, this.summaryRows(false), Date.now(), room, { setup: this.inFlight, paused: this.paused(), footer });
   }
 
-  /** The running test that waits for a key, with its `paused` event. */
   private paused(): PausedTest | undefined {
     const { waiting } = this;
     if (waiting === undefined) return undefined;
@@ -1231,22 +966,11 @@ export class ListReporter {
     return test === undefined ? undefined : { test, event: waiting };
   }
 
-  /**
-   * The badge of the explored target: an exploration runs on exactly one,
-   * the one its test started on. `targets` lists every target the run
-   * selected, so the first of those is only right when it is the only one.
-   */
   private exploreBadge(): string {
     this.exploredTarget ??= [...this.pairs.values()].find((test) => test.executing)?.group.target;
     return this.badge(this.exploredTarget ?? this.targets[0] ?? '');
   }
 
-  /**
-   * One moment of an exploration. The first creates the view and, without a
-   * live window, prints the header; from then on a finished step and a
-   * finding each print at once without one, and the window shows them with
-   * one.
-   */
   private exploreProgress(progress: RunEventOf<'explore'>['progress']): void {
     if (progress.phase === 'started') {
       this.explore = new ExploreView(this.pc, progress);
@@ -1269,11 +993,6 @@ export class ListReporter {
     this.window.redraw();
   }
 
-  /**
-   * An exploration's permanent record: the header and, with a live window,
-   * the steps it was the only home of; then the findings with their
-   * evidence, and the closing assessment.
-   */
   private printExplore(): void {
     const view = this.explore;
     if (view === undefined) return;
@@ -1282,7 +1001,6 @@ export class ListReporter {
     for (const line of view.assessment()) this.print(line);
   }
 
-  /** vitest's `Failed Tests` section: a banner, then each failure with its code frame. */
   private printFailures(heading: string, failures: readonly Failure[], pages: Readonly<Record<string, string>>): void {
     const { pc } = this;
     if (failures.length === 0) return;
@@ -1299,7 +1017,6 @@ export class ListReporter {
     });
   }
 
-  /** One failure: its test, the error with a code frame, and the evidence; `page` is its trace page, once written. */
   private printFailure({ group, title, status, error, videos, failure, screenPath, appLog, skipReason }: Failure, page: string | undefined): void {
     const { pc } = this;
     this.print(`${pc.bold(pc.bgRed(status === 'skipped' ? ' SKIP ' : ' FAIL '))} ${this.named(group, title)}`);
@@ -1316,11 +1033,6 @@ export class ListReporter {
     this.printVideos(videos);
   }
 
-  /**
-   * Keeps a failure for the closing `Failed` rows. A progress view that does
-   * not wait for the run to end prints it now, before its trace page exists;
-   * the `Failed` row names the page.
-   */
   private recordFailure(failure: Failure): void {
     this.failures.push(failure);
     if (this.progress?.failureTiming !== 'immediate') return;
@@ -1329,7 +1041,6 @@ export class ListReporter {
     this.print('');
   }
 
-  /** A full-width red rule with a centered `FAIL`-style label. */
   private errorBanner(message: string): string {
     const { pc } = this;
     const label = pc.bold(pc.bgRed(` ${message} `));
@@ -1337,12 +1048,6 @@ export class ListReporter {
     return `${pc.red(before)}${label}${pc.red(after)}`;
   }
 
-  /**
-   * What the runner saw when the failure landed: the location, the nodes
-   * closest to what a failed locator asked for, what the app logged as an
-   * error, and where the trace page is (else the screen text). The message
-   * says what was asked; these lines say what was there.
-   */
   private printEvidence(failure: FailureEvidence | undefined, screenPath: string | undefined, page: string | undefined, appLog: AppLogSummary | undefined): void {
     const { pc } = this;
     const row = (label: string, text: string): void => {
@@ -1355,7 +1060,6 @@ export class ListReporter {
       for (const { label, text } of appLog.errors.shown) this.print(`   ${pc.red(`${F_CROSS} ${label}:`)} ${bounded(text)}`);
       if (appLog.errors.more !== undefined) this.print(pc.dim(`   ${appLog.errors.more}`));
     }
-    // The page tells the screen too, and every step before it.
     if (page !== undefined) {
       row('trace', bounded(page));
     } else if (screenPath !== undefined) {
@@ -1364,7 +1068,6 @@ export class ListReporter {
     }
   }
 
-  /** The `Screenshots` row: each `app.screenshot` file, so a caller never has to search the results directory. */
   private printScreenshots(): void {
     const { pc } = this;
     const shown = this.screenshots.slice(0, SHOWN_SCREENSHOTS).map((relative) =>
@@ -1375,7 +1078,6 @@ export class ListReporter {
     if (rest > 0) this.print(padTitle(pc, '') + pc.dim(`and ${rest} more (the report lists every artifact)`));
   }
 
-  /** Where to watch a failed attempt: one line per recording it kept. */
   private printVideos(videos: readonly string[]): void {
     const { pc } = this;
     for (const video of videos) {
@@ -1385,7 +1087,6 @@ export class ListReporter {
     }
   }
 
-  /** Names the user's failing line and renders a code frame around it. */
   private printFailureLocation(stack: string | undefined): void {
     const { pc } = this;
     const frame = userFrame(stack, this.projectRoot);
@@ -1396,11 +1097,6 @@ export class ListReporter {
     for (const line of codeFrame(frame, pc)) this.print(`    ${line}`);
   }
 
-  /**
-   * Run-level errors never arrive as results: they abort before, between, or
-   * after test execution. Without this the console shows only a bare exit
-   * code and the reason lives solely in report.json.
-   */
   private printErrors(): void {
     const { pc } = this;
     if (this.errors.length === 0) return;
@@ -1417,18 +1113,12 @@ export class ListReporter {
     }
   }
 
-  /**
-   * Prints the rows reporters resolved with under the summary, in the
-   * summary's layout, then the run's `Failed` rows: the runner calls this
-   * last, so they close the output.
-   */
   rows(rows: ReporterSummary): void {
     this.printBlock(rows.map((row) => padTitle(this.pc, bounded(row.label)) + bounded(row.text)));
     this.printBlock(this.closingRows);
     this.closingRows = [];
   }
 
-  /** Prints `lines`, then a blank line; nothing for none. */
   private printBlock(lines: readonly string[]): void {
     if (lines.length === 0) return;
     for (const line of lines) this.print(line);
@@ -1441,8 +1131,6 @@ export class ListReporter {
     if (event.status === 'interrupted') this.interrupted = true;
     this.window.stop();
     this.flushOutput();
-    // An interrupted or crashed run leaves files without their full result
-    // set; print what they have so nothing that ran goes unreported.
     for (const group of this.groups.values()) {
       if (!group.printed && group.lines.length > 0) this.printGroup(group);
     }
@@ -1452,33 +1140,25 @@ export class ListReporter {
     this.printFailures('Skipped After Failure', this.skippedFailures, pages);
     this.printErrors();
     this.print('');
-    for (const row of this.summaryRows(true, event.durationMs)) this.print(row);
-    // The report is for scripts, so a run names it only when it is missing: `--last-failed` reads it next.
+    for (const row of this.summaryRows(true, event.durationMs, event.systemLoad?.warning)) this.print(row);
     if (event.reportPath === undefined) this.print(padTitle(pc, 'Report') + pc.dim('(not written)'));
     const paged = Object.values(pages);
     if (paged.length > 0) {
-      // A page is `<results>/<test>/trace.md`; the row names the results directory.
       const dir = path.posix.dirname(path.posix.dirname(paged[0]!));
       this.print(padTitle(pc, 'Traces') + `${bounded(dir)}/ ${pc.dim(`(${paged.length} ${paged.length === 1 ? 'page' : 'pages'}, trace.md in each test's directory)`)}`);
     }
     this.printScreenshots();
     if (event.aiTracePath !== undefined) {
       const shown = this.displayPath(event.aiTracePath);
-      this.print(padTitle(pc, 'AI trace') + `${shown} ${pc.dim(`(open with: npx unbox-ai ${shown})`)}`);
+      this.print(padTitle(pc, 'AI trace') + `${shown} ${pc.dim('(OpenTelemetry, OTLP JSON)')}`);
     }
     this.print('');
     this.closingRows = this.failedRows(pages);
   }
 
-  /**
-   * The `Failed` rows closing the output: each failed test's location and
-   * title, its error's first line, and its trace page. Last, so a run piped
-   * through `tail` still names what broke.
-   */
   private failedRows(pages: Readonly<Record<string, string>>): string[] {
     const { pc } = this;
     return this.failures.flatMap(({ id, group, title, declaredLine, error }, index) => {
-      // The failing line when the test file itself threw, else the test's declaration.
       const line = error?.source?.file === group.file ? error.source.line : declaredLine;
       const location = `${bounded(group.file)}${line === undefined ? '' : `:${line}`}`;
       const rows = [`${padTitle(pc, index === 0 ? 'Failed' : '')}${pc.red(F_CROSS)} ${this.badge(group.target)} ${location}${this.separator}${title}`];
@@ -1493,12 +1173,6 @@ export class ListReporter {
   }
 }
 
-
-/**
- * How the reporter phrases one setup step: the verb and subject while it
- * runs (`starting service "postgres"`), and the word for its completion
- * (`ready`); a reused process says `reused` instead.
- */
 function setupWording(step: SetupStep): { verb: string; subject: string; done: string } {
   switch (step.kind) {
     case 'collect':

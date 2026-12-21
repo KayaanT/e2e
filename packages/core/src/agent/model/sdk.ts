@@ -1,12 +1,3 @@
-/**
- * AI SDK adapter. One implementation serves every provider: the
- * caller-supplied AI SDK model instance (`gateway('openai/gpt-6-luna-fast')`,
- * `openrouter(...)`, `openai('gpt-6-luna-fast')`, a local provider, a scripted test
- * model) is used as is. Everything after the model — bounded requests,
- * closed-grammar validation, usage and error translation — is
- * provider-independent.
- */
-
 import type { ModelMessage } from 'ai';
 import { providerFailureMessage, withHint } from '../../internal/errors.ts';
 import { markUnservedModel, unservedModelExplanation } from '../../internal/unserved-model.ts';
@@ -17,7 +8,7 @@ import { packageVersion } from '../../internal/package-version.ts';
 import { AgentError, isAgentError } from '../error.ts';
 import { missingCredentialError, withMissingCredentialNamed } from './missing-credential.ts';
 import { isContextOverflow } from './overflow.ts';
-import { providerHints, type ProviderModelRef } from './provider-hints.ts';
+import { providerHints } from './provider-hints.ts';
 import { withStallGuard } from './stall.ts';
 import { isToolChoiceViolation } from './tool-choice.ts';
 import {
@@ -32,23 +23,8 @@ import {
   type ModelUsage,
 } from './adapter.ts';
 
-/**
- * Provider transport retries; distinct from runner-owned model-call budget.
- *
- * Rate limits and 5xx bursts are the dominant cause of spurious agent-step
- * failures, and the SDK only retries errors the provider marked retryable,
- * honoring `retry-after` before its own exponential backoff. Raising the SDK
- * default of 2 costs nothing on a healthy provider: `timeout` below is merged
- * into the signal the retry loop waits on, so the step deadline — not the
- * attempt count — bounds the whole chain. The act loop sends the same count
- * and the same kind of timeout, so both tiers fail a flaky provider alike.
- */
 export const TRANSPORT_RETRIES = 5;
 
-/**
- * Creates the adapter for one resolved model, or fails with
- * MODEL_UNAVAILABLE naming `agentName`, the agents entry that holds none.
- */
 export function createModelAdapter(model: ResolvedModel | undefined, agentName = 'default'): ModelAdapter {
   if (model === undefined) throw missingModelError(agentName);
   const adapterVersion = packageVersion(import.meta.url, '../../../package.json', '0.0.0');
@@ -59,8 +35,6 @@ export function createModelAdapter(model: ResolvedModel | undefined, agentName =
     provenance: {
       provider: model.provider,
       model: model.id,
-      // The instance owns its transport; the report records that the endpoint
-      // is whatever the provider package was configured with.
       endpoint: 'provider-default',
       adapterVersion: `ai-sdk/${adapterVersion}`,
     },
@@ -68,20 +42,15 @@ export function createModelAdapter(model: ResolvedModel | undefined, agentName =
       const ai = await loadAiSdk();
       const { generateText, jsonSchema, Output } = ai;
       requestModel ??= withStallGuard(ai, withMissingCredentialNamed(ai, languageModel));
-      const hints = providerHints(languageModel as ProviderModelRef);
+      const hints = providerHints(languageModel);
       const images = call.images ?? [];
       const inputBound = inputUpperBound(call, call.prompt, images);
       let issue: string | undefined;
       const schema = call.schema;
-      // The policy prefix is what every judgment call of a run shares, so it
-      // is where the prompt cache is addressed; the prompt itself is one-off.
       const providerOptions = hints.providerOptions(call.providerOptions, call.system);
       const settings = {
         model: requestModel,
         instructions: hints.instructions(call.system),
-        // Text-only calls keep the plain prompt form; images require the
-        // multi-part message form, and both must carry the same instruction
-        // text in the same position relative to the system policy.
         ...(images.length === 0
           ? { prompt: call.prompt }
           : { messages: [userMessage(call.prompt, images)] }),
@@ -115,17 +84,8 @@ export function createModelAdapter(model: ResolvedModel | undefined, agentName =
           }),
         });
         finished = result;
-        // The SDK only parses `result.output` on a `stop` finish, or on a
-        // non-`tool-calls` finish with text. Otherwise the getter throws a bare
-        // `NoOutputGeneratedError` carrying no finish reason, text, or cause,
-        // so read them first: an `error` finish is thrown as a provider
-        // failure with its raw finish reason, and anything else with nothing
-        // to parse is invalid output.
         const finishReason = result.finishReason;
         const rawText = result.text;
-        // `hasParsedOutput` mirrors the AI SDK's internal condition for when
-        // the `output` getter parses (the `ai` package's dist/index.js, at
-        // the `output` getter); update it if the SDK changes that rule.
         const hasParsedOutput = finishReason === 'stop' || (finishReason !== 'tool-calls' && rawText !== '');
         if (!hasParsedOutput) {
           if (finishReason === 'error') throw errorFinish(result);
@@ -143,17 +103,11 @@ export function createModelAdapter(model: ResolvedModel | undefined, agentName =
   };
 }
 
-/**
- * Builds the one user message of a vision call: instruction text first, then
- * the image parts it refers to, so the text framing the pixels as data is read
- * before them.
- */
 function userMessage(prompt: string, images: readonly ModelImage[]): ModelMessage {
   return {
     role: 'user',
     content: [
       { type: 'text', text: prompt },
-      // A file part with an image media type, not the deprecated `image` part.
       ...images.map((image) => ({
         type: 'file' as const,
         data: image.data,
@@ -163,11 +117,6 @@ function userMessage(prompt: string, images: readonly ModelImage[]): ModelMessag
   };
 }
 
-/**
- * The bare AI SDK language model of one resolved model, for callers that
- * drive the SDK directly (the default step executor) rather than through the
- * adapter.
- */
 export function instantiateLanguageModel(model: ResolvedModel): SdkLanguageModel {
   return asSdkLanguageModel(model.model);
 }
@@ -180,7 +129,6 @@ interface UsageCarrier {
     | undefined;
 }
 
-/** The AI SDK usage fields the runner reads, structurally. */
 export interface SdkUsage {
   readonly inputTokens?: number | undefined;
   readonly outputTokens?: number | undefined;
@@ -192,11 +140,6 @@ export interface SdkUsage {
     | undefined;
 }
 
-/**
- * The prompt-cache split of one call's input, when the provider reported it.
- * Providers that cache nothing report zeros; providers that do not report the
- * split leave the fields undefined, and so does the report.
- */
 export function cacheTokenFields(
   usage: SdkUsage | undefined,
 ): { cacheReadTokens?: number; cacheWriteTokens?: number } {
@@ -224,7 +167,6 @@ function readUsage(result: UsageCarrier, inputBound: number): ModelUsage {
   };
 }
 
-/** `MODEL_PROVIDER_FAILED` for a call the provider ended on an `error` finish: whatever text came with it is not an answer. */
 function errorFinish(result: FinishedCall): AgentError {
   return new AgentError(
     'MODEL_PROVIDER_FAILED',
@@ -232,14 +174,6 @@ function errorFinish(result: FinishedCall): AgentError {
   );
 }
 
-/**
- * Per-request cost, where the provider reports one in its metadata. The
- * Vercel AI Gateway's `cost` is what it bills; BYOK routes bill the provider
- * key directly and report `cost: "0"`, so fall back to `marketCost`, the
- * list-price estimate of the same request. OpenRouter reports `usage.cost`
- * when its provider is asked to account usage. Other providers simply lack
- * the key.
- */
 export function readCost(
   metadata: Readonly<Record<string, Readonly<Record<string, unknown>>>> | undefined,
 ): number | undefined {
@@ -256,13 +190,11 @@ function parseCost(raw: unknown): number | undefined {
   return typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? cost : undefined;
 }
 
-/** The finish reasons of a model call that returned a result. */
 interface FinishedCall {
   readonly finishReason: string;
   readonly rawFinishReason?: string | undefined;
 }
 
-/** Whether an AI SDK `NoObjectGeneratedError` or `ToolChoiceViolationError` says the model refused the call. */
 export function isModelRefusal(error: unknown): boolean {
   const { NoObjectGeneratedError } = aiSdk();
   return (
@@ -271,7 +203,6 @@ export function isModelRefusal(error: unknown): boolean {
   );
 }
 
-/** `MODEL_REFUSED` naming the model and the provider's raw finish reason when it sent one. */
 export function modelRefusalError(
   model: Pick<ResolvedModel, 'provider' | 'id'>,
   rawFinishReason: string | undefined,
@@ -284,11 +215,6 @@ export function modelRefusalError(
   );
 }
 
-/**
- * Maps adapter and provider failures onto the closed agent error set. Runs
- * only after `generate` loaded the SDK, so the cached module is available for
- * the error-class checks.
- */
 function translateModelError(
   rawCause: unknown,
   issue: string | undefined,
@@ -300,8 +226,6 @@ function translateModelError(
   const cause = unwrapRetry(rawCause);
   if (finished?.finishReason === 'content-filter') return modelRefusalError(model, finished.rawFinishReason, cause);
   if (cause instanceof AgentError) return cause;
-  // Only an aborted attempt is a cancellation. A request that exceeded the
-  // remaining step budget is a timeout, which is a test failure.
   if (signal.aborted) {
     return new AgentError('CANCELLED', 'model call cancelled', { cause });
   }
@@ -319,8 +243,6 @@ function translateModelError(
       { ...(cause.text !== undefined ? { rawText: cause.text } : {}), cause },
     );
   }
-  // Too big a request is not a provider outage: the observation budget or
-  // the step is what needs to shrink, and the code says so.
   if (isContextOverflow(cause)) {
     return new AgentError(
       'CONTEXT_OVERFLOW',
@@ -344,7 +266,6 @@ function translateModelError(
   );
 }
 
-/** A marked failure (`internal/unserved-model.ts`) as the run-stopping `MODEL_UNAVAILABLE` the fixture reports once, or that error itself; undefined for any other failure. */
 export function unservedModelError(cause: unknown): AgentError | undefined {
   if (isUnservedModelError(cause)) return cause;
   const explanation = unservedModelExplanation(cause);
@@ -352,34 +273,17 @@ export function unservedModelError(cause: unknown): AgentError | undefined {
   return markUnservedModel(new AgentError('MODEL_UNAVAILABLE', explanation, { cause }), explanation);
 }
 
-/** True for an error `unservedModelError` built, in this realm or another. */
 export function isUnservedModelError(value: unknown): value is AgentError {
   return isAgentError(value) && unservedModelExplanation(value) !== undefined;
 }
 
-/**
- * The remedy a provider failure points at, when its shape names one: a
- * rejected credential, or a conversation the provider kept no state for.
- * Requires the SDK to be loaded, which every caller has done by the time a
- * provider call has failed.
- */
 export function failureHint(cause: unknown): string {
   const failure = unwrapRetry(cause);
   if (!(failure instanceof Error)) return '';
   return credentialHint(failure) || statelessHint(failure);
 }
 
-/**
- * A rejected credential is named for what it is. The model instance owns its
- * credential, read from the provider package's own variable
- * (`AI_GATEWAY_API_KEY`, `OPENROUTER_API_KEY`, ...) or passed at
- * construction, so the runner can only say that the provider refused it. A
- * call with no credential configured never gets here: `missing-credential.ts`
- * names the unset variable first.
- */
 function credentialHint(failure: Error): string {
-  // Gateways raise their own authentication error classes and a raw provider
-  // an APICallError; both carry the HTTP status, so that is what is read.
   const statusCode = (failure as { statusCode?: unknown }).statusCode;
   const rejected =
     statusCode === 401 ||
@@ -389,33 +293,17 @@ function credentialHint(failure: Error): string {
   return 'the provider rejected the credential the model instance was created with: check the variable the provider package reads, or the key passed at construction';
 }
 
-/**
- * An earlier turn referenced by item id that the provider never stored. The
- * provider hints send `store: false` to keep the conversation inline, so this
- * survives only when a caller turned storage back on or a gateway dropped the
- * option.
- */
 function statelessHint(failure: Error): string {
   if (!/not persisted when .?store.? is set to false|item with id .+ not found/i.test(failure.message)) return '';
   return 'the provider kept no earlier turn to refer back to: leave store off in the agent providerOptions (the default), or call the provider directly instead of through a gateway';
 }
 
-/**
- * Unwraps a spent transport retry chain to the attempt that actually failed,
- * because the wrapper's message names the retry reason rather than the failure.
- * A chain cut short by the deadline stays wrapped so it classifies as an abort.
- */
 function unwrapRetry(cause: unknown): unknown {
   const { RetryError } = aiSdk();
   if (!RetryError.isInstance(cause) || cause.reason === 'abort') return cause;
   return cause.lastError ?? cause;
 }
 
-/**
- * True when a provider call ended by abort or timeout rather than by a
- * provider answer, including a retry chain the deadline cut short. Requires
- * the SDK to be loaded, which every caller has done by the time a call failed.
- */
 export function isAbort(cause: unknown): boolean {
   const { RetryError } = aiSdk();
   if (RetryError.isInstance(cause) && cause.reason === 'abort') return true;

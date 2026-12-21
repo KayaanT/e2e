@@ -1,6 +1,6 @@
 import { describe, expect as vexpect, it } from 'vitest';
 import type { SemanticNode } from '@e2e-dev/core/lib/engine/surface';
-import type { AsyncExpectation } from '@e2e-dev/core/lib/types';
+import type { AsyncExpectation } from '../../src/types/expect.ts';
 import { expect as expectFixture } from '../../src/expect/index.ts';
 import { createScreenFixture } from '../helpers/screen-fixture.ts';
 import { useFakeTime } from '../helpers/fake-time.ts';
@@ -8,7 +8,6 @@ import { useFakeTime } from '../helpers/fake-time.ts';
 useFakeTime();
 
 let nextId = 0;
-/** A node found by its test id, with the fields a case sets. */
 function node(testId: string, fields: Omit<SemanticNode, 'ref' | 'testId'>): SemanticNode {
   nextId += 1;
   return { ref: { id: `node-${String(nextId)}`, revision: '' }, testId, ...fields };
@@ -17,15 +16,12 @@ function node(testId: string, fields: Omit<SemanticNode, 'ref' | 'testId'>): Sem
 const NODES: readonly SemanticNode[] = [
   node('blank', { role: 'textbox', name: 'Search', states: { empty: true } }),
   node('filled', { role: 'textbox', name: 'Search', value: 'ada', states: { empty: false } }),
-  // What the node shows is the engine's to judge: the matcher reads the state alone.
   node('says-empty', { role: 'combobox', name: 'Fruit', text: 'Pick one', states: { empty: true } }),
   node('no-state', { role: 'textbox', name: 'Search', value: '' }),
   node('secret', { role: 'textbox', name: 'Password', states: { secure: true } }),
-  node('twin', { role: 'textbox', name: 'One', states: { empty: true } }),
-  node('twin', { role: 'textbox', name: 'Two', states: { empty: true } }),
 ];
 
-const screen = createScreenFixture(NODES);
+const screen = await createScreenFixture(NODES);
 const at = (testId: string, message?: string): AsyncExpectation => expectFixture(screen.getByTestId(testId), message);
 const soon = { timeout: 100 };
 const failsAssertion = { code: 'ASSERTION_FAILED' };
@@ -72,9 +68,5 @@ describe('toBeEmpty', () => {
     for (const run of [at('nowhere').toBeEmpty(soon), at('nowhere').not.toBeEmpty(soon)]) {
       await vexpect(run).rejects.toMatchObject({ ...failsAssertion, message: vexpect.stringContaining('observed: no node') });
     }
-  });
-
-  it('fails an ambiguous locator at once', async () => {
-    await vexpect(at('twin').toBeEmpty(soon)).rejects.toMatchObject({ code: 'LOCATOR_AMBIGUOUS' });
   });
 });

@@ -85,7 +85,6 @@ describe('runDeviceFlow', () => {
     const { run, info } = flow([{ status: 'pending' }, { status: 'slow_down' }, { status: 'pending' }, { status: 'granted', value: 'tok' }], sleeps);
     await expect(run()).resolves.toBe('tok');
     expect(info()).toMatchObject({ url: 'https://x/device', userCode: 'ABCD-1234' });
-    // 5 s interval, then +5 s after slow_down.
     expect(sleeps).toEqual([5000, 5000, 10000, 10000]);
   });
 
@@ -127,7 +126,6 @@ describe('runDeviceFlow', () => {
 describe('rfc8628Flow', () => {
   const deviceCode = { device_code: 'dc', user_code: 'ABCD-1234', verification_uri: 'https://x/device', interval: 0.001 };
 
-  /** Runs the flow against a local server answering the device code request with `start` and every poll with `poll`. */
   async function login(start: Handler, poll: Handler = (_request, response) => json(response, 400, { error: 'authorization_pending' })) {
     const server = await serve((request, response) => (request.url === '/code' ? start(request, response) : poll(request, response)));
     return onFakeTimeouts(() =>
@@ -151,6 +149,14 @@ describe('rfc8628Flow', () => {
     await expect(login(start, (_request, response) => json(response, 400, null))).rejects.toMatchObject({
       code: 'FLOW_FAILED',
       message: 'Acme device login failed: 400',
+    });
+  });
+
+  it('strips terminal controls from the failure a poll answer names', async () => {
+    const start: Handler = (_request, response) => json(response, 200, deviceCode);
+    await expect(login(start, (_request, response) => json(response, 400, { error: 'invalid_client', error_description: '\u001b[2Kbad client\u0007' }))).rejects.toMatchObject({
+      code: 'FLOW_FAILED',
+      message: 'Acme device login failed: bad client\uFFFD',
     });
   });
 });

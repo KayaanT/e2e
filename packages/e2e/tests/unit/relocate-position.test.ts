@@ -1,5 +1,3 @@
-/** Positional recording: twins the description cannot tell apart resolve by place, at the same count only. */
-
 import { describe, expect, it } from 'vitest';
 import { describeAction } from '@e2e-dev/core/lib/agent/actions';
 import { describePosition, relocateDescriptor } from '@e2e-dev/core/lib/cache/relocate';

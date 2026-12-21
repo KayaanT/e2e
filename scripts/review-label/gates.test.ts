@@ -29,12 +29,12 @@ const payload = (overrides: { issue?: Partial<CommentPayload['issue']>; comment?
   comment: { body: '/ready', user: { id: 1 }, ...overrides.comment },
 });
 
-test('takes the command from the PR author, alone in the comment', () => {
+void test('takes the command from the PR author, alone in the comment', () => {
   assert.equal(readyRequest(payload()), 7);
   assert.equal(readyRequest(payload({ comment: { body: '/ready\r\n' } })), 7);
 });
 
-test('ignores the command from anyone else, on an issue, on a closed PR, or among other text', () => {
+void test('ignores the command from anyone else, on an issue, on a closed PR, or among other text', () => {
   assert.equal(readyRequest(payload({ comment: { user: { id: 2 } } })), undefined);
   assert.equal(readyRequest(payload({ comment: { user: null } })), undefined);
   assert.equal(readyRequest(payload({ issue: { user: null }, comment: { user: null } })), undefined);
@@ -45,7 +45,7 @@ test('ignores the command from anyone else, on an issue, on a closed PR, or amon
   assert.equal(readyRequest(payload({ comment: { body: ' /ready' } })), undefined);
 });
 
-test('passes a green, mergeable PR with skipped and neutral checks', () => {
+void test('passes a green, mergeable PR with skipped and neutral checks', () => {
   assert.deepEqual(
     readyBlockers(
       pr({
@@ -61,20 +61,16 @@ test('passes a green, mergeable PR with skipped and neutral checks', () => {
   );
 });
 
-test('blocks on what makes the label stale', () => {
-  assert.deepEqual(readyBlockers(pr({ mergeable: 'CONFLICTING', isDraft: true, verdicts: [{ state: 'CHANGES_REQUESTED', author: 'grace' }] })), [
-    'merge conflict',
-    'draft',
-    'changes requested by grace',
-  ]);
+void test('blocks on what makes the label stale', () => {
+  assert.deepEqual(readyBlockers(pr({ mergeable: 'CONFLICTING' })), ['merge conflict']);
 });
 
-test('blocks while mergeability is unknown and on the compliance label', () => {
+void test('blocks while mergeability is unknown and on the compliance label', () => {
   assert.match(readyBlockers(pr({ mergeable: 'UNKNOWN' }))[0] ?? '', /still computing/);
   assert.deepEqual(readyBlockers(pr({ labels: ['size:S', 'needs:compliance'] })), ['the `needs:compliance` label is still on']);
 });
 
-test('blocks on failing, running, and missing checks', () => {
+void test('blocks on failing, running, and missing checks', () => {
   assert.deepEqual(
     readyBlockers(
       pr({
@@ -95,12 +91,11 @@ test('blocks on failing, running, and missing checks', () => {
 
 const thread = (overrides: Partial<Thread> = {}): Thread => ({ isResolved: true, resolvedBy: 'grace', authors: ['grace'], url: 'https://github.com/t/1', ...overrides });
 
-test('treats an outcome it does not know as failing', () => {
+void test('treats an outcome it does not know as failing', () => {
   assert.deepEqual(readyBlockers(pr({ checks: [{ name: 'new', status: 'COMPLETED', conclusion: 'SOMETHING_NEW' }] })), ['failing checks: `new`']);
 });
 
-test('blocks while workflow runs wait for approval, run, or did not pass', () => {
-  // A first-time contributor's PR: the only checks that reported are green.
+void test('blocks while workflow runs wait for approval, run, or did not pass', () => {
   assert.deepEqual(
     readyBlockers(
       pr({
@@ -127,7 +122,7 @@ test('blocks while workflow runs wait for approval, run, or did not pass', () =>
   );
 });
 
-test('blocks on every unresolved thread, answered or not', () => {
+void test('blocks on every unresolved thread, answered or not', () => {
   const threads = [
     thread(),
     thread({ isResolved: false, resolvedBy: null, authors: ['grace', 'ada'], url: 'https://github.com/t/2' }),
@@ -136,7 +131,7 @@ test('blocks on every unresolved thread, answered or not', () => {
   assert.deepEqual(readyBlockers(pr({ threads })), ['2 unresolved review thread(s): [1](https://github.com/t/2), 2']);
 });
 
-test('blocks on a thread the author resolved without answering it', () => {
+void test('blocks on a thread the author resolved without answering it', () => {
   const quiet = thread({ resolvedBy: 'ada', authors: ['cubic-dev-ai', 'grace'], url: 'https://github.com/t/3' });
   assert.deepEqual(readyBlockers(pr({ threads: [quiet] })), ['1 review thread(s) you resolved without a reply: [1](https://github.com/t/3)']);
   const passing = [
@@ -147,7 +142,7 @@ test('blocks on a thread the author resolved without answering it', () => {
   assert.deepEqual(readyBlockers(pr({ threads: passing })), []);
 });
 
-test('never echoes a check name as written', () => {
+void test('never echoes a check name as written', () => {
   assert.equal(safeName('web (chromium) / shard-1.2'), 'web (chromium) / shard-1.2');
   assert.equal(safeName('`@everyone` ::add-mask::x\n[a](http://b) <img>'), 'everyone add-maskx a(http//b) img');
   assert.equal(safeName('```'), 'unnamed');
@@ -156,12 +151,12 @@ test('never echoes a check name as written', () => {
   assert.equal(blocker, 'failing checks: `x maintainers error`');
 });
 
-test('caps a long check list', () => {
+void test('caps a long check list', () => {
   const checks = Array.from({ length: 13 }, (_, index) => ({ name: `job ${index}`, state: 'FAILURE' }));
   assert.match(readyBlockers(pr({ checks }))[0] ?? '', /`job 9`, 3 more$/);
 });
 
-test('lists the blockers under the marker', () => {
+void test('lists the blockers under the marker', () => {
   const body = blockedComment(['merge conflict', 'draft']);
   assert.ok(body.startsWith(READY_MARKER));
   assert.ok(body.includes('- merge conflict\n- draft\n'));

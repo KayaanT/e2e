@@ -1,6 +1,6 @@
 {
   "name": "@e2e-dev/e2b",
-  "version": "0.0.3",
+  "version": "0.0.5",
   "description": "E2B sandboxes for e2e: Android on the android-16 template for mobile tests, and Chromium for web tests",
   "keywords": [
     "e2e",
@@ -59,7 +59,7 @@
     "test:unit": "vitest run tests/unit"
   },
   "peerDependencies": {
-    "@e2e-dev/mobile": ">=0.12.10 <1",
+    "@e2e-dev/mobile": ">=0.14.0 <1",
     "@e2e-dev/web": ">=0.11.0 <1",
     "e2b": ">=2.62.0 <3",
     "e2e": ">=0.15.0 <1"
@@ -75,8 +75,8 @@
   "devDependencies": {
     "@e2e-dev/mobile": "workspace:*",
     "@e2e-dev/web": "workspace:*",
-    "@types/node": "26.6.11",
-    "e2b": "2.66.0",
+    "@types/node": "26.6.12",
+    "e2b": "2.68.0",
     "e2e": "workspace:*",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
@@ -85,6 +85,6 @@
     "node": "^22.22.3 || >=24.8.0"
   },
   "dependencies": {
-    "agent-device": "0.21.44"
+    "agent-device": "0.22.6"
   }
 }

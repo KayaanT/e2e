@@ -4,24 +4,12 @@ import { StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-nativ
 const VALID_EMAIL = "tester@tester.army";
 const VALID_PASSWORD = "benchmark123";
 
-/**
- * Credential-filling variant of the flattened-AX drill: the whole login
- * screen sits inside one `accessible={true}` container, so both inputs and
- * the button merge into a single accessibility node with no testIDs. The
- * agent cannot target the email or password fields through the tree - it
- * must tap each field from vision and fill the credential into whatever
- * holds focus, then verify success from pixels alone.
- */
 export default function FlattenedLogin() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loggedIn, setLoggedIn] = useState(false);
 
-  /**
-   * Validates the credentials against the hardcoded benchmark account and
-   * moves the screen into the logged-in success state on match.
-   */
   const handleSubmit = () => {
     if (!email.includes("@")) {
       setError("Enter a valid email address");

@@ -4,18 +4,10 @@ import { Image, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 
 type AttachedPhoto = { uri: string; fileName: string };
 
-/**
- * Gates the files-on-mobile delivery path: the harness seeds the attached
- * photos into the device photo library before the run, and the agent must
- * open the system photo picker (out of process - it never appears in the
- * app's own a11y tree), select the seeded photo, and land back in the app
- * with it attached.
- */
 export default function PhotoPicker() {
   const [photo, setPhoto] = useState<AttachedPhoto | null>(null);
   const [picking, setPicking] = useState(false);
 
-  /** Opens the system photo picker and records the selected photo. */
   const handlePick = async () => {
     setPicking(true);
     try {

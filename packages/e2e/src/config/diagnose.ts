@@ -1,10 +1,3 @@
-/**
- * Turns a module loading failure into a sentence that names the fix. The
- * loader's own messages are accurate but stop at the symptom: a missing
- * package reads the same whether it was never added or just not installed,
- * and a removed export looks like a typo.
- */
-
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +6,6 @@ import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
 import { addDevDependencyCommand, detectPackageManager } from '../internal/package-manager.ts';
 import { didYouMean, suggest } from '@e2e-dev/core/lib/internal/suggest';
 
-/** The runtime exports of `e2e`; a unit test keeps this list equal to the real module. */
 export const RUNTIME_EXPORTS: readonly string[] = [
   'test',
   'describe',
@@ -21,6 +13,7 @@ export const RUNTIME_EXPORTS: readonly string[] = [
   'afterEach',
   'beforeAll',
   'afterAll',
+  'createTest',
   'defineConfig',
   'defineService',
   'expect',
@@ -33,11 +26,6 @@ export const RUNTIME_EXPORTS: readonly string[] = [
   'foldLastRun',
 ];
 
-/**
- * Exports removed from a public entry, by specifier, each with what stands in
- * for it. Consulted before the spelling and type heuristics, so a removed
- * runtime value never draws `import type` advice that fails the same way.
- */
 const REMOVED_EXPORTS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   e2e: {
     BLOCKABLE_CODES:
@@ -66,11 +54,6 @@ interface Manifest {
   readonly dependencies: ReadonlySet<string>;
 }
 
-/**
- * The message of a failed import of `importer`, extended with what to do
- * about it when the cause is one the runner recognizes. Any other cause keeps
- * its own message.
- */
 export function explainModuleError(cause: unknown, importer: string): string {
   const built = bunBuildErrors(cause);
   const message = built ?? (cause instanceof Error ? cause.message : String(cause));
@@ -78,12 +61,6 @@ export function explainModuleError(cause: unknown, importer: string): string {
   return withHint(located, moduleErrorHint(message, cause, importer));
 }
 
-/**
- * `file:line:column: message` for each error Bun's transpiler raised, one
- * per line: a `BuildMessage` keeps its position beside a message that names
- * none, and several arrive as an AggregateError of them. Undefined for any
- * other error.
- */
 function bunBuildErrors(cause: unknown): string | undefined {
   const errors: readonly unknown[] = cause instanceof AggregateError ? cause.errors : [cause];
   const lines = errors.map((error) => {
@@ -94,11 +71,6 @@ function bunBuildErrors(cause: unknown): string | undefined {
   return lines.length > 0 && lines.every((line) => line !== undefined) ? lines.join('\n') : undefined;
 }
 
-/**
- * ` (file:line)` for a SyntaxError Node.js raised linking or parsing a
- * module, which names the line only in the first line of its stack, not in
- * its message; empty for any other error.
- */
 function syntaxErrorLocation(cause: unknown, message: string): string {
   if (!(cause instanceof SyntaxError)) return '';
   const located = /^(.+?):(\d+)\n/.exec(cause.stack ?? '');
@@ -111,7 +83,6 @@ function moduleErrorHint(message: string, cause: unknown, importer: string): str
   const { code, specifier } = (cause ?? {}) as { code?: unknown; specifier?: unknown };
   if (code === 'ERR_MODULE_NOT_FOUND') {
     const missing = /Cannot find (?:package|module) '([^']+)'/.exec(message)?.[1];
-    // Bun reports an unresolved `#` import as a missing package, and names the whole specifier beside the message.
     if (missing?.startsWith('#') === true) return packageImportHint(typeof specifier === 'string' ? specifier : missing, importer);
     if (missing !== undefined && !missing.startsWith('.') && !path.isAbsolute(missing)) {
       return missingPackageHint(packageNameOf(missing), importer);
@@ -124,28 +95,23 @@ function moduleErrorHint(message: string, cause: unknown, importer: string): str
   }
   const missingExport = /The requested module '([^']+)' does not provide an export named '([^']+)'/.exec(message);
   if (missingExport !== null) return missingExportHint(missingExport[1]!, missingExport[2]!);
-  // Bun names the module's file rather than the specifier the import wrote.
   const bunMissingExport = /^Export named '([^']+)' not found in module '([^']+)'/.exec(message);
   return bunMissingExport === null ? '' : missingExportHint(ownEntrySpecifier(bunMissingExport[2]!) ?? bunMissingExport[2]!, bunMissingExport[1]!);
 }
 
-/** This package's root, where its `dist` (or, in this repository, `src`) sits. */
 const PACKAGE_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
-/** The specifier that imports `file` when it is one of e2e's entries with export advice (`e2e`, `e2e/agent`); undefined for any other file. */
 function ownEntrySpecifier(file: string): string | undefined {
   const entry = /^(?:dist|src)\/(.+)\.[jt]s$/.exec(path.relative(PACKAGE_ROOT, file).replaceAll('\\', '/'))?.[1];
   if (entry === 'index') return 'e2e';
   return entry === 'agent/public' ? 'e2e/agent' : undefined;
 }
 
-/** For a `#` import nothing resolved: where the project maps it. */
 function packageImportHint(specifier: string, importer: string): string {
   const manifest = nearestManifest(path.dirname(importer));
   return `${specifier} is a package import: map it to a file under "imports" in ${manifest?.path ?? 'the nearest package.json'}`;
 }
 
-/** `@scope/name/subpath` and `name/subpath` reduce to the package that would be installed. */
 function packageNameOf(specifier: string): string {
   const parts = specifier.split('/');
   return specifier.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]!;
@@ -193,7 +159,6 @@ function missingExportHint(specifier: string, exportName: string): string {
     : `e2e exports ${RUNTIME_EXPORTS.join(', ')}`;
 }
 
-/** The closest package.json above `dir`, read for its declared dependencies. */
 function nearestManifest(dir: string): Manifest | undefined {
   let current = dir;
   for (;;) {
@@ -205,9 +170,8 @@ function nearestManifest(dir: string): Manifest | undefined {
         const dependencies = new Set<string>();
         for (const block of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
           const section = parsed[block];
-          if (typeof section === 'object' && section !== null) {
-            for (const name of Object.keys(section)) dependencies.add(name);
-          }
+          if (typeof section !== 'object' || section === null) continue;
+          for (const name of Object.keys(section)) dependencies.add(name);
         }
         return {
           path: manifestPath,

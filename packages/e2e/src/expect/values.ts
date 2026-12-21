@@ -1,64 +1,66 @@
-/** Synchronous plain-value matchers. */
-
 import { types } from 'node:util';
-import { equals, isAsymmetric, iterableEquality, subsetEquality } from '@vitest/expect';
 import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
-import { currentAttempt } from '@e2e-dev/core/lib/expect/attempt';
-import { errorMessage, TestError } from '@e2e-dev/core/lib/internal/errors';
+import { currentAttempt } from './attempt.ts';
+import { errorMessage, hasCallerCause, TestError } from '@e2e-dev/core/lib/internal/errors';
+import { abortError, cancelledError, withAbort } from '@e2e-dev/core/lib/internal/time';
 import { testPattern } from '@e2e-dev/core/lib/internal/regexp';
 import { describeIssue, requireStandardSchema } from '@e2e-dev/core/lib/internal/standard-schema';
-import { runningSuiteHook } from '@e2e-dev/core/lib/internal/test-timeout';
+import { runningSuiteHook } from '../internal/test-timeout.ts';
 import { toTextPattern } from '@e2e-dev/core/lib/internal/text';
 import { printableUrl } from '@e2e-dev/core/lib/internal/urls';
-import type { AsymmetricMatcher, NegatedValueExpectation, PassOptions, PropertyPath, StandardSchemaV1, ValueExpectation, WebResponse } from '@e2e-dev/core/lib/types';
+import type { PassOptions, StandardSchemaV1, WebResponse } from '@e2e-dev/core/lib/types';
+import type { Class, NegatedPromisedValueExpectation, NegatedValueExpectation, PromisedValueExpectation, PropertyPath, ThrowExpectation, ValueExpectation, ValueMatcherName } from '../types/expect.ts';
+import { isRuntimeSkip } from '../internal/skip.ts';
+import { format, formatStrict, isError } from './format.ts';
+import { isCloseTo, validDigits } from './close-to.ts';
 import { withMessage } from './heading.ts';
-import { checkOptions, retry } from './retry.ts';
+import { anySignal, checkOptions, retry, track } from './retry.ts';
+import { describeExpected, isInstance, matchesThrown } from './thrown.ts';
+import { isOkStatus } from '../run/http-status.ts';
+import { collectionEquality } from './collection-equality.ts';
+import { vitestExpect } from './vitest-expect.ts';
 
 function fail(message: string): never {
   throw new TestError('ASSERTION_FAILED', message);
 }
 
-/**
- * An asymmetric matcher as it reads in a failure: `Any<Number>` and
- * `Anything` describe themselves; the rest print their name and sample,
- * `ObjectContaining {"id":1}`.
- */
-function describeMatcher(matcher: AsymmetricMatcher): string {
-  const own = (matcher as { toAsymmetricMatcher?: () => string }).toAsymmetricMatcher?.();
-  if (own !== undefined) return own;
-  const sample = (matcher as { sample?: unknown }).sample;
-  return `${matcher.toString()} ${format(sample)}`;
+function keylessEquality(actual: unknown, expected: unknown): boolean | undefined {
+  const { equals, iterableEquality } = vitestExpect();
+  if (types.isRegExp(expected) || expected instanceof URL) return equals(actual, expected);
+  return isKeylessValue(expected) ? equals(actual, expected, [iterableEquality]) : undefined;
 }
 
-function format(value: unknown): string {
-  if (typeof value === 'string') return JSON.stringify(value);
-  if (typeof value === 'bigint') return `${value}n`;
-  if (typeof value === 'function') return `[Function ${value.name || 'anonymous'}]`;
-  if (typeof value === 'symbol') return value.toString();
-  if (isAsymmetric(value)) return describeMatcher(value);
-  if (value instanceof RegExp) return String(value);
-  try {
-    const json = JSON.stringify(value, (_key, nested: unknown) => (isAsymmetric(nested) ? describeMatcher(nested) : nested));
-    if (json !== undefined) return json;
-  } catch {
-    // fall through
-  }
-  return String(value);
+function isKeylessValue(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false;
+  const builtIn = types.isDate(value) || types.isNumberObject(value) || types.isBooleanObject(value)
+    || value instanceof URLSearchParams
+    || (typeof Headers === 'function' && value instanceof Headers)
+    || (typeof FormData === 'function' && value instanceof FormData);
+  return builtIn && Object.keys(value).length === 0;
 }
 
-class ValueExpectationImpl<T> implements ValueExpectation<T> {
+type Promised<T> = PromisedValueExpectation<T> & NegatedPromisedValueExpectation<T>;
+
+class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpectation<T> {
   constructor(
     private readonly actual: T,
     private readonly negated: boolean,
-    /** The caller's label for this check, opening every failure message. */
     private readonly message: string | undefined,
+    private readonly settledBy?: 'resolves' | 'rejects',
   ) {}
 
-  get not(): NegatedValueExpectation<T> {
-    return new ValueExpectationImpl(this.actual, !this.negated, this.message);
+  get not(): ValueExpectationImpl<T> {
+    return new ValueExpectationImpl(this.actual, !this.negated, this.message, this.settledBy);
   }
 
-  /** Retries the function passed to `expect` until the assertion passes or the deadline is reached. */
+  get resolves(): Promised<Awaited<T>> {
+    return promised(this.actual, 'resolves', this.negated, this.message);
+  }
+
+  get rejects(): Promised<unknown> {
+    return promised(this.actual, 'rejects', this.negated, this.message);
+  }
+
   async toPass(options: PassOptions = {}): Promise<void> {
     const { actual: block, negated, message } = this;
     const label = `expect(...).${negated ? 'not.' : ''}toPass()`;
@@ -68,7 +70,7 @@ class ValueExpectationImpl<T> implements ValueExpectation<T> {
 
     checkOptions(label, options);
     const context = currentAttempt() ?? runningSuiteHook();
-    await retry((): unknown => block(), (result) => {
+    await retry((): unknown => Reflect.apply(block, undefined, []), (result) => {
       if ('error' in result) {
         if (negated) return { value: undefined };
         return { last: errorMessage(result.error), cause: result.error };
@@ -77,14 +79,13 @@ class ValueExpectationImpl<T> implements ValueExpectation<T> {
     }, {
       api: label,
       label,
-      timeout: options.timeout ?? context?.toPass?.timeout ?? DEFAULT_PASS_OPTIONS.timeout,
-      intervals: options.intervals ?? context?.toPass?.intervals ?? DEFAULT_PASS_OPTIONS.intervals,
+      timeout: options.timeout ?? context?.toPass.timeout ?? DEFAULT_PASS_OPTIONS.timeout,
+      intervals: options.intervals ?? context?.toPass.intervals ?? DEFAULT_PASS_OPTIONS.intervals,
       message,
       noSample: 'no try completed',
     }, context);
   }
 
-  /** Messages are thunks: formatting large values is paid only on failure. */
   private check(condition: boolean, positive: () => string, negative: () => string): void {
     if (this.negated) {
       if (condition) this.fail(negative());
@@ -106,10 +107,20 @@ class ValueExpectationImpl<T> implements ValueExpectation<T> {
   }
 
   toEqual(expected: unknown): void {
+    const { equals, iterableEquality } = vitestExpect();
     this.check(
-      equals(this.actual, expected, [iterableEquality]),
+      equals(this.actual, expected, [collectionEquality, iterableEquality]),
       () => `expected ${format(this.actual)} to equal ${format(expected)}`,
       () => `expected ${format(this.actual)} not to equal ${format(expected)}`,
+    );
+  }
+
+  toStrictEqual(expected: unknown): void {
+    const { arrayBufferEquality, equals, iterableEquality, sparseArrayEquality, typeEquality } = vitestExpect();
+    this.check(
+      equals(this.actual, expected, [collectionEquality, iterableEquality, typeEquality, sparseArrayEquality, arrayBufferEquality], true),
+      () => `expected ${formatStrict(this.actual)} to strictly equal ${formatStrict(expected)}`,
+      () => `expected ${formatStrict(this.actual)} not to strictly equal ${formatStrict(expected)}`,
     );
   }
 
@@ -121,8 +132,9 @@ class ValueExpectationImpl<T> implements ValueExpectation<T> {
     if (typeof expected !== 'object' || expected === null) {
       fail(`toMatchObject takes an object to match against, got ${format(expected)}`);
     }
+    const { equals, iterableEquality, subsetEquality } = vitestExpect();
     this.check(
-      equals(actual, expected, [iterableEquality, subsetEquality]),
+      equals(actual, expected, [collectionEquality, iterableEquality, keylessEquality, subsetEquality]),
       () => `expected ${format(actual)} to match object ${format(expected)}`,
       () => `expected ${format(actual)} not to match object ${format(expected)}`,
     );
@@ -169,9 +181,15 @@ class ValueExpectationImpl<T> implements ValueExpectation<T> {
   }
 
   toHaveLength(expected: number): void {
-    const actual = this.actual as unknown;
-    const length = (actual as { length?: unknown } | null | undefined)?.length;
-    if ((typeof actual !== 'object' && typeof actual !== 'string' && typeof actual !== 'function') || typeof length !== 'number') {
+    if (!Number.isInteger(expected) || expected < 0) {
+      throw new TestError('INVALID_ARGUMENT', `toHaveLength expected must be a non-negative integer, got ${format(expected)}`);
+    }
+    const actual: unknown = this.actual;
+    if (actual === null || (typeof actual !== 'object' && typeof actual !== 'string' && typeof actual !== 'function')) {
+      fail(`toHaveLength requires a value with a numeric length, got ${format(actual)}`);
+    }
+    const length = (actual as { length?: unknown }).length;
+    if (typeof length !== 'number') {
       fail(`toHaveLength requires a value with a numeric length, got ${format(actual)}`);
     }
     this.check(
@@ -197,8 +215,18 @@ class ValueExpectationImpl<T> implements ValueExpectation<T> {
       return;
     }
     const [value] = expected;
+    const { equals, iterableEquality } = vitestExpect();
+    const matches = found.present && equals(found.value, value, [collectionEquality, iterableEquality]);
+    if (found.privateCause) {
+      this.check(
+        matches,
+        () => `expected private property "${label}" to match`,
+        () => `expected private property "${label}" not to match`,
+      );
+      return;
+    }
     this.check(
-      found.present && equals(found.value, value, [iterableEquality]),
+      matches,
       () =>
         found.present
           ? `expected property "${label}" of ${format(this.actual)} to equal ${format(value)}, got ${format(found.value)}`
@@ -210,13 +238,14 @@ class ValueExpectationImpl<T> implements ValueExpectation<T> {
   toContain(expected: unknown): void {
     let contains: boolean;
     const actual = this.actual as unknown;
+    const collection = typeof actual === 'string' ? undefined : collectionOf(actual);
     if (typeof actual === 'string') {
       if (typeof expected !== 'string') {
         fail(`toContain on a string requires a string, got ${format(expected)}`);
       }
       contains = actual.includes(expected);
-    } else if (typeof actual === 'object' && actual !== null && Symbol.iterator in actual) {
-      contains = [...(actual as Iterable<unknown>)].some((item) => equals(item, expected, [iterableEquality]));
+    } else if (collection !== undefined) {
+      contains = hasEqualItem(collection, expected);
     } else {
       fail(`toContain requires a string or collection, got ${format(actual)}`);
     }
@@ -227,13 +256,69 @@ class ValueExpectationImpl<T> implements ValueExpectation<T> {
     );
   }
 
+  toContainEqual(expected: unknown): void {
+    const actual = this.actual as unknown;
+    const collection = collectionOf(actual);
+    if (collection === undefined) fail(`toContainEqual requires a collection, got ${format(actual)}`);
+    this.check(
+      hasEqualItem(collection, expected),
+      () => `expected ${format(actual)} to contain an item equal to ${format(expected)}`,
+      () => `expected ${format(actual)} not to contain an item equal to ${format(expected)}`,
+    );
+  }
+
+  toBeInstanceOf(expected: Class): void {
+    const actual = this.actual as unknown;
+    const name = (expected as { name?: unknown } | null | undefined)?.name;
+    const label = typeof name === 'string' && name !== '' ? name : 'the class';
+    this.check(
+      isInstance('toBeInstanceOf', actual, expected),
+      () => `expected ${formatStrict(actual)} to be an instance of ${label}`,
+      () => `expected ${formatStrict(actual)} not to be an instance of ${label}`,
+    );
+  }
+
+  toThrow(expected?: ThrowExpectation): void {
+    const wanted = describeExpected(expected);
+    const actual = this.actual as unknown;
+    const settledBy = typeof actual === 'function' && this.settledBy === 'resolves' ? undefined : this.settledBy;
+    let outcome: { readonly thrown: unknown } | { readonly returned: unknown };
+    if (settledBy === 'rejects' || (settledBy === 'resolves' && isError(actual))) {
+      outcome = { thrown: actual };
+    } else if (settledBy === 'resolves') {
+      outcome = { returned: actual };
+    } else {
+      if (typeof actual !== 'function') fail(`toThrow requires a function, got ${format(actual)}`);
+      try {
+        outcome = { returned: (actual as () => unknown)() };
+      } catch (thrown) {
+        if (isRuntimeSkip(thrown)) throw thrown;
+        outcome = { thrown };
+      }
+    }
+    if ('returned' in outcome && types.isPromise(outcome.returned)) outcome.returned.catch(() => undefined);
+    const not = this.negated ? 'not ' : '';
+    const claims = {
+      rejects: `expected the promise ${not}to reject${wanted === '' ? '' : ' with'}${wanted}`,
+      resolves: `expected the promise ${not}to resolve with${wanted === '' ? ' an error' : wanted}`,
+      call: `expected the function ${not}to throw${wanted}`,
+    };
+    const got = (): string => {
+      if (settledBy === 'rejects') return `it rejected with ${format(actual)}`;
+      if (settledBy === 'resolves') return `it resolved with ${format(actual)}`;
+      if ('thrown' in outcome) return `it threw ${format(outcome.thrown)}`;
+      if (!types.isPromise(outcome.returned)) return 'it did not throw';
+      return 'it returned a promise; for an async function use `await expect(promise).rejects.toThrow()`';
+    };
+    const failure = (): string => `${claims[settledBy ?? 'call']}, but ${got()}`;
+    this.check('thrown' in outcome && matchesThrown(outcome.thrown, expected), failure, failure);
+  }
+
   toMatch(expected: string | RegExp): void {
     const actual = this.actual as unknown;
     if (typeof actual !== 'string') {
       fail(`toMatch requires a string, got ${format(actual)}`);
     }
-    // A global or sticky RegExp keeps `lastIndex` between tests; a matcher
-    // that is polled must see the same answer for the same value every time.
     const pattern = toTextPattern(expected);
     const matches =
       pattern.kind === 'string'
@@ -262,32 +347,18 @@ class ValueExpectationImpl<T> implements ValueExpectation<T> {
     this.compareNumber('toBeLessThanOrEqual', expected, (actual) => actual <= expected, 'less than or equal to');
   }
 
-  /**
-   * Jest's rule: the difference must be under half a unit of the last kept
-   * digit, so `toBeCloseTo(60)` accepts 59.996 and rejects 59.99. Infinite
-   * values pass only when they are the same infinity.
-   */
   toBeCloseTo(expected: number, digits = 2): void {
+    requireNumber('toBeCloseTo', expected);
     const actual = this.actual as unknown;
     if (typeof actual !== 'number') fail(`toBeCloseTo requires a number, got ${format(actual)}`);
-    if (!Number.isInteger(digits) || digits < 0) {
-      fail(`toBeCloseTo digits must be a non-negative integer, got ${format(digits)}`);
-    }
-    const close =
-      actual === expected ||
-      (Number.isFinite(actual) && Number.isFinite(expected) && Math.abs(actual - expected) < 10 ** -digits / 2);
+    if (!validDigits(digits)) fail(`toBeCloseTo digits must be a non-negative integer, got ${format(digits)}`);
     this.check(
-      close,
+      isCloseTo(actual, expected, digits),
       () => `expected ${actual} to be close to ${expected} (${digits} digits)`,
       () => `expected ${actual} not to be close to ${expected} (${digits} digits)`,
     );
   }
 
-  /**
-   * Validates synchronously: a matcher returns before anything could await
-   * it. The output is the schema's (defaults applied, transforms run); a
-   * negated check returns nothing, as its type says.
-   */
   toMatchSchema<Schema extends StandardSchemaV1>(schema: Schema): StandardSchemaV1.InferOutput<Schema> {
     requireStandardSchema(schema, 'toMatchSchema schema');
     const result = schema['~standard'].validate(this.actual);
@@ -303,29 +374,22 @@ class ValueExpectationImpl<T> implements ValueExpectation<T> {
       () => `expected ${format(this.actual)} to match the schema:\n${(result.issues ?? []).map((issue) => `- ${describeIssue(issue)}`).join('\n')}`,
       () => `expected ${format(this.actual)} not to match the schema`,
     );
-    // One implementation serves the positive, negated, and soft forms, so the output is cast to the caller's type.
-    return (this.negated || result.issues !== undefined ? undefined : result.value) as StandardSchemaV1.InferOutput<Schema>;
+    return this.negated || result.issues !== undefined ? undefined : result.value;
   }
 
-  /**
-   * A status from 200 to 299, with `status` and `url` read once each. A value
-   * that is not a response fails negated too, like the number matchers, and
-   * the message names only its kind: a look-alike object may hold a URL with
-   * a token, or getters.
-   */
   toBeOK(): void {
     const fields = responseFields(this.actual);
     if (fields === undefined) this.fail(`toBeOK requires a response, got ${kindOf(this.actual)}`);
     const { status, url } = fields;
     this.check(
-      status >= 200 && status <= 299,
+      isOkStatus(status),
       () => `expected a 2xx status, got ${status}${responseSource(url)}`,
       () => `expected a status outside 2xx, got ${status}${responseSource(url)}`,
     );
   }
 
-  /** The one body of the four ordering matchers: a number on the left, a phrase for the message. */
   private compareNumber(name: string, expected: number, holds: (actual: number) => boolean, phrase: string): void {
+    if (typeof expected !== 'bigint') requireNumber(name, expected);
     const actual = this.actual as unknown;
     if (typeof actual !== 'number') fail(`${name} requires a number, got ${format(actual)}`);
     this.check(
@@ -336,10 +400,12 @@ class ValueExpectationImpl<T> implements ValueExpectation<T> {
   }
 }
 
-/**
- * The two fields toBeOK reads of a `WebResponse`, each read once, `url` only
- * after `status` is a number; `undefined` when either is missing or mistyped.
- */
+function requireNumber(name: string, expected: unknown): void {
+  if (typeof expected !== 'number') {
+    throw new TestError('INVALID_ARGUMENT', `${name} expected must be a number, got ${format(expected)}`);
+  }
+}
+
 function responseFields(value: unknown): Pick<WebResponse, 'status' | 'url'> | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
   const { status } = value as { status?: unknown };
@@ -348,34 +414,135 @@ function responseFields(value: unknown): Pick<WebResponse, 'status' | 'url'> | u
   return typeof url === 'string' ? { status, url } : undefined;
 }
 
-/** A value's kind for a message that must not print the value itself. */
 function kindOf(value: unknown): string {
   if (value === null || value === undefined) return String(value);
   if (typeof value === 'object') return 'an object without a numeric status and a string url';
   return `a ${typeof value}`;
 }
 
-/** ` from <origin><path>` of an http(s) URL, never its credentials, query, or fragment; nothing for any other URL. */
 function responseSource(url: string): string {
   const protocol = URL.canParse(url) ? new URL(url).protocol : undefined;
   return protocol === 'http:' || protocol === 'https:' ? ` from ${printableUrl(url)}` : '';
 }
 
-/**
- * Walks `keys` into `value`; `present` says whether the whole path resolved.
- * A primitive on the way is read through its wrapper object, as Jest does,
- * so a string has its `length` and indices; `null` and `undefined` have no
- * properties.
- */
-function lookup(value: unknown, keys: readonly (string | number)[]): { present: boolean; value: unknown } {
+function lookup(value: unknown, keys: readonly (string | number)[]): { present: boolean; value: unknown; privateCause: boolean } {
   let current: unknown = value;
+  let privateCause = false;
   for (const key of keys) {
-    if (current === null || current === undefined) return { present: false, value: undefined };
-    const holder: object = Object(current);
-    if (!(key in holder)) return { present: false, value: undefined };
+    if (current === null || current === undefined) return { present: false, value: undefined, privateCause };
+    const holder = Object(current) as object;
+    if (!(key in holder)) return { present: false, value: undefined, privateCause };
+    if (key === 'cause' && hasCallerCause(holder)) privateCause = true;
     current = (holder as Record<string | number, unknown>)[key];
   }
-  return { present: true, value: current };
+  return { present: true, value: current, privateCause };
+}
+
+function collectionOf(value: unknown): Iterable<unknown> | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const iterate: unknown = (value as { [Symbol.iterator]?: unknown })[Symbol.iterator];
+  if (typeof iterate !== 'function') return undefined;
+  return { [Symbol.iterator]: () => Reflect.apply(iterate, value, []) as Iterator<unknown> };
+}
+
+function hasEqualItem(collection: Iterable<unknown>, expected: unknown): boolean {
+  const { equals, iterableEquality } = vitestExpect();
+  for (const item of collection) {
+    if (equals(item, expected, [collectionEquality, iterableEquality])) return true;
+  }
+  return false;
+}
+
+const VALUE_MATCHERS = {
+  toBe: true,
+  toEqual: true,
+  toStrictEqual: true,
+  toMatchObject: true,
+  toBeTruthy: true,
+  toBeFalsy: true,
+  toBeNull: true,
+  toBeUndefined: true,
+  toBeDefined: true,
+  toHaveLength: true,
+  toHaveProperty: true,
+  toContain: true,
+  toContainEqual: true,
+  toMatch: true,
+  toBeGreaterThan: true,
+  toBeGreaterThanOrEqual: true,
+  toBeLessThan: true,
+  toBeLessThanOrEqual: true,
+  toBeCloseTo: true,
+  toBeInstanceOf: true,
+  toThrow: true,
+  toMatchSchema: true,
+  toBeOK: true,
+} satisfies Record<ValueMatcherName, true>;
+
+export const VALUE_MATCHER_NAMES = Object.keys(VALUE_MATCHERS) as ValueMatcherName[];
+
+export type ValueMatcher = (this: unknown, ...args: unknown[]) => unknown;
+
+async function settled(
+  actual: unknown,
+  kind: 'resolves' | 'rejects',
+  message: string | undefined,
+  signal: AbortSignal | undefined,
+): Promise<{ readonly settledWith: unknown }> {
+  if (signal?.aborted === true) {
+    if (types.isPromise(actual)) {
+      try {
+        void Promise.prototype.then.call(actual, undefined, () => undefined);
+      } catch {
+      }
+    }
+    throw abortError(signal, cancelledError);
+  }
+  const then: unknown = (actual as { then?: unknown } | null | undefined)?.then;
+  if (typeof then !== 'function') {
+    throw new TestError('INVALID_ARGUMENT', `expect(...).${kind} requires a promise, got ${format(actual)}`);
+  }
+  const adopted = new Promise<unknown>((resolve, reject) => void Reflect.apply(then, actual, [resolve, reject]));
+  const settling = adopted.then(
+    (value) => ({ value }),
+    (error: unknown) => ({ error }),
+  );
+  const outcome = await (signal === undefined ? settling : withAbort(settling, signal, cancelledError));
+  // oxlint-disable-next-line typescript/only-throw-error -- the attempt runner must receive the original skip verdict
+  if ('error' in outcome && isRuntimeSkip(outcome.error)) throw outcome.error;
+  if (kind === 'resolves') {
+    if ('value' in outcome) return { settledWith: outcome.value };
+    fail(withMessage(message, `expected the promise to resolve, but it rejected with ${format(outcome.error)}`));
+  }
+  if ('error' in outcome) return { settledWith: outcome.error };
+  fail(withMessage(message, `expected the promise to reject, but it resolved with ${format(outcome.value)}`));
+}
+
+function promised<T>(
+  actual: unknown,
+  kind: 'resolves' | 'rejects',
+  negated: boolean,
+  message: string | undefined,
+): Promised<T> {
+  const matchers = Object.fromEntries(
+    VALUE_MATCHER_NAMES.map((name) => [
+      name,
+      (...args: unknown[]) =>
+        track(`expect(...).${kind}.${negated ? 'not.' : ''}${name}(...)`, async (trackSignal) => {
+          const signal = anySignal([trackSignal, (currentAttempt() ?? runningSuiteHook())?.budget.signal]);
+          const { settledWith } = await settled(actual, kind, message, signal);
+          if (signal?.aborted === true) throw abortError(signal, cancelledError);
+          const expectation = new ValueExpectationImpl(settledWith, negated, message, kind);
+          return (expectation[name] as ValueMatcher).apply(expectation, args);
+        }),
+    ]),
+  );
+  return {
+    ...matchers,
+    get not() {
+      return promised<T>(actual, kind, !negated, message);
+    },
+  } as Promised<T>;
 }
 
 export function createValueExpectation<T>(actual: T, message?: string): ValueExpectation<T> {

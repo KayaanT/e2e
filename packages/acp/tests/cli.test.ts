@@ -13,7 +13,6 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const agentScript = fileURLToPath(new URL('./fixtures/scripted-agent.ts', import.meta.url));
 const password = 'acp-secret-test-value';
 const pass = { call: 'complete_step', args: { status: 'passed', summary: 'done' } };
-/** What the scripted agent does for each step, keyed by the step's text. */
 const SCRIPT = {
   'Step: Add a todo named Buy milk.': [
     { call: 'type', on: 'textbox "New todo"', args: { value: 'Buy milk' } },
@@ -55,7 +54,6 @@ describe('acp executor through the built CLI and real Chromium', () => {
   const runs: { status: Map<string, string>; prompts: string[]; log: string }[] = [];
   let artifacts: string[] = [];
 
-  /** One `e2e run`: the tests' statuses, the prompts the agent received, and its whole log, tool results included. */
   async function run(): Promise<{ status: Map<string, string>; prompts: string[]; log: string }> {
     const log = join(directory, `agent-${runs.length}.jsonl`);
     let output = '';
@@ -89,7 +87,7 @@ describe('acp executor through the built CLI and real Chromium', () => {
       const login = (request.url ?? '').startsWith('/login');
       response.end(
         login
-          ? `<!doctype html><html><body><h1>Login</h1><label>Name<input id="name"></label><label>Password<input id="password" type="password"></label><button id="go">Sign in</button><p role="status" id="status"></p><script>document.getElementById("go").onclick = () => { document.getElementById("status").textContent = document.getElementById("password").value === ${JSON.stringify(password)} ? "Hello " + document.getElementById("name").value : "Invalid password"; };</script></body></html>`
+          ? `<!doctype html><html><body><h1>Login</h1><label>Name<input id="name"></label><label>Password<input id="password" type="password"></label><button id="go">Sign in</button><p role="status" id="status"></p><script>document.getElementById("go").onclick = () => { document.getElementById("status").textContent = document.getElementById("password").value === decodeURIComponent("${encodeURIComponent(password)}") ? "Hello " + document.getElementById("name").value : "Invalid password"; };</script></body></html>`
           : '<!doctype html><html><body><h1>Todos</h1><label>New todo<input id="name"></label><button id="add">Add</button><ul id="list"></ul><script>document.getElementById("add").onclick = () => { const li = document.createElement("li"); li.textContent = document.getElementById("name").value; document.getElementById("list").appendChild(li); };</script></body></html>',
       );
     });
@@ -121,14 +119,14 @@ describe('acp executor through the built CLI and real Chromium', () => {
       join(directory, 'acp.e2e.ts'),
       [
         'import { test, expect, credentials } from "e2e";',
-        'test("todo flow", async ({ app, screen, agent }) => {',
-        '  await app.open("/todos");',
+        'test("todo flow", async ({ screen, agent }) => {',
+        '  await screen.navigate("/todos");',
         '  await agent.act("Add a todo named Buy milk.");',
         '  await expect(screen.getByText("Buy milk")).toBeVisible();',
         '  await agent.assert("The list shows Buy milk.");',
         '});',
         'test("secret login", async ({ app, screen, agent }) => {',
-        '  await app.open("/login");',
+        '  await screen.navigate("/login");',
         '  await agent.act("Sign in as Ada.", { params: { password: credentials.user("admin").password } });',
         '  await expect(screen.getByRole("status")).toHaveText("Hello Ada");',
         '});',
@@ -162,7 +160,6 @@ describe('acp executor through the built CLI and real Chromium', () => {
     expect(runs[1]?.status.get('todo flow')).toBe('passed');
     expect(runs[1]?.status.get('secret login')).toBe('passed');
     expect(runs[1]?.prompts.some((prompt) => prompt.includes('Step:'))).toBe(false);
-    // Assertions are never cached: they still reach the agent.
     expect(runs[1]?.prompts.some((prompt) => prompt.includes('Assertion: The list shows Buy milk.'))).toBe(true);
   });
 });

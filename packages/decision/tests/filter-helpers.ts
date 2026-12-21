@@ -11,7 +11,6 @@ type Decider = Extract<DecisionModel, { doDecide: unknown }>;
 type DecideCall = Parameters<Decider['doDecide']>[0];
 type DecideResult = Awaited<ReturnType<Decider['doDecide']>>;
 
-/** One decide call as the model saw it: the JSON state, each question's instructions by id, the signal, and the provider options. */
 export interface DecideRequest {
   readonly state: unknown;
   readonly instructions: Readonly<Record<string, string>>;
@@ -19,13 +18,6 @@ export interface DecideRequest {
   readonly providerOptions: DecideCall['providerOptions'];
 }
 
-/**
- * A scripted decision model: answers every boolean question with the
- * probability `resolve` gives its instructions, and records each call. Each
- * call first awaits `before`, given its index from 0 and its request; a
- * throw there fails the call. Each answer reports `inputTokens` and, when
- * given, `providerMetadata`, or what it returns for the call's index.
- */
 export function scriptedJudge(
   resolve: (instructions: string) => number,
   before?: (call: number, request: DecideRequest) => void | Promise<void>,
@@ -52,7 +44,6 @@ export function scriptedJudge(
   return { model, requests };
 }
 
-/** Runs git in `cwd` with the user's and the system's config shut out. */
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', ['-c', 'commit.gpgsign=false', '-c', 'init.defaultBranch=main', ...args], {
     cwd,
@@ -69,7 +60,6 @@ function git(cwd: string, ...args: string[]): string {
   }).trim();
 }
 
-/** Writes `files`, by path relative to `root`. */
 function writeFiles(root: string, files: Readonly<Record<string, string>>): void {
   for (const [relative, content] of Object.entries(files)) {
     const absolute = path.join(root, relative);
@@ -78,7 +68,6 @@ function writeFiles(root: string, files: Readonly<Record<string, string>>): void
   }
 }
 
-/** A repository holding a change, and where its e2e project is. */
 export interface ChangedRepo {
   readonly root: string;
   readonly projectRoot: string;
@@ -86,12 +75,6 @@ export interface ChangedRepo {
   readonly files: readonly string[];
 }
 
-/**
- * A repository in the temp directory with `base` committed and `change`
- * committed over it, as a branch's commits are, both by repository-relative
- * path, removed when the test finishes. The e2e project is at the root, or at `project`
- * inside it; `config` is set in the repository's own git config.
- */
 export function changedRepo(
   base: Readonly<Record<string, string>>,
   change: Readonly<Record<string, string>>,
@@ -111,16 +94,13 @@ export function changedRepo(
   return { root, projectRoot: path.join(root, project), base: baseCommit, files: Object.keys(change).toSorted() };
 }
 
-/** Commits every change in `repo` on top of what it has committed. */
 export function commitAll(repo: ChangedRepo): void {
   git(repo.root, 'add', '--all');
   git(repo.root, 'commit', '--quiet', '-m', 'change');
 }
 
-/** A secret every context's `redact` replaces. */
 export const SECRET = 'sk-test-4f9c2b7e1d';
 
-/** A filter context for `repo`, whose run loaded `configFile` (repository-relative) when given; `log` lines land in `logs`. */
 export function filterContext(repo: ChangedRepo, configFile?: string): { context: TestFilterContext; logs: string[] } {
   const logs: string[] = [];
   const context: TestFilterContext = {
@@ -136,12 +116,10 @@ export function filterContext(repo: ChangedRepo, configFile?: string): { context
   return { context, logs };
 }
 
-/** The candidate for the test at `titlePath` in `file`, with the id the runner gives it. */
 export function candidate(file: string, ...titlePath: string[]): TestFilterCandidate {
   return { id: `${file}::${titlePath.join('::')}`, file, titlePath, tags: [] };
 }
 
-/** `test` with its session saved by the setup test in `setupFile`. */
 export function withSetup(test: TestFilterCandidate, setupFile: string): TestFilterCandidate {
   return { ...test, setupFile };
 }

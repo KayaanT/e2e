@@ -1,0 +1,261 @@
+---
+title: Service
+description: "Jalankan dependensi yang dibutuhkan aplikasi Anda, seperti API email, provider OAuth, atau database, sebelum aplikasi berjalan, lalu gunakan di tes Anda."
+---
+
+Service adalah dependensi yang dibutuhkan aplikasi Anda, seperti API email,
+provider OAuth, atau database. Saat Anda menjalankan `e2e run` atau
+`e2e explore`, setiap service dimulai sebelum perintah aplikasi dan berhenti
+di akhir eksekusi. Service juga dimulai di
+[`e2e mcp`](#services-in-e2e-mcp).
+
+## Definisikan service
+
+Di `defineService`, gunakan async generator untuk `start`. Mulai dependensi
+sebelum `yield`, hasilkan objek yang dibutuhkan konfigurasi dan tes, lalu
+letakkan proses pembersihan setelah `yield`. Teruskan `signal` ke semua yang
+Anda mulai atau hentikan agar proses berhenti menunggu ketika startup
+dibatalkan atau [batas waktu](#timeouts-and-cancellation) habis.
+
+```ts title="services/email.ts" expandable
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { text } from 'node:stream/consumers';
+import { setTimeout } from 'node:timers/promises';
+import { defineService } from 'e2e';
+
+type Email = {
+  to: string;
+  subject: string;
+};
+
+export const email = defineService({
+  async *start({ signal }) {
+    const emails: Email[] = [];
+
+    const server = createServer(async (request, response) => {
+      emails.push(JSON.parse(await text(request)));
+      response.end();
+    });
+
+    server.listen({ port: 0, host: '127.0.0.1', signal });
+
+    await once(server, 'listening', { signal });
+
+    const serverAddress = server.address();
+
+    if (serverAddress === null || typeof serverAddress === 'string') {
+      throw new Error('The email server has no TCP address.');
+    }
+
+    const received = (address: string) => emails.filter((message) => message.to === address);
+
+    yield {
+      url: `http://127.0.0.1:${serverAddress.port}`,
+      createInbox: () => ({ address: `${randomUUID()}@example.com` }),
+      received,
+      waitForEmail: async (address: string, { subject }: { subject: RegExp }) => {
+        for (let attempt = 0; attempt < 100; attempt++) {
+          const match = received(address).find((message) => subject.test(message.subject));
+
+          if (match !== undefined) {
+            return match;
+          }
+
+          await setTimeout(100);
+        }
+
+        throw new Error(`no email to ${address} with a subject matching ${subject} arrived within 10 seconds`);
+      },
+    };
+
+    server.close();
+
+    await once(server, 'close');
+  },
+});
+```
+
+## Teruskan service ke aplikasi
+
+Tambahkan service di bawah `services` pada konfigurasi Anda, lalu teruskan
+alamatnya ke aplikasi dari fungsi `env`:
+
+```ts title="e2e.config.ts"
+import { defineConfig } from 'e2e';
+import { web } from '@e2e-dev/web';
+import { email } from './services/email.ts';
+
+export default defineConfig({
+  projectId: 'dev.example.signup',
+  services: { email },
+  targets: [
+    {
+      name: 'web',
+      engine: web(),
+      app: {
+        url: 'http://127.0.0.1:0',
+        command: {
+          executable: 'node',
+          args: ['app/server.mjs'],
+          env: async ({ services }) => ({
+            PORT: '{port}',
+            EMAIL_API_URL: services.email.url,
+          }),
+        },
+      },
+    },
+  ],
+});
+```
+
+Service dimulai sesuai urutan key di `services` dan berhenti dengan urutan
+terbalik.
+
+Fungsi `env` dipanggil satu kali per eksekusi, setelah service dimulai dan
+sebelum perintah aplikasi apa pun dimulai. Untuk aturan `env` lainnya, lihat
+[`command`](/reference/config#command) di referensi konfigurasi.
+
+Gunakan [`defineConfig`](/reference/config#defineconfig) sebagai ganti
+`satisfies E2EConfig` di sini agar `services` di dalam `env` diberi tipe dari
+konfigurasi Anda.
+
+## Gunakan service di tes
+
+Teruskan tipe konfigurasi Anda ke `test.extend` untuk memberi tipe pada
+fixture `services`:
+
+```ts title="tests/fixtures.ts"
+import { test as base } from 'e2e';
+import type config from '../e2e.config.ts';
+
+export const test = base.extend<{}, {}, typeof config>({});
+```
+
+Anda dapat memakai `services` di tes, hook, dan fixture dengan scope apa pun:
+
+```ts title="tests/signup.e2e.ts"
+import { expect } from 'e2e';
+import { test } from './fixtures.ts';
+
+test('signing up sends one welcome email', async ({ screen, services }) => {
+  const inbox = await services.email.createInbox();
+
+  await screen.navigate('/');
+  await screen.getByRole('textbox', { name: 'Email' }).fill(inbox.address);
+  await screen.getByRole('button', { name: 'Sign up' }).click();
+
+  const email = await services.email.waitForEmail(inbox.address, { subject: /welcome/i });
+
+  expect(email.subject).toContain('Welcome');
+  expect(await services.email.received(inbox.address)).toHaveLength(1);
+});
+```
+
+Setiap worker mendapat salinan data yang di-yield. Fungsi apa pun yang Anda
+yield menjadi fungsi async di tes, sehingga `services.email.createInbox()`
+mengembalikan promise. Saat tes memanggilnya, proses yang memulai service
+menjalankan fungsi yang sebenarnya dan mengirim kembali salinan hasilnya.
+Proses itu adalah proses runner di `e2e run` dan server di `e2e mcp`.
+
+Di `e2e run` dan `e2e explore`, semua worker berbagi instance service yang
+sama, sehingga satu tes dapat melihat email yang dikirim oleh tes lain. Jika
+Anda mereset service bersama di antara tes (misalnya menghapus semua email di
+`afterEach`), Anda juga menghapus data untuk tes yang berjalan di worker lain
+pada saat yang sama. Sebagai gantinya, minta service memberi setiap tes ID
+unik dan pisahkan data setiap tes berdasarkan ID itu. Pada tes di atas,
+`createInbox()` mengembalikan inbox dengan alamat unik, dan tes hanya membaca
+email yang dikirim ke alamat tersebut.
+
+## Gunakan service pada tool agent
+
+Tool agent juga dapat memanggil service. Jadikan entri `tools` sebagai fungsi
+yang menerima `{ services }`, seperti dijelaskan
+di bagian [Gunakan service dari tool](/tools#use-a-service-from-a-tool).
+
+## Apa yang dapat di-yield service
+
+Yield objek biasa dengan bentuk apa pun. Data di dalamnya disalin dengan
+[`v8.serialize`](https://nodejs.org/api/v8.html#v8serializevalue). Yang
+berfungsi di dalamnya:
+
+- Objek biasa, array, map, dan set dapat bersarang pada kedalaman berapa pun.
+- String, angka, boolean, bigint, `null`, `undefined`, tanggal, ekspresi
+  reguler, error bawaan (seperti `TypeError`), `ArrayBuffer`, dan typed array
+  (seperti `Buffer`) mempertahankan tipenya.
+- Fungsi dapat muncul pada kedalaman berapa pun di objek biasa dan array,
+  tetapi tidak di dalam map atau set.
+
+Nilai lain ditolak. Jika Anda memiliki instance class kustom, ambil data dan
+fungsi yang dibutuhkan tes ke dalam objek biasa.
+
+Dengan `defineService`, sebagian besar nilai yang ditolak berupa error tipe
+(seperti `URL`, `Promise`, fungsi yang menerima callback, atau fungsi di dalam
+`Map` atau `Set`). Instance class yang hanya memiliki field data atau instance
+subclass `Error` buatan Anda tetap lolos pemeriksaan tipe (TypeScript
+membandingkan bentuk, bukan class), tetapi eksekusi gagal dengan
+`INVALID_SERVICE_VALUE` saat dimulai.
+
+Fungsi yang di-yield berjalan dengan `this` bernilai `undefined`. Jika sebuah
+metode bergantung pada `this`, bungkus dalam arrow function (seperti
+`sent: () => inbox.sent()`). Saat Anda memanggil fungsi service di tes,
+argumen dan nilai kembaliannya dapat berupa tipe data apa pun di atas, tetapi
+tidak boleh berisi fungsi.
+
+## Batas waktu dan pembatalan
+
+Service yang lambat saat dimulai atau dihentikan mungkin memerlukan waktu lebih
+lama. Atur batas waktu dalam milidetik pada objek yang diberikan ke
+`defineService`:
+
+- `startupTimeout`: waktu maksimum bagi `start` untuk mencapai `yield`.
+  Bawaannya 60 detik.
+- `shutdownTimeout`: waktu maksimum bagi kode setelah `yield` untuk selesai.
+  Bawaannya 10 detik.
+
+Startup dibatalkan ketika:
+
+- Ctrl+C ditekan di `e2e run`, `e2e explore`, atau `e2e mcp`.
+- Panggilan `open_session` dibatalkan di `e2e mcp` dan tidak ada sesi lain
+  yang menunggu service yang sama.
+
+Saat startup dibatalkan atau batas waktunya habis, `signal` yang diteruskan ke
+`start` akan dibatalkan. Lihat
+[`ServiceStartContext`](/reference/config#services) untuk daftar lengkapnya.
+
+## Saat service gagal
+
+[Referensi error](/reference/errors#runner-codes) mencantumkan kode kegagalan:
+
+- `SERVICE_START_FAILED`: e2e menghentikan service yang sudah dimulai. Eksekusi
+  gagal, atau `e2e mcp` menggagalkan `open_session`.
+- `INVALID_SERVICE_VALUE`: lihat [apa yang dapat di-yield service](#what-a-service-can-yield).
+- `SERVICE_STOP_FAILED`: eksekusi gagal dengan error pembersihan. Di `e2e mcp`,
+  ringkasan penutupan sesi terakhir menyertakannya sebagai baris pembersihan.
+
+## Service di e2e mcp
+
+`e2e mcp` memulai service milik file konfigurasi saat sesi pertama pada file
+itu dibuka dan menghentikannya saat sesi terakhir ditutup. Semua sesi pada
+file itu berbagi service tersebut. Jika Anda mengedit konfigurasi saat sesi
+pada file itu masih terbuka, service yang berjalan tidak berubah. Perubahan
+Anda pada service berlaku setelah sesi terakhir pada file itu ditutup dan
+sesi baru dibuka.
+
+## Jalankan emulator API lokal
+
+Anda dapat menjalankan paket apa pun yang meniru API pihak ketiga sebagai
+service. Lihat [emulate](/integrations/emulate) untuk contoh menggunakan
+Resend, GitHub, Stripe, Google, Twilio, Slack, dan provider AI.
+
+## Selanjutnya
+
+<CardGroup cols={2}>
+  <Card title="Menulis fixture" icon="puzzle-piece" href="/fixtures">
+    Siapkan data tes sebelum setiap tes dan bersihkan setelahnya.
+  </Card>
+  <Card title="Referensi konfigurasi" icon="code" href="/reference/config#services">
+    Key `services` dan fungsi `env`.
+  </Card>
+</CardGroup>

@@ -1,10 +1,3 @@
-/**
- * Playground app for dogfooding the e2e runner. No dependencies. The pages
- * live under `pages/` by group; this file serves them, the API, and the
- * cookie session. Any other path goes to the routes of the tests ported from
- * Playwright (`playwright/`).
- */
-
 import { createServer } from 'node:http';
 import { layout } from './layout.mjs';
 import { pages } from './pages/index.mjs';
@@ -23,7 +16,6 @@ function parseCookies(request) {
   );
 }
 
-/** One page's document: its content rendered for `request`, in the shared layout. */
 function render(path, request = {}) {
   const { title, body } = pages[path](request);
   return layout(title, body);

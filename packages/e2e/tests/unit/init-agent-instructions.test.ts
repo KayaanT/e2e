@@ -11,7 +11,6 @@ const CLAUDE_LINE = 'End-to-end tests use e2e; read .claude/skills/e2e/SKILL.md 
 
 const NOTHING = { writes: [], fallbacks: [], links: [], obstacles: [] };
 
-/** Whether this host lets the tests create symlinks; Windows needs a privilege for them. */
 const symlinks = ((): boolean => {
   const probe = mkdtempSync(path.join(os.tmpdir(), 'e2e-init-symlink-'));
   try {
@@ -25,12 +24,10 @@ const symlinks = ((): boolean => {
   }
 })();
 
-/** A read-only file stops nobody as root, and Windows has no such mode. */
 const modes = process.platform !== 'win32' && process.getuid?.() !== 0;
 
 let dir: string;
 
-/** Puts a skill file where an earlier init, or this run's install, leaves it. */
 function installSkill(...locations: string[]): void {
   for (const location of locations) {
     mkdirSync(path.join(dir, location, 'e2e'), { recursive: true });
@@ -42,7 +39,6 @@ function write(file: string, content: string): void {
   writeFileSync(path.join(dir, file), content);
 }
 
-/** Plans for `skillDirs` and applies the writes, as init does after the confirmation. */
 function run(skillDirs: readonly string[] = BOTH): ReturnType<typeof planAgentInstructions> {
   const plan = planAgentInstructions(dir, skillDirs, []);
   writeAgentInstructions(plan);
@@ -232,7 +228,6 @@ describe('planAgentInstructions', () => {
     installSkill('.agents/skills');
     execFileSync('mkfifo', [path.join(dir, 'pipe')]);
     symlinkSync('pipe', path.join(dir, 'AGENTS.md'));
-    // In a child, so a read that blocks on the pipe fails here instead of hanging the suite.
     const planner = new URL('../../src/cli/init/agent-instructions.ts', import.meta.url).href;
     const script = `import { planAgentInstructions } from ${JSON.stringify(planner)};
       console.log(JSON.stringify(planAgentInstructions(${JSON.stringify(dir)}, ['.agents/skills'], [])));`;

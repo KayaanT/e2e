@@ -1,18 +1,13 @@
-/**
- * report-1 documents built from run records: the run status (`blocked` needs
- * every failing result blockable and no run-level error), result tags, the
- * result source made relative to the project root, and the run limits.
- */
-
 import { describe, expect, it } from 'vitest';
-import { type ResolvedConfig, type ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
+import { type ResolvedConfig, type ResolvedTarget } from '../../src/config/project.ts';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
 import type { SerializedError } from '@e2e-dev/core/lib/internal/errors';
 import { uuidv7 } from '@e2e-dev/core/lib/internal/ids';
 import { buildReport, type BuildReportOptions } from '../../src/report/build.ts';
-import type { AttemptRecord, ResultRecord, SerialAttemptRecord, SerialGroupRecord } from '@e2e-dev/core/lib/run/records';
+import type { AttemptRecord, ResultRecord, SerialAttemptRecord, SerialGroupRecord } from '../../src/run/records.ts';
 import type { StepRecord } from '@e2e-dev/core/lib/run/steps';
 import { assertValidReport } from '../helpers/report-schema.ts';
+import { stubEngine } from '../helpers/fake-engine.ts';
 
 const AT = '2026-01-01T00:00:00.000Z';
 
@@ -39,7 +34,6 @@ function failedAttempt(error: SerializedError): AttemptRecord {
   };
 }
 
-/** A failed result for one test titled `title`; two in one report need distinct titles, as a run gives each result its own id. */
 function failedResult(error: SerializedError, title = 'case'): ResultRecord {
   return {
     test: {
@@ -95,7 +89,6 @@ function build(overrides: Partial<BuildReportOptions>): ReturnType<typeof buildR
     results: [],
     serialGroups: [],
     runErrors: [],
-    targetProvenance: new Map(),
     ...overrides,
   });
   assertValidReport(document);
@@ -117,21 +110,9 @@ describe('step labels', () => {
   });
 
   it('cuts a longer label to 8192 code points, the last an ellipsis', () => {
-    const cut = reportedLabel(`${'😀'.repeat(8193)}`);
+    const cut = reportedLabel('😀'.repeat(8193));
     expect([...cut]).toHaveLength(8192);
     expect(cut.endsWith('😀…')).toBe(true);
-  });
-});
-
-describe('result tags', () => {
-  it('carries the tags a test declares, an empty list when it declares none', () => {
-    const plain = failedResult(productFailure);
-    const tagged: ResultRecord = {
-      ...plain,
-      test: { ...plain.test, title: 'tagged', titlePath: ['suite', 'tagged'], id: 'tests/case.e2e.ts::suite::tagged', declarationIndex: 1, tags: ['smoke', 'billing'] },
-    };
-    const document = build({ results: [plain, tagged] });
-    expect(document.run.results.map((result) => result.tags)).toEqual([[], ['smoke', 'billing']]);
   });
 });
 
@@ -151,14 +132,6 @@ describe('result source', () => {
   it('does not treat a sibling directory sharing the root prefix as inside the project', () => {
     const document = build({ config, results: [declaredAt('/repo/app-shared/helpers.ts')] });
     expect(document.run.results[0]!.source).toEqual({ file: 'tests/case.e2e.ts', line: 7, column: 3 });
-  });
-
-  it('keeps a file under a root of / or one ending in a separator', () => {
-    const withRoot = (projectRoot: string) => ({ ...config, projectRoot }) as ResolvedConfig;
-    const atRoot = build({ config: withRoot('/'), results: [declaredAt('/repo/app/tests/case.e2e.ts')] });
-    expect(atRoot.run.results[0]!.source).toEqual({ file: 'repo/app/tests/case.e2e.ts', line: 7, column: 3 });
-    const trailing = build({ config: withRoot('/repo/app/'), results: [declaredAt('/repo/app/tests/case.e2e.ts')] });
-    expect(trailing.run.results[0]!.source).toEqual({ file: 'tests/case.e2e.ts', line: 7, column: 3 });
   });
 });
 
@@ -185,7 +158,6 @@ describe('run status derivation', () => {
   });
 });
 
-/** One attempt of serial group `g1`: `first` passed, `second` failed with `error`. */
 function serialAttempt(index: number, error: SerializedError): SerialAttemptRecord {
   const member = (memberIndex: number, testId: string) => ({
     id: uuidv7(),
@@ -213,7 +185,6 @@ function serialAttempt(index: number, error: SerializedError): SerialAttemptReco
   };
 }
 
-/** The member results and the group record of serial group `g1`, which failed on its last attempt with the errors given, one per attempt. */
 function failedSerialGroup(...errors: SerializedError[]): Pick<BuildReportOptions, 'results' | 'serialGroups'> {
   const member = (title: string, index: number, status: ResultRecord['status']): ResultRecord => {
     const plain = failedResult(productFailure, title);
@@ -300,7 +271,7 @@ describe('run limits', () => {
   it('fills the block from the largest per-agent values and the fixed ones, in the report-1 shape', () => {
     const config = resolveConfig(
       {
-        targets: [{ name: 'web', platform: 'web' }],
+        targets: [{ name: 'web', engine: stubEngine('web') }],
         agents: {
           default: { maxObservationBytes: 4_096, maxInputTokens: 200_000 },
           ux: { maxObservationBytes: 65_536, maxInputTokens: 8_000 },

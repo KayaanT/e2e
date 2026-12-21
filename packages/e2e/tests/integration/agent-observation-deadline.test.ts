@@ -1,5 +1,3 @@
-/** The action's change window includes device capture time and delays before observation. */
-
 import { setTimeout } from 'node:timers/promises';
 import { describe, expect, it } from 'vitest';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
@@ -16,6 +14,7 @@ describe('the action change deadline', () => {
     let scrolled = false;
     let captures = 0;
     const fake = createFakeEngine({
+      platform: 'ios',
       actions: ['swipe'],
       tree: {
         ref: { id: 'root', revision: '' }, role: 'document',
@@ -42,7 +41,7 @@ describe('the action change deadline', () => {
     const { outcome, project } = await runProject({ 'tests/observe.e2e.ts': SUITE }, {
       appUrl: FAKE_APP_URL,
       config: {
-        targets: [{ name: 'device', platform: 'ios', engine: fake.engine, app: FAKE_APP }],
+        targets: [{ name: 'device', engine: fake.engine, app: FAKE_APP }],
         agents: { default: { executor } }, cache: 'off',
       },
     });

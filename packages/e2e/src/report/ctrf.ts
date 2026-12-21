@@ -1,14 +1,6 @@
-/**
- * CTRF reporter: the report-1 document as `.e2e/ctrf.json`, in the Common
- * Test Report Format (https://ctrf.io), so any CTRF consumer reads e2e
- * results without knowing e2e. It reads the document only, as `junit` does:
- * no test source, no app output, and no CI variable but `CI_PROJECT_DIR`,
- * which `junit` resolves artifact paths against too.
- */
-
 import path from 'node:path';
-import { sanitizeRecordedText } from '@e2e-dev/core/lib/internal/errors';
-import { builtin } from './builtin-id.ts';
+import { recordedText, sanitizeRecordedText } from '@e2e-dev/core/lib/internal/errors';
+import { builtinFile } from './builtin-id.ts';
 import type { Reporter } from '../run-types.ts';
 import type { Report1Document, ReportError, ReportResult, ReportSerialGroup, ReportStep } from './build.ts';
 import { repeatSuffix } from './format.ts';
@@ -16,10 +8,8 @@ import { failedStepOf } from './failure-text.ts';
 import { attachmentBase, errorBody as junitErrorBody, skippedMessage } from './junit.ts';
 import { listedInCi, outcome, type AttemptView, type OwnedArtifact } from './outcome.ts';
 
-/** The CTRF version every document claims. Pre-1.0 minors may break consumers, so moving it is its own change. */
 const SPEC_VERSION = '0.3.0';
 
-/** The one key e2e's data sits under in every CTRF `extra`, owner-prefixed as the spec asks. */
 const EXTRA = 'e2e-inc.e2e';
 
 type CtrfStatus = 'passed' | 'failed' | 'skipped' | 'pending' | 'other';
@@ -90,7 +80,6 @@ interface CtrfSummary {
   duration?: number;
 }
 
-/** A CTRF 0.3.0 document. */
 interface CtrfDocument {
   reportFormat: 'CTRF';
   specVersion: string;
@@ -107,32 +96,17 @@ interface CtrfDocument {
   extra: Extra;
 }
 
-/** Options for rendering CTRF reports. */
 export interface CtrfReportOptions {
-  /**
-   * Where artifact files are, relative to the project root (or `$CI_PROJECT_DIR`).
-   * Without it, an artifact that has only a local file is left out of the
-   * attachments, since the file's path would mean nothing to a reader.
-   */
   readonly artifactsDir?: string | undefined;
-  /**
-   * The run's redaction (`FinishedRun.redact`), applied a second time to
-   * every text the file copies from the report, before and after terminal
-   * controls are replaced, since the file is made to be sent to other
-   * services. A local link it would change is left out rather than broken.
-   */
   readonly redact?: ((text: string) => string) | undefined;
 }
 
-/** Turns report text into what the file may carry: redacted, terminal controls replaced, then redacted again. */
 type Clean = (text: string) => string;
 
-/** `CODE (phase): message`, as `junit` writes it, with the session a failed step ran on when it is not the test's own. */
 function errorBody(clean: Clean, error: ReportError, actor?: string): string {
   return clean(junitErrorBody(error, actor));
 }
 
-/** A result's status as CTRF reads it; `rawStatus` keeps the word itself. */
 function resultStatus(status: ReportResult['status']): CtrfStatus {
   switch (status) {
     case 'passed':
@@ -148,7 +122,6 @@ function resultStatus(status: ReportResult['status']): CtrfStatus {
   }
 }
 
-/** An attempt's status as CTRF reads it: a timeout failed, an interrupted attempt reached no verdict. */
 function attemptStatus(status: AttemptView['status']): CtrfStatus {
   switch (status) {
     case 'passed':
@@ -163,7 +136,6 @@ function attemptStatus(status: AttemptView['status']): CtrfStatus {
   }
 }
 
-/** A step's status as CTRF reads it: a blocked step ran and was stopped before a verdict, which is not a skip. */
 function stepStatus(status: ReportStep['status']): CtrfStatus {
   switch (status) {
     case 'passed':
@@ -177,14 +149,12 @@ function stepStatus(status: ReportStep['status']): CtrfStatus {
   }
 }
 
-/** Epoch milliseconds of an ISO timestamp; undefined when there is none. */
 function epoch(timestamp: string | undefined): number | undefined {
   if (timestamp === undefined) return undefined;
   const ms = Date.parse(timestamp);
   return Number.isNaN(ms) ? undefined : ms;
 }
 
-/** Where a reader finds an artifact: its hosted URL, the store's `http(s)` reference, else its file below `artifactsDir`. */
 function attachmentPath(artifact: OwnedArtifact['artifact'], options: CtrfReportOptions): string | undefined {
   if (artifact.url !== undefined) return artifact.url;
   if (artifact.ref !== undefined && /^https?:\/\//i.test(artifact.ref)) return artifact.ref;
@@ -192,17 +162,11 @@ function attachmentPath(artifact: OwnedArtifact['artifact'], options: CtrfReport
   return path.posix.join(options.artifactsDir, artifact.path);
 }
 
-/**
- * The attempt's artifacts as CTRF attachments. A download is left out: its
- * bytes are what the app served, unredacted unless they were text. An
- * artifact with nowhere a reader could open it is left out too.
- */
 function attachments(view: AttemptView, options: CtrfReportOptions, clean: Clean): CtrfAttachment[] {
   const out: CtrfAttachment[] = [];
   for (const { artifact, shared } of view.owned) {
     if (artifact.kind === 'download') continue;
     const where = attachmentPath(artifact, options);
-    // A path the redaction would change holds a secret; a link with a marker in it opens nothing.
     if (where === undefined || clean(where) !== where) continue;
     out.push({
       name: clean(`${artifact.kind}-${artifact.id}`),
@@ -214,12 +178,10 @@ function attachments(view: AttemptView, options: CtrfReportOptions, clean: Clean
   return out;
 }
 
-/** `api label`, or the api alone when the step has no label. */
 function stepName(step: ReportStep, clean: Clean): string {
   return clean(step.label === '' ? step.api : `${step.api} ${step.label}`);
 }
 
-/** A step as a CTRF step, with e2e's own status, kind, timing, session, error code, cache mode and explanation in `extra`. */
 function renderStep(step: ReportStep, clean: Clean): CtrfStep {
   return {
     name: stepName(step, clean),
@@ -239,17 +201,14 @@ function renderStep(step: ReportStep, clean: Clean): CtrfStep {
   };
 }
 
-/** The session the step that ended the attempt ran on, matched as `junit` matches it. */
 function failedStepActor(view: AttemptView): string | undefined {
   return failedStepOf(view)?.step.actor;
 }
 
-/** An attempt status whose error is its own: a member that passed or was skipped reads the group's, which is a sibling's. */
 function endedOnError(status: AttemptView['status']): boolean {
   return status === 'failed' || status === 'timed-out' || status === 'interrupted';
 }
 
-/** The attempt's timing and identity fields, absent for a test that never ran. */
 function attemptFields(view: AttemptView, clean: Clean): { attemptId?: string; start?: number; stop?: number; duration: number } {
   const start = epoch(view.startedAt);
   return {
@@ -259,7 +218,6 @@ function attemptFields(view: AttemptView, clean: Clean): { attemptId?: string; s
   };
 }
 
-/** An attempt before the represented one as a `retryAttempts` entry; its error shows only when the attempt itself ended on it. */
 function renderRetryAttempt(view: AttemptView, number: number, options: CtrfReportOptions, clean: Clean): CtrfRetryAttempt {
   const files = attachments(view, options, clean);
   const error = endedOnError(view.status) ? view.error : undefined;
@@ -273,17 +231,6 @@ function renderRetryAttempt(view: AttemptView, number: number, options: CtrfRepo
   };
 }
 
-/**
- * The attempt the test object stands for, the test's own attempts before
- * it, and how many of its own come after (retries the run cut). It stands
- * for the outcome's verdict attempt, the last that reached the result's
- * verdict. A serial group attempt that never reached the member is not its
- * attempt: when the verdict attempt is one of those (a retry skipped the
- * member), the test stands for that skipped attempt, with no timing or
- * evidence of its own, and the ones it ran before are its retryAttempts.
- * CTRF retry entries can be `skipped`, so the skip counts as the final
- * attempt: `retries + 1` attempts in all.
- */
 function representedAttempts(views: readonly AttemptView[], verdict: AttemptView): { before: AttemptView[]; represented: AttemptView | undefined; after: number } {
   const at = views.indexOf(verdict);
   if (at === -1) return { before: [], represented: undefined, after: 0 };
@@ -294,29 +241,40 @@ function representedAttempts(views: readonly AttemptView[], verdict: AttemptView
   };
 }
 
-/** A result as one CTRF test standing for its verdict attempt, with the attempts it ran before that as `retryAttempts`. */
+function resultMessage(result: ReportResult, status: CtrfStatus, final: AttemptView, represented: AttemptView | undefined): string | undefined {
+  if (result.status === 'skipped') return skippedMessage(result);
+  if (result.status === 'interrupted') return `interrupted: ${final.error?.message ?? 'the run was stopped'}`;
+  if (status === 'failed') return represented?.error?.message ?? result.status;
+  return undefined;
+}
+
+function setupHistory(result: ReportResult): ReportResult {
+  if (result.kind !== 'setup' || result.attempts[0]?.shard === undefined) return result;
+  let start = 0;
+  for (const [index, attempt] of result.attempts.entries()) {
+    if (attempt.shard === result.attempts[index + 1]?.shard) continue;
+    const attempts = result.attempts.slice(start, index + 1);
+    const last = attempts.findLast(({ status }) => status !== 'interrupted')?.status ?? 'interrupted';
+    const flaky = last === 'passed' && attempts.some(({ status }) => status === 'failed' || status === 'timed-out');
+    if ((flaky ? 'flaky' : last) === result.status) return { ...result, attempts };
+    start = index + 1;
+  }
+  return { ...result, attempts: [] };
+}
+
 function renderResult(result: ReportResult, groups: ReadonlyMap<string, ReportSerialGroup>, options: CtrfReportOptions, clean: Clean): CtrfTest {
-  const view = outcome(result, groups);
+  const view = outcome(setupHistory(result), groups);
   const { before, represented, after } = representedAttempts(view.attempts, view.verdict);
   const agent = result.agent === 'default' ? '' : ` [${result.agent}]`;
   const status = resultStatus(result.status);
-  // A serial member takes the group's status, so whether it was flaky comes from its own records.
   const flaky =
     result.serialGroupId === undefined
       ? result.status === 'flaky'
       : represented?.status === 'passed' && before.some((attempt) => attempt.status === 'failed' || attempt.status === 'timed-out');
-  // The represented attempt's mark: a retry the run cut after it set none of its own.
   const expected = result.attempts.find((attempt) => attempt.id === represented?.id)?.expectedFailure;
   const error = represented?.error;
-  const message =
-    result.status === 'skipped'
-      ? clean(skippedMessage(result))
-      : result.status === 'interrupted'
-        ? clean(`interrupted: ${view.final.error?.message ?? 'the run was stopped'}`)
-        : status === 'failed'
-          ? // A result with no error of its own (a test that vanished before it ran) says its status, as `junit` does.
-            clean(error?.message ?? result.status)
-          : undefined;
+  const reason = resultMessage(result, status, view.final, represented);
+  const message = reason === undefined ? undefined : clean(reason);
   const files = represented === undefined ? [] : attachments(represented, options, clean);
   const steps = represented?.steps ?? [];
   const extra = {
@@ -352,7 +310,6 @@ function renderResult(result: ReportResult, groups: ReadonlyMap<string, ReportSe
   };
 }
 
-/** `osPlatform` and `osRelease` from report-1's `os`, which joins them with a space; redacted before the cut, so no value spans the two. */
 function osFields(os: string, clean: Clean): Record<string, string> {
   const text = clean(os);
   const space = text.indexOf(' ');
@@ -360,20 +317,10 @@ function osFields(os: string, clean: Clean): Record<string, string> {
   return { osPlatform: text.slice(0, space), osRelease: text.slice(space + 1) };
 }
 
-/**
- * Renders the report-1 document as a CTRF 0.3.0 document: one test per
- * `<testcase>` of `junit.xml` outside its `run` suite, each standing for one attempt
- * with the ones before it in `retryAttempts`. A run-level error never
- * becomes a test: the spec says global errors must not be counted as test
- * results, so each one is an entry of `results.errors`, and the run's exit
- * code stays the signal that it failed. Like every reporter it reads the
- * document, never runner state, and it can never change run status.
- */
 export function renderCtrfReport(report: Report1Document, options: CtrfReportOptions = {}): string {
   const { run } = report;
   const { redact } = options;
-  // Redacted before and after the controls go: taking one out can join the two halves of a value.
-  const clean: Clean = redact === undefined ? sanitizeRecordedText : (text) => redact(sanitizeRecordedText(redact(text)));
+  const clean: Clean = redact === undefined ? sanitizeRecordedText : (text) => recordedText(text, redact);
   const groups = new Map(run.serialGroups.map((group) => [group.id, group]));
   const tests: CtrfTest[] = [];
   for (const result of run.results) {
@@ -386,7 +333,6 @@ export function renderCtrfReport(report: Report1Document, options: CtrfReportOpt
     reportFormat: 'CTRF',
     specVersion: SPEC_VERSION,
     reportId: run.id,
-    // No top-level runId: CTRF shares it across a run's shards, and run.id is minted per process, so each shard would read as its own run.
     timestamp: run.finishedAt,
     generatedBy: 'e2e',
     results: {
@@ -399,7 +345,6 @@ export function renderCtrfReport(report: Report1Document, options: CtrfReportOpt
         pending: count('pending'),
         other: count('other'),
         flaky: tests.filter((test) => test.flaky === true).length,
-        // A suite is a collected test file, the first entry of each test's `suite`.
         suites: new Set(tests.map((test) => test.suite[0])).size,
         start,
         stop,
@@ -407,7 +352,7 @@ export function renderCtrfReport(report: Report1Document, options: CtrfReportOpt
       },
       tests,
       environment: {
-        ...(run.vcs === undefined ? {} : { commit: clean(run.vcs.commit), ...(run.vcs.branch === undefined ? {} : { branchName: clean(run.vcs.branch) }) }),
+        ...(run.git === undefined ? {} : { commit: clean(run.git.commit), ...(run.git.branch === undefined ? {} : { branchName: clean(run.git.branch) }) }),
         ...osFields(run.environment.os, clean),
       },
       ...(run.errors.length === 0
@@ -448,17 +393,9 @@ export interface CtrfReporterOptions {
  * when the report itself was not written.
  */
 export function ctrf(options: CtrfReporterOptions = {}): Reporter {
-  return builtin('ctrf', {
-    name: 'ctrf',
-    reportFiles: (run) =>
-      run.reportPath === undefined
-        ? []
-        : [
-            {
-              path: options.outputFile ?? path.join(run.outputDir, 'ctrf.json'),
-              content: renderCtrfReport(run.report, { artifactsDir: attachmentBase(run), redact: run.redact }),
-              label: 'CTRF',
-            },
-          ],
-  });
+  return builtinFile('ctrf', (run) => ({
+    path: options.outputFile ?? path.join(run.outputDir, 'ctrf.json'),
+    content: renderCtrfReport(run.report, { artifactsDir: attachmentBase(run), redact: run.redact }),
+    label: 'CTRF',
+  }));
 }

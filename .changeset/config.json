@@ -1,9 +1,10 @@
 {
   "$schema": "https://unpkg.com/@changesets/config@4.0.0/schema.json",
   "changelog": [
-    "@changesets/changelog-github",
+    "./changelog.mjs",
     {
-      "repo": "e2e-inc/e2e"
+      "repo": "e2e-inc/e2e",
+      "template": "\n\n- {summary} {ref}"
     }
   ],
   "commit": false,
@@ -18,7 +19,8 @@
     [
       "@e2e-dev/desktop",
       "@e2e-dev/desktop-darwin-arm64",
-      "@e2e-dev/desktop-darwin-x64"
+      "@e2e-dev/desktop-darwin-x64",
+      "@e2e-dev/desktop-win32-x64"
     ]
   ],
   "linked": [],

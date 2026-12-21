@@ -62,8 +62,8 @@ test('${name} runs', async ({ app }) => {
     async () => {
       const setupFile = `import { test, expect } from 'e2e';
 
-test.setup('seed storage', { sessions: ['seeded'] }, async ({ app, screen, session }) => {
-  await app.open('/storage');
+test.setup('seed storage', { sessions: ['seeded'] }, async ({ screen, session }) => {
+  await screen.navigate('/storage');
   await screen.getByRole('button', { name: 'Save marker' }).tap();
   await expect(screen.getByRole('status', { name: 'Marker' })).toHaveText('saved');
   await session.save('seeded');
@@ -71,13 +71,13 @@ test.setup('seed storage', { sessions: ['seeded'] }, async ({ app, screen, sessi
 `;
       const consumerFile = `import { test, expect } from 'e2e';
 
-test('starts with the seeded state', { session: 'seeded' }, async ({ app, screen }) => {
-  await app.open('/storage');
+test('starts with the seeded state', { session: 'seeded' }, async ({ screen }) => {
+  await screen.navigate('/storage');
   await expect(screen.getByRole('status', { name: 'Marker' })).toHaveText('saved');
 });
 
-test('without a session starts clean', async ({ app, screen }) => {
-  await app.open('/storage');
+test('without a session starts clean', async ({ screen }) => {
+  await screen.navigate('/storage');
   await expect(screen.getByRole('status', { name: 'Marker' })).toHaveText('empty');
 });
 `;
@@ -90,7 +90,7 @@ test('without a session starts clean', async ({ app, screen }) => {
       expect(resultByTitle(outcome, 'without a session starts clean').status).toBe('passed');
       expect(outcome.exitCode).toBe(0);
       const sessionsRoot = path.join(project.dir, '.e2e', 'sessions');
-      if (existsSync(sessionsRoot)) expect(readdirSync(sessionsRoot)).toEqual([]);
+      expect(existsSync(sessionsRoot) ? readdirSync(sessionsRoot) : []).toEqual([]);
       project.cleanup();
     },
     120_000,
@@ -234,7 +234,6 @@ test('parallel neighbor', async ({ app }) => {
       expect(groups).toHaveLength(2);
       expect(groups.map((group) => group['status'])).toEqual(['passed', 'passed']);
 
-      // Each group's two steps ran on one worker, in order: the module counter above only holds when they did, and the pid files say which. The started markers above are what proves the two groups overlapped in time.
       const written = readdirSync(pidDir);
       for (const group of ['alpha', 'beta']) {
         const pids = new Set(written.filter((entry) => entry.startsWith(`${group}-`)).map((entry) => entry.slice(entry.lastIndexOf('-') + 1)));
@@ -335,7 +334,7 @@ test.describe('wizard', { serial: true }, () => {
 `;
       const { outcome, project } = await runProjectWithConfigFile(
         { 'tests/serial-crash.e2e.ts': file },
-        { appUrl: app.url, configSource: workerConfigSource(1) },
+        { configSource: workerFakeConfigSource(1) },
       );
       const group = outcome.report.run.serialGroups[0]!;
       expect(group.status).toBe('failed');
@@ -376,7 +375,7 @@ test('fails, then crashes on retry', { retries: 1 }, async () => {
 `;
       const { outcome, project } = await runProjectWithConfigFile(
         { 'tests/retry-crash.e2e.ts': file },
-        { appUrl: app.url, configSource: workerConfigSource(1) },
+        { configSource: workerFakeConfigSource(1) },
       );
       const result = resultByTitle(outcome, 'fails, then crashes on retry');
       expect(result.status).toBe('failed');
@@ -413,7 +412,7 @@ test.describe('wizard', { serial: true, retries: 1 }, () => {
 `;
       const { outcome, project } = await runProjectWithConfigFile(
         { 'tests/serial-retry-crash.e2e.ts': file },
-        { appUrl: app.url, configSource: workerConfigSource(1) },
+        { configSource: workerFakeConfigSource(1) },
       );
       const group = outcome.report.run.serialGroups[0]!;
       expect(group.status).toBe('failed');
@@ -452,7 +451,7 @@ test('always fails', { retries: 1 }, async () => {
 `;
       const { outcome, project } = await runProjectWithConfigFile(
         { 'tests/teardown-crash.e2e.ts': file },
-        { appUrl: app.url, configSource: workerConfigSource(1) },
+        { configSource: workerFakeConfigSource(1) },
       );
       const result = resultByTitle(outcome, 'always fails');
       expect(result.status).toBe('failed');
@@ -476,20 +475,20 @@ test.afterAll(() => {
   process.exit(7);
 });
 
-test.setup('seed storage', { sessions: ['seeded'] }, async ({ app, session }) => {
-  await app.open('/storage');
+test.setup('seed storage', { sessions: ['seeded'] }, async ({ screen, session }) => {
+  await screen.navigate('/storage');
   await session.save('seeded');
 });
 `;
       const consumerFile = `import { test } from 'e2e';
 
-test('starts with the seeded state', { session: 'seeded' }, async ({ app }) => {
-  await app.open('/storage');
+test('starts with the seeded state', { session: 'seeded' }, async ({ screen }) => {
+  await screen.navigate('/storage');
 });
 `;
       const { outcome, project } = await runProjectWithConfigFile(
         { 'tests/auth.setup.e2e.ts': setupFile, 'tests/consumer.e2e.ts': consumerFile },
-        { appUrl: app.url, configSource: workerConfigSource(1) },
+        { configSource: workerFakeConfigSource(1) },
       );
       const setup = resultByTitle(outcome, 'seed storage');
       expect(setup.status).toBe('passed');
@@ -513,8 +512,8 @@ test.afterAll(() => {
   process.exit(7);
 });
 
-test.setup('never saves', { sessions: ['seeded'] }, async ({ app }) => {
-  await app.open('/storage');
+test.setup('never saves', { sessions: ['seeded'] }, async ({ screen }) => {
+  await screen.navigate('/storage');
 });
 `;
       const { outcome, project } = await runProjectWithConfigFile(
@@ -522,12 +521,12 @@ test.setup('never saves', { sessions: ['seeded'] }, async ({ app }) => {
           'tests/auth.setup.e2e.ts': setupFile,
           'tests/consumer.e2e.ts': `import { test } from 'e2e';
 
-test('starts with the seeded state', { session: 'seeded' }, async ({ app }) => {
-  await app.open('/storage');
+test('starts with the seeded state', { session: 'seeded' }, async ({ screen }) => {
+  await screen.navigate('/storage');
 });
 `,
         },
-        { appUrl: app.url, configSource: workerConfigSource(1) },
+        { configSource: workerFakeConfigSource(1) },
       );
       const setup = resultByTitle(outcome, 'never saves');
       expect(setup.status).toBe('failed');
@@ -559,7 +558,7 @@ test('fails once', { retries: 1 }, async () => {
 `;
       const { outcome, project } = await runProjectWithConfigFile(
         { 'tests/retry-hook-crash.e2e.ts': file },
-        { appUrl: app.url, configSource: workerConfigSource(1) },
+        { configSource: workerFakeConfigSource(1) },
       );
       const result = resultByTitle(outcome, 'fails once');
       expect(result.status).toBe('failed');
@@ -594,7 +593,7 @@ test.describe('wizard', { serial: true, retries: 1 }, () => {
 `;
       const { outcome, project } = await runProjectWithConfigFile(
         { 'tests/serial-retry-hook-crash.e2e.ts': file },
-        { appUrl: app.url, configSource: workerConfigSource(1) },
+        { configSource: workerFakeConfigSource(1) },
       );
       const group = outcome.report.run.serialGroups[0]!;
       expect(group.status).toBe('failed');
@@ -604,7 +603,6 @@ test.describe('wizard', { serial: true, retries: 1 }, () => {
         [0, 'ERROR', [['passed', undefined], ['failed', 'ERROR']]],
         [1, 'WORKER_CRASH', [['failed', 'WORKER_CRASH'], ['skipped', undefined]]],
       ]);
-      // The retry never reached its members, so they keep attempt 0's verdicts.
       expect(resultByTitle(outcome, 'step 1 passes').status).toBe('passed');
       expect(resultByTitle(outcome, 'step 2 fails once').status).toBe('failed');
       expect(outcome.exitCode).toBe(3);
@@ -629,7 +627,7 @@ test.describe('wizard', { serial: true }, () => {
 `;
       const { outcome, project } = await runProjectWithConfigFile(
         { 'tests/serial-teardown-crash.e2e.ts': file },
-        { appUrl: app.url, configSource: workerConfigSource(1) },
+        { configSource: workerFakeConfigSource(1) },
       );
       const group = outcome.report.run.serialGroups[0]!;
       expect(group.status).toBe('failed');
@@ -651,12 +649,12 @@ test.describe('wizard', { serial: true }, () => {
       const file = `import { test } from 'e2e';
 
 test('blocks the event loop at once', { timeout: 1000 }, () => {
-  while (true) {}
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
 });
 
 test('blocks the event loop after a step', { timeout: 1000 }, async ({ app }) => {
   await app.open();
-  while (true) {}
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
 });
 
 test('runs after the blocked tests', async ({ app }) => {
@@ -665,7 +663,7 @@ test('runs after the blocked tests', async ({ app }) => {
 `;
       const { outcome, project } = await runProjectWithConfigFile(
         { 'tests/busy.e2e.ts': file },
-        { appUrl: app.url, configSource: workerConfigSource(1, '\n  cleanupTimeout: 1000,') },
+        { configSource: workerFakeConfigSource(1, '\n  cleanupTimeout: 1000,') },
       );
       for (const title of ['blocks the event loop at once', 'blocks the event loop after a step']) {
         const blocked = resultByTitle(outcome, title);
@@ -695,14 +693,14 @@ test('fails, then blocks on retry', { retries: 1, timeout: 1000 }, () => {
     writeFileSync(${JSON.stringify(marker)}, '');
     throw new Error('first attempt fails');
   }
-  while (true) {}
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
 });
 
 test('runs after the blocked retry', async () => {});
 `;
       const { outcome, project } = await runProjectWithConfigFile(
         { 'tests/retry-hang.e2e.ts': file },
-        { appUrl: app.url, configSource: workerConfigSource(1, '\n  cleanupTimeout: 1000,') },
+        { configSource: workerFakeConfigSource(1, '\n  cleanupTimeout: 1000,') },
       );
       const result = resultByTitle(outcome, 'fails, then blocks on retry');
       expect(result.status).toBe('timed-out');
@@ -723,8 +721,6 @@ test('runs after the blocked retry', async () => {});
   it(
     'leaves a worker that still answers alone while a timed-out test tears down past the watchdog window',
     async () => {
-      // Seven teardowns of 900 ms each keep the attempt going about 6 s past
-      // its timeout, longer than the 5 s the worker gets to answer a ping.
       const file = `import { test } from 'e2e';
 
 for (let hook = 0; hook < 7; hook += 1) {
@@ -740,7 +736,7 @@ test('times out and tears down slowly', { timeout: 1000 }, async ({ app }) => {
 `;
       const { outcome, project } = await runProjectWithConfigFile(
         { 'tests/slow-teardown.e2e.ts': file },
-        { appUrl: app.url, configSource: workerConfigSource(1, '\n  cleanupTimeout: 1000,') },
+        { configSource: workerFakeConfigSource(1, '\n  cleanupTimeout: 1000,') },
       );
       const result = resultByTitle(outcome, 'times out and tears down slowly');
       expect(result.status).toBe('timed-out');
@@ -762,7 +758,7 @@ test('times out and tears down slowly', { timeout: 1000 }, async ({ app }) => {
 test.describe('group', { serial: true }, () => {
   test('first member', async () => {});
   test('second member blocks', { timeout: 1000 }, () => {
-    while (true) {}
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
   });
   test('third member', async () => {});
 });
@@ -771,7 +767,7 @@ test('outside the group', async () => {});
 `;
       const { outcome, project } = await runProjectWithConfigFile(
         { 'tests/serial-busy.e2e.ts': file },
-        { appUrl: app.url, configSource: workerConfigSource(1, '\n  cleanupTimeout: 1000,') },
+        { configSource: workerFakeConfigSource(1, '\n  cleanupTimeout: 1000,') },
       );
       const group = outcome.report.run.serialGroups[0]!;
       expect(group.status).toBe('timed-out');
@@ -820,8 +816,6 @@ test('waits in the queue', async () => {});
       expect(outcome.exitCode).toBe(130);
       expect(outcome.status).toBe('interrupted');
       const result = resultByTitle(outcome, 'sleeps a long time');
-      // The body is a plain sleep that never calls the harness: the interrupt
-      // still ends the attempt at once, well before the 8 s test timeout.
       expect(['interrupted', 'skipped']).toContain(result.status);
       const unstarted = resultByTitle(outcome, 'waits in the queue');
       expect(unstarted.status).toBe('skipped');
@@ -870,11 +864,6 @@ test('would run last', async () => {});
   it(
     'stops at --max-failures across workers: the worker whose failure reaches the limit starts no further test',
     async () => {
-      // Each file fails first, then holds its worker in a long test. The file
-      // that fails later reaches the limit; its worker must wait for the
-      // runner's answer instead of starting its next test on a stale count.
-      // The 500 ms gap orders the two failures, so the tripping file is the
-      // one whose failure ended second.
       const file = (name: string, failAfterMs: number) => `import { test } from 'e2e';
 
 test('${name} fails', async ({ app }) => {
@@ -915,8 +904,6 @@ test('${name} last', async () => {});
   it(
     'below --max-failures, each worker gets the runner\'s answer to its failure and runs its next test',
     async () => {
-      // Both workers fail once and wait for the runner's `continue`; a lost
-      // answer would hold them forever, so both `next` tests must run.
       const file = (name: string) => `import { test } from 'e2e';
 
 test('${name} fails', async ({ app }) => {
@@ -932,7 +919,7 @@ test('${name} next', async ({ app }) => {
         { configSource: workerFakeConfigSource(2), runOptions: { maxFailures: 3 } },
       );
       expect(outcome.exitCode).toBe(1);
-      expect(outcome.results.map((result) => [result.test.title, result.status]).toSorted()).toEqual([
+      expect(outcome.results.map((result) => [result.test.title, result.status]).toSorted(([a], [b]) => (a ?? '').localeCompare(b ?? ''))).toEqual([
         ['a fails', 'failed'],
         ['a next', 'passed'],
         ['b fails', 'failed'],
@@ -956,7 +943,6 @@ test('${name} never runs', async ({ app }) => {
       const { outcome, project } = await runProjectWithConfigFile(
         Object.fromEntries(['one', 'two', 'three', 'four'].map((name) => [`tests/${name}.e2e.ts`, testFile(name)])),
         {
-          // Every worker resolves its own project id, so none agrees with the runner's digest.
           configSource: workerFakeConfigSource(4, "\n  projectId: 'p-' + Math.random().toString(36).slice(2),"),
         },
       );
@@ -1029,7 +1015,7 @@ import { test } from 'e2e';
 test('is running when it surfaces', async ({ app }) => {
   await app.open();
   writeFileSync(new URL('./running', import.meta.url), '');
-  await new Promise((resolve) => setTimeout(resolve, 2_000));
+  await new Promise(() => {});
 });
 `;
       const { outcome, project } = await runProjectWithConfigFile(
@@ -1130,7 +1116,7 @@ test('throws off the stack', async ({ app }) => {
   setTimeout(() => {
     throw new Error('boom-uncaught');
   });
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  await new Promise(() => {});
 });
 
 test('never starts', async ({ app }) => {
@@ -1164,7 +1150,7 @@ test('never starts', async ({ app }) => {
 
 test.beforeAll(async () => {
   void Promise.reject(new Error('early'));
-  await new Promise((resolve) => setTimeout(resolve, 500));
+  await new Promise(() => {});
 });
 
 test('is on its way when it surfaces', async ({ app }) => {
@@ -1188,7 +1174,6 @@ test('runs on the next worker', async ({ app }) => {
       const run = outcome.report['run'] as unknown as Record<string, unknown>;
       const errors = run['errors'] as Record<string, unknown>[];
       expect(errors.map((error) => [error['code'], error['message']])).toEqual([['ERROR', 'early']]);
-      // A beforeAll runs on the way to the file's first test, which is the pair in flight.
       const crashed = resultByTitle(outcome, 'is on its way when it surfaces');
       expect(crashed.status).toBe('failed');
       expect(crashed.attempts[0]?.error?.code).toBe('WORKER_CRASH');
@@ -1211,7 +1196,6 @@ test('${title}', async () => {
   await new Promise((resolve) => setTimeout(resolve, ${ms}));
 });
 `;
-      /** Like `sleeping`, but once `ORDER_BARRIER` names a directory, it waits there until `other` has started too. */
       const gated = (title: string, other: string, ms: number) => `import { existsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'e2e';
@@ -1225,7 +1209,6 @@ test('${title}', async () => {
   await new Promise((resolve) => setTimeout(resolve, ${ms}));
 });
 `;
-      /** The titles of the tests that ran, in the order their first attempts started. */
       const startOrder = (outcome: RunOutcome) =>
         outcome.report.run.results
           .filter((result) => result.attempts.length > 0)
@@ -1235,17 +1218,14 @@ test('${title}', async () => {
         { 'tests/alpha.e2e.ts': sleeping('alpha', 0), 'tests/beta.e2e.ts': gated('beta', 'gamma', 900), 'tests/gamma.e2e.ts': gated('gamma', 'beta', 700) },
         { configSource: workerFakeConfigSource(1) },
       );
-      // No history to learn from yet.
       expect(startOrder(first)).toEqual(['alpha', 'beta', 'gamma']);
 
-      // Two workers take beta and gamma, the files the history holds longest. Neither sleeps before both have started, so alpha waits for one of them however slowly the second worker boots.
       const barrier = mkdtempSync(path.join(tmpdir(), 'e2e-order-'));
       const parallel = await runExistingWithConfigFile(project, { runOptions: { workers: 2, env: { ...process.env, CI: '', APP_URL: undefined, ORDER_BARRIER: barrier } } });
       rmSync(barrier, { recursive: true, force: true });
       expect(parallel.exitCode).toBe(0);
       expect(startOrder(parallel).at(-1)).toBe('alpha');
 
-      // One worker reads no timings, though the history holds them.
       const serial = await runExistingWithConfigFile(project, { runOptions: { workers: 1 } });
       expect(startOrder(serial)).toEqual(['alpha', 'beta', 'gamma']);
       project.cleanup();

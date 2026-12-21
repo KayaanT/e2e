@@ -1,32 +1,23 @@
-/** Opt-in phase timing collection for `e2e run --debug`. */
-
 interface DebugEntry {
   totalMs: number;
   count: number;
   maxMs: number;
 }
 
-/** One aggregated phase, JSON-serializable so workers can ship it over IPC. */
 export interface DebugEntrySnapshot extends DebugEntry {
   readonly label: string;
 }
 
-/** Everything one trace collected, JSON-serializable for the worker channel. */
 export interface DebugSnapshot {
   readonly entries: readonly DebugEntrySnapshot[];
 }
 
-/**
- * Aggregates named phase durations for one run. When disabled every method is
- * a near-zero pass-through, so call sites never need to branch.
- */
 export class DebugTrace {
   private readonly entries = new Map<string, DebugEntry>();
   private readonly startedMs = Date.now();
 
   constructor(readonly enabled: boolean) {}
 
-  /** Records one completed phase duration under a label. */
   record(label: string, durationMs: number): void {
     if (!this.enabled) return;
     const entry = this.entries.get(label);
@@ -39,7 +30,6 @@ export class DebugTrace {
     if (durationMs > entry.maxMs) entry.maxMs = durationMs;
   }
 
-  /** Times one async phase and records it, rethrowing any failure. */
   async time<T>(label: string, work: () => Promise<T>): Promise<T> {
     if (!this.enabled) return work();
     const started = Date.now();
@@ -50,7 +40,6 @@ export class DebugTrace {
     }
   }
 
-  /** Returns everything recorded so far and resets, for transport to another trace. */
   drain(): DebugSnapshot {
     const snapshot: DebugSnapshot = {
       entries: [...this.entries.entries()].map(([label, entry]) => ({ label, ...entry })),
@@ -59,7 +48,6 @@ export class DebugTrace {
     return snapshot;
   }
 
-  /** Folds a drained snapshot from another trace into this one. */
   merge(snapshot: DebugSnapshot): void {
     if (!this.enabled) return;
     for (const incoming of snapshot.entries) {
@@ -78,7 +66,6 @@ export class DebugTrace {
     }
   }
 
-  /** Formats aggregated timings as one aligned table, phases sorted by total time. */
   summary(): string {
     const rows = [...this.entries.entries()]
       .toSorted((left, right) => right[1].totalMs - left[1].totalMs)
@@ -98,11 +85,6 @@ export class DebugTrace {
   }
 }
 
-/**
- * Renders one aligned table. The first column is left-aligned and the rest are
- * right-aligned, which suits numbers; `leftAligned` names any further columns
- * that hold prose and would be unreadable pushed to the right.
- */
 export function table(
   title: string,
   header: readonly string[],

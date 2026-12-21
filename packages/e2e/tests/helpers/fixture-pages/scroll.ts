@@ -1,18 +1,8 @@
-/** A windowed list whose scrolling animates after the wheel event, as a smooth-scroll library does. */
-
 import type { PageRenderer } from './page.ts';
 
 const ROWS = 300;
 const ROW_HEIGHT = 60;
 
-/**
- * `?smooth=js` eases the document to the wheel's target over `?ms=` (450 by default) with
- * `requestAnimationFrame`, the way Lenis-style libraries do; `?smooth=css`
- * hands the target to `scrollTo` under `scroll-behavior: smooth`. Without
- * either the wheel scrolls natively. Rows draw their text only once scrolled
- * into view, as a windowed list does, so a row far down is not in the tree
- * until the page reaches it.
- */
 export const SCROLL_PAGES: Record<string, PageRenderer> = {
   '/smooth-scroll': (_state, url) => {
     const smooth = url.searchParams.get('smooth') ?? 'none';

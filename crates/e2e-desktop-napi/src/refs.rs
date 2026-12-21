@@ -1,9 +1,13 @@
 //! The elements snapshots handed out refs for, held in this process: an
 //! action names a ref, and acts on that very element. An element whose
-//! control is gone answers `AX_INVALID_ELEMENT`, a stale ref. The oldest
-//! refs are dropped first once there are too many.
+//! control is gone answers `AX_INVALID_ELEMENT` on macOS and
+//! `UIA_E_ELEMENTNOTAVAILABLE` on Windows, a stale ref. The oldest refs are
+//! dropped first once there are too many.
 
+#[cfg(target_os = "macos")]
 use crate::ax::Element;
+#[cfg(windows)]
+use crate::win::uia::Element;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -17,7 +21,28 @@ const MAX_REFS: usize = 100_000;
 pub struct Entry {
     pub element: Element,
     pub pid: i32,
-    pub window: u32,
+    pub home: Home,
+    /// The window the element is in: its own, or the nearest one above it. A control in a window that takes no input
+    /// takes none either.
+    #[cfg(windows)]
+    pub host: isize,
+}
+
+/// Where an element was read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Home {
+    Window(u32),
+    /// The app's status items in the menu bar, with their menus and popovers: in no window.
+    #[cfg(target_os = "macos")]
+    StatusItems,
+}
+
+#[cfg(windows)]
+impl Home {
+    pub fn window(self) -> u32 {
+        let Home::Window(id) = self;
+        id
+    }
 }
 
 #[derive(Default)]

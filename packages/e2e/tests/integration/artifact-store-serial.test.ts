@@ -1,16 +1,7 @@
-/**
- * The ArtifactStore seam across a serial group, end to end through the
- * runner: the group-owned shared video reaches the store (it is registered on
- * the group's collector, not a member's), and every artifact a member
- * produces is identified to the store by the GROUP attempt — the attempt the
- * report files it under — never by a member's private attempt id that no
- * report record carries. Both refs land on the group attempt's record.
- */
-
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { ArtifactStore, StoredArtifact } from '@e2e-dev/core/lib/types';
+import type { ArtifactStore, StoredArtifact } from '../../src/types/artifacts.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { createProject, runExisting, type FixtureProject } from '../helpers/run-project.ts';
@@ -22,12 +13,12 @@ test.describe('wizard', { serial: true }, () => {
     await app.open();
     await screen.getByRole('button', { name: 'Increment' }).tap();
     await expect(screen.getByRole('status')).toHaveText('1');
-    await app.screenshot('after-step-1');
+    await screen.screenshot('after-step-1');
   });
 
-  test('step 2 shares state', async ({ app, screen }) => {
+  test('step 2 shares state', async ({ screen }) => {
     await screen.getByRole('button', { name: 'Increment' }).tap();
-    await app.screenshot('after-step-2');
+    await screen.screenshot('after-step-2');
   });
 });
 `;
@@ -75,8 +66,6 @@ describe('ArtifactStore across a serial group', () => {
     expect(groups).toHaveLength(1);
     const groupAttempt = groups[0]!.attempts[0]!;
 
-    // Devin #1: the shared video is a group-owned artifact; it must reach the
-    // store, and its ref must land on the group attempt's record.
     const videoPuts = store.puts.filter((put) => put.kind === 'video');
     expect(videoPuts.length).toBeGreaterThan(0);
     for (const put of videoPuts) expect(put.attemptId).toBe(groupAttempt.id);
@@ -87,8 +76,6 @@ describe('ArtifactStore across a serial group', () => {
       expect(videoPuts.map((put) => `store://video/${put.sha256.slice(0, 12)}`)).toContain(record.ref);
     }
 
-    // Devin #2: member screenshots are filed under the group attempt in the
-    // report, so the store must see that attempt id — not a private member id.
     const shots = store.puts.filter((put) => put.kind === 'screenshot');
     expect(shots).toHaveLength(2);
     for (const put of shots) expect(put.attemptId).toBe(groupAttempt.id);
@@ -102,7 +89,6 @@ describe('ArtifactStore across a serial group', () => {
     }
     assertValidReport(outcome.report);
 
-    // Every store identity is a real report identity.
     const reportedIds = new Set(groups.flatMap((group) => group.attempts.map((attempt) => attempt.id)));
     for (const put of store.puts) expect(reportedIds.has(put.attemptId)).toBe(true);
     for (const put of store.puts) expect(put.runId).toBe(outcome.report.run.id);

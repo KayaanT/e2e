@@ -12,7 +12,6 @@ writeFileSync(path.join(app, 'main.js'), '');
 writeFileSync(path.join(app, 'package.json'), '{}');
 mkdirSync(path.join(app, 'out', 'main'), { recursive: true });
 writeFileSync(path.join(app, 'out', 'main', 'index.js'), '');
-// What a build that emits CommonJS from a module project writes beside its output.
 writeFileSync(path.join(app, 'out', 'main', 'package.json'), '{"type":"commonjs"}');
 writeFileSync(path.join(app, 'renderer', 'index.html'), '');
 writeFileSync(path.join(root, 'secret.txt'), '');
@@ -35,7 +34,6 @@ describe('appDirectory', () => {
   });
 
   it('looks for a main script\'s package no higher than the project, whose root may sit under another package', () => {
-    // A project with no manifest of its own beside its script, inside a directory that has one (a home directory, a monorepo).
     const project = path.join(app, 'loose');
     mkdirSync(project, { recursive: true });
     writeFileSync(path.join(project, 'main.js'), '');

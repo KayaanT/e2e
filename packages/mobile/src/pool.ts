@@ -1,74 +1,82 @@
-/**
- * The devices one target drives: one simulator or emulator per worker slot,
- * each under its own agent-device session. A named `device` is a pool of one
- * and a list a pool of many; with no `device` the pool is every booted device
- * of the platform no other agent-device session holds, discovered in
- * `prepare`; a `DeviceProvider` leases one hosted device per slot instead.
- * Each is a `DeviceSource`; `prepare` binds
- * one `SlotBinding` per slot from it, warms each once per run before any
- * worker exists, and hands the bindings to the workers through the run's
- * environment. The worker that owns a slot then resumes its session in
- * `init`, and `finish` releases what the source acquired.
- */
-
-import type { DeviceBootOptions } from 'agent-device';
+import { createHash, randomUUID } from 'node:crypto';
+import { hostname } from 'node:os';
+import { ConfigurationError, EngineError, rejectUnknownOptions, TestError, type EngineDisposeOptions, type EngineProvisionResult } from '@e2e-dev/core/engine';
+import { obj } from './objects.ts';
 import {
-  ConfigurationError,
-  EngineError,
-  obj,
-  withinCleanupBudget,
-  type EngineFinishInfo,
-  type EnginePrepareInfo,
-  type EnginePrepareResult,
-} from '@e2e-dev/core/engine';
-import { bindingsVariable, decodeBindings, deviceLabel, deviceSelection, encodeBindings, pinnedApp, type DeviceSelection, type DeviceSource, type SlotBinding } from './bindings.ts';
-import { deviceHolder, isNoSession, isRunnerFailure, isShortLivedClaim, message, runCommand } from './errors.ts';
+  deviceKey,
+  deviceLabel,
+  deviceSelection,
+  readsAsDeviceId,
+  reservationId,
+  type MobileResource,
+  type PoolPrepareInfo,
+  type SlotBinding,
+} from './bindings.ts';
+import { deviceHolder, isShortLivedClaim, runCommand } from './errors.ts';
 import type { AgentDeviceClient, MobileOptions, MobilePlatform, ClientFactory } from './options.ts';
-import { asDeviceProvider, LeasedDevices, type RecordingDeviceProvider } from './provider.ts';
+import { asDeviceProvider, type DeviceProvider, type RecordingDeviceProvider, type StorageDeviceProvider } from './provider.ts';
+import { bootRequest, rollback, unclosedSessions, warmSession, WarmedSessions } from './warm.ts';
 
-/**
- * The request `boot` takes for a selection. One that names no device asks
- * agent-device to pick among several shut-down matches (mobile over TV, newest
- * OS, then name order) instead of failing with `AMBIGUOUS_MATCH`; several
- * booted matches still fail.
- */
-export function bootRequest(selection: DeviceSelection): DeviceSelection & Pick<DeviceBootOptions, 'pick'> {
-  const named = selection.device ?? selection.udid ?? selection.serial;
-  return named === undefined ? { ...selection, pick: 'newest' } : selection;
+const DEVICE_VARIABLE = 'E2E_DEVICE';
+const ATTACH_HINT = 'run inside a holding session with `AGENT_DEVICE_SESSION=<name>`';
+
+interface ListedDevice {
+  readonly id: string;
+  readonly name: string;
+  readonly booted: boolean;
+  readonly claimedBy?: string | undefined;
 }
 
-/** What names a slot's session: the target, and the `launch()` host holding it, if one does. */
-export interface SessionOwner {
-  readonly targetName: string;
-  readonly hostId?: string | undefined;
+type DeviceInventory = (signal: AbortSignal) => Promise<ListedDevice[]>;
+
+export async function listDevices(client: AgentDeviceClient, platform: MobilePlatform, signal: AbortSignal): Promise<ListedDevice[]> {
+  const inventory: unknown = await runCommand('devices', () => client.devices.list({ platform }), signal);
+  if (!Array.isArray(inventory)) return [];
+  return inventory
+    .filter(
+      (device): device is { id: string; name?: unknown; booted?: unknown; claimedBy?: { session?: unknown } } =>
+        typeof device === 'object' &&
+        device !== null &&
+        (device as { platform?: unknown }).platform === platform &&
+        typeof (device as { id?: unknown }).id === 'string',
+    )
+    .map((device) => {
+      const claimedBy = device.claimedBy?.session;
+      return obj({
+        id: device.id,
+        name: typeof device.name === 'string' ? device.name : device.id,
+        booted: device.booted === true,
+        claimedBy: typeof claimedBy === 'string' ? claimedBy : undefined,
+      });
+    });
 }
 
-/** The agent-device session slot `slot` of a target drives; see `DevicePool.session`. */
-type SessionNamer = (owner: SessionOwner, slot: number) => string;
+export async function bindConfiguredDevices(
+  devices: readonly string[],
+  platform: MobilePlatform,
+  list: () => Promise<readonly ListedDevice[]>,
+): Promise<SlotBinding[]> {
+  if (devices.every(readsAsDeviceId)) return devices.map((device) => ({ device }));
+  const ids = new Map(
+    (await list())
+      .filter((device) => device.booted || platform !== 'android')
+      .map((device) => [device.id.toLowerCase(), device.id]),
+  );
+  return devices.map((device) => {
+    const id = ids.get(device.toLowerCase());
+    return id === undefined ? { device } : { deviceId: id };
+  });
+}
 
-/** Whether the `device` option names a pool of devices rather than one device or a provider. */
+function byId(binding: SlotBinding, deviceId: string): SlotBinding {
+  const { device: _name, ...rest } = binding;
+  return { ...rest, deviceId };
+}
+
 export function isDeviceList(device: unknown): device is readonly string[] {
   return Array.isArray(device);
 }
 
-/** The source the `device` option names: a configured pool, the booted devices, or a provider's leases. */
-function sourceFor(options: MobileOptions, createClient: ClientFactory, session: SessionNamer): DeviceSource {
-  const { device } = options;
-  if (device === undefined) return new BootedDevices(options.platform, createClient, session);
-  if (typeof device === 'string') return new ConfiguredDevices([namedDevice(device)]);
-  if (isDeviceList(device)) {
-    if (device.length === 0) {
-      throw new ConfigurationError(
-        'INVALID_CONFIG',
-        'mobile: `device` is an empty pool; name at least one simulator or emulator, or omit it to use every booted one',
-      );
-    }
-    return new ConfiguredDevices(device.map(namedDevice));
-  }
-  return new LeasedDevices(asDeviceProvider(device), options);
-}
-
-/** A device name from the `device` option; a blank one would select no device, and the daemon would refuse several booted ones as ambiguous. */
 function namedDevice(device: unknown): string {
   if (typeof device !== 'string' || device.trim() === '') {
     throw new ConfigurationError('INVALID_CONFIG', 'mobile: `device` names a simulator, emulator, or phone by name, UDID, or serial, and must not be blank; omit it to use every booted one');
@@ -76,414 +84,462 @@ function namedDevice(device: unknown): string {
   return device;
 }
 
-/** The devices named in the config, bound in order, as many as the run has slots. */
-class ConfiguredDevices implements DeviceSource {
+function isHeld(binding: SlotBinding, held: ReadonlySet<string>): boolean {
+  return binding.deviceId !== undefined && held.has(binding.deviceId);
+}
+
+export function isLocal(binding: SlotBinding): boolean {
+  return binding.daemon === undefined && binding.client === undefined && binding.leaseId === undefined;
+}
+
+interface LocalSource {
+  readonly size?: number | undefined;
+  bind(info: PoolPrepareInfo): Promise<readonly SlotBinding[]>;
+  candidates(signal: AbortSignal, taken: ReadonlySet<string>): Promise<readonly SlotBinding[]>;
+}
+
+type SessionNamer = (runId: string, slot: number, targetName: string) => string;
+
+interface AcquireOptions {
+  readonly primary?: boolean;
+  readonly device?: string | undefined;
+  readonly reserve?: (device: string) => boolean;
+}
+
+class ConfiguredDevices implements LocalSource {
   readonly size: number;
-  readonly fallback: readonly SlotBinding[];
 
-  constructor(devices: readonly string[]) {
+  constructor(
+    private readonly devices: readonly string[],
+    private readonly platform: MobilePlatform,
+    private readonly inventory: DeviceInventory,
+  ) {
     this.size = devices.length;
-    this.fallback = devices.map((device) => ({ device }));
   }
 
-  async bind(info: EnginePrepareInfo): Promise<readonly SlotBinding[]> {
-    return this.fallback.slice(0, Math.min(info.slots, this.size));
+  async bind(info: PoolPrepareInfo): Promise<readonly SlotBinding[]> {
+    return bindConfiguredDevices(this.devices.slice(0, Math.min(info.slots, this.size)), this.platform, () => this.inventory(info.signal));
+  }
+
+  async candidates(signal: AbortSignal, taken: ReadonlySet<string>): Promise<readonly SlotBinding[]> {
+    const bindings = await bindConfiguredDevices(this.devices, this.platform, () => this.inventory(signal));
+    return bindings.filter((binding) => !taken.has(deviceKey(binding) ?? ''));
   }
 }
 
-/** A booted device as the inventory lists it, with the agent-device session that holds it, when one does. */
-interface BootedDevice {
-  readonly id: string;
-  readonly name: string;
-  readonly claimedBy?: string | undefined;
+function formatListedDevice(device: Pick<ListedDevice, 'id' | 'name'>): string {
+  return device.name === device.id ? device.name : `${device.name} (${device.id})`;
 }
 
-/**
- * Every booted device of the platform no other agent-device session holds, as
- * many as the run has slots; with none booted, one slot that boots a shut-down
- * simulator or emulator agent-device picks. A device held by one of this
- * target's own slot sessions stays in the pool.
- */
-class BootedDevices implements DeviceSource {
+function isCi(env: Readonly<Record<string, string | undefined>>): boolean {
+  const value = env['CI']?.trim().toLowerCase();
+  return value !== undefined && value !== '' && value !== '0' && value !== 'false';
+}
+
+class BootedDevices implements LocalSource {
   constructor(
     private readonly platform: MobilePlatform,
-    private readonly createClient: ClientFactory,
+    private readonly inventory: DeviceInventory,
     private readonly session: SessionNamer,
   ) {}
 
-  async bind(info: EnginePrepareInfo): Promise<readonly SlotBinding[]> {
-    const booted = await this.inventory(info, info.signal);
-    const held = this.held(booted, info, new Set());
-    const chosen = booted.filter((device) => !held.includes(device)).slice(0, info.slots);
-    const heldBy = held.map((device) => `${device.name} by session "${device.claimedBy}"`).join(', ');
-    if (chosen.length === 0 && held.length > 0) {
+  async bind(info: PoolPrepareInfo): Promise<readonly SlotBinding[]> {
+    const booted = await this.booted(info.signal);
+    const own = new Set(Array.from({ length: info.slots }, (_, slot) => this.session(info.runId, slot, info.targetName)));
+    const held = booted.filter((device) => device.claimedBy !== undefined && !own.has(device.claimedBy));
+    const free = booted.filter((device) => !held.includes(device));
+    const heldBy = held.map((device) => `${formatListedDevice(device)} by session "${device.claimedBy}"`).join(', ');
+    if (free.length === 0 && held.length > 0) {
+      const ways = ['boot another one', 'close a holding session', 'name the device in the target\'s `device` option'];
+      if (held.some((device) => isUserSession(device.claimedBy!))) ways.push(ATTACH_HINT);
       throw new EngineError(
         'ENGINE_FAILURE',
-        `every booted ${this.platform} device is held by another agent-device session (${heldBy}); boot another one, close a holding session, or name the device in the target's \`device\` option`,
+        `every booted ${this.platform} device is held by another agent-device session (${heldBy}); ${ways.slice(0, -1).join(', ')}, or ${ways.at(-1)!}`,
         { retryable: false },
       );
     }
-    if (chosen.length === 0) {
+    if (free.length === 0) {
       info.log(`no booted ${this.platform} device; agent-device boots a shut-down one (iPhone over iPad over Apple TV on iOS, phone or tablet over TV on Android, then newest OS, then name)`);
       return [{}];
     }
+    const eligible = free.filter((device) => !info.reservedDevices?.has(reservationId(this.platform, device.id)));
+    if (isCi(info.env) && eligible.length > info.slots) {
+      const devices = eligible.map(formatListedDevice).join(', ');
+      throw new ConfigurationError(
+        'INVALID_CONFIG',
+        `${eligible.length} free booted ${this.platform} device(s) match, but this run only needs ${info.slots} worker slot(s) (${devices}); in CI, set \`device\` on the target or pass \`--device\` (\`E2E_DEVICE\`) to choose one (fewer runnable work units reduce slots below \`workers\`)`,
+      );
+    }
+    if (eligible.length === 0) {
+      return free.slice(0, info.slots).map((device) => ({ deviceId: device.id }));
+    }
+    const chosen = eligible.slice(0, info.slots);
     const skipped = held.length === 0 ? '' : `, skipping ${held.length} held by another agent-device session (${heldBy})`;
-    info.log(`${booted.length} booted ${this.platform} device(s)${skipped}; driving ${chosen.length}: ${chosen.map((device) => device.name).join(', ')}`);
+    const others = eligible.slice(chosen.length);
+    const extra = others.length === 0
+      ? ''
+      : ` (other free booted device(s): ${others.map(formatListedDevice).join(', ')}; set \`device\` or pass \`--device\` to choose one)`;
+    info.log(`${booted.length} booted ${this.platform} device(s)${skipped}; driving ${chosen.length}: ${chosen.map(formatListedDevice).join(', ')}${extra}`);
     return chosen.map((device) => ({ deviceId: device.id }));
   }
 
-  /**
-   * The next free booted device for `slot` once agent-device refused its
-   * device with `refusal`. Every refused device in `taken` counts as held,
-   * also when the inventory does not show the claim yet, or shows it under
-   * one of this target's own session names from another project. `siblings`
-   * are the devices the run's other slots drive. `undefined` when none is
-   * left; a failed inventory throws.
-   */
-  async replace(info: EnginePrepareInfo, slot: number, taken: ReadonlySet<string>, siblings: readonly SlotBinding[]): Promise<SlotBinding | undefined> {
-    const booted = await this.inventory(info, info.signal);
-    const held = this.held(booted, info, taken);
-    const driven = new Set(siblings.map((binding) => binding.deviceId));
-    const next = booted.find((device) => !held.includes(device) && !driven.has(device.id));
-    if (next === undefined) return undefined;
-    info.log(`slot ${slot} drives ${next.name} (${next.id}) instead`);
-    return { deviceId: next.id };
+  async candidates(signal: AbortSignal, taken: ReadonlySet<string>): Promise<readonly SlotBinding[]> {
+    const booted = await this.booted(signal);
+    if (booted.length === 0) return taken.size === 0 ? [{}] : [];
+    return booted.filter((device) => !taken.has(device.id)).map((device) => ({ deviceId: device.id }));
   }
 
-  /** The error when a slot's device was refused and no other is free: the refusal, with its holder, workspace and recovery advice. */
-  exhausted(slot: number, refusal: Error): EngineError {
-    return new EngineError(
-      'ENGINE_FAILURE',
-      `${refusal.message.replace(/\.$/, '')}; no other booted ${this.platform} device is free for worker slot ${slot}: boot another one`,
-      { retryable: false, cause: refusal },
-    );
-  }
-
-  /** The booted devices another session holds: claimed under a session that is not one of this target's slots, or refused by agent-device. */
-  private held(booted: readonly BootedDevice[], info: EnginePrepareInfo, taken: ReadonlySet<string>): BootedDevice[] {
-    const own = new Set(Array.from({ length: info.slots }, (_, slot) => this.session(info, slot)));
-    return booted.filter((device) => taken.has(device.id) || (device.claimedBy !== undefined && !own.has(device.claimedBy)));
-  }
-
-  /** Every booted device of the platform, by stable id and name, with the session holding it, in agent-device's inventory order. */
-  private async inventory(owner: SessionOwner, signal: AbortSignal): Promise<BootedDevice[]> {
-    const client = this.createClient(this.session(owner, 0));
-    const inventory: unknown = await runCommand('devices', () => client.devices.list({ platform: this.platform }), signal);
-    if (!Array.isArray(inventory)) return [];
-    return inventory
-      .filter(
-        (device): device is { id: string; name?: unknown; claimedBy?: { session?: unknown } } =>
-          typeof device === 'object' &&
-          device !== null &&
-          (device as { booted?: unknown }).booted === true &&
-          (device as { platform?: unknown }).platform === this.platform &&
-          typeof (device as { id?: unknown }).id === 'string',
-      )
-      .map((device) => {
-        const session = device.claimedBy?.session;
-        return obj({
-          id: device.id,
-          name: typeof device.name === 'string' ? device.name : device.id,
-          claimedBy: typeof session === 'string' ? session : undefined,
-        });
-      });
+  private async booted(signal: AbortSignal): Promise<ListedDevice[]> {
+    return (await this.inventory(signal)).filter((device) => device.booted);
   }
 }
 
-/**
- * A discovered slot device another live agent-device session claimed between
- * the inventory and the warm-up: two hosts that prepare at once read the same
- * device as free. `prepare` moves that slot to the next free device, or drops
- * it when none is free and other slots remain.
- */
 class TakenDevice extends Error {
+  kept: MobileResource | undefined;
+
   constructor(
     readonly deviceId: string,
     readonly holder: string,
     readonly refusal: Error,
-    /** Refused at the runner start or the open by a short-lived command: the slot may keep its device when none is free. */
     readonly passing: boolean,
+    readonly holderSession?: string,
   ) {
-    super(`device ${deviceId} is held by agent-device session "${holder}"`, { cause: refusal });
+    super(`device ${deviceId} is held by ${holder}`, { cause: refusal });
+  }
+}
+
+async function closeWarmed(
+  sessions: WarmedSessions,
+  { signal, timeoutMs }: EngineDisposeOptions,
+  report: { readonly heldDevices: boolean; readonly rollback: boolean; readonly log: (line: string) => void },
+): Promise<void> {
+  const closes = await sessions.close(signal, timeoutMs);
+  const unclosed = unclosedSessions(closes);
+  if (unclosed !== undefined && report.heldDevices) {
+    throw new EngineError('ENGINE_FAILURE', `${unclosed}. Release each held device with \`npx agent-device close --session <name>\``, { retryable: false });
+  }
+  if (unclosed !== undefined && report.rollback) throw new EngineError('ENGINE_FAILURE', unclosed, { retryable: false });
+  for (const { session, reason } of closes) {
+    if (reason === null) report.log(`agent-device close timed out for session "${session}"`);
   }
 }
 
 export class DevicePool {
-  private readonly source: DeviceSource;
-  /** What this process's `prepare` bound, per target: a handle may serve several targets and runs. */
-  private readonly bound = new Map<string, readonly SlotBinding[]>();
-  /**
-   * The clients `warm` opened sessions with, per target and session name, held
-   * for `finish` to close whatever `warm` got to. A slot moved to another device
-   * keeps its session name, and so does a later slot that takes a dropped
-   * slot's number, so the last client of a name is the one closed.
-   */
-  private readonly warmed = new Map<string, Map<string, AgentDeviceClient>>();
+  private readonly local: LocalSource | undefined;
+  readonly provider: DeviceProvider | undefined;
+  private readonly inventory: DeviceInventory;
 
   constructor(
     private readonly options: MobileOptions,
     private readonly createClient: ClientFactory,
   ) {
-    this.source = sourceFor(options, createClient, (owner, slot) => this.session(owner, slot));
+    this.inventory = async (signal) => {
+      const devices = await listDevices(this.createClient(this.options.session ?? 'e2e-inventory'), options.platform, signal);
+      return this.reclaimDeadSessions(devices);
+    };
+    const { device } = options;
+    const local = device === undefined || typeof device === 'string' || isDeviceList(device);
+    this.provider = local ? undefined : asDeviceProvider(device);
+    this.local = local ? this.localSource(device) : undefined;
   }
 
-  /**
-   * The device provider when its service records the devices it leases,
-   * in every process: the pool is built from the options in the runner and
-   * in each worker alike. `undefined` for a local pool, or a provider
-   * without `record`.
-   */
-  get recorder(): RecordingDeviceProvider | undefined {
-    return this.source instanceof LeasedDevices ? this.source.recorder : undefined;
+  get drivesLocalDevices(): boolean {
+    return this.local !== undefined;
   }
 
-  /**
-   * Workers the engine serves per target, one per device: known up front for
-   * a configured pool, and `undefined` for a discovered or leased one until
-   * `prepare` reports it, which lets the run plan with its own cap meanwhile.
-   */
-  get size(): number | undefined {
-    return this.source.size;
+  reservations(ids: readonly string[] = []): ReadonlySet<string> {
+    return new Set(ids.map((id) => reservationId(this.options.platform, id)));
   }
 
-  /**
-   * Whether `e2e run --device` can name the device: a local pool can bind
-   * any device by name or id, and a provider's leases have none to name.
-   */
-  get selectsDevice(): boolean {
-    return !(this.source instanceof LeasedDevices);
+  launchDevice(overrides: object | undefined): string | undefined {
+    if (overrides === undefined) return undefined;
+    rejectUnknownOptions('mobile launch', overrides, ['device']);
+    if (!('device' in overrides) || typeof overrides.device !== 'string' || overrides.device.trim() === '') {
+      throw new TestError('INVALID_ARGUMENT', 'mobile launch needs a non-empty device name or id');
+    }
+    if (!this.drivesLocalDevices) throw new ConfigurationError('UNSUPPORTED_CAPABILITY', 'cannot select a local device on a leased target');
+    return overrides.device;
   }
 
-  /**
-   * The agent-device session a worker slot drives its device under: the
-   * `session` option or `e2e-<target>`, then `-<slot>`. A `launch()` host's
-   * id follows the target, since every unnamed host's target is named alike.
-   */
-  session(owner: SessionOwner, slot: number): string {
-    const host = owner.hostId === undefined ? '' : `-${owner.hostId}`;
-    return `${this.options.session ?? `e2e-${owner.targetName}${host}`}-${slot}`;
-  }
-
-  /** The session a worker slot warms and resumes under: the one its binding kept after a dropped slot, else the slot's own. */
-  slotSession(owner: SessionOwner, slot: number, binding: SlotBinding | undefined): string {
-    return binding?.session ?? this.session(owner, slot);
-  }
-
-  /**
-   * What a worker slot drives, for a worker's `init`: what this process's
-   * `prepare` bound for the target (an in-process run), else what `prepare`
-   * left in the environment (a child worker), else the source's fallback
-   * for a run without `prepare`. With none, the choice stays with the local
-   * daemon, which picks a booted device. A slot beyond the pool is a broken
-   * invariant: the runner caps the target at the workers this engine
-   * declared or reported.
-   */
-  binding({ targetName, hostId }: SessionOwner, slot: number, env: Readonly<Record<string, string | undefined>>): SlotBinding | undefined {
-    const bindings = this.bound.get(targetName) ?? decodeBindings(env[bindingsVariable(targetName, hostId)]) ?? this.source.fallback;
-    if (bindings === undefined) return undefined;
-    const binding = bindings[slot];
-    if (binding === undefined) {
-      throw new EngineError(
-        'ENGINE_FAILURE',
-        `worker slot ${slot} is outside a device pool of ${bindings.length}; the runner must cap the target at the engine's declared workers`,
-        { retryable: false },
+  private localSource(device: string | readonly string[] | undefined): LocalSource {
+    const { platform } = this.options;
+    if (device === undefined) return new BootedDevices(platform, this.inventory, (runId, slot, targetName) => this.sessionFor(runId, slot, targetName));
+    if (typeof device === 'string') return new ConfiguredDevices([namedDevice(device)], platform, this.inventory);
+    if (device.length === 0) {
+      throw new ConfigurationError(
+        'INVALID_CONFIG',
+        'mobile: `device` is an empty pool; name at least one simulator or emulator, or omit it to use every booted one',
       );
     }
-    return binding;
+    return new ConfiguredDevices(device.map(namedDevice), platform, this.inventory);
   }
 
-  /**
-   * Binds a device to every worker slot the run will use and warms each,
-   * once per run and outside every launch budget, so `init` finds a booted
-   * device. The bindings are reported back as the target's worker cap and
-   * left in the environment for the workers. A target nothing runs on binds
-   * nothing: a hosted session is billed from the moment it starts.
-   */
-  async prepare(info: EnginePrepareInfo): Promise<EnginePrepareResult> {
-    if (info.slots === 0) return {};
-    const source = info.device === undefined ? this.source : new ConfiguredDevices([namedDevice(info.device)]);
+  private runSource(named = process.env[DEVICE_VARIABLE]): LocalSource | undefined {
+    if (named === undefined || named.trim() === '' || this.local === undefined) return this.local;
+    return new ConfiguredDevices([named], this.options.platform, this.inventory);
+  }
+
+  get recorder(): RecordingDeviceProvider | undefined {
+    return this.provider?.record === undefined ? undefined : (this.provider as RecordingDeviceProvider);
+  }
+
+  get storageProvider(): StorageDeviceProvider | undefined {
+    return this.provider?.storage === undefined ? undefined : (this.provider as StorageDeviceProvider);
+  }
+
+  sessionFor(runId: string, slot: number, targetName: string): string {
+    return `${this.prefix}-${OWNER}${ownedTail(runId, slot, targetName)}`;
+  }
+
+  contextSessionFor(session: string): string {
+    const owned = ownedSession(session, this.prefix);
+    const context = `-ctx-${randomUUID().slice(0, 8)}`;
+    return `${this.prefix}-${OWNER}${owned?.tail ?? ''}${context}`;
+  }
+
+  private get prefix(): string {
+    const trimmed = this.options.session?.trim();
+    return trimmed === undefined || trimmed === '' ? 'e2e' : trimmed;
+  }
+
+  private async reclaimDeadSessions(devices: ListedDevice[]): Promise<ListedDevice[]> {
+    if (this.local === undefined || !ambientDaemonIsLocal()) return devices;
+    const stale = new Set<string>();
+    for (const device of devices) {
+      if (device.claimedBy !== undefined && isDeadOwnedSession(device.claimedBy, this.prefix)) stale.add(device.claimedBy);
+    }
+    if (stale.size === 0) return devices;
+    const freed = new Set<string>();
+    await Promise.all(
+      [...stale].map(async (session) => {
+        try {
+          await this.createClient(session).sessions.close();
+          freed.add(session);
+        } catch {
+        }
+      }),
+    );
+    if (freed.size === 0) return devices;
+    return devices.map((device) => (device.claimedBy !== undefined && freed.has(device.claimedBy) ? { id: device.id, name: device.name, booted: device.booted } : device));
+  }
+
+  async prepareLocal(info: PoolPrepareInfo): Promise<EngineProvisionResult<MobileResource>> {
+    const source = this.runSource(info.device);
+    if (source === undefined) throw new EngineError('ENGINE_FAILURE', 'a device provider\'s target prepares through its leases, not the local pool', { retryable: false });
+    const slots = Math.min(info.slots, source.size ?? info.slots);
+    if (slots <= 0) return {};
+    const sessions = new WarmedSessions(info.log);
+    const report = { heldDevices: this.options.session === undefined, log: info.log };
+    try {
+      const resources = await this.placeAll(sessions, source, { ...info, slots });
+      const ids = resources.map(({ binding }) => deviceKey(binding)).filter((id): id is string => id !== undefined);
+      return {
+        resources,
+        reservedResources: [...this.reservations(ids)],
+        dispose: (options) => closeWarmed(sessions, options, { ...report, rollback: false }),
+      };
+    } catch (cause) {
+      throw await rollback(cause, (options) => closeWarmed(sessions, options, { ...report, rollback: true }), info.log);
+    }
+  }
+
+  private async placeAll(sessions: WarmedSessions, source: LocalSource, info: PoolPrepareInfo): Promise<MobileResource[]> {
     const bindings = [...(await source.bind(info))];
-    // Only a device the pool found may move: a named device (the config's or `e2e run --device`'s) or a provider's lease is what the run asked for.
-    const found = source instanceof BootedDevices ? source : undefined;
+    const own = new Set(bindings.map((_, slot) => this.sessionFor(info.runId, slot, info.targetName)));
     const taken = new Set<string>();
-    // Each refusal adds a device `replace` never returns, so a slot runs out of devices rather than looping.
+    const resources: MobileResource[] = [];
     let slot = 0;
     while (slot < bindings.length) {
+      const configured = deviceKey(bindings[slot]!);
       try {
-        await this.warm(slot, bindings, info, found !== undefined);
+        resources[slot] = await this.place(sessions, slot, bindings, info);
         slot++;
       } catch (cause) {
-        if (!(cause instanceof TakenDevice) || found === undefined) throw cause;
+        if (!(cause instanceof TakenDevice)) throw cause;
+        if (info.device !== undefined) throw new ConfigurationError('UNSUPPORTED_CAPABILITY', cause.refusal.message, { cause: cause.refusal });
         taken.add(cause.deviceId);
-        info.log(`${cause.deviceId} is held by agent-device session "${cause.holder}"; trying the next free device`);
-        const next = await found.replace(info, slot, taken, bindings.filter((_, other) => other !== slot));
+        if (configured !== undefined) taken.add(configured);
+        info.log(`${cause.deviceId} is held by ${cause.holder}; trying the next free device`);
+        const driven = new Set(bindings.filter((_, other) => other !== slot).map((binding) => deviceKey(binding) ?? ''));
+        const held = await this.heldDevices(info.signal, own);
+        const next = (await source.candidates(info.signal, taken)).find((binding) => {
+          const key = deviceKey(binding) ?? '';
+          return (
+            !driven.has(key) &&
+            !isHeld(binding, held) &&
+            !(key !== '' && info.reservedDevices?.has(reservationId(this.options.platform, key)) === true)
+          );
+        });
         if (next !== undefined) {
-          const kept = bindings[slot]!.session;
-          bindings[slot] = kept === undefined ? next : { ...next, session: kept };
-        } else if (cause.passing) {
-          info.log(`slot ${slot} keeps ${cause.deviceId}: no other booted device is free, and the claim ends with its command, so the worker's start tries it again`);
+          if (cause.kept !== undefined) await sessions.abandon(cause.kept.session, info.signal);
+          info.log(`slot ${slot} drives ${deviceLabel(next)} instead`);
+          bindings[slot] = next;
+        } else if (cause.passing && cause.kept !== undefined) {
+          info.log(`slot ${slot} keeps ${cause.deviceId}: no other device is free, and the claim ends with its command, so the worker's start tries it again`);
+          resources[slot] = cause.kept;
           slot++;
         } else if (bindings.length > 1) {
-          // The slots after this one have not warmed yet: each takes the number below and keeps its own session, which
-          // a device may already hold for this target from an earlier run.
-          for (let later = slot + 1; later < bindings.length; later++) bindings[later] = { ...bindings[later]!, session: this.slotSession(info, later, bindings[later]) };
           bindings.splice(slot, 1);
-          info.log(`no other booted device is free for slot ${slot}; the run goes on with ${bindings.length} worker(s)`);
+          info.log(`no other device is free for slot ${slot}; the run goes on with ${bindings.length} worker(s)`);
         } else {
-          throw found.exhausted(slot, cause.refusal);
+          if (cause.refusal instanceof ConfigurationError) throw cause.refusal;
+          const ways = cause.holderSession !== undefined && isUserSession(cause.holderSession) ? `boot another one, name a free device, or ${ATTACH_HINT}` : 'boot another one, or name a free device';
+          throw new EngineError(
+            'ENGINE_FAILURE',
+            `${cause.refusal.message.replace(/\.$/, '')}; no other ${this.options.platform} device in the pool is free for worker slot ${slot}: ${ways}`,
+            { retryable: false, cause: cause.refusal },
+          );
         }
       }
     }
-    this.bound.set(info.targetName, bindings);
-    return { workers: bindings.length, env: { [bindingsVariable(info.targetName, info.hostId)]: encodeBindings(bindings) } };
+    return resources;
   }
 
-  /**
-   * Closes every engine session `warm` opened for the target and releases
-   * what the source acquired. This is the normal run-end close for leased
-   * slots and a fallback for local sessions or a failed `prepare`. Session
-   * closes and source release run concurrently under the hook's cleanup
-   * budget, so a hung close does not delay lease release. A `launch()`
-   * host's session that stays open fails the hook: no later host or run
-   * shares its name, so nothing would take its device back.
-   */
-  async finish(info: EngineFinishInfo): Promise<void> {
-    const sessions = [...(this.warmed.get(info.targetName) ?? [])];
-    this.warmed.delete(info.targetName);
-    // A released lease's daemon must not serve a later init, and an engine reused across hosts must not pile up their bindings.
-    this.bound.delete(info.targetName);
-    const open = new Map<string, string>(sessions.map(([session]) => [session, 'the close did not finish in time']));
-    const closing = withinCleanupBudget(
-      Promise.all(sessions.map(async ([session, client]) => {
-        try {
-          await client.sessions.close();
-          open.delete(session);
-        } catch (cause) {
-          // A session that is gone was closed by its worker first.
-          if (isNoSession(cause)) open.delete(session);
-          else open.set(session, message(cause));
-        }
-      })),
-      info,
-    );
-    await Promise.all([closing, this.source.finish?.(info)]);
-    if (info.hostId === undefined || this.options.session !== undefined || open.size === 0) return;
-    const held = Array.from(open, ([session, why]) => `"${session}" (${why})`).join(', ');
-    throw new EngineError(
-      'ENGINE_FAILURE',
-      `agent-device session ${held} did not close, so its device stays held; close it with \`agent-device close --session <name>\``,
-      { retryable: false },
-    );
-  }
-
-  /**
-   * Boots a slot's bound device, starts the iOS automation runner on it, and
-   * opens the pinned app on it once, so a test that starts without
-   * `app.open()` finds it on screen. A plain foreground open, with none of the engine's
-   * launch options: an app still running from an earlier run keeps its
-   * process either way, and a test's `app.open()` relaunches it with them.
-   * `prepare` warms one slot after another, on purpose: workers
-   * booting at once in `init` contend for the host and the daemon, and one
-   * cold boot pushes the others past `launchTimeout`. Each slot warms under
-   * the session its worker resumes. A device that cannot boot ends the run
-   * here; an app that does not open is logged and left to the first attempt,
-   * unless another session refused a device the pool found, which `prepare`
-   * then swaps for the next free one. With none free, it keeps the device
-   * when the refusal was a short-lived command's, else drops the slot while
-   * other slots remain.
-   * An automation runner that is busy or wedged from an earlier run ends it
-   * here too: the first attempt could only meet the same runner and fail
-   * its first observation with the app blamed, and the message names the
-   * recovery, which a wait of up to the runner's recycle window would only
-   * hide. A runner that did not start leaves the slot unopened: the open
-   * would start it again under a shorter budget. A build `appPath` installs in `init` is
-   * not on the device yet, so that slot boots and starts the runner only,
-   * unless a lease says the build is already there. Each slot logs one line
-   * of how long its boot, runner start, and open took, a failed step included.
-   */
-  private async warm(slot: number, bindings: readonly SlotBinding[], info: EnginePrepareInfo, discovered: boolean): Promise<void> {
-    const binding = bindings[slot]!;
-    // A refusal moves only a device the pool found by its id; any other is left to the first attempt, as before.
-    const movable = discovered && binding.deviceId !== undefined;
-    const label = deviceLabel(binding) ?? `a booted ${this.options.platform} device`;
-    const where = deviceSelection(this.options.platform, binding);
-    const session = this.slotSession(info, slot, binding);
-    const at = `session ${session} on ${label}`;
-    const client = this.createClient(session, binding);
-    this.retain(info.targetName, session, client);
-    info.log(`booting ${label} (${slot + 1} of ${bindings.length})`);
-    const took: string[] = [];
-    let booted = false;
+  private async place(sessions: WarmedSessions, slot: number, bindings: SlotBinding[], info: PoolPrepareInfo): Promise<MobileResource> {
+    let binding = bindings[slot]!;
+    if (binding.deviceId === undefined) {
+      binding = await this.identify(binding, info.signal, info.log, sessions);
+      bindings[slot] = binding;
+    }
+    const key = deviceKey(binding);
+    if (key !== undefined && info.reservedDevices?.has(reservationId(this.options.platform, key))) {
+      const refusal = new ConfigurationError('UNSUPPORTED_CAPABILITY', `device ${key} is reserved for a worker in this run`);
+      throw new TakenDevice(key, 'a worker in this run', refusal, false);
+    }
+    const session = this.sessionFor(info.runId, slot, info.targetName);
+    const resource: MobileResource = { binding: obj({ ...binding, device: info.device ?? binding.device, session }), session, runId: info.runId, targetName: info.targetName };
     try {
-      await timed(took, 'boot', () => runCommand('boot', () => client.devices.boot(bootRequest(where)), info.signal, at));
-      booted = true;
-      const runnerUp = this.options.platform !== 'ios' || (await timed(took, 'iOS runner', () => prepareRunner(client, where, info, at, movable, binding.leaseId !== undefined)));
-      const app = pinnedApp(info.app, binding.installedApp);
-      if (app === undefined || !runnerUp) return;
-      // A build the suite installs itself is not on the device yet, so there
-      // is nothing to open: the first attempt installs it.
-      if (info.app.appPath !== undefined && binding.installedApp === undefined) {
-        info.log(`${label}: ${app} awaits the suite's device.installApp()`);
-        return;
+      await this.warm(sessions, slot, bindings.length, binding, session, info);
+    } catch (cause) {
+      if (cause instanceof TakenDevice) {
+        if (cause.passing) cause.kept = resource;
+        else await sessions.abandon(session, info.signal);
       }
-      try {
-        await timed(took, `open ${app}`, () => runCommand(`open ${app}`, () => client.apps.open({ app, ...where }), info.signal, at));
-      } catch (cause) {
-        if (info.signal.aborted || isRunnerFailure(cause) || (movable && deviceHolder(cause) !== undefined)) throw cause;
-        info.log(`${label}: ${app} did not open (${message(cause)}); the first attempt opens it`);
+      throw cause;
+    }
+    return resource;
+  }
+
+  private async heldDevices(signal: AbortSignal, own: ReadonlySet<string>): Promise<ReadonlySet<string>> {
+    return new Set((await this.inventory(signal)).filter((device) => device.claimedBy !== undefined && !own.has(device.claimedBy)).map((device) => device.id));
+  }
+
+  private async identify(binding: SlotBinding, signal: AbortSignal, log: (line: string) => void, sessions?: WarmedSessions): Promise<SlotBinding> {
+    if (binding.device !== undefined && readsAsDeviceId(binding.device)) return byId(binding, binding.device);
+    if (binding.device !== undefined) {
+      const name = binding.device.toLowerCase();
+      const booted = (await this.inventory(signal)).filter((device) => device.booted && device.name.toLowerCase() === name);
+      if (booted.length === 1) return byId(binding, booted[0]!.id);
+    }
+    const session = `${this.prefix}-${OWNER}-boot-${randomUUID().slice(0, 8)}`;
+    const client = this.createClient(session, binding);
+    const label = deviceLabel(binding) ?? `a ${this.options.platform} device`;
+    log(`booting ${label} to learn its id`);
+    let boot: Promise<{ readonly id?: unknown }> | undefined;
+    const close = async (): Promise<void> => {
+      await client.sessions.close().catch(() => undefined);
+    };
+    try {
+      const booted = await runCommand('boot', () => (boot = client.devices.boot(bootRequest(deviceSelection(this.options.platform, binding)))), signal);
+      return typeof booted.id === 'string' && booted.id !== '' ? byId(binding, booted.id) : binding;
+    } finally {
+      if (signal.aborted && boot !== undefined && sessions !== undefined) {
+        sessions.abandonBoot(boot, client, session);
+      } else {
+        await close();
+        if (signal.aborted && boot !== undefined) void boot.then(close, close);
       }
+    }
+  }
+
+  async acquire(session: string, skip: ReadonlySet<string>, signal: AbortSignal, log: (line: string) => void, { primary = false, device, reserve }: AcquireOptions = {}): Promise<SlotBinding | undefined> {
+    if (device !== undefined && skip.has(reservationId(this.options.platform, device))) return undefined;
+    const source = primary || device !== undefined ? this.runSource(device) : this.local;
+    if (source === undefined) return undefined;
+    const held = await this.heldDevices(signal, new Set([session]));
+    const reserved = (id: string | undefined): boolean => id === undefined || reserve === undefined || reserve(id);
+    for (const candidate of await source.candidates(signal, skip)) {
+      if (isHeld(candidate, held)) continue;
+      const named = deviceKey(candidate);
+      if (!reserved(named)) continue;
+      const binding = candidate.deviceId === undefined ? await this.identify(candidate, signal, log) : candidate;
+      const id = deviceKey(binding);
+      if (id !== undefined && (skip.has(id) || skip.has(reservationId(this.options.platform, id)))) continue;
+      if (isHeld(binding, held)) continue;
+      if (id !== named && !reserved(id)) continue;
+      return obj({ ...binding, session });
+    }
+    return undefined;
+  }
+
+  private async warm(sessions: WarmedSessions, slot: number, slots: number, binding: SlotBinding, session: string, info: PoolPrepareInfo): Promise<void> {
+    const movable = binding.deviceId !== undefined;
+    const progress = { booted: false };
+    try {
+      await warmSession(sessions, this.createClient(session, binding), { platform: this.options.platform, binding, session, slot, slots, movable }, info, progress);
     } catch (cause) {
       const holder = movable ? deviceHolder(cause) : undefined;
       if (holder === undefined || binding.deviceId === undefined || !(cause instanceof Error)) throw cause;
-      // A short-lived command's claim after the boot ends with that command, so the worker's start may try the device again.
-      throw new TakenDevice(binding.deviceId, holder, cause, booted && isShortLivedClaim(cause));
-    } finally {
-      info.log(`${label}: ${took.join(', ')}`);
+      throw new TakenDevice(binding.deviceId, `agent-device session "${holder}"`, cause, progress.booted && isShortLivedClaim(cause), holder);
     }
   }
-
-  /** Holds a warm-up client for `finish`, before its first command: a boot that fails still opened the session. */
-  private retain(targetName: string, session: string, client: AgentDeviceClient): void {
-    const clients = this.warmed.get(targetName) ?? new Map<string, AgentDeviceClient>();
-    clients.set(session, client);
-    this.warmed.set(targetName, clients);
-  }
 }
 
-/**
- * Runs one warm-up step and appends `<name> <seconds>s` to `took`, also when
- * the step throws, so the line `warm` logs for the slot says where a slow or
- * failed prepare spent its time.
- */
-async function timed<T>(took: string[], name: string, step: () => Promise<T>): Promise<T> {
-  const start = performance.now();
-  try {
-    return await step();
-  } finally {
-    took.push(`${name} ${((performance.now() - start) / 1000).toFixed(1)}s`);
-  }
+const HOST = createHash('sha256').update(hostname()).digest('hex').slice(0, 6);
+
+const OWNER = `h${HOST}-p${process.pid}`;
+
+const OWNED_TAIL = /^-h([0-9a-f]{6})-p([1-9]\d*)(-[A-Za-z0-9._]+-t[0-9a-f]{8}-\d+)(?:-ctx-[0-9a-f]{8})?$/;
+
+function ownedTail(runId: string, slot: number, targetName: string): string {
+  const target = createHash('sha256').update(targetName).digest('hex').slice(0, 8);
+  return `-${runId.replaceAll(/[^A-Za-z0-9._]/g, '_')}-t${target}-${String(slot)}`;
 }
 
-/**
- * Starts the slot's iOS automation runner under `prepare ios-runner`, whose
- * startup budget covers a cold simulator. Left to the first `open`, the
- * start runs inside that request's 90 s envelope, which a cold runner on a
- * loaded CI Mac outlasts. A runner that is busy or wedged ends the run
- * here, like a warm-up open that meets one; any other failure is logged and
- * left to the first attempt. A leased device whose runtime refuses the step
- * as unsupported, such as a hosted device whose provider runs the runner
- * itself, has no runner to prepare, so the slot warms on without a log line;
- * a local daemon that refuses it is logged like any other failure. True when
- * the runner is up or a leased device has none to start.
- */
-async function prepareRunner(client: AgentDeviceClient, where: DeviceSelection, info: EnginePrepareInfo, at: string, movable: boolean, leased: boolean): Promise<boolean> {
+interface SessionOwner {
+  readonly host: string;
+  readonly pid: number;
+}
+
+function ownedSession(session: string, prefix: string): (SessionOwner & { readonly tail: string }) | undefined {
+  if (!session.startsWith(`${prefix}-h`)) return undefined;
+  const match = OWNED_TAIL.exec(session.slice(prefix.length));
+  return match === null ? undefined : { host: match[1]!, pid: Number(match[2]), tail: match[3]! };
+}
+
+const SCRATCH_TAIL = /^-h([0-9a-f]{6})-p([1-9]\d*)-(?:boot|ctx)-[0-9a-f]{8}$/;
+
+function sessionOwner(session: string, prefix: string): SessionOwner | undefined {
+  const owned = ownedSession(session, prefix);
+  if (owned !== undefined) return owned;
+  if (!session.startsWith(`${prefix}-h`)) return undefined;
+  const scratch = SCRATCH_TAIL.exec(session.slice(prefix.length));
+  return scratch === null ? undefined : { host: scratch[1]!, pid: Number(scratch[2]) };
+}
+
+const ANY_OWNED = /^.+-h[0-9a-f]{6}-p[1-9]\d*(?:-[A-Za-z0-9._]+-t[0-9a-f]{8}-\d+(?:-ctx-[0-9a-f]{8})?|-(?:boot|ctx)-[0-9a-f]{8})$/;
+
+export function isOwnedShape(session: string): boolean {
+  return ANY_OWNED.test(session);
+}
+
+function isUserSession(session: string): boolean {
+  return !isOwnedShape(session) && !session.startsWith('transient:');
+}
+
+export function ambientDaemonIsLocal(): boolean {
+  return (process.env['AGENT_DEVICE_DAEMON_BASE_URL'] ?? '').trim() === '';
+}
+
+function isDeadOwnedSession(session: string, prefix: string): boolean {
+  const owner = sessionOwner(session, prefix) ?? sessionOwner(session, 'e2e');
+  if (owner === undefined || owner.host !== HOST) return false;
+  const { pid } = owner;
+  if (!Number.isSafeInteger(pid) || pid === process.pid) return false;
   try {
-    await runCommand('prepare ios-runner', () => client.command.prepare({ action: 'ios-runner', ...where }), info.signal, at);
-    return true;
-  } catch (cause) {
-    if (info.signal.aborted || isRunnerFailure(cause) || (movable && deviceHolder(cause) !== undefined)) throw cause;
-    if (leased && cause instanceof EngineError && cause.code === 'UNSUPPORTED_CAPABILITY') return true;
-    info.log(`${at}: automation runner not prepared (${message(cause)}); the first attempt starts it`);
+    process.kill(pid, 0);
     return false;
+  } catch (cause) {
+    return (cause as NodeJS.ErrnoException).code === 'ESRCH';
   }
 }

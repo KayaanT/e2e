@@ -5,7 +5,6 @@ import base from './e2e.config.ts';
 
 const endpoint = process.env.MOLI_CDP_URL?.trim() || undefined;
 
-/** The local suite on managed Moli browsers, or an existing CDP server when named. */
 export default {
   ...base,
   workers: 1,

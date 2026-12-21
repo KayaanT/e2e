@@ -20,12 +20,6 @@ const PRODUCTS: Product[] = [
   { id: "cashews-250", name: "Cashews", size: "250 g", price: "$8.49" },
 ];
 
-/**
- * Master-detail drill-in with near-identical repeated cards. The agent must
- * disambiguate the "Trail Mix 500 g" card from its sibling variants, open its
- * detail view, set the quantity to 2 with the stepper, add it to the cart, and
- * confirm the cart contents. Favorite hearts are interactive decoys.
- */
 export default function ProductCatalog() {
   const [view, setView] = useState<"list" | "detail" | "cart">("list");
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -37,18 +31,10 @@ export default function ProductCatalog() {
   const succeeded = cart[TARGET_ID] === TARGET_QUANTITY && Object.keys(cart).length === 1;
   const selected = PRODUCTS.find((product) => product.id === selectedId);
 
-  /**
-   * Toggles the favorite heart for a product; a decoy interaction that never
-   * contributes to the success state.
-   */
   const toggleFavorite = (id: string) => {
     setFavorites((current) => ({ ...current, [id]: !current[id] }));
   };
 
-  /**
-   * Adds the currently selected product and quantity to the cart, then
-   * returns to the list view.
-   */
   const handleAddToCart = () => {
     if (!selected) return;
     setCart((current) => ({

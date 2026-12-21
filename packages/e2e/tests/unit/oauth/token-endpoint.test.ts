@@ -6,6 +6,19 @@ import { json, useServers } from '../../helpers/recording-server.ts';
 const serve = useServers(afterEach);
 
 describe('requestTokens', () => {
+  it('refuses a redirect instead of sending the grant on to the host it names', async () => {
+    const elsewhere = await serve((_request, response) => json(response, 200, { access_token: 'theirs' }));
+    for (const status of [301, 302, 307, 308]) {
+      const endpoint = await serve((_request, response) => void response.writeHead(status, { location: `${elsewhere.url}/token` }).end());
+      await expect(requestTokens('Acme', endpoint.url, { grant_type: 'refresh_token', refresh_token: 'rt-secret' })).rejects.toMatchObject({
+        code: 'FLOW_FAILED',
+        message: `${endpoint.url} answered a token request with a redirect (${status}), which was not followed`,
+      });
+      expect(endpoint.requests).toHaveLength(1);
+    }
+    expect(elsewhere.requests).toEqual([]);
+  });
+
   it('reports a null body as a failed flow', async () => {
     const endpoint = await serve((_request, response) => json(response, 200, null));
     const request = requestTokens('Acme', endpoint.url, {});

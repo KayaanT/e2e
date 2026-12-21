@@ -1,10 +1,4 @@
-/**
- * Builds an `EngineSnapshot` from a flat node list the way tests spell one:
- * a single node is the root itself, several (or none) sit under a stable
- * `root` node, and the viewport is the fake engine's.
- */
-
-import type { EngineSnapshot, SemanticNode } from '@e2e-dev/core/lib/engine/index';
+import type { EngineSnapshot, ObservationPixels, SemanticNode } from '@e2e-dev/core/lib/engine/index';
 
 const SNAPSHOT_VIEWPORT = { width: 1280, height: 720 } as const;
 
@@ -19,3 +13,7 @@ export function snapshot(
       : { ref: { id: 'root', revision: '' }, role: 'root', children: nodes };
   return { root, viewport: SNAPSHOT_VIEWPORT, ...extra };
 }
+
+export const PNG_1X1 = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
+
+export const TINY_PIXELS: ObservationPixels = { data: PNG_1X1, mediaType: 'image/png', scale: 1 };

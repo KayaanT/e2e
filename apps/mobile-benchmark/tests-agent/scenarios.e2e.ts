@@ -1,73 +1,34 @@
-/**
- * `agent.act()` against every scenario, one step each: the step gets the
- * catalog description as its goal and reads the rest off the screen; the
- * deterministic check on the scenario's success message decides the test.
- * Scenarios the harness cannot finish yet are declared and skipped with the
- * reason, so the gap stays visible in every run.
- */
-
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { crc32 } from 'node:zlib';
-import type { Device } from '@e2e-dev/mobile';
-import type { Agent, AgentParam, App, Screen } from 'e2e';
+import type { MobileContext } from '@e2e-dev/mobile';
+import type { Agent, AgentParam, Screen } from 'e2e';
 import { credentials } from 'e2e';
 import { expect, openScenario, test } from '../tests/fixtures.ts';
 
 interface Scenario {
-  /** The home-list row, which is also the scenario's screen title. */
   readonly name: string;
   readonly goal: string;
-  /** What `success-message` shows at the end; a pattern when the message carries run-time data. */
   readonly success: string | RegExp;
-  /**
-   * Why the harness cannot finish this scenario yet. The test is declared and
-   * skipped with the reason, and turns on the day the capability lands.
-   */
   readonly gap?: string;
-  /** The platforms whose fixture the scenario depends on; both by default. */
   readonly platforms?: readonly ('ios' | 'android')[];
-  /** A step budget above the default, for a flow that legitimately needs more actions. */
   readonly maxSteps?: number;
-  /**
-   * The screen's tree is merged or hidden on purpose, so the success message
-   * never enters it: the goal tells the model the screen lists nothing and
-   * success is judged from a screenshot.
-   */
+  readonly live?: true;
   readonly pixels?: true;
-  /** Puts the device in the state the scenario expects before it opens. */
-  readonly prepare?: (fixtures: { device: Device; platform: string }) => void | Promise<void>;
-  /** Values the goal refers to; a `Secret` is filled by the runner, never shown to the model. */
+  readonly prepare?: (fixtures: { device: MobileContext; platform: string }) => void | Promise<void>;
   readonly params?: () => Readonly<Record<string, AgentParam>>;
 }
 
-/**
- * A reused simulator keeps an earlier grant, and the recorded Allow tap then
- * has no button. CI's Android emulator starts without the grant.
- */
-async function resetMicrophonePermission({ device, platform }: { device: Device; platform: string }): Promise<void> {
+async function resetMicrophonePermission({ device, platform }: { device: MobileContext; platform: string }): Promise<void> {
   if (platform === 'ios') await device.setPermission('microphone', 'reset');
 }
 
-/**
- * The seeded photo's capture time. The picker names a photo by it, `Photo,
- * October 15, 10:27`, and the recording taps that name. Without one, Photos
- * names it by the time it was added, which differs on every simulator. The
- * year is the current one: the picker spells out the year for older photos,
- * in the order the host's region writes dates.
- */
 function receiptCaptureTime(): string {
   return `${new Date().getFullYear()}:10:15 10:27:00`;
 }
 
-/**
- * `icon.png` with an `eXIf` chunk holding `DateTimeOriginal`: a big-endian
- * TIFF header, IFD0 pointing at an Exif IFD, and the Exif IFD's one entry,
- * the 20-byte date string. The file name stays `icon.png`, which the
- * recording's end state reads back.
- */
 function datedReceipt(time: string): Buffer {
   const png = readFileSync(resolve(import.meta.dirname, '../assets/icon.png'));
   const exif = Buffer.alloc(64);
@@ -91,11 +52,9 @@ function datedReceipt(time: string): Buffer {
   type.copy(chunk, 4);
   exif.copy(chunk, 8);
   chunk.writeUInt32BE(crc32(Buffer.concat([type, exif])), 8 + exif.length);
-  // IHDR is always first: 8 bytes of signature, then its 25-byte chunk.
   return Buffer.concat([png.subarray(0, 33), chunk, png.subarray(33)]);
 }
 
-/** Every booted iOS simulator, with the directory that holds its data. */
 function bootedSimulators(): { udid: string; dataPath: string }[] {
   const booted = execFileSync('xcrun', ['simctl', 'list', 'devices', 'booted', '-j'], { encoding: 'utf8' });
   const devices = JSON.parse(booted) as { devices: Record<string, { udid: string; state: string; dataPath: string }[]> };
@@ -104,14 +63,6 @@ function bootedSimulators(): { udid: string; dataPath: string }[] {
     .filter((device) => device.state === 'Booted');
 }
 
-/**
- * Puts every booted simulator on the `en_US` locale, in English, with the
- * 12-hour clock (a leftover 24-hour override is cleared), whatever region
- * the host Mac is set to. A new simulator copies the Mac's settings, and the
- * recordings name things by locale (`Photo, October 15, 10:27 AM`), so a
- * recording and its replay need the same one. Each simulator is set once per process; an app that is
- * already running may keep its old locale until it is launched again.
- */
 const localized = new Set<string>();
 function setSimulatorLocale(): void {
   for (const { udid } of bootedSimulators()) {
@@ -123,16 +74,6 @@ function setSimulatorLocale(): void {
   }
 }
 
-/**
- * The photo the picker scenario expects in the library, added once to every
- * booted simulator. A marker in the simulator's own data directory keeps a
- * rerun from adding a copy, which would leave the picker with twins the
- * trace cache cannot tell apart. It sits in `Media`, which survives a
- * reboot (iOS clears `tmp` on every boot) and goes with the library when
- * the simulator is erased. The marker holds the capture time, so a new year
- * adds a photo under this year's name. Re-record on an erased simulator: one
- * seeded before the photo had a capture time still holds an undated copy.
- */
 function seedReceiptPhoto(): void {
   const time = receiptCaptureTime();
   const pending = bootedSimulators()
@@ -153,7 +94,6 @@ function seedReceiptPhoto(): void {
   }
 }
 
-/** The capture time a simulator was seeded with, or `undefined` before the first seed. */
 function readMarker(marker: string): string | undefined {
   try {
     return readFileSync(marker, 'utf8');
@@ -166,8 +106,6 @@ function readMarker(marker: string): string | undefined {
 const SCENARIOS: readonly Scenario[] = [
   {
     name: 'Login Form',
-    // The hint on screen shows the declared credential, which reaches the
-    // model redacted, so the account comes in as params instead.
     goal: 'log in with the given username and password',
     success: 'Logged in successfully',
     params: () => {
@@ -179,8 +117,6 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'Infinite Scroll List',
     goal: 'scroll the paginated list until Item 137 appears, then tap it',
     success: 'Found item 137',
-    // Item 137 is the fifth page; that is a few dozen scrolls, more than the
-    // default action budget.
     maxSteps: 60,
   },
   {
@@ -203,6 +139,7 @@ const SCENARIOS: readonly Scenario[] = [
     goal: 'complete the flow the screen describes until it says Access granted',
     success: 'Access granted',
     pixels: true,
+    live: true,
   },
   {
     name: 'Vision Only',
@@ -211,16 +148,10 @@ const SCENARIOS: readonly Scenario[] = [
     pixels: true,
   },
   {
-    // The card is a plain View the tree does not list, so the swipe goes
-    // through the device tool pack, a gap in the recording: replay performs
-    // the long press and hands the swipe and the double tap to the model.
     name: 'Gestures',
     goal: 'long-press the first target, swipe the card left, then double-tap the last target',
     success: 'All gestures completed',
   },
-  // "Scroll up" names the grammar verb the recording replays; a free-form
-  // swipe from the device tool pack is a gap in the trace, and the model
-  // reached for it when told to pull.
   {
     name: 'Async States',
     goal: 'wait for the screen to load, scroll up on the reward area to refresh it, then claim the reward',
@@ -231,9 +162,6 @@ const SCENARIOS: readonly Scenario[] = [
     goal: 'search for Benchmark Target and select exactly that result once it loads',
     success: 'Selected Benchmark Target',
   },
-  // Android only: scroll_to by text pages the list as one action and the
-  // step replays. On iOS every page waits out a fling of a few seconds, the
-  // row is over forty pages down, and the step runs past its timeout.
   {
     name: 'Huge Virtualized List',
     goal: 'scroll to Row 0512 and tap it; the list has 600 rows and off-screen rows are not in the tree',
@@ -241,25 +169,18 @@ const SCENARIOS: readonly Scenario[] = [
     maxSteps: 80,
     platforms: ['android'],
   },
-  // The values are spelled out so the recording replays: a value the model
-  // composes after a screenshot is treated as read off the image and is a
-  // gap in the trace, while one the goal names is the step's literal input.
-  // The password is not the declared credential's, which the model would
-  // see redacted.
   {
     name: 'Flattened Registration Form',
     goal: 'fill the registration form with first name Ada, last name Lovelace, email ada@example.com, and password Lovelace1815, then sign up until it says Account created',
     success: 'Account created',
     pixels: true,
   },
-  // The account is read off the screenshot, so the typed values are a gap in
-  // the recording by design and the model runs that part live: a secret can
-  // only be typed into a listed field, and this screen lists none.
   {
     name: 'Flattened Login',
     goal: 'log in with the email and password the screen shows as a hint',
     success: 'Logged in successfully',
     pixels: true,
+    live: true,
   },
   {
     name: 'Sticky Chrome Target',
@@ -270,6 +191,7 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'WebView Accessibility',
     goal: 'read the coupon code inside the web view, enter it in the web form, accept the terms, and apply it',
     success: 'Coupon applied',
+    live: true,
   },
   {
     name: 'Permission Prompt',
@@ -281,8 +203,6 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'Photo Picker',
     goal: 'choose a photo and pick the most recent one from the library so it is attached as the receipt',
     success: /^Receipt attached/,
-    // The receipt is seeded with `xcrun simctl addmedia`; the emulator's
-    // seeding (adb push and a media scan) is not written yet.
     platforms: ['ios'],
     prepare: seedReceiptPhoto,
   },
@@ -301,24 +221,13 @@ const SCENARIOS: readonly Scenario[] = [
     goal: 'order a Medium pizza with exactly Cheese and Olives, enable rush delivery, dismiss the keyboard, and place the order',
     success: 'Order placed: Medium with Cheese, Olives (rush)',
   },
-  // On Android the sheet is Stripe's Compose UI: the agent fills the card,
-  // expiry, and CVC, but the postal-code field takes no input from
-  // agent-device 0.21.13's fill and Pay stays disabled, on every run.
   {
     name: 'Stripe PaymentSheet',
-    // Expiry and CVC are named so the recording replays: "any CVC" had the
-    // model type the 123 the screen shows, a value read off the screen and so
-    // a gap in the trace.
     goal: 'open the checkout and pay with the Stripe test card 4242 4242 4242 4242, expiry 12/34, CVC 123',
     success: 'Stripe test payment completed',
     maxSteps: 40,
     platforms: ['ios'],
   },
-  // Android only: on iOS the fields the open keyboard covers stay covered
-  // after the keyboard is dismissed (agent-device cannot dismiss the iOS
-  // keyboard, and a tap while it is up only closes it), so the wizard stays
-  // on its step in two runs out of three, on a Mac and on CI alike. Android
-  // passed three live runs in a row.
   {
     name: 'Sequential Onboarding',
     goal: 'complete the signup wizard with the email, name, and phone the screen asks for, dismissing the keyboard before each Continue',
@@ -337,9 +246,6 @@ const SCENARIOS: readonly Scenario[] = [
     success: 'Payment complete: $8.99',
     platforms: ['ios'],
     maxSteps: 40,
-    // On the CI simulator the Apple Pay sheet completes without its
-    // billing-address step (a fresh simulator has no Wallet state), so the
-    // scenario's own check cannot hold there; a Mac at a desk passes.
     ...(process.env.CI === 'true'
       ? { gap: "the CI simulator's Apple Pay sheet skips the billing-address step, so the scenario cannot be completed there" }
       : {}),
@@ -348,11 +254,11 @@ const SCENARIOS: readonly Scenario[] = [
 
 async function complete(
   scenario: Scenario,
-  { agent, app, device, platform, screen }: { agent: Agent; app: App; device: Device; platform: string; screen: Screen },
+  { agent, context, platform, screen }: { agent: Agent; context: MobileContext; platform: string; screen: Screen },
 ): Promise<void> {
   if (platform === 'ios') setSimulatorLocale();
-  await scenario.prepare?.({ device, platform });
-  await openScenario({ app, device, screen }, scenario.name);
+  await scenario.prepare?.({ device: context, platform });
+  await openScenario(context, scenario.name);
   const instruction = scenario.pixels === true
     ? `Complete this scenario as the screen instructs: ${scenario.goal}. The screen lists nothing useful; take a screenshot and work from it.`
     : `Complete this scenario as the screen instructs: ${scenario.goal}`;
@@ -361,7 +267,6 @@ async function complete(
     ...(scenario.params === undefined ? {} : { params: scenario.params() }),
   });
   if (scenario.pixels === true) {
-    // The tree is merged or hidden on purpose, so the message is judged from pixels.
     await agent.assert(`the screen shows the text "${String(scenario.success)}"`, { vision: 'only' });
     return;
   }
@@ -369,14 +274,13 @@ async function complete(
 }
 
 for (const scenario of SCENARIOS) {
-  // A gap is the skip reason; without one the scenario runs.
   test(
     `act completes ${scenario.name}`,
     {
-      tags: [scenario.name],
+      tags: [scenario.name, ...(scenario.live === true ? ['live'] : [])],
       ...(scenario.gap === undefined ? {} : { skip: scenario.gap }),
       ...(scenario.platforms === undefined ? {} : { platforms: scenario.platforms }),
     },
-    ({ agent, app, device, platform, screen }) => complete(scenario, { agent, app, device, platform, screen }),
+    ({ agent, context, platform, screen }) => complete(scenario, { agent, context, platform, screen }),
   );
 }

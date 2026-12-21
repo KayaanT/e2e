@@ -72,7 +72,7 @@ silent('never calls use', async ({ silent }) => {
       process.env['HOOK_LOG'] = logPath;
       const { outcome, project } = await runProject(
         { 'tests/extend.e2e.ts': file },
-        { config: engineConfig(createFakeEngine({ fixtures: true }).engine) },
+        { config: engineConfig(createFakeEngine().engine) },
       );
       assertValidReport(outcome.report);
 
@@ -150,7 +150,6 @@ test('times out in setup', { timeout: 500 }, async ({ slow, later }) => {
       process.env['HOOK_LOG'] = logPath;
       const fake = createFakeEngine({
         observe: async () => {
-          // Keep failure capture in flight until the timed-out fixture reaches use().
           await new Promise((resolve) => setTimeout(resolve, 800));
         },
       });
@@ -158,8 +157,6 @@ test('times out in setup', { timeout: 500 }, async ({ slow, later }) => {
       const result = resultByTitle(outcome, 'times out in setup');
       expect(result.status).toBe('timed-out');
       expect(result.attempts[0]!.error?.phase).toBe('beforeEach');
-      // The abandoned setup is still running in this process; its `use` is
-      // released on arrival, so the teardown lands after the run finished.
       await vi.waitFor(
         () => expect(readFileSync(logPath, 'utf8').trim().split('\n')).toEqual(['setup:slow', 'teardown:slow']),
         { timeout: 10_000, interval: 100 },
@@ -218,13 +215,13 @@ const test = base.extend<{ guard: void }>({
   guard: [async ({}, use) => { await use(); }, { auto: true }],
 });
 
-test('times out', { timeout: 300 }, async ({ app }) => {
+test('times out', { timeout: 300 }, async ({ screen }) => {
   await new Promise<void>((resolve) => process.once('e2e-late-body-release', resolve));
-  await app.open('/late').catch(() => undefined);
+  await screen.navigate('/late').catch(() => undefined);
   process.emit('e2e-late-body-finished');
 });
-test('next test', async ({ app }) => {
-  await app.open('/next');
+test('next test', async ({ screen }) => {
+  await screen.navigate('/next');
   const finished = new Promise<void>((resolve) => process.once('e2e-late-body-finished', resolve));
   process.emit('e2e-late-body-release');
   await finished;
@@ -236,9 +233,8 @@ test('next test', async ({ app }) => {
       const abandoned = resultByTitle(outcome, 'times out');
       expect(abandoned.status).toBe('timed-out');
       expect(resultByTitle(outcome, 'next test').status).toBe('passed');
-      // The teardown's budget was the last one the attempt entered, and it never aborted.
-      const late = fake.operations.filter((operation) => operation.attemptId === abandoned.attempts[0]!.id && operation.method.endsWith('/late)'));
-      expect(late.map((operation) => operation.abortedAtCall)).toEqual([true]);
+      const late = fake.operations.filter((operation) => operation.handle === 0 && operation.method.endsWith('/late)'));
+      expect(late).toEqual([]);
     } finally {
       project.cleanup();
     }
@@ -252,9 +248,9 @@ test.afterEach(async () => {
   process.emit('e2e-own-teardown-release');
   await finished;
 });
-test('times out', { timeout: 300 }, async ({ app }) => {
+test('times out', { timeout: 300 }, async ({ screen }) => {
   await new Promise<void>((resolve) => process.once('e2e-own-teardown-release', resolve));
-  await app.open('/late').catch(() => undefined);
+  await screen.navigate('/late').catch(() => undefined);
   process.emit('e2e-own-teardown-finished');
 });
 `;
@@ -262,7 +258,6 @@ test('times out', { timeout: 300 }, async ({ app }) => {
     const { outcome, project } = await runProject({ 'tests/own-teardown.e2e.ts': file }, { config: engineConfig(fake.engine) });
     try {
       expect(resultByTitle(outcome, 'times out').status).toBe('timed-out');
-      // The hook's budget is live while the body resumes; the body's own phase is over.
       const late = fake.operations.filter((operation) => operation.method.endsWith('/late)'));
       expect(late.map((operation) => operation.abortedAtCall)).toEqual([true]);
     } finally {
@@ -270,35 +265,4 @@ test('times out', { timeout: 300 }, async ({ app }) => {
     }
   }, 120_000);
 
-  it('aborts the engine calls an abandoned body makes through a worker fixture during the next test', async () => {
-    const file = `import { test as base } from 'e2e';
-
-const test = base.extend<{}, { nav: { late(): Promise<void> } }>({
-  nav: [async ({ app }, use) => { await use({ late: () => app.open('/late') }); }, { scope: 'worker' }],
-});
-
-test('times out', { timeout: 300 }, async ({ nav }) => {
-  await new Promise<void>((resolve) => process.once('e2e-late-worker-release', resolve));
-  await nav.late().catch(() => undefined);
-  process.emit('e2e-late-worker-finished');
-});
-test('next test', async ({ app, nav }) => {
-  await app.open('/next');
-  const finished = new Promise<void>((resolve) => process.once('e2e-late-worker-finished', resolve));
-  process.emit('e2e-late-worker-release');
-  await finished;
-});
-`;
-    const fake = createFakeEngine({ isolation: 'worker' });
-    const { outcome, project } = await runProject({ 'tests/late-worker.e2e.ts': file }, { config: engineConfig(fake.engine) });
-    try {
-      expect(resultByTitle(outcome, 'times out').status).toBe('timed-out');
-      expect(resultByTitle(outcome, 'next test').status).toBe('passed');
-      // The worker fixture's `app` is the running test's, whoever calls it.
-      const late = fake.operations.filter((operation) => operation.method.endsWith('/late)'));
-      expect(late.map((operation) => operation.abortedAtCall)).toEqual([true]);
-    } finally {
-      project.cleanup();
-    }
-  }, 120_000);
 });

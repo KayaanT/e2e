@@ -1,0 +1,16 @@
+{
+  "documents": [
+    [
+      {"role":"document","name":"","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":-1},
+      {"role":"dialog","name":"Cookie consent","labels":["Cookie consent"],"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{"aria-label":"Cookie consent"},"testId":null,"rect":"box","origin":"box","parent":0},
+      {"role":null,"name":null,"labels":null,"text":"We use cookies.","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":1},
+      {"role":"button","name":"Accept","labels":null,"text":"Accept","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":true,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":"box","parent":1}
+    ]
+  ],
+  "tree": [
+    {"depth":0,"role":"document","name":"","text":"","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":1,"role":"dialog","name":"Cookie consent","text":"","inputPurpose":"none","states":{},"attributes":{"aria-label":"Cookie consent"},"rect":"box","origin":"box"},
+    {"depth":2,"text":"We use cookies.","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":2,"role":"button","name":"Accept","text":"Accept","inputPurpose":"none","states":{"focused":true},"attributes":{},"rect":"box","origin":"box"}
+  ]
+}

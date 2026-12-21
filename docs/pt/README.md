@@ -221,6 +221,9 @@ translation moves or goes with it in the same change.
 | repro test | teste de reprodução |
 | persona | persona (a persona) |
 | pin (an agent) | fixar (agentes fixados) |
+| extended thinking | raciocínio estendido |
+| forced tool use | uso forçado de ferramentas |
+| Mac app | app para Mac |
 | custom executor | executor personalizado |
 | step executor | executor de passos |
 | test filter, decision filter | filtro de testes, filtro de decisão |
@@ -279,6 +282,8 @@ translation moves or goes with it in the same change.
 | engine spec (`defineEngine`) | especificação (da engine) |
 | handle (`EngineHandle`), factory | handle, factory (keep in English, o handle, a factory) |
 | capability (an engine's) | capability (keep in English, a capability) |
+| capability group (a handle's members that come as a set) | grupo de capabilities |
+| narrow (a type, on `context.platform`) | restringir (o tipo) |
 | retryable (an error code) | que permite nova tentativa |
 | drive (an app or device) | controlar |
 | steering (hooks, methods) | de controle (hooks de controle) |
@@ -348,20 +353,53 @@ translation moves or goes with it in the same change.
 | warm browser | navegador aquecido |
 | device provider, browser provider | provedor de dispositivos, provedor de navegadores |
 | worker slot | slot de worker |
+| email, inbox | e-mail, caixa de entrada |
+| slot (an inbox under a plan's cap) | vaga (vagas livres) |
+| quota (an email provider's) | cota |
+| bounce, spam report (an email) | devolução (bounce), denúncia de spam |
+| team (a Resend team) | equipe |
 | scope (`'attempt'`, `'worker'`) | escopo por tentativa, escopo por worker (where English names the value in code, keep it: escopo `'attempt'`) |
 | release (a lease or device) | liberar, liberação |
 | live view | visualização ao vivo |
+| registration (an MCP server) | registro (o registro do servidor MCP) |
+| trusted (a Codex project) | marcado como confiável |
+| orphan (a lease a dead worker left) | reserva órfã |
+| consequential action (WebMCP) | ação com consequências |
+| stop at (a closed shadow root) | não atravessar |
+| abort signal | sinal de aborto |
+| factory form | forma de factory |
+| mixed in (agent steps among locator steps) | intercalados |
 | cloud browser | navegador em nuvem |
 | sandbox | sandbox (keep in English, o sandbox) |
 | tunnel | túnel |
 | daemon | daemon (keep in English, o daemon) |
+| user-data directory (Electron) | diretório de dados do usuário |
+| local file boundary | fronteira de arquivos locais |
+| menu accelerator | acelerador de menu |
+| guest page (`<webview>`) | página convidada |
+| window chrome (Close, Minimize, Zoom) | os botões da janela (Fechar, Minimizar, Zoom) |
+| key grammar (`press`) | gramática de teclas |
+| quit (the app on its own; the engine quits it) | se encerrar (o app se encerrou); encerrar (a engine encerra o app) |
+| contract member (a capability table) | membro do contrato |
+| enabled, disabled (a control) | habilitado, desabilitado (`ativo` is for the active window) |
 | crashed, died (a worker or run) | que caiu, cair |
 | killed (the runner) | encerrado à força |
+| override (a fixture, with `test.extend`) | sobrescrita (`substituição` is for a value replaced per run) |
+| held (a device another session holds) | deter (outra sessão detém o dispositivo) |
+| file name stem | radical do nome do arquivo |
+| cover display (a foldable) | tela externa |
+| nearby matches (a failed locator) | correspondências próximas |
+| deprecated | obsoleto |
+| Field, Description (table headers) | Campo, Descrição |
 | idle timeout | tempo limite de inatividade |
 | layout engine | motor de layout (not engine, which names an e2e engine) |
 | below the fold | abaixo da dobra |
 | port reverse | redirecionamento reverso de portas |
 | dashboard | dashboard (keep in English, o dashboard) |
+| step (a numbered how-to step, not a test step) | etapa |
+| slice (of a migration) | fatia |
+| AI model, AI agent | modelo de IA, agente de IA |
+| visual regression testing | testes de regressão visual |
 | merge (reports, `e2e merge-reports`) | mesclar, mesclagem (relatório mesclado) |
 | folded report (`report-with-reruns.json`) | relatório combinado |
 | service (`services`) | serviço |
@@ -371,3 +409,44 @@ translation moves or goes with it in the same change.
 | hide (a model, a key) | esconder (`ocultar` is for redact) |
 | async generator, yield | gerador assíncrono, fazer yield |
 | plain object | objeto simples |
+| query engine (browser) | motor de consultas |
+| display server | servidor gráfico |
+| owner (`aria-owns`) | elemento dono |
+| negative assertion | asserção negativa |
+| toggle button | botão de alternância |
+| model transcript | transcrição do modelo |
+| viewer (step mode `s`, `l`) | visualizador |
+| JSON-safe | seguro para JSON |
+| mutating (a tool or call) | que altera o estado |
+| file store (replay cache) | armazenamento em arquivos |
+| storage (`context.storage`) | armazenamento |
+| clipboard | área de transferência |
+| status item (macOS menu bar) | item de status |
+| failure recap | resumo da falha |
+| best-effort | com o melhor esforço |
+| tool pack | pacote de ferramentas |
+| end (an app, `closeApp`; no quit handlers run) | finalizar (`encerrar` stays for quit) |
+| variable group (Codemagic) | grupo de variáveis |
+| clip (a screenshot region) | recorte (recortar) |
+| fold (repeated `observe` lines) | agrupar (agrupamento) |
+| drop (drag and drop) | soltura (ponto de soltura) |
+| virtual desktop (Windows) | área de trabalho virtual |
+| context (a test's `context`), second user | contexto, segundo usuário |
+| screen (a tab or window of a `context`), active screen | tela, tela ativa |
+| attach (to a desktop app you already have open) | se conectar a (a cópia conectada) |
+| sibling (an engine's `sibling()`), members | sibling (keep in English), membros |
+| digital twin (an API emulator) | gêmeo digital |
+| deprecated from X, removed no earlier than | obsoleto a partir do X, será removido não antes de |
+| locale (`device.setLocale`) | localidade |
+| frame (a window's next frame) | quadro |
+| system load | carga do sistema |
+| outline (macOS list control) | lista hierárquica (outline) |
+| cached run (a step replayed with its read-only tool calls) | execução em cache |
+| read-only (a tool) | somente leitura |
+| UI testing target (Xcode) | target de testes de UI (o alvo do e2e continua “alvo”) |
+| menu bar | barra de menus |
+| provision (an engine's `provision()`) | provisionar, provisionamento |
+| runtime (`EngineRuntime`) | runtime (o runtime) |
+| client (opened by the `launch` fixture) | cliente |
+| standalone (`launch`, an `@e2e-dev/core` program) | avulso |
+| uncaught error | erro não capturado |

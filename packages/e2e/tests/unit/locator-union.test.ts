@@ -1,9 +1,3 @@
-/**
- * `locator.or(other)`: core builds one union expression and the engine
- * resolves it. The fake engine here resolves with the contract's reference
- * semantics: matches of either branch in traversal order, each node once.
- */
-
 import { describe, expect, it } from 'vitest';
 import { resolveExpression, type LocatorExpression, type SemanticNode } from '@e2e-dev/core/lib/engine/index';
 import type { Locator } from '@e2e-dev/core/lib/types';
@@ -16,10 +10,9 @@ const TABS: readonly SemanticNode[] = [
   { ref: { id: 'odkrywaj', revision: '' }, role: 'tab', name: 'Odkrywaj', text: 'Odkrywaj' },
 ];
 
-/** A screen over the two tabs, logging every expression it is asked to locate. */
-function tabScreen() {
+async function tabScreen() {
   const expressions: LocatorExpression[] = [];
-  const { screen } = screenOver({
+  const { screen } = await screenOver({
     observe: () => snapshot(TABS),
     locate: (expression) => {
       expressions.push(expression);
@@ -32,7 +25,7 @@ function tabScreen() {
 
 describe('locator.or', () => {
   it('keeps traversal order over branch order and counts an overlapping node once', async () => {
-    const { screen } = tabScreen();
+    const { screen } = await tabScreen();
     const discover = screen.getByRole('tab', { name: 'Discover' });
     const odkrywaj = screen.getByRole('tab', { name: 'Odkrywaj' });
     expect(await odkrywaj.or(discover).allTextContents()).toEqual(['Discover', 'Odkrywaj']);
@@ -41,7 +34,7 @@ describe('locator.or', () => {
   });
 
   it('stays strict when both branches match, naming both in the error', async () => {
-    const { screen } = tabScreen();
+    const { screen } = await tabScreen();
     const either = screen.getByRole('tab', { name: 'Discover' }).or(screen.getByRole('tab', { name: 'Odkrywaj' }));
     await expect(either.textContent()).rejects.toMatchObject({
       code: 'LOCATOR_AMBIGUOUS',
@@ -50,14 +43,14 @@ describe('locator.or', () => {
   });
 
   it('composes with filter and matches nothing when neither branch does', async () => {
-    const { screen } = tabScreen();
+    const { screen } = await tabScreen();
     expect(await screen.getByRole('link').or(screen.getByRole('tab')).filter({ hasText: 'Discover' }).count()).toBe(1);
     expect(await screen.getByRole('link').or(screen.getByRole('button')).count()).toBe(0);
   });
 
-  it("refuses another screen's locator or a non-locator before any engine call", () => {
-    const left = tabScreen();
-    const right = tabScreen();
+  it("refuses another screen's locator or a non-locator before any engine call", async () => {
+    const left = await tabScreen();
+    const right = await tabScreen();
     expect(() => left.screen.getByRole('tab').or(right.screen.getByRole('tab'))).toThrow(
       expect.objectContaining({ code: 'INVALID_LOCATOR' }),
     );

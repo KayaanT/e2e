@@ -9,7 +9,6 @@ import { clip, ExploreState } from '../../src/explore/state.ts';
 
 const SCHEMA_PATH = path.resolve(fileURLToPath(import.meta.url), '..', '..', '..', 'schema', 'report-v1.schema.json');
 
-/** Validates one `run.explore` value against its schema definition. */
 function assertValidExplore(value: unknown): void {
   const ajv = new Ajv2020({ allErrors: true, strict: false });
   addFormats.default(ajv);

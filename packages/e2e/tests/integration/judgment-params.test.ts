@@ -1,9 +1,3 @@
-/**
- * `agent.assert` and `agent.waitFor` take `params` as `agent.act` does: the
- * judge reads a `unique()` value as its string and a `Secret` by name only,
- * on the built-in judgment tier and through a custom executor alike.
- */
-
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { StepExecutor, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 import { fakeCalls, installFakeModel, judgment } from '../helpers/fake-model.ts';
@@ -11,7 +5,6 @@ import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { resultByTitle, runProject, type FixtureProject, type RunOutcome } from '../helpers/run-project.ts';
 
 const SECRET_VALUE = 'hunter2-secret';
-/** A registered value with a quote, so the judge prompt's JSON spells it escaped. */
 const QUOTED_SECRET = 'pa"ss-7781';
 
 const SUITE = `import { test, credentials, unique } from 'e2e';

@@ -1,0 +1,26 @@
+{
+  "documents": [
+    [
+      {"role":"document","name":"","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":-1},
+      {"role":"button","name":"→ Login","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":"box","parent":0},
+      {"role":null,"name":null,"labels":null,"text":"Login","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":1},
+      {"role":"button","name":"Sign in","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":"box","parent":0},
+      {"role":null,"name":null,"labels":null,"text":"Sign in","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":3},
+      {"role":"link","name":"Inbox new","labels":null,"text":"Inbox","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{"href":"http://fixtures/inbox"},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":"button","name":"Favourite","labels":null,"text":"Favourite","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":"box","parent":0},
+      {"role":"link","name":"Log out","labels":["Log out"],"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{"href":"http://fixtures/exit","aria-label":"Log out"},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":"link","name":"Sign out","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{"href":"http://fixtures/leave"},"testId":null,"rect":"box","origin":null,"parent":0}
+    ]
+  ],
+  "tree": [
+    {"depth":0,"role":"document","name":"","text":"","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":1,"role":"button","name":"→ Login","text":"","inputPurpose":"none","states":{},"attributes":{},"rect":"box","origin":"box"},
+    {"depth":2,"text":"Login","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":1,"role":"button","name":"Sign in","text":"","inputPurpose":"none","states":{},"attributes":{},"rect":"box","origin":"box"},
+    {"depth":2,"text":"Sign in","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":1,"role":"link","name":"Inbox new","text":"Inbox","inputPurpose":"none","states":{},"attributes":{"href":"http://fixtures/inbox"},"rect":"box"},
+    {"depth":1,"role":"button","name":"Favourite","text":"Favourite","inputPurpose":"none","states":{},"attributes":{},"rect":"box","origin":"box"},
+    {"depth":1,"role":"link","name":"Log out","text":"","inputPurpose":"none","states":{},"attributes":{"href":"http://fixtures/exit","aria-label":"Log out"},"rect":"box"},
+    {"depth":1,"role":"link","name":"Sign out","text":"","inputPurpose":"none","states":{},"attributes":{"href":"http://fixtures/leave"},"rect":"box"}
+  ]
+}

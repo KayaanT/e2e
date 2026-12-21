@@ -5,7 +5,6 @@ import { describe, expect, it } from 'vitest';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { resultByTitle, runProject, runProjectWithConfigFile, workerFakeConfigSource, type RunOptions } from '../helpers/run-project.ts';
 
-/** What one test body or hook wrote down: where it ran, and when. */
 interface Mark {
   readonly name: string;
   readonly pid: number;
@@ -13,13 +12,6 @@ interface Mark {
   readonly end: number;
 }
 
-/**
- * Runs one test file on worker processes and returns what its bodies and
- * hooks marked. In the file, `mark(name)` records the process it ran in and
- * when, and `together(name, count)` returns only once `count` tests are
- * inside it at the same time, however loaded the machine is: it fails a
- * test that waits for the others in vain.
- */
 async function runFile(body: string, options: { workers: number; config?: string; configSource?: string; runOptions?: Partial<RunOptions> }) {
   const dir = mkdtempSync(path.join(tmpdir(), 'e2e-parallel-'));
   const source = `import { readdirSync, writeFileSync } from 'node:fs';
@@ -62,7 +54,6 @@ ${body}
 }
 
 const FOUR_TESTS = [1, 2, 3, 4].map((n) => `test('t${n}', async () => { await mark('t${n}'); });`).join('\n');
-/** Four tests that pass only when all four run at the same time. */
 const FOUR_TOGETHER = [1, 2, 3, 4].map((n) => `test('t${n}', async () => { await together('t${n}', 4); });`).join('\n');
 
 describe('parallel tests within one file', () => {
@@ -163,7 +154,6 @@ test.describe('outer', { parallel: true }, () => {
         { workers: 2 },
       );
       expect(resultByTitle(outcome, 'first').status).toBe('failed');
-      // The group stops at its failed member.
       expect(resultByTitle(outcome, 'second').status).toBe('skipped');
       expect(outcome.report.run.serialGroups.map((group) => [group.status, group.memberTestIds.length])).toEqual([['failed', 2]]);
       assertValidReport(outcome.report);
@@ -188,7 +178,6 @@ ${[1, 2, 3, 4].map((n) => `withWorker('t${n}', async ({ perWorker }) => { ran +=
       expect(outcome.exitCode).toBe(0);
       const tests = marks.filter((mark) => /^t\d-/.test(mark.name));
       expect(new Set(tests.map((mark) => mark.pid)).size).toBe(2);
-      // Each batch imported the file for itself, and its second test saw what its first left.
       expect(tests.map((mark) => mark.name).toSorted()).toEqual(['t1-ran-1', 't2-ran-2', 't3-ran-1', 't4-ran-2']);
       for (const hook of ['beforeAll', 'afterAll', 'fixture']) {
         expect(named(hook)).toHaveLength(2);
@@ -205,7 +194,7 @@ ${[1, 2, 3, 4].map((n) => `withWorker('t${n}', async ({ perWorker }) => { ran +=
 import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
 
 export default {
-  targets: [{ name: 'fake', platform: 'fake', engine: createFakeEngine({ state: true, preparedWorkers: ${workers} }).engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine: createFakeEngine({ storage: true, preparedWorkers: ${workers} }).engine, app: FAKE_APP }],
   workers: 4,
 } satisfies E2EConfig;
 `;
@@ -244,7 +233,6 @@ for (const group of ['a', 'b', 'c']) {
       expect(ran).toHaveLength(6);
       for (const pid of new Set(ran.map((mark) => mark.pid))) {
         const counts = ran.filter((mark) => mark.pid === pid).map((mark) => Number(mark.name.slice('ran-'.length)));
-        // The groups a worker ran counted on in one module instance.
         expect(counts.toSorted((x, y) => x - y)).toEqual(counts.map((_, index) => index + 1));
         expect(named('imported').filter((mark) => mark.pid === pid)).toHaveLength(1);
       }
@@ -382,7 +370,6 @@ test('t2', async () => { ran += 1; await mark('t2-ran-' + ran); });`,
       const worker = one('member').pid;
       expect(one('t1-ran-1').pid).toBe(worker);
       expect(one('t2-ran-2').pid).toBe(worker);
-      // The tests' import, and the group's own.
       expect(named('imported').filter((mark) => mark.pid === worker)).toHaveLength(2);
     },
     120_000,
@@ -427,7 +414,6 @@ test.describe('apart', { parallel: true }, () => {
       expect(outcome.exitCode).toBe(0);
       const worker = one('before-ran-1').pid;
       expect(one('after-ran-1').pid).toBe(worker);
-      // The tests before the group, the group, the expected failure, and the test apart.
       expect(named('imported').filter((mark) => mark.pid === worker)).toHaveLength(4);
     },
     120_000,
@@ -457,7 +443,6 @@ ${[1, 2].map((n) => `test('t${n}', async () => { await together('t${n}', 2); awa
     async () => {
       const { outcome, project } = await runProjectWithConfigFile(
         {
-          // The second file passes only if the worker let go of what the first one held.
           'tests/a.e2e.ts': `import { test } from 'e2e';
 const held = new FinalizationRegistry<string>(() => { (globalThis as { released?: boolean }).released = true; });
 test.describe('holds', () => {

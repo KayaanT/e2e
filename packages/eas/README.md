@@ -23,7 +23,6 @@ export default {
       engine: mobile({
         platform: 'ios',
         device: expoSimulators({ buildId: process.env.E2E_IOS_BUILD_ID }),
-        videoTouches: false,
       }),
       app: { bundleId: 'com.example.app' },
     },
@@ -48,15 +47,17 @@ Tests start once every slot has a simulator.
   ID of the running job. In a workflow job, set the variable from
   `needs.<build job>.outputs.build_id`.
 - `device` picks the simulator.
+- `systemImage` picks the Android system image the emulator boots
+  (`system-images;android-36;google_apis;x86_64`). It's Android only.
 - `maxIdleTimeMinutes` (default 10) is how long Expo keeps a session no
   command reached, the backstop for a run that died.
 - `maxDurationMinutes` caps a session's life (40 minutes by default, 115 on
   a high-priority plan), so a run must fit in it.
 - `agentDeviceVersion` is the agent-device Expo starts, by default the one
-  `@e2e-dev/mobile` pins.
+  `@e2e-dev/mobile` reports for its client.
 - `tags` are added to the run's own.
 
-Set the engine's `videoTouches: false` for video: drawing touches into a
+Leave the engine's `videoTouches` off for video: drawing touches into a
 recording on an Expo iOS simulator outlasts the attempt's cleanup. The package
 calls Expo's API with `fetch`, so there is no SDK to install.
 

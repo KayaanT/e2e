@@ -1,11 +1,3 @@
-/**
- * Host-side secret fill authorization against the node shapes engines
- * project. The Android password field is the case that motivated it: the
- * mobile engine once projected it as a plain textbox, which this policy
- * refuses for a credential's password, so the shape core accepts is pinned
- * here next to the shape it turns away.
- */
-
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AgentContext } from '@e2e-dev/core/lib/agent/invocation';
 import { authorizeSecretFill } from '@e2e-dev/core/lib/agent/secrets';
@@ -13,7 +5,7 @@ import type { ResolvedCredential, ResolvedSecret } from '@e2e-dev/core/lib/confi
 import type { SemanticNode } from '@e2e-dev/core/lib/engine/surface';
 import { secretBrand } from '@e2e-dev/core/lib/internal/brands';
 import type { Secret } from '@e2e-dev/core/lib/types';
-import { credentials, setSecretRegistry } from '@e2e-dev/core/lib/secrets';
+import { credentials, secrets, setSecretRegistry } from '@e2e-dev/core/lib/secrets';
 
 const adminPassword: ResolvedSecret = { name: 'admin.password', purpose: 'password', value: 'hunter2' };
 const admin: ResolvedCredential = { name: 'admin', username: 'admin@example.com', password: adminPassword };
@@ -22,7 +14,6 @@ afterEach(() => {
   setSecretRegistry(undefined);
 });
 
-/** The two members `authorizeSecretFill` reads off the runtime, over one registered credential; `resolved` hears each plaintext read. */
 function runtime(resolved: string[] = []): AgentContext {
   return {
     config: { allSecrets: new Map([[adminPassword.name, adminPassword]]) },
@@ -45,11 +36,6 @@ function host(): { decisions: string[]; recordPolicy: (name: string, decision: s
   };
 }
 
-/**
- * An Android password `EditText` as `@e2e-dev/mobile` projects it: UIAutomator
- * flags it `password` while the class stays the plain one, so the engine
- * derives `secure` and the purpose from the flag and drops the value.
- */
 const androidPasswordField: SemanticNode = {
   ref: { id: 'n3', revision: '' },
   role: 'textbox',
@@ -62,7 +48,6 @@ const androidPasswordField: SemanticNode = {
   selector: 'id=com.example:id/password',
 };
 
-/** The same field as the engine projected it before it read the flag: an open textbox carrying the typed value. */
 const asPlainTextbox: SemanticNode = {
   ref: { id: 'n3', revision: '' },
   role: 'textbox',
@@ -103,6 +88,30 @@ describe('authorizeSecretFill', () => {
       message: 'field purpose none is incompatible with secret purpose password',
     });
     expect(recorder.decisions).toEqual(['secret.purpose:denied:POLICY_DENIED']);
+    expect(resolved).toEqual([]);
+  });
+
+  it('refuses a secrets.get() reference that names a credential password with SECRET_UNAVAILABLE', async () => {
+    const recorder = host();
+    const resolved: string[] = [];
+    const fullRuntime = {
+      config: {
+        credentials: new Map([[admin.name, admin]]),
+        secrets: new Map(),
+        allSecrets: new Map([[adminPassword.name, adminPassword]]),
+      },
+      secrets: {
+        resolve: async (secret: Secret) => {
+          resolved.push(secret.name);
+          return adminPassword.value;
+        },
+      },
+    } as unknown as AgentContext;
+    await expect(authorizeSecretFill(recorder, fullRuntime, secrets.get('admin.password'), androidPasswordField)).rejects.toMatchObject({
+      code: 'SECRET_UNAVAILABLE',
+      message: expect.stringContaining('credential "admin"\'s password is credentials.user("admin").password'),
+    });
+    expect(recorder.decisions).toEqual(['secret.registered:denied:SECRET_UNAVAILABLE']);
     expect(resolved).toEqual([]);
   });
 

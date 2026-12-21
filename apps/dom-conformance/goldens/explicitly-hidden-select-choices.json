@@ -1,0 +1,16 @@
+{
+  "documents": [
+    [
+      {"role":"document","name":"","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":-1},
+      {"role":"listbox","name":"Plan","labels":["Plan"],"text":"","value":"Visible","selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":false,"empty":null},"level":null,"attributes":{"aria-label":"Plan"},"testId":null,"rect":"box","origin":"box","parent":0},
+      {"role":"option","name":"Visible","labels":null,"text":"Visible","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":true,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":1},
+      {"role":"option","name":"Disabled","labels":null,"text":"Disabled","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":true,"selected":false,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":1}
+    ]
+  ],
+  "tree": [
+    {"depth":0,"role":"document","name":"","text":"","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":1,"role":"listbox","name":"Plan","text":"","value":"Visible","inputPurpose":"none","states":{"readonly":false},"attributes":{"aria-label":"Plan"},"rect":"box","origin":"box"},
+    {"depth":2,"role":"option","name":"Visible","text":"Visible","inputPurpose":"none","states":{"selected":true},"attributes":{},"rect":"box"},
+    {"depth":2,"role":"option","name":"Disabled","text":"Disabled","inputPurpose":"none","states":{"disabled":true,"selected":false},"attributes":{},"rect":"box"}
+  ]
+}

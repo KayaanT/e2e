@@ -1,9 +1,3 @@
-/**
- * Pages where the runner talks to the browser rather than the DOM: a fetch
- * the network verbs intercept, a native confirm, a board with hover, drag,
- * and upload targets, a pointer pad, and an iframe with its child document.
- */
-
 const nav = [
   { path: '/network', label: 'Network' },
   { path: '/dialogs', label: 'Dialogs' },
@@ -73,6 +67,9 @@ const pages = {
        <section id="done" aria-label="Done column">Done column</section>
        <output aria-label="Board state">Design review is in todo</output>
 
+       <a id="sorted-card" href="#sorted-card">Sprint retro</a>
+       <output aria-label="Sorted state">Sprint retro is in todo</output>
+
        <label for="attachment">Attachment</label>
        <input id="attachment" type="file" />
        <output aria-label="Attachment state">none</output>
@@ -96,6 +93,20 @@ const pages = {
            event.preventDefault();
            boardState.textContent = 'Design review is done';
          });
+         // A list sorted by the pointer, as sortable libraries build one: it cancels the native drag a link starts and follows the mouse.
+         const sortedCard = document.getElementById('sorted-card');
+         let sorting = false;
+         sortedCard.addEventListener('click', (event) => event.preventDefault());
+         sortedCard.addEventListener('dragstart', (event) => event.preventDefault());
+         sortedCard.addEventListener('mousedown', () => {
+           sorting = true;
+         });
+         document.addEventListener('mouseup', (event) => {
+           if (sorting && done.contains(event.target)) {
+             document.querySelector('output[aria-label="Sorted state"]').textContent = 'Sprint retro is done';
+           }
+           sorting = false;
+         });
          document.getElementById('attachment').addEventListener('change', (event) => {
            document.querySelector('output[aria-label="Attachment state"]').textContent =
              event.target.files[0] ? event.target.files[0].name : 'none';
@@ -103,8 +114,6 @@ const pages = {
        </script>`,
   }),
 
-  // Coordinate input: a pad that reports where a tap landed relative to its
-  // own top-left corner, and where a swipe went down and lifted.
   '/pointer': () => ({
     title: 'Pointer',
     body: `<h1>Pointer</h1>
@@ -174,5 +183,4 @@ const pages = {
   }),
 };
 
-/** This group's routes and the nav entries it contributes, in order. */
 export const interaction = { nav, pages };

@@ -21,6 +21,7 @@ runs:
         SHA256_X86_64_APPLE_DARWIN: bc107f1fb0228de7fa32413c89c1b305cea9cd256e94b01150cd054128145429
       run: |
         set -euo pipefail
+        # The Windows runner image ships rustup, so only the Macs below may need it.
         if command -v rustup >/dev/null; then
           exit 0
         fi
@@ -44,4 +45,9 @@ runs:
       run: |
         set -euo pipefail
         rustup toolchain install
-        dirname "$(rustup which cargo)" >> "$GITHUB_PATH"
+        if command -v cygpath >/dev/null; then
+          # Windows, whose runner image ships rustup: rustup answers a Windows path, and PATH takes one.
+          cygpath -w "$(dirname "$(cygpath -u "$(rustup which cargo)")")" >> "$GITHUB_PATH"
+        else
+          dirname "$(rustup which cargo)" >> "$GITHUB_PATH"
+        fi

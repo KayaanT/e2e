@@ -1,28 +1,15 @@
-/**
- * The scripted engine: the fake engine configured over a scripted screen,
- * for deterministic tests of the `screen`/`expect` tier through the real
- * runner with no browser or device. Every capability the tier can reach is
- * declared unless the script narrows it, and `scene` is the reference screen
- * the deterministic-tier suites share.
- */
-
 import type { LocatorActionKind, PointerActionKind } from '@e2e-dev/core/lib/engine/index';
 import { LOCATOR_ACTION_KINDS, POINTER_ACTION_KINDS } from './engine-runtime.ts';
 import { createFakeEngine, type FakeEngineHandle } from './fake-engine.ts';
 import type { ScriptedNode, Stage } from './scripted-scene.ts';
 
 export interface ScriptedEngineScript {
-  /** Builds the tree for one attempt: the root's children, in document order. */
   scene(stage: Stage): ScriptedNode[];
-  /** Action kinds `perform` honors; default every kind. */
   actions?: readonly LocatorActionKind[];
-  /** Pointer action kinds `performAt` honors; default every kind. */
   pointerActions?: readonly PointerActionKind[];
-  /** Whether the engine declares a keyboard; default true. */
   keyboard?: boolean;
 }
 
-/** The fake engine over the script's scene, with every capability of the tier unless the script narrows one. */
 export function createScriptedEngine(script: ScriptedEngineScript): FakeEngineHandle {
   return createFakeEngine({
     scene: script.scene,
@@ -33,11 +20,6 @@ export function createScriptedEngine(script: ScriptedEngineScript): FakeEngineHa
   });
 }
 
-/**
- * The reference screen: form controls, toggles, a list with nested
- * checkboxes, hidden twins, echoed text, and the nodes that move while an
- * attempt runs (a late arrival, a growing list, a flipping state, a blink).
- */
 export function scene(stage: Stage): ScriptedNode[] {
   const counter: ScriptedNode = { id: 'counter', role: 'status', name: 'Count', text: '0' };
   const lateArrival: ScriptedNode = { id: 'late', role: 'button', name: 'Late arrival', states: { hidden: true } };
@@ -51,8 +33,6 @@ export function scene(stage: Stage): ScriptedNode[] {
     name: 'Growing',
     children: [{ id: 'grow-1', role: 'listitem', text: 'One' }],
   };
-  // The clocks start from a tap in the body, not from the attempt launch, so
-  // a slow worker cannot land the mutation before the assertion begins.
   const reveal: ScriptedNode = {
     id: 'reveal',
     role: 'button',
@@ -90,7 +70,6 @@ export function scene(stage: Stage): ScriptedNode[] {
   };
 
   const banner: ScriptedNode = { id: 'banner', role: 'status', name: 'Banner', text: 'Saved' };
-  // Hidden for 900 ms, then back for good: a read in that window is the only one that sees it gone.
   const blink: ScriptedNode = {
     id: 'blink',
     role: 'button',

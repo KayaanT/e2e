@@ -1,21 +1,16 @@
-/** The `request` fixture: HTTP calls from a test and its hooks, each one a step on the running budget. */
-
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { defineEngine } from '@e2e-dev/core/lib/engine/index';
 import type { E2EConfig } from '../../src/index.ts';
-import { createFakeEngine } from '../helpers/fake-engine.ts';
+import { createFakeEngine, stubEngine } from '../helpers/fake-engine.ts';
 import { freePort } from '../helpers/free-port.ts';
 import { hookLog, LOG_MODULE } from '../helpers/hook-log.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { createProject, resultByTitle, runExisting, type FixtureProject, type RunProjectOptions } from '../helpers/run-project.ts';
 
-/** A small JSON API on loopback; `closed` lists the hanging calls whose connection the client dropped. */
 interface Api {
   readonly url: string;
   readonly closed: string[];
-  /** Every path the server was asked for. */
   readonly paths: string[];
   close(): Promise<void>;
 }
@@ -55,6 +50,21 @@ async function startApi(): Promise<Api> {
       }));
       return;
     }
+    if (url.pathname === '/api/raw') {
+      const chunks: Buffer[] = [];
+      request.on('data', (chunk: Buffer) => chunks.push(chunk));
+      request.on('end', () => {
+        response.setHeader('content-type', 'application/json');
+        response.end(JSON.stringify({ url: request.url, rawHeaders: request.rawHeaders, contentType: request.headers['content-type'] ?? null, body: Buffer.concat(chunks).toString('base64') }));
+      });
+      return;
+    }
+    if (url.pathname === '/api/redirect-post') {
+      request.resume();
+      response.writeHead(307, { location: '/api/raw' });
+      response.end();
+      return;
+    }
     if (url.pathname === '/api/redirect') {
       response.writeHead(302, { location: '/api/ok', 'set-cookie': ['sid=1; Path=/', 'csrf=2; Path=/'] });
       response.end('redirecting');
@@ -62,6 +72,10 @@ async function startApi(): Promise<Api> {
     }
     if (url.pathname === '/api/slow') {
       setTimeout(() => response.end('slow'), 600);
+      return;
+    }
+    if (url.pathname === '/api/closed') {
+      response.end(JSON.stringify(closed));
       return;
     }
     if (url.pathname === '/api/stall-body') {
@@ -84,7 +98,6 @@ async function startApi(): Promise<Api> {
       return;
     }
     response.writeHead(404, 'Not Found');
-    // The method that arrived, so a test can tell it from the one its label names.
     response.end(request.method);
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -103,7 +116,6 @@ beforeAll(async () => { api = await startApi(); });
 afterEach(() => { for (const project of projects.splice(0)) project.cleanup(); });
 afterAll(async () => { await api.close(); });
 
-/** Runs a fixture project and registers it for removal after the test. */
 async function runFixture(
   files: Readonly<Record<string, string>>,
   options: RunProjectOptions,
@@ -113,7 +125,6 @@ async function runFixture(
   return { outcome: await runExisting(project, options), project };
 }
 
-/** Every step `report.json` holds whose api is a `request` call, in order. */
 function reportedRequestSteps(report: unknown): { label: string }[] {
   const found: { label: string }[] = [];
   const walk = (node: unknown): void => {
@@ -127,13 +138,12 @@ function reportedRequestSteps(report: unknown): { label: string }[] {
   return found;
 }
 
-/** One fake-engine target whose app is the API. */
 function onApi(extra: Partial<E2EConfig> = {}): Partial<E2EConfig> {
-  return { targets: [{ name: 'fake', platform: 'fake', engine: createFakeEngine().engine, app: { url: api.url } }], ...extra };
+  return { targets: [{ name: 'fake', engine: createFakeEngine().engine, app: { url: api.url } }], ...extra };
 }
 
 describe('request fixture', () => {
-  it('sends calls against the app URL, records each as a step, and returns a WebResponse', async () => {
+  it('sends calls against the app URL, records each as a step, and returns a Fetch Response', async () => {
     const file = `import { test, expect } from 'e2e';
 
 test('creates an order', async ({ request }) => {
@@ -142,18 +152,18 @@ test('creates an order', async ({ request }) => {
   expect(created.url).toBe('${api.url}/api/orders?ref=r1');
   expect(await created.json()).toEqual({ received: { sku: 'A1' }, contentType: 'application/json', query: '?ref=r1', auth: 'Bearer t' });
   const cookies = await request.get('/api/cookies');
-  expect(cookies.headers['set-cookie']).toBe('a=1\\nb=2');
-  expect(Object.hasOwn((await request.get('/api/proto')).headers, '__proto__')).toBe(true);
+  expect(cookies.headers.getSetCookie()).toEqual(['a=1', 'b=2']);
+  expect((await request.get('/api/proto')).headers.get('__proto__')).toBe('kept');
+  const copy = cookies.clone();
   expect(await cookies.text()).toBe('ok');
-  const bytes = await cookies.body();
-  expect(Buffer.isBuffer(bytes) && bytes.toString('utf8')).toBe('ok');
+  expect(Buffer.from(await copy.bytes()).toString('utf8')).toBe('ok');
   const missing = await request.fetch('/api/missing', { method: 'delete' });
   expect(missing.status).toBe(404);
   expect(await missing.text()).toBe('DELETE');
   for (const [method, call] of [['PUT', request.put], ['PATCH', request.patch], ['DELETE', request.delete]] as const) {
     expect((await (await call('/api/echo')).json()).method).toBe(method);
   }
-  expect((await request.head('/api/echo')).headers['x-method']).toBe('HEAD');
+  expect((await request.head('/api/echo')).headers.get('x-method')).toBe('HEAD');
   const echoed = await (await request.post('/api/echo', { body: '{"raw":1}', headers: { cookie: 'session=abc', connection: 'Close' } })).json();
   expect(echoed).toMatchObject({ method: 'POST', cookie: 'session=abc', connection: 'close', contentType: 'text/plain;charset=UTF-8' });
   const encodingOnly = await (await request.get('/api/echo', { headers: { 'accept-encoding': 'gzip' } })).json();
@@ -187,19 +197,21 @@ test('creates an order', async ({ request }) => {
 test('redirect modes', async ({ request }) => {
   const followed = await request.get('/api/redirect');
   expect(followed.status).toBe(200);
+  expect(followed.redirected).toBe(true);
   expect(followed.url).toBe('${api.url}/api/ok');
-  expect(followed.headers['set-cookie']).toBeUndefined();
+  expect(followed.headers.getSetCookie()).toEqual([]);
   expect(await followed.text()).toBe('ok');
 
   const explicitFollow = await request.get('/api/redirect', { redirect: 'follow' });
   expect(explicitFollow.status).toBe(200);
   expect(explicitFollow.url).toBe('${api.url}/api/ok');
 
-  const manual = await request.get('/api/redirect', { redirect: 'manual' });
+  const manual = await request.get('/api/redirect#section', { redirect: 'manual' });
   expect(manual.status).toBe(302);
+  expect(manual.redirected).toBe(false);
   expect(manual.url).toBe('${api.url}/api/redirect');
-  expect(manual.headers['location']).toBe('/api/ok');
-  expect(manual.headers['set-cookie']).toBe('sid=1; Path=/\\ncsrf=2; Path=/');
+  expect(manual.headers.get('location')).toBe('/api/ok');
+  expect(manual.headers.getSetCookie()).toEqual(['sid=1; Path=/', 'csrf=2; Path=/']);
   expect(await manual.text()).toBe('redirecting');
 
   const okWithError = await request.get('/api/ok', { redirect: 'error' });
@@ -215,20 +227,28 @@ test('redirect error on redirect', async ({ request }) => {
     expect(modes.status, JSON.stringify(modes.attempts[0]?.error)).toBe('passed');
     expect(resultByTitle(outcome, 'redirect error on redirect').attempts[0]!.error).toMatchObject({
       code: 'ACTION_FAILED',
-      message: expect.stringContaining('GET /api/redirect failed: fetch failed:'),
+      message: 'GET /api/redirect refused a redirect (HTTP 302)',
     });
   });
 
-  it('aborts a call at the action timeout, and an afterEach call runs on its own budget after the body timed out', async () => {
-    const file = `import { test } from 'e2e';
+  it('aborts a call at the action timeout, closes unfinished bodies and gives afterEach its own budget', async () => {
+    const file = `import { test, expect } from 'e2e';
 import { log } from './log.ts';
 
 test('hangs past the action timeout', async ({ request }) => {
   await request.get('/api/hang?who=action');
 });
 
-test('stalls in the body past its own timeout', async ({ request }) => {
-  await request.get('/api/stall-body?who=body', { timeout: 300 });
+// Keep both responses reachable so garbage collection cannot close the connection for us.
+const unfinished: Response[] = [];
+test('leaves an unfinished body and its clone at attempt end', async ({ request }) => {
+  const response = await request.get('/api/stall-body?who=body', { timeout: 1_500 });
+  unfinished.push(response, response.clone());
+});
+
+test('the previous attempt closed the connection before worker exit', async ({ request }) => {
+  await expect.poll(async () => (await request.get('/api/closed')).json(), { timeout: 2_000 }).toContain('body');
+  expect(unfinished).toHaveLength(2);
 });
 
 test('hangs past its own timeout', async ({ request }) => {
@@ -245,21 +265,20 @@ test.describe('cleanup', () => {
 });
 `;
     const log = hookLog('request-fixture');
-    const { outcome } = await runFixture({ 'tests/log.ts': LOG_MODULE, 'tests/hang.e2e.ts': file }, { config: onApi({ actionTimeout: 1_500 }) });
+    const { outcome } = await runFixture({ 'tests/log.ts': LOG_MODULE, 'tests/hang.e2e.ts': file }, { config: onApi({ actionTimeout: 1_500, workers: 1 }) });
     const action = resultByTitle(outcome, 'hangs past the action timeout').attempts[0]!;
     expect(action.error?.code).toBe('ACTION_FAILED');
     expect(action.error?.message).toContain('GET /api/hang exceeded its timeout of 1500ms');
     expect(resultByTitle(outcome, 'hangs past its own timeout').attempts[0]!.error?.message).toContain('GET /api/hang exceeded its timeout of 300ms');
-    // The headers arrived; the call still waits for the whole body under the same timeout.
-    expect(resultByTitle(outcome, 'stalls in the body past its own timeout').attempts[0]!.error?.message).toContain('GET /api/stall-body exceeded its timeout of 300ms');
+    expect(resultByTitle(outcome, 'leaves an unfinished body and its clone at attempt end').status).toBe('passed');
+    expect(resultByTitle(outcome, 'the previous attempt closed the connection before worker exit').status).toBe('passed');
     const deadline = resultByTitle(outcome, 'hangs past the test timeout').attempts[0]!;
     expect(deadline.error?.code).toBe('TEST_TIMEOUT');
     expect(log.lines()).toEqual(['afterEach:200']);
-    // The connection is dropped, not left open past the test.
     await vi.waitFor(() => expect(api.closed.toSorted()).toEqual(['action', 'body', 'deadline', 'own']));
   });
 
-  it('takes an absolute URL on a target with no engine, and names the missing app URL for a path', async () => {
+  it('takes an absolute URL on a target with no app URL, and names the missing app URL for a path', async () => {
     const file = `import { test, expect } from 'e2e';
 
 test('absolute', async ({ request }) => {
@@ -282,7 +301,7 @@ test('a blank page', async ({ request }) => {
   await request.get('about:blank');
 });
 `;
-    const { outcome } = await runFixture({ 'tests/api.e2e.ts': file }, { config: { targets: [{ name: 'api', platform: 'api' }] } });
+    const { outcome } = await runFixture({ 'tests/api.e2e.ts': file }, { config: { targets: [{ name: 'api', engine: stubEngine('api') }] } });
     const absolute = resultByTitle(outcome, 'absolute');
     expect(absolute.status, JSON.stringify(absolute.attempts[0]?.error)).toBe('passed');
     expect(absolute.attempts[0]!.steps.map((step) => step.label)).toEqual([`GET ${api.url}/api/ok`]);
@@ -298,7 +317,6 @@ test('a blank page', async ({ request }) => {
 
   it('refuses a malformed call before sending it, and names a network failure', async () => {
     const closed = await freePort();
-    // Not a configured secret: nothing redacts it, so only the fixture keeps it out.
     const PLACEHOLDER = 'unregistered-placeholder-5150';
     const file = `import { secrets, test } from 'e2e';
 
@@ -323,7 +341,7 @@ test('a refused connection on localhost', async ({ request }) => {
 });
 
 test('an option request does not take', async ({ request }) => {
-  await request.post('/api/refused-options', { data: { sku: 'A1' }, params: { id: '17' } } as never);
+  await request.post('/api/refused-options', { data: { sku: 'A1' }, multipart: { id: '17' }, failOnStatusCode: true } as never);
 });
 
 test('a content-length header', async ({ request }) => {
@@ -362,12 +380,8 @@ test('a body that is not JSON', async ({ request }) => {
   await (await request.get('/api/ok')).json();
 });
 
-test('a header value that is not a string', async ({ request }) => {
-  await request.get('/api/refused-options', { headers: { 'x-count': 3 as never } });
-});
-
-test('headers as a Headers object', async ({ request }) => {
-  await request.get('/api/refused-options', { headers: new Headers({ authorization: 'Bearer t' }) as never });
+test('a symbol as a header value', async ({ request }) => {
+  await request.get('/api/refused-options', { headers: { 'x-count': Symbol('count') as never } });
 });
 
 test('a refusal is a rejected promise and a failed step', async ({ request }) => {
@@ -420,13 +434,13 @@ test('a bigint in json', async ({ request }) => {
       code: 'ACTION_FAILED',
       message: expect.stringContaining(`GET http://127.0.0.1:${closed}/api/ok failed: fetch failed: connect ECONNREFUSED`),
     });
-    // localhost resolves to two addresses, so Node's refusal is an AggregateError with an empty message.
     expect(errorOf('a refused connection on localhost')?.message).toMatch(new RegExp(`^GET http://localhost:${closed}/api/ok failed: fetch failed: .*ECONNREFUSED`));
-    expect(errorOf('an option request does not take')).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'request.post options has no keys "data", "params"; it takes headers, json, body, timeout, redirect' });
-    expect(errorOf('headers as a Headers object')?.code).toBe('INVALID_ARGUMENT');
-    // V8's own message would quote the start of the body ("ok"), which can be part of a secret.
+    expect(errorOf('an option request does not take')).toMatchObject({
+      code: 'INVALID_ARGUMENT',
+      message: 'request.post options has no keys "data", "multipart", "failOnStatusCode"; it takes headers, params, json, body, timeout, redirect, signal, duplex, referrer, referrerPolicy, cache, integrity, keepalive, priority',
+    });
     expect(errorOf('a body that is not JSON')?.message).toBe('the response body of GET /api/ok is not valid JSON');
-    expect(errorOf('a header value that is not a string')).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'request: header "x-count" must be a string' });
+    expect(errorOf('a symbol as a header value')).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'request: header "x-count" has an invalid name or value' });
     expect(errorOf('a content-length header')).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'request: header "content-length" is set by fetch itself; leave it out' });
     expect(errorOf('a host header')).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'request: header "Host" is set by fetch itself; leave it out' });
     expect(errorOf('a header fetch sets itself')).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'request: header "Sec-Fetch-Mode" is set by fetch itself; leave it out' });
@@ -448,7 +462,6 @@ test('a bigint in json', async ({ request }) => {
       { api: 'request.get', label: 'GET /api/ok', status: 'failed', code: 'INVALID_ARGUMENT' },
     ]);
     expect(errorOf('a negative timeout')?.message).toBe('request.get timeout must be a finite number of milliseconds, 0 or more; got -1');
-    // A refused URL leaves the label empty, so nothing it holds is shown.
     expect(resultByTitle(outcome, 'credentials in the URL').attempts[0]!.steps.map((step) => step.label)).toEqual(['']);
     expect(errorOf('headers that are not an object')?.code).toBe('INVALID_ARGUMENT');
     expect(errorOf('a header value with a line break')).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'request: header "authorization" has an invalid name or value' });
@@ -460,6 +473,506 @@ test('a bigint in json', async ({ request }) => {
     expect(errorOf('a secret in json')).toMatchObject({ code: 'POLICY_DENIED', message: 'request: json must not contain a Secret' });
     expect(api.paths).not.toContain('/api/secret-sink');
     expect(JSON.stringify(outcome.report)).not.toContain(PLACEHOLDER);
+  });
+
+  it('sends a form, a multipart form, and bytes as fetch does, each as it was when the call was made', async () => {
+    const file = `import { runInNewContext } from 'node:vm';
+import { test, expect } from 'e2e';
+
+interface Raw { url: string; rawHeaders: string[]; contentType: string | null; body: string }
+
+test('bodies', async ({ request }) => {
+  const sent = async (body: NonNullable<Parameters<typeof request.post>[1]>['body'], headers?: Record<string, string>): Promise<Raw> =>
+    (await request.post('/api/raw', { body, ...(headers === undefined ? {} : { headers }) })).json();
+  const bytesOf = (raw: Raw) => [...Buffer.from(raw.body, 'base64')];
+  const textOf = (raw: Raw) => Buffer.from(raw.body, 'base64').toString('utf8');
+
+  expect((await sent('a,b', { 'Content-Type': 'text/csv' })).contentType).toBe('text/csv');
+  const form = await sent(new URLSearchParams({ a: '1 2', b: 'ż' }));
+  expect(form.contentType).toBe('application/x-www-form-urlencoded;charset=UTF-8');
+  expect(textOf(form)).toBe('a=1+2&b=%C5%BC');
+  expect((await sent(new URLSearchParams({ a: '1' }), { 'Content-Type': 'application/x-custom' })).contentType).toBe('application/x-custom');
+
+  const multipart = new FormData();
+  multipart.append('title', 'Report');
+  multipart.append('file', new Blob([new Uint8Array([0, 255, 10, 13])], { type: 'application/x-report' }), 'report.bin');
+  const parts = await sent(multipart);
+  expect(parts.contentType).toMatch(/^multipart\\/form-data; boundary=/);
+  const parsed = await new Response(Buffer.from(parts.body, 'base64'), { headers: { 'content-type': parts.contentType! } }).formData();
+  expect([...parsed.keys()]).toEqual(['title', 'file']);
+  expect(parsed.get('title')).toBe('Report');
+  const upload = parsed.get('file') as File;
+  expect([upload.name, upload.type]).toEqual(['report.bin', 'application/x-report']);
+  expect([...new Uint8Array(await upload.arrayBuffer())]).toEqual([0, 255, 10, 13]);
+
+  const typed = await sent(new Uint8Array([0, 255, 128]));
+  expect(bytesOf(typed)).toEqual([0, 255, 128]);
+  expect(typed.contentType).toBeNull();
+  expect(textOf(await sent(Buffer.from('from a buffer')))).toBe('from a buffer');
+  expect(bytesOf(await sent(new Uint8Array([9, 1, 2, 9]).subarray(1, 3)))).toEqual([1, 2]);
+  expect(bytesOf(await sent(new Uint16Array([0x0201]).buffer))).toEqual([1, 2]);
+  expect(bytesOf(await sent(new DataView(new Uint8Array([7, 8, 9]).buffer, 1)))).toEqual([8, 9]);
+  expect(bytesOf(await sent(new Uint8Array(0)))).toEqual([]);
+  // An ArrayBuffer made in another realm, such as a vm context, is bytes too.
+  expect(bytesOf(await sent(runInNewContext('new Uint8Array([3, 4]).buffer') as ArrayBuffer))).toEqual([3, 4]);
+  // A tag alone does not make bytes.
+  const tagged = await sent({ [Symbol.toStringTag]: 'ArrayBuffer', slice: () => new Uint8Array([1]).buffer } as never).then(() => 'sent', (error: Error) => error.message);
+  expect(tagged).toBe('request: body must be a string, URLSearchParams, FormData, Blob, ArrayBuffer, typed array, DataView, ReadableStream, or async iterable');
+  const blob = await sent(new Blob(['png'], { type: 'image/png' }));
+  expect([textOf(blob), blob.contentType]).toEqual(['png', 'image/png']);
+  expect((await sent(new Blob(['x']))).contentType).toBeNull();
+  expect((await sent(new Uint8Array([1]), { 'content-type': 'application/octet-stream' })).contentType).toBe('application/octet-stream');
+
+  // The fetch starts a turn after the call: what the test changes meanwhile is not what the call named.
+  const bytes = new Uint8Array([1, 2, 3]);
+  const pendingBytes = sent(bytes);
+  bytes.fill(7);
+  expect(bytesOf(await pendingBytes)).toEqual([1, 2, 3]);
+  const whole = new Uint8Array([4, 5, 6]);
+  const pendingBuffer = sent(whole.buffer);
+  whole.fill(7);
+  expect(bytesOf(await pendingBuffer)).toEqual([4, 5, 6]);
+  const growing = new FormData();
+  growing.append('first', '1');
+  const pendingForm = sent(growing);
+  growing.append('late', '2');
+  const sentForm = await pendingForm;
+  expect([...(await new Response(Buffer.from(sentForm.body, 'base64'), { headers: { 'content-type': sentForm.contentType! } }).formData()).keys()]).toEqual(['first']);
+  const query = new URLSearchParams({ first: '1' });
+  const pendingQuery = sent(query);
+  query.append('late', '2');
+  expect(textOf(await pendingQuery)).toBe('first=1');
+
+  // A 307 sends the body again: a multipart form is not a stream fetch could only send once.
+  const again = new FormData();
+  again.append('kept', 'yes');
+  const redirected = await (await request.post('/api/redirect-post', { body: again })).json();
+  expect(redirected.url).toBe('/api/raw');
+  // The boundary the content type names is the one the parts are cut with, as Node 22 and 24's fetch on its own does not keep after a redirect.
+  const keptAgain = await new Response(Buffer.from(redirected.body, 'base64'), { headers: { 'content-type': redirected.contentType! } }).formData();
+  expect(keptAgain.get('kept')).toBe('yes');
+});
+`;
+    const { outcome } = await runFixture({ 'tests/api.e2e.ts': file }, { config: onApi() });
+    const bodies = resultByTitle(outcome, 'bodies');
+    expect(bodies.status, JSON.stringify(bodies.attempts[0]?.error)).toBe('passed');
+  });
+
+  it('sends iterable headers in order and converts each value once like Fetch', async () => {
+    const file = `import { test, expect } from 'e2e';
+
+test('header inputs', async ({ request }) => {
+  const sent = async (headers: NonNullable<Parameters<typeof request.get>[1]>['headers']) => {
+    const { rawHeaders } = await (await request.fetch('/api/raw', { headers })).json();
+    return rawHeaders.flatMap((name, i) => i % 2 === 0 && name.toLowerCase() === 'x-n' ? [rawHeaders[i + 1]] : []);
+  };
+  expect(await sent(new Map([['x-n', 'm']]))).toEqual(['m']);
+  expect(await sent({ 'x-n': 1 })).toEqual(['1']);
+  expect(await sent({ 'x-n': undefined } as never)).toEqual(['undefined']);
+  expect(await sent([['x-n', false], ['X-N', null]] as never)).toEqual(['false, null']);
+  let reads = 0;
+  const headers = {
+    *[Symbol.iterator]() {
+      let n = 1;
+      const value = { toString() { reads++; return String(n); } };
+      yield ['X-N', value];
+      n++;
+      yield ['x-n', value];
+    },
+  };
+  expect(await sent(headers as never)).toEqual(['1, 2']);
+  expect(reads).toBe(2);
+});
+`;
+    const { outcome } = await runFixture({ 'tests/api.e2e.ts': file }, { config: onApi() });
+    const result = resultByTitle(outcome, 'header inputs');
+    expect(result.status, JSON.stringify(result.attempts[0]?.error)).toBe('passed');
+  });
+
+  it('adds params after the query the URL has, sends repeated headers as one, and reports ok and statusText', async () => {
+    const PLACEHOLDER = 'params-placeholder-7343';
+    const file = `import { test, expect } from 'e2e';
+
+test('params', async ({ request }) => {
+  const asked = async (url: string, params: NonNullable<Parameters<typeof request.get>[1]>['params']) => {
+    const response = await request.get(url, { params });
+    return { sent: (await response.json()).url, url: response.url };
+  };
+  // The query already in the URL goes out as written: URL.searchParams would send "a=+b&flag=&c=1+2".
+  expect((await asked('/api/raw?a=%20b&flag&c=1+2', { z: 'x y', n: 3, on: true, 'k&': '=' })).sent).toBe('/api/raw?a=%20b&flag&c=1+2&z=x+y&n=3&on=true&k%26=%3D');
+  expect((await asked('/api/raw', new URLSearchParams([['id', '1'], ['id', '2']]))).sent).toBe('/api/raw?id=1&id=2');
+  expect((await asked('/api/raw', {})).sent).toBe('/api/raw');
+  // A query string is added as text, as Playwright adds one: no "flag=" and no "+" for "%20"; only what a URL cannot hold is encoded.
+  expect((await asked('/api/raw?kept=%20', '?flag&q=a%20b&plus=1+1')).sent).toBe('/api/raw?kept=%20&flag&q=a%20b&plus=1+1');
+  expect((await asked('/api/raw', 'page=2')).sent).toBe('/api/raw?page=2');
+  expect((await asked('/api/raw', '')).sent).toBe('/api/raw');
+  expect((await asked('/api/raw', '?')).sent).toBe('/api/raw');
+  expect((await asked('/api/raw?p=1', '?\\t\\r\\n')).sent).toBe('/api/raw?p=1');
+  expect((await asked('/api/raw', '\\n')).sent).toBe('/api/raw');
+  expect((await asked('/api/raw', ' ')).sent).toBe('/api/raw?%20');
+  // One leading "?" is dropped, whether or not the URL has a query, so a name that begins with "?" keeps it.
+  expect((await asked('/api/raw', '??field=1')).sent).toBe('/api/raw??field=1');
+  expect((await asked('/api/raw?p=0', '??field=1')).sent).toBe('/api/raw?p=0&?field=1');
+  expect((await asked('/api/raw?', { a: '' })).sent).toBe('/api/raw?a=');
+  // A query that already ends in "&" gets no second one.
+  expect((await asked('/api/raw?a=1&', { b: 2 })).sent).toBe('/api/raw?a=1&b=2');
+  expect((await asked('/api/raw?a=1&', 'b=2')).sent).toBe('/api/raw?a=1&b=2');
+  const fragment = await asked('${api.url}/api/raw#top', { token: '${PLACEHOLDER}' });
+  expect(fragment.sent).toBe('/api/raw?token=${PLACEHOLDER}');
+  expect(fragment.url).toBe('${api.url}/api/raw?token=${PLACEHOLDER}');
+  expect((await (await request.post('/api/raw', { params: { dry: true }, json: { a: 1 } })).json()).url).toBe('/api/raw?dry=true');
+});
+
+test('headers', async ({ request }) => {
+  const valuesOf = async (headers: NonNullable<Parameters<typeof request.get>[1]>['headers'], name: string) => {
+    const { rawHeaders } = await (await request.get('/api/raw', { headers })).json();
+    return rawHeaders.flatMap((item, index) => (index % 2 === 0 && item.toLowerCase() === name ? [rawHeaders[index + 1]] : []));
+  };
+  const entries = [['X-Tag', 'a'], ['x-tag', 'b'], ['cookie', 'a=1'], ['Cookie', 'b=2'], ['authorization', 'Bearer t']] as const;
+  // Fetch has one line per name: repeats go out joined, a cookie with the separator a cookie header takes.
+  expect(await valuesOf({ 'X-Tag': 'a', 'x-tag': 'b' }, 'x-tag')).toEqual(['a, b']);
+  expect(await valuesOf({ accept: 'text/a', Accept: 'text/b', ACCEPT: 'text/c' }, 'accept')).toEqual(['text/a, text/b, text/c']);
+  expect(await valuesOf({ cookie: 'a=1', Cookie: 'b=2' }, 'cookie')).toEqual(['a=1; b=2']);
+  expect(await valuesOf(entries, 'x-tag')).toEqual(['a, b']);
+  expect(await valuesOf(entries, 'cookie')).toEqual(['a=1; b=2']);
+  expect(await valuesOf(entries, 'authorization')).toEqual(['Bearer t']);
+  const built = new Headers({ accept: 'text/a' });
+  built.append('Accept', 'text/b');
+  expect(await valuesOf(built, 'accept')).toEqual(['text/a, text/b']);
+  expect(await valuesOf([], 'x-tag')).toEqual([]);
+  expect(await valuesOf([['connection', 'Close']], 'connection')).toEqual(['close']);
+});
+
+test('ok and statusText', async ({ request }) => {
+  const created = await request.post('/api/orders', { json: { sku: 'A1' } });
+  expect([created.status, created.ok, created.statusText]).toEqual([201, true, 'Created']);
+  const missing = await request.get('/api/missing');
+  expect([missing.status, missing.ok, missing.statusText]).toEqual([404, false, 'Not Found']);
+  const redirect = await request.get('/api/redirect', { redirect: 'manual' });
+  expect([redirect.status, redirect.ok, redirect.statusText]).toEqual([302, false, 'Found']);
+  expect(created).toBeOK();
+  expect(missing).not.toBeOK();
+});
+`;
+    const { outcome } = await runFixture({ 'tests/api.e2e.ts': file }, { config: onApi() });
+    for (const title of ['params', 'headers', 'ok and statusText']) {
+      const result = resultByTitle(outcome, title);
+      expect(result.status, JSON.stringify(result.attempts[0]?.error)).toBe('passed');
+    }
+    expect(resultByTitle(outcome, 'params').attempts[0]!.steps.map((step) => step.label)).toEqual([
+      ...Array.from({ length: 16 }, () => 'GET /api/raw'), 'POST /api/raw',
+    ]);
+    expect(JSON.stringify(outcome.report)).not.toContain(PLACEHOLDER);
+  });
+
+  it("ends a call at the caller's signal, and lets the timeout and the budget still bound it", async () => {
+    const REASON = 'caller-reason-5512';
+    const file = `import { test, expect } from 'e2e';
+import { log } from './log.ts';
+
+test('a signal aborted before the call', async ({ request }) => {
+  const controller = new AbortController();
+  controller.abort(new Error('${REASON}'));
+  await request.get('/api/never-asked', { signal: controller.signal });
+});
+
+test('a signal aborted while encoding a file', async ({ request }) => {
+  const controller = new AbortController();
+  const file = new File(['x'], 'file.txt');
+  let release: () => void;
+  file.stream = () => new ReadableStream({
+    start(stream) {
+      release = () => stream.close();
+      controller.abort(new Error('${REASON}'));
+    },
+  });
+  const body = new FormData();
+  body.append('file', file);
+  try {
+    await request.post('/api/never-asked', { body, signal: controller.signal, timeout: 1000 });
+  } finally {
+    release!();
+  }
+});
+
+test('a signal aborted while the server holds the response', async ({ request }) => {
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), 150);
+  await request.get('/api/hang?who=caller', { signal: controller.signal });
+});
+
+test('a signal aborted while the body arrives', async ({ request }) => {
+  const controller = new AbortController();
+  const response = await request.get('/api/stall-body?who=caller-body', { signal: controller.signal });
+  const clone = response.clone();
+  const reads = [response.text(), clone.text()];
+  controller.abort(new Error('${REASON}'));
+  for (const result of await Promise.allSettled(reads)) {
+    expect(result.status).toBe('rejected');
+    if (result.status === 'rejected') {
+      expect(result.reason.name).toBe('AbortError');
+      expect(result.reason.cause).toBe(controller.signal.reason);
+    }
+  }
+});
+
+test('an uncaught abort on a cloned body', async ({ request }) => {
+  const controller = new AbortController();
+  const response = await request.get('/api/stall-body?who=caller-clone', { signal: controller.signal });
+  const reading = response.clone().text();
+  controller.abort(new Error('${REASON}'));
+  await reading;
+});
+
+test('a signal that never aborts', async ({ request }) => {
+  const controller = new AbortController();
+  expect(await (await request.get('/api/ok', { signal: controller.signal })).text()).toBe('ok');
+  const signal = AbortSignal.timeout(150);
+  const settled = await request.get('/api/hang?who=caught', { signal }).catch(error => error);
+  expect(settled).toMatchObject({ code: 'ACTION_FAILED', kind: 'aborted' });
+  expect(settled.cause).toBe(signal.reason);
+  const reasoned = new AbortController();
+  reasoned.abort(new Error('${REASON}'));
+  const failure = await request.get('/api/never-asked', { signal: reasoned.signal }).then(() => undefined, (error: Error) => error);
+  expect(failure?.message).toBe('GET /api/never-asked was aborted by its signal');
+  expect(failure?.cause).toBe(reasoned.signal.reason);
+});
+
+test('the timeout with a signal that never aborts', async ({ request }) => {
+  await request.get('/api/hang?who=own-with-signal', { timeout: 200, signal: new AbortController().signal });
+});
+
+test.describe('cleanup', () => {
+  test.afterEach(async ({ request }) => {
+    // The hook's own budget bounds these, with a signal as without one.
+    const controller = new AbortController();
+    log('afterEach:' + (await request.get('/api/ok', { signal: controller.signal })).status);
+    setTimeout(() => controller.abort(), 100);
+    log('afterEach:' + (await request.get('/api/hang?who=cleanup-signal', { signal: controller.signal }).then(() => 'sent', (error: { code?: string }) => error.code)));
+  });
+  test('the test timeout with a signal that never aborts', { timeout: 400 }, async ({ request }) => {
+    await request.get('/api/hang?who=deadline-with-signal', { signal: new AbortController().signal });
+  });
+});
+
+test.describe('cleanup deadline', () => {
+  test.afterEach(async ({ request }) => {
+    // Neither the call's timeout nor its signal ends this one: the hook's own budget has to.
+    await request.get('/api/hang?who=cleanup-deadline', { timeout: 0, signal: new AbortController().signal });
+    log('afterEach:past the hang');
+  });
+  test('a hook that hangs with a signal that never aborts', async () => {});
+});
+
+test('the timeout and a signal that abort together', async ({ request }) => {
+  // Whichever fires first names the failure; neither leaves the call hanging or rejects with the signal's own error.
+  const outcomes = new Set<string>();
+  for (let round = 0; round < 20; round++) {
+    const settled = await request.get('/api/hang?who=tie', { timeout: 100, signal: AbortSignal.timeout(100) }).then(() => 'sent', (error: { code?: string; message?: string }) => error.code + ': ' + error.message);
+    outcomes.add(settled);
+  }
+  const named = ['ACTION_FAILED: GET /api/hang exceeded its timeout of 100ms', 'ACTION_FAILED: GET /api/hang was aborted by its signal'];
+  for (const outcome of outcomes) expect(named).toContain(outcome);
+});
+
+test('a signal that is not one', async ({ request }) => {
+  try {
+    await request.get('/api/never-asked', { signal: { aborted: false } as never });
+  } catch (error) {
+    expect(error).not.toHaveProperty('kind');
+    throw error;
+  }
+});
+`;
+    const log = hookLog('request-signal');
+    const { outcome } = await runFixture({ 'tests/log.ts': LOG_MODULE, 'tests/signal.e2e.ts': file }, { config: onApi({ actionTimeout: 5_000, cleanupTimeout: 1_500 }) });
+    const errorOf = (title: string) => resultByTitle(outcome, title).attempts[0]!.error;
+    expect(errorOf('a signal aborted before the call')).toMatchObject({ code: 'ACTION_FAILED', message: 'GET /api/never-asked was aborted by its signal' });
+    expect(errorOf('a signal aborted while encoding a file')).toMatchObject({ code: 'ACTION_FAILED', message: 'POST /api/never-asked was aborted by its signal' });
+    expect(errorOf('a signal aborted while the server holds the response')).toMatchObject({ code: 'ACTION_FAILED', message: 'GET /api/hang was aborted by its signal' });
+    expect(resultByTitle(outcome, 'a signal aborted while the body arrives').status).toBe('passed');
+    expect(errorOf('an uncaught abort on a cloned body')?.message).toContain('aborted');
+    const unaborted = resultByTitle(outcome, 'a signal that never aborts');
+    expect(unaborted.status, JSON.stringify(unaborted.attempts[0]?.error)).toBe('passed');
+    expect(unaborted.attempts[0]!.steps.map(({ label, status, error }) => ({ label, status, code: error?.code }))).toEqual([
+      { label: 'GET /api/ok', status: 'passed', code: undefined },
+      { label: 'GET /api/hang', status: 'failed', code: 'ACTION_FAILED' },
+      { label: 'GET /api/never-asked', status: 'failed', code: 'ACTION_FAILED' },
+    ]);
+    expect(errorOf('the timeout with a signal that never aborts')?.message).toContain('GET /api/hang exceeded its timeout of 200ms');
+    expect(errorOf('the test timeout with a signal that never aborts')?.code).toBe('TEST_TIMEOUT');
+    expect(log.lines()).toEqual(['afterEach:200', 'afterEach:ACTION_FAILED']);
+    const hung = resultByTitle(outcome, 'a hook that hangs with a signal that never aborts').attempts[0]!;
+    expect(hung.steps.map(({ label, status, error }) => ({ label, status, code: error?.code }))).toEqual([{ label: 'GET /api/hang', status: 'cancelled', code: 'CANCELLED' }]);
+    expect(JSON.stringify(hung)).toContain('afterEach hook timed out');
+    expect(errorOf('a signal that is not one')).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'request: signal must be an AbortSignal' });
+    const tie = resultByTitle(outcome, 'the timeout and a signal that abort together');
+    expect(tie.status, JSON.stringify(tie.attempts[0]?.error)).toBe('passed');
+    expect(tie.attempts[0]!.steps.filter((step) => step.status === 'failed' && step.error?.code === 'ACTION_FAILED')).toHaveLength(20);
+    expect(api.paths).not.toContain('/api/never-asked');
+    await vi.waitFor(() => expect(api.closed.toSorted()).toEqual(expect.arrayContaining(['caller', 'caller-body', 'caller-clone', 'caught', 'cleanup-deadline', 'cleanup-signal', 'deadline-with-signal', 'own-with-signal'])));
+    expect(JSON.stringify(outcome.report)).not.toContain(REASON);
+  });
+
+  it('refuses a body, params, or headers fetch would not send as the call names them', async () => {
+    const PLACEHOLDER = 'unregistered-placeholder-8088';
+    const file = `import { secrets, test } from 'e2e';
+
+test('a header entry that is not a pair', async ({ request }) => {
+  await request.get('/api/refused-shapes', { headers: [['x-trace', 'a', '${PLACEHOLDER}']] as never });
+});
+
+test('a header iterator that throws', async ({ request }) => {
+  const headers = { *[Symbol.iterator]() { yield ['x-n', 1] as const; throw new Error('${PLACEHOLDER}'); } };
+  await request.get('/api/refused-shapes', { headers });
+});
+
+test('a hole in the header entries', async ({ request }) => {
+  await request.get('/api/refused-shapes', { headers: [, ['x-trace', 'a']] as never });
+});
+
+test('a header value whose conversion throws', async ({ request }) => {
+  await request.get('/api/refused-shapes', { headers: new Map([['x-count', { toString() { throw new Error('${PLACEHOLDER}'); } }]]) });
+});
+
+test('a header fetch sets itself, as an entry', async ({ request }) => {
+  await request.get('/api/refused-shapes', { headers: [['Host', 'tenant-a.example.test']] });
+});
+
+test('a header fetch refuses, in a Headers', async ({ request }) => {
+  await request.post('/api/refused-shapes', { body: 'a', headers: new Headers({ 'transfer-encoding': 'chunked' }) });
+});
+
+test('an invalid value under a second casing', async ({ request }) => {
+  await request.get('/api/refused-shapes', { headers: { 'X-Trace': 'a', 'x-trace': '${PLACEHOLDER}\\nx: y' } });
+});
+
+test('a connection header repeated in an object', async ({ request }) => {
+  await request.get('/api/refused-shapes', { headers: { Connection: 'close', connection: 'keep-alive' } });
+});
+
+test('a connection header repeated into a list', async ({ request }) => {
+  await request.get('/api/refused-shapes', { headers: [['Connection', 'close'], ['connection', 'keep-alive']] });
+});
+
+test('accept-encoding with range, as entries', async ({ request }) => {
+  await request.get('/api/refused-shapes', { headers: [['Range', 'bytes=0-9'], ['Accept-Encoding', 'gzip']] });
+});
+
+test('a header value with a line break, as an entry', async ({ request }) => {
+  await request.get('/api/refused-shapes', { headers: [['authorization', 'Bearer ${PLACEHOLDER}\\nx: y']] });
+});
+
+test('a content type with a multipart form', async ({ request }) => {
+  await request.post('/api/refused-shapes', { body: new FormData(), headers: { 'Content-Type': 'multipart/form-data' } });
+});
+
+test('a body that is an object', async ({ request }) => {
+  await request.post('/api/refused-shapes', { body: { sku: '${PLACEHOLDER}' } as never });
+});
+
+test('a stream without duplex', async ({ request }) => {
+  await request.post('/api/refused-shapes', { body: new Blob(['x']).stream() });
+});
+
+test('a detached buffer', async ({ request }) => {
+  const buffer = new ArrayBuffer(4);
+  structuredClone(buffer, { transfer: [buffer] });
+  await request.post('/api/refused-shapes', { body: buffer });
+});
+
+test('a GET with a multipart form', async ({ request }) => {
+  await request.get('/api/refused-shapes', { body: new FormData() });
+});
+
+test('json and a multipart form', async ({ request }) => {
+  await request.post('/api/refused-shapes', { json: { a: 1 }, body: new FormData() });
+});
+
+test('params that are not an object', async ({ request }) => {
+  await request.get('/api/refused-shapes', { params: 7343 as never });
+});
+
+test('params as entries', async ({ request }) => {
+  await request.get('/api/refused-shapes', { params: [['id', '1']] as never });
+});
+
+test('a param that is null', async ({ request }) => {
+  await request.get('/api/refused-shapes', { params: { page: null } as never });
+});
+
+test('a param that is not finite', async ({ request }) => {
+  await request.get('/api/refused-shapes', { params: { page: Number.NaN } });
+});
+
+test('a secret in params', async ({ request }) => {
+  await request.get('/api/secret-sink', { params: { token: secrets.get('TOKEN') } as never });
+});
+
+test('a secret as params', async ({ request }) => {
+  await request.get('/api/secret-sink', { params: secrets.get('TOKEN') as never });
+});
+
+test('a secret as headers', async ({ request }) => {
+  await request.get('/api/secret-sink', { headers: secrets.get('TOKEN') as never });
+});
+
+test('a secret in a header', async ({ request }) => {
+  await request.get('/api/secret-sink', { headers: { authorization: secrets.get('TOKEN') } as never });
+});
+
+test('a secret in a header entry', async ({ request }) => {
+  await request.get('/api/secret-sink', { headers: new Map([['authorization', secrets.get('TOKEN')]]) as never });
+});
+
+test('a secret as the body', async ({ request }) => {
+  await request.post('/api/secret-sink', { body: secrets.get('TOKEN') as never });
+});
+`;
+    const { outcome } = await runFixture({ 'tests/api.e2e.ts': file }, { config: onApi({ secrets: { TOKEN: 'request-sink-secret' } }) });
+    const errorOf = (title: string) => resultByTitle(outcome, title).attempts[0]!.error;
+    const shape = 'request: headers must be a plain object, a Headers, or an iterable of [name, value] entries';
+    expect(errorOf('a header entry that is not a pair')).toMatchObject({ code: 'INVALID_ARGUMENT', message: shape });
+    expect(errorOf('a header iterator that throws')).toMatchObject({ code: 'INVALID_ARGUMENT', message: shape });
+    expect(errorOf('a hole in the header entries')).toMatchObject({ code: 'INVALID_ARGUMENT', message: shape });
+    expect(errorOf('a header value whose conversion throws')).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'request: header "x-count" has an invalid name or value' });
+    expect(errorOf('a header fetch sets itself, as an entry')).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'request: header "Host" is set by fetch itself; leave it out' });
+    expect(errorOf('a header fetch refuses, in a Headers')).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'request: header "transfer-encoding" cannot be sent with fetch; leave it out' });
+    expect(errorOf('an invalid value under a second casing')).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'request: header "x-trace" has an invalid name or value' });
+    for (const title of ['a connection header repeated in an object', 'a connection header repeated into a list']) {
+      expect(errorOf(title)).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'request: header "connection" must be close or keep-alive; fetch manages the connection' });
+    }
+    expect(errorOf('accept-encoding with range, as entries')).toMatchObject({
+      code: 'INVALID_ARGUMENT',
+      message: 'request: header "Accept-Encoding" cannot be combined with "range"; fetch appends identity to accept-encoding on range requests',
+    });
+    expect(errorOf('a header value with a line break, as an entry')).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'request: header "authorization" has an invalid name or value' });
+    expect(errorOf('a content type with a multipart form')).toMatchObject({
+      code: 'INVALID_ARGUMENT',
+      message: 'request: header "content-type" cannot be set with a FormData body; fetch writes it with the multipart boundary',
+    });
+    const body = 'request: body must be a string, URLSearchParams, FormData, Blob, ArrayBuffer, typed array, DataView, ReadableStream, or async iterable';
+    expect(errorOf('a body that is an object')).toMatchObject({ code: 'INVALID_ARGUMENT', message: body });
+    expect(errorOf('a stream without duplex')).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'request: a streamed body requires duplex: "half"' });
+    expect(errorOf('a detached buffer')).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'request: body bytes cannot be read; their buffer was detached' });
+    expect(errorOf('a GET with a multipart form')).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'request: a GET request takes no body' });
+    expect(errorOf('json and a multipart form')).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'request: pass json or body, not both' });
+    const params = 'request: params must be an object of names to string, number, or boolean values, a URLSearchParams, or a query string';
+    expect(errorOf('params that are not an object')).toMatchObject({ code: 'INVALID_ARGUMENT', message: params });
+    expect(errorOf('params as entries')).toMatchObject({ code: 'INVALID_ARGUMENT', message: params });
+    const param = 'request: param "page" must be a string, a finite number, or a boolean';
+    expect(errorOf('a param that is null')).toMatchObject({ code: 'INVALID_ARGUMENT', message: param });
+    expect(errorOf('a param that is not finite')).toMatchObject({ code: 'INVALID_ARGUMENT', message: param });
+    expect(errorOf('a secret in params')).toMatchObject({ code: 'POLICY_DENIED', message: 'request: params must not contain a Secret' });
+    expect(errorOf('a secret as params')).toMatchObject({ code: 'POLICY_DENIED', message: 'request: params must not be a Secret' });
+    expect(errorOf('a secret as headers')).toMatchObject({ code: 'POLICY_DENIED', message: 'request: headers must not be a Secret' });
+    expect(errorOf('a secret in a header')).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'request: header "authorization" must not be a Secret' });
+    expect(errorOf('a secret in a header entry')).toMatchObject({ code: 'INVALID_ARGUMENT', message: 'request: header "authorization" must not be a Secret' });
+    expect(errorOf('a secret as the body')).toMatchObject({ code: 'POLICY_DENIED', message: 'request: body must not be a Secret' });
+    expect(api.paths).not.toContain('/api/refused-shapes');
+    expect(api.paths).not.toContain('/api/secret-sink');
+    expect(JSON.stringify(outcome.report)).not.toContain(PLACEHOLDER);
+    expect(JSON.stringify(outcome.report)).not.toContain('request-sink-secret');
   });
 
   it('is a test fixture, which a beforeAll hook cannot name', async () => {
@@ -530,7 +1043,6 @@ test('a long path', async ({ request }) => {
 });
 `;
     const { outcome } = await runFixture({ 'tests/api.e2e.ts': file }, { config: onApi() });
-    // The recorder keeps the whole label; report.json cuts it to what its schema admits.
     expect(resultByTitle(outcome, 'a long path').attempts[0]!.steps[0]!.label).toHaveLength('GET /files/'.length + 9000);
     const [reported] = reportedRequestSteps(outcome.report);
     expect(reported!.label).toHaveLength(8192);
@@ -541,7 +1053,6 @@ test('a long path', async ({ request }) => {
 
   it('redacts a secret before it cuts a long label, so no part of it is shown', async () => {
     const secret = 'zq-straddle-secret-7731';
-    // "GET /files/" is 11 characters, so the secret starts at 8181 and runs past the cut at 8191.
     const file = `import { test } from 'e2e';
 
 test('a secret across the cut', async ({ request }) => {
@@ -555,11 +1066,5 @@ test('a secret across the cut', async ({ request }) => {
     expect(reported!.label).toHaveLength(8192);
     expect(reported!.label).not.toContain(secret.slice(0, 10));
     expect(JSON.stringify(outcome.report)).not.toContain(secret.slice(0, 10));
-  });
-
-  it('is a name no engine may contribute', () => {
-    expect(() => defineEngine({ name: 'shadow', version: '1.0.0', spiVersion: 1, platform: 'shadow', fixtures: { request: () => ({}) } })).toThrow(
-      'fixture name "request" shadows a universal fixture',
-    );
   });
 });

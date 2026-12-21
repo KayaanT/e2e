@@ -1,0 +1,144 @@
+import { chromium, type Locator as PwLocator, type Page } from 'playwright-core';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { LocatorExpression, SemanticQuery } from '@e2e-dev/core/engine';
+import { web } from '../../src/index.ts';
+import { testPage, appAt, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+
+const PAGE = `
+<div><li class="x" data-testid="loose">loose</li></div>
+<ul id="a" aria-label="Fruits" data-testid="a">
+  <li class="x" data-testid="a1">apple</li>
+  <li class="x" data-testid="a2">banana<ul data-testid="a2-list"><li class="x" data-testid="a2-inner">plantain</li></ul></li>
+</ul>
+<ul id="b" aria-label="Greens" data-testid="b"><li class="x" data-testid="b1">kale</li></ul>
+<div class="x" data-testid="outside">outside</div>
+<div role="group" aria-label="Billing" data-testid="billing"><span class="v" data-testid="billing-v">9.99</span></div>
+<div role="group" aria-label="Billing" data-testid="billing-2"><span class="v" data-testid="billing-2-v">19.99</span></div>
+<div role="group" aria-label="Billing address" data-testid="address"><span class="v" data-testid="address-v">Main St</span></div>
+<section data-testid="grouped"><div role="group"><span class="v">grouped</span></div></section>
+<section data-testid="bare"><span class="v">bare</span></section>
+<input value="draft" aria-label="Note" data-testid="note">
+<iframe id="frame" srcdoc="<ul aria-label='Framed'><li class='x' data-testid='f1'>fig</li></ul>"></iframe>
+<iframe id="hidden" style="visibility: hidden" srcdoc="<ul aria-label='Hidden'><li class='x' data-testid='h1'>hidden</li></ul>"></iframe>
+<article data-testid="outer"><article data-testid="inner"><p class="direct" data-testid="early">early</p></article><p class="direct" data-testid="late">late</p></article>
+<div id="host" data-testid="host"></div>
+<script>
+  const root = document.getElementById('host').attachShadow({ mode: 'closed' });
+  root.innerHTML = '<ul aria-label="Shadow"><li class="x" data-testid="s1">shade</li></ul>';
+</script>
+`;
+
+const exact = (value: string) => ({ kind: 'string', value, exact: true }) as const;
+const query = (semantic: SemanticQuery): LocatorExpression => ({ kind: 'query', query: semantic });
+const byRole = (role: string, name?: string): LocatorExpression =>
+  query({ kind: 'role', value: exact(role), ...(name === undefined ? {} : { name: exact(name) }) });
+const css = (selector: string, scope?: LocatorExpression): LocatorExpression => ({
+  kind: 'custom',
+  type: 'selector',
+  value: selector,
+  ...(scope === undefined ? {} : { scope }),
+});
+
+describe('a selector scoped inside a locator', () => {
+  const engine = web({});
+  let worker: AnyWorker;
+  let opened: OpenedHandle;
+  let handle: AnySurface;
+  const signal = new AbortController().signal;
+  const operation = call({ signal, timeoutMs: 5_000 });
+  let page: Page;
+
+  const located = async (expression: LocatorExpression) =>
+    (await handle.locate(expression, operation)).map((node) => node.testId);
+  const playwright = (locator: PwLocator) => locator.evaluateAll((elements) => elements.map((element) => element.getAttribute('data-testid')));
+
+  beforeAll(async () => {
+    ({ worker } = await startWorker(engine, { app: appAt(undefined) }));
+    opened = await openHandle(worker);
+    handle = opened.handle;
+    await handle.navigate({ url: 'about:blank' }, operation);
+    await (await testPage(handle)).setContent(PAGE);
+    const reference = await chromium.launch();
+    page = await reference.newPage();
+    await page.setContent(PAGE);
+    await page.frameLocator('#frame').locator('li').waitFor();
+    await page.frameLocator('#hidden').locator('li').waitFor({ state: 'attached' });
+  });
+
+  afterAll(async () => {
+    await page?.context().browser()?.close();
+    await opened?.close();
+    await worker?.dispose({ signal: AbortSignal.timeout(30_000) });
+  });
+
+  it.each([
+    ['CSS under nested and repeated scope matches', 'ul', 'li.x', ['a1', 'a2', 'a2-inner', 'b1']],
+    ['a leading // XPath, read from the scope', '#b', '//li', ['b1']],
+    [':scope, the scope element itself', '#a', ':scope > li', ['a1', 'a2']],
+    ['an XPath parent step, which leaves the scope', '[data-testid="a1"]', 'xpath=..', ['a']],
+    ['a >> chain', '#a', 'li >> nth=1 >> li', ['a2-inner']],
+    ['nested scope matches, in scope order rather than document order', 'article', ':scope > .direct', ['late', 'early']],
+    ['a position, which picks from the matches of every scope match together', 'ul', 'li >> nth=0', ['a1']],
+  ])('matches Playwright for %s', async (_case, scope, selector, expected) => {
+    expect(await playwright(page.locator(scope).locator(selector))).toEqual(expected);
+    expect(await located(css(selector, css(scope)))).toEqual(expected);
+  });
+
+  it('scopes under semantic, filtered, positioned, and union locators the way Playwright does', async () => {
+    const fruits = byRole('list', 'Fruits');
+    expect(await located(css('li', fruits))).toEqual(await playwright(page.getByRole('list', { name: 'Fruits' }).locator('li')));
+    const banana: LocatorExpression = { kind: 'filter', source: byRole('listitem'), hasText: exact('banana') };
+    expect(await located(css('li', banana))).toEqual(['a2-inner']);
+    expect(await located(css('li', { kind: 'index', source: css('ul'), index: 'last' }))).toEqual(['b1']);
+    const both: LocatorExpression = { kind: 'union', left: byRole('list', 'Greens'), right: fruits };
+    expect(await located(css(':scope > li', both))).toEqual(['a1', 'a2', 'b1']);
+    const billing = query({ kind: 'label', value: exact('Billing') });
+    expect(await located(css('.v', billing))).toEqual(['billing-v', 'billing-2-v']);
+    const firstBilling: LocatorExpression = { kind: 'index', source: billing, index: 'first' };
+    expect(await located(css('.v', { kind: 'filter', source: firstBilling, hasText: exact('9.99') }))).toEqual(['billing-v']);
+    expect(await located(css('.v', { kind: 'filter', source: firstBilling, hasText: exact('19.99') }))).toEqual([]);
+  });
+
+  it('scopes a screen query under it, and nests inside a frame, as Playwright does', async () => {
+    const underSelector: LocatorExpression = { kind: 'query', query: { kind: 'role', value: exact('listitem') }, scope: css('ul', css('#a > li')) };
+    expect(await located(underSelector)).toEqual(await playwright(page.locator('#a > li').locator('ul').getByRole('listitem')));
+    expect(await located(underSelector)).toEqual(['a2-inner']);
+    const nested = css('li', css('ul', { kind: 'custom', type: 'frame', value: '#frame', source: css('body') }));
+    expect(await located(nested)).toEqual(await playwright(page.frameLocator('#frame').locator('body').locator('ul').locator('li')));
+    expect(await located(nested)).toEqual(['f1']);
+  });
+
+  it('serves as a has filter, read under each candidate', async () => {
+    const withInner: LocatorExpression = { kind: 'filter', source: css('#a > li'), has: css('li', css('ul')) };
+    expect(await located(withInner)).toEqual(await playwright(page.locator('#a > li').filter({ has: page.locator('ul').locator('li') })));
+    expect(await located(withInner)).toEqual(['a2']);
+    const withGrouped: LocatorExpression = { kind: 'filter', source: css('section'), has: css('.v', css('[role="group"]')) };
+    expect(await located(withGrouped)).toEqual(await playwright(page.locator('section').filter({ has: page.locator('[role="group"]').locator('.v') })));
+    expect(await located(withGrouped)).toEqual(['grouped']);
+  });
+
+  it('follows its scope into a frame, and finds nothing under a scope a hidden frame hides', async () => {
+    const framed: LocatorExpression = { kind: 'custom', type: 'frame', value: '#frame', source: byRole('list', 'Framed') };
+    const [fig] = await handle.locate(css('li', framed), operation);
+    expect(fig?.testId).toBe('f1');
+    const box = (await page.frameLocator('#frame').locator('li').boundingBox())!;
+    expect(fig?.rect?.y).toBeCloseTo(box.y, 3);
+    expect(await located(css('li', { kind: 'custom', type: 'frame', value: '#hidden', source: byRole('list', 'Hidden') }))).toEqual([]);
+    expect(await located(css('li', { kind: 'custom', type: 'frame', value: '#hidden', source: css('ul') }))).toEqual(['h1']);
+    await expect(handle.locate(css('li', { kind: 'custom', type: 'frame', value: '#missing', source: css('ul') }), operation)).rejects.toMatchObject({
+      code: 'FRAME_NOT_FOUND',
+    });
+  });
+
+  it('reaches under a scope inside a closed shadow root, as Playwright does from that element', async () => {
+    expect(await located(css('li', byRole('list', 'Shadow')))).toEqual(['s1']);
+    expect(await located(css('xpath=./li', byRole('list', 'Shadow')))).toEqual(['s1']);
+    expect(await located(css(':scope > li', byRole('list', 'Shadow')))).toEqual([]);
+  });
+
+  it('refuses a display-value scope, whose predicate lives outside Playwright', async () => {
+    await expect(handle.locate(css('span', query({ kind: 'displayValue', value: exact('draft') })), operation)).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+    });
+  });
+});

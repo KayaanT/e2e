@@ -1,4 +1,3 @@
-/** Shared token and cost accounting for executor loops and judgment calls. */
 import { bound } from '../internal/text.ts';
 import type { StepEvent, StepModelInfo } from '../run/steps.ts';
 
@@ -7,28 +6,22 @@ type Provenance = Pick<StepModelInfo, 'provider' | 'model' | 'endpoint' | 'adapt
 interface Usage {
   readonly inputTokens?: number;
   readonly outputTokens?: number;
-  /** Input tokens the provider served from its prompt cache, when it reports the split. */
   readonly cacheReadTokens?: number | undefined;
-  /** Input tokens the provider wrote to its prompt cache, when it reports the split. */
   readonly cacheWriteTokens?: number | undefined;
   readonly accounting?: StepModelInfo['tokenAccounting'];
   readonly estimatedCostUsd?: number | undefined;
 }
 
-/** A provider total is authoritative only when every call reports both token counts. */
 export class ModelUsage {
   private records = 0;
   private inputTokens = 0;
   private outputTokens = 0;
   private peakTokensPerCall = 0;
-  /** Undefined until a provider reports the cache split; a run that never does omits the fields. */
   private cacheReadTokens: number | undefined;
   private cacheWriteTokens: number | undefined;
   private accounting: StepModelInfo['tokenAccounting'] = 'provider';
-  /** Null means the total overflowed and must remain omitted for this step. */
   private estimatedCostUsd: number | null | undefined;
 
-  /** Accumulates one call, preserving incomplete or estimated provenance across later calls. */
   record(usage: Usage = {}): number {
     this.records += 1;
     const input = tokenCount(usage.inputTokens);
@@ -52,7 +45,6 @@ export class ModelUsage {
     return tokens;
   }
 
-  /** Saturates unrepresentable sums and marks the step's token counts non-authoritative. */
   private addTokens(left: number, right: number): number {
     const sum = left + right;
     if (Number.isSafeInteger(sum)) return sum;
@@ -60,7 +52,6 @@ export class ModelUsage {
     return Number.MAX_SAFE_INTEGER;
   }
 
-  /** Projects the accumulated usage into the report, including calls that returned no usage. */
   report(provenance: Provenance, calls: number): StepModelInfo {
     return {
       ...provenance,
@@ -76,10 +67,6 @@ export class ModelUsage {
   }
 }
 
-/**
- * The per-call token split for a model event, each side present only when
- * the provider reported it as a representable count.
- */
 export function tokenFields(usage: Usage = {}): Pick<StepEvent, 'inputTokens' | 'outputTokens'> {
   const inputTokens = tokenCount(usage.inputTokens);
   const outputTokens = tokenCount(usage.outputTokens);
@@ -89,21 +76,12 @@ export function tokenFields(usage: Usage = {}): Pick<StepEvent, 'inputTokens' | 
   };
 }
 
-/** Rejects counters that cannot be represented in the report schema. */
 function tokenCount(value: number | undefined): number | undefined {
   return value !== undefined && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
-/** Longest reasoning excerpt a `model` step event carries; the AI trace keeps the full text. */
 export const MAX_REASONING_CHARS = 600;
 
-/**
- * The `reasoning` field of one model event, absent when the turn produced
- * none. Reasoning is redacted by construction (secrets never reach model
- * input), but the attempt redactor runs over it anyway, the same defense in
- * depth `detail` prose gets. An excerpt, not the transcript: the report
- * schema caps the field at MAX_REASONING_CHARS.
- */
 export function reasoningField(
   text: string | undefined,
   redact: (text: string) => string,

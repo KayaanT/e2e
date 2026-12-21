@@ -12,10 +12,6 @@ const PAGE_SIZE = 30;
 const TOTAL_ITEMS = 150;
 const TARGET_ITEM = 137;
 
-/**
- * Builds one page of deterministic list items so every run of the benchmark
- * produces identical content.
- */
 function buildPage(page: number): number[] {
   const start = page * PAGE_SIZE;
   return Array.from({ length: Math.min(PAGE_SIZE, TOTAL_ITEMS - start) }, (_, i) => start + i + 1);

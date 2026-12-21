@@ -1,10 +1,3 @@
-/**
- * `multiTap` against a real page, through both kinds of target the engine
- * acts on: `count` clicks arrive as one sequence with a rising `detail`, as a
- * person's triple click does, so a triple click selects a paragraph, and the
- * held keys ride every click of it.
- */
-
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { LocatorAction } from '@e2e-dev/core/engine';
@@ -29,7 +22,6 @@ beforeEach(async () => {
 
 const KINDS = ['locator', 'element'] as const;
 
-/** The control as the engine would hold it: a locator, or an element handle pinned by an observation. */
 async function targetOf(kind: (typeof KINDS)[number], selector: string): Promise<ActionTarget> {
   const locator = page.locator(selector);
   if (kind === 'locator') return { kind, locator };
@@ -44,7 +36,6 @@ function dispatch(target: ActionTarget, action: LocatorAction): Promise<void> {
   });
 }
 
-/** Logs every click's `detail` and Shift state, and every `dblclick`, on `window.events`. */
 const LOG_CLICKS = `<script>
   window.events = [];
   document.addEventListener('click', (event) => window.events.push('click:' + event.detail + (event.shiftKey ? '+shift' : '')), true);

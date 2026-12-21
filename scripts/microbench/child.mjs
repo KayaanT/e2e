@@ -1,19 +1,3 @@
-/**
- * One measured process of `scripts/microbench.ts`.
- *
- *   node <flags> scripts/microbench/child.mjs <root> <case> <iterations>
- *   node scripts/microbench/child.mjs --list
- *
- * Loads the case from `root`, runs its warmup loop, checks the result, forces
- * a collection, then runs the measured loop `iterations` times and prints
- * `{"ns": <wall time of the loop>}`. Under Valgrind the whole process is
- * counted; the parent runs two iteration counts and keeps the difference, so
- * startup, loading, warmup, and compilation cancel out.
- *
- * Plain JavaScript, because `--jitless` turns off WebAssembly and Node's
- * TypeScript stripping needs it.
- */
-
 import { CASES } from './cases.mjs';
 
 const [first, name, count] = process.argv.slice(2);

@@ -2,7 +2,6 @@ import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 import type { Locator, Screen } from 'e2e';
 
-/** The Save button of the shop row that names the product. */
 function saveButton(screen: Screen, product: string): Locator {
   return screen
     .getByTestId('shop-list')
@@ -12,8 +11,8 @@ function saveButton(screen: Screen, product: string): Locator {
 }
 
 test.describe('wishlist', () => {
-  test.beforeEach(async ({ app }) => {
-    await app.open('/e/wishlist');
+  test.beforeEach(async ({ screen }) => {
+    await screen.navigate('/e/wishlist');
   });
 
   test('saving toggles the button and the tab badge', async ({ screen }) => {

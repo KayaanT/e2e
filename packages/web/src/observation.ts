@@ -1,113 +1,69 @@
-/**
- * Semantic tree capture for one observation: the in-page walk, nested-document
- * stitching, and element-handle bookkeeping the surface keeps per generation.
- */
-
-import type { Frame } from 'playwright-core';
+import type { Frame, Page } from 'playwright-core';
 import {
   EngineError,
   sameSite,
   OBSERVED_NAME_LIMIT,
   OBSERVED_TEXT_LIMIT,
-  type NodeRef,
   type SemanticNode,
-  type ViewportPoint,
 } from '@e2e-dev/core/engine';
 import {
-  readDocumentSemanticsFunction,
+  assembleTree,
+  decodeJsonTransfer,
   SECURE_FIELD_SELECTOR,
-  type RawNodeData,
-  type RawObservedNode,
-} from './read-node.ts';
+  transferDocumentMetadataFunction,
+  type FrameChild,
+} from '@e2e-dev/dom';
 import { CaptureScope } from './capture-scope.ts';
+import { checkReaderPage, readDocument } from './document-reader.ts';
 import { ElementList } from './element-list.ts';
 import { hasReadableDocument } from './frame-document.ts';
+import { readFrame, scaledChild, withFrameBox, withoutBoxes } from './frame-transform.ts';
 import type { ListedTarget } from './refs.ts';
 
-/**
- * The id of every observation's root: the main document's element under one
- * id the engine mints, stable across observations and navigations, so the
- * harness can address the viewport (`perform(root, swipe)`) from an earlier
- * observation. Outside the `n<number>` space stamped ids and located ids share.
- */
 export const ROOT_NODE_ID = 'root';
 
-/** Nested iframe capture depth; deeper frames stay boundary nodes. */
 const MAX_FRAME_DEPTH = 4;
 
-/** Budget for capturing the main document, still capped by the observation deadline. */
 const DOCUMENT_CAPTURE_TIMEOUT_MS = 15_000;
 
-/**
- * Budget for capturing one child document. A stalled frame (ads, trackers)
- * must cost an observation a moment, not the context default timeout.
- */
 const FRAME_CAPTURE_TIMEOUT_MS = 3_000;
 
-/** A page or frame: anything one document's reader can be evaluated on. */
-export type DocumentHost = Pick<Frame, 'evaluateHandle'>;
-
-/** What one capture needs from the surface that owns the generation. */
 export interface CaptureDeps {
   readonly testIdAttribute: string;
-  /** The app's site; a child frame off it stays a boundary node. Undefined admits no child frame. */
   readonly site: string | undefined;
-  /** Reserves a disjoint range before the reader can stamp any element, including on timeout. */
+  readonly base64Transfer: boolean;
   reserveIds(count: number): number;
-  /** Publishes one observed node under its id in the generation being built. */
   commit(id: string, target: ListedTarget): void;
 }
 
 export interface CaptureOptions {
-  /** Enclosing frame selectors, outermost first; empty for the main document. */
   readonly framePath: readonly string[];
-  /** Remaining node budget shared across every document of the observation. */
+  readonly mainDocument?: string;
   readonly budget: number;
-  /**
-   * Absolute time (epoch ms) by which the whole observation must be done.
-   * Every document's budget is derived from what remains of it, so the
-   * documents of one observation can never sum past the operation's budget.
-   */
   readonly deadline: number;
   readonly signal: AbortSignal;
 }
 
-/** One document's tree with what the capture knows about its completeness. */
 export interface CapturedDocument {
   readonly tree: SemanticNode;
-  /** Nodes captured across this document and every child document stitched in. */
   readonly nodeCount: number;
-  /**
-   * True when nodes on screen are missing from `tree`: the node budget cut
-   * the walk short in this document or a child, or an on-site child frame's
-   * document was not read (no budget or time left, past the depth limit, or
-   * its capture failed). Off-site frames are left out by design and never
-   * count.
-   */
   readonly truncated: boolean;
+  readonly location: string;
 }
 
-/** One observed node awaiting publication once its document captured successfully. */
 type StagedRef = readonly [id: string, target: ListedTarget];
 
-/**
- * Captures one document's semantic tree, then descends into each observed
- * iframe boundary node via its content frame and stitches the child
- * document under it. Frame capture is best-effort: a detached or unloaded
- * frame leaves its boundary node childless rather than failing the
- * observation. The node budget is shared across all documents.
- */
+class OffSiteDocument extends Error {}
+
 export async function captureDocument(
   deps: CaptureDeps,
-  host: DocumentHost,
+  host: Page | Frame,
   options: CaptureOptions,
 ): Promise<CapturedDocument> {
-  const { framePath, budget, signal } = options;
+  const { framePath, signal } = options;
   const cap = framePath.length === 0 ? DOCUMENT_CAPTURE_TIMEOUT_MS : FRAME_CAPTURE_TIMEOUT_MS;
   const deadline = Math.min(options.deadline, Date.now() + cap);
   const scope = new CaptureScope(deadline, signal);
-  // A child document's handles are published only once it captured whole; a
-  // frame that fails midway leaves no reachable ids behind.
   const staged: StagedRef[] = [];
   const accepted = new Map<ElementList, boolean>();
   const stage = (id: string, target: ListedTarget): void => {
@@ -119,7 +75,7 @@ export async function captureDocument(
     if (owned) staged.push([id, target]);
   };
   return scope.run(async () => {
-    const captured = await captureInto(deps, scope, stage, host, framePath, budget, signal);
+    const captured = await captureInto(deps, scope, stage, host, options);
     scope.check();
     for (const [id, target] of staged) {
       deps.commit(id, target);
@@ -129,17 +85,14 @@ export async function captureDocument(
   });
 }
 
-/** Reads one document and stages its child documents under the same capture owner. */
 async function captureInto(
   deps: CaptureDeps,
   scope: CaptureScope,
   stage: (id: string, target: ListedTarget) => void,
-  host: DocumentHost,
-  framePath: readonly string[],
-  budget: number,
-  signal: AbortSignal,
+  host: Page | Frame,
+  { framePath, mainDocument, budget, signal }: CaptureOptions,
 ): Promise<CapturedDocument> {
-  const captured = await scope.read(() => host.evaluateHandle(readDocumentSemanticsFunction, {
+  const captured = await scope.read(() => readDocument(scope, host, {
     testIdAttribute: deps.testIdAttribute,
     secureFieldSelector: SECURE_FIELD_SELECTOR,
     mode: {
@@ -150,65 +103,35 @@ async function captureInto(
       textLimit: OBSERVED_TEXT_LIMIT,
     },
   }), (handle) => scope.own(handle));
-  // Property handles would keep earlier captures alive after their parent is disposed.
-  // The metadata is JSON data. Sending one string avoids Playwright recursively
-  // encoding every field of every node across the protocol.
-  const metadata = await scope.read(() => captured.evaluate((observation) => {
-    const data = { nodes: observation.nodes, ids: observation.ids, truncated: observation.truncated };
-    // Application serializers may transform valid metadata as well as throw.
-    // Keep Playwright's structured transfer when the page changes JSON behavior.
-    try {
-      if (
-        typeof JSON.stringify === 'function' &&
-        /^function stringify\(\)\s*\{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(JSON.stringify)) &&
-        !('toJSON' in Object.prototype) &&
-        !('toJSON' in Array.prototype)
-      ) return JSON.stringify(data);
-    } catch {
-      // A page can also replace the intrinsics used to detect its serializer.
-    }
-    return data;
-  }));
-  const decoded = typeof metadata === 'string'
-    // oxlint-disable-next-line e2e/no-unchecked-json -- page-reported metadata, as unchecked as the structured branch; only the ids and nodes alignment below is checked
-    ? JSON.parse(metadata) as Omit<ReturnType<typeof readDocumentSemanticsFunction>, 'elements'>
-    : metadata;
-  const { nodes, ids, truncated: walkTruncated } = decoded;
+  const metadata = await scope.read(() => captured.evaluate(transferDocumentMetadataFunction, deps.base64Transfer));
+  const { nodes, ids, truncated: walkTruncated, href } = decodeJsonTransfer(metadata);
+  if (typeof href !== 'string') throw new EngineError('ENGINE_FAILURE', 'observation names no document', { retryable: false });
+  const location = framePath.length === 0 ? observedLocation(href, host.url(), deps.site) : href;
+  const main = mainDocument ?? documentOf(location);
+  if (framePath.length > 0 && !(admitsFrame(href, deps.site, main) && isOnSiteFrame(host.url(), deps.site))) {
+    throw new OffSiteDocument();
+  }
   if (!Array.isArray(ids) || ids.length !== nodes.length) {
     throw new EngineError('ENGINE_FAILURE', 'observation ids do not align with its nodes', {
       retryable: false,
     });
   }
-  // The main document's element is the observation root, under the minted
-  // id rather than the one stamped on it: a new document stamps a new
-  // number, the root's id must not change with it.
   if (framePath.length === 0 && ids.length > 0) ids[0] = ROOT_NODE_ID;
   const elementsHandle = await scope.read(() => captured.getProperty('elements'), (handle) => scope.own(handle));
   const list = new ElementList(elementsHandle);
-  ids.forEach((id, index) => stage(id as string, { kind: 'listed', list, index }));
+  ids.forEach((id, index) => stage(id, { kind: 'listed', list, index }));
   let nodeCount = nodes.length;
   let truncated = walkTruncated === true;
   const frameChildren = new Map<number, FrameChild>();
   for (let index = 0; index < nodes.length; index += 1) {
-    const selector = nodes[index]!.frameSelector;
+    const raw = nodes[index]!;
+    const selector = raw.frameSelector;
     if (selector === undefined) continue;
-    // A frame with no document (detached, never loaded) shows nothing, so
-    // nothing is missing from the tree.
-    // Owned by the scope and released with it: the frame's element is read
-    // here, and an action reaches it later through the list like any node.
     const element = await scope.read(() => list.fetch(index), (handle) => scope.own(handle));
     const frame = await scope.read(() => element.contentFrame().catch(() => null));
     if (frame === null) continue;
-    // Only frames on the app's site enter observations. Third-party
-    // frames (ads, trackers, embeds) are not the agent's to read or act
-    // on - and a stalled ad frame must not tax the capture. They stay
-    // boundary nodes by design, so leaving them out is not truncation.
     if (!isOnSiteFrame(frame.url(), deps.site)) continue;
-    // A frame whose navigation has not committed shows nothing yet.
     if (!(await scope.read(() => hasReadableDocument(frame, element)))) continue;
-    // From here the frame's document is content the model should see: any
-    // reason it is not read (depth, budget, deadline, a failed or timed-out
-    // capture) leaves the tree incomplete, and the snapshot must say so.
     if (framePath.length >= MAX_FRAME_DEPTH) {
       truncated = true;
       continue;
@@ -218,186 +141,59 @@ async function captureInto(
       truncated = true;
       continue;
     }
-    const inset = await scope.read(() => element.evaluate(frameContentInset).catch(() => undefined));
-    if (inset === undefined) {
+    const geometry = await scope.read(() => element.evaluate(readFrame).catch((cause: unknown) => {
+      checkReaderPage(frame.page(), cause);
+      return undefined;
+    }));
+    if (geometry === undefined) {
       truncated = true;
       continue;
     }
     const child = await scope.read(() => captureDocument({ ...deps, commit: stage }, frame, {
       framePath: [...framePath, selector],
+      mainDocument: main,
       budget: remaining,
       deadline: scope.deadline,
       signal,
-    }).catch(() => undefined));
+    }).catch((cause: unknown) => {
+      checkReaderPage(frame.page(), cause);
+      return cause instanceof OffSiteDocument ? 'off-site' as const : undefined;
+    }));
+    if (child === 'off-site') continue;
     if (child === undefined) {
       truncated = true;
       continue;
     }
-    frameChildren.set(index, { tree: child.tree, inset });
+    nodes[index] = withFrameBox(raw, geometry.box);
+    const { inset, scale } = geometry;
+    frameChildren.set(index, scale === null ? { tree: withoutBoxes(child.tree), inset } : scaledChild({ tree: child.tree, inset }, scale));
     nodeCount += child.nodeCount;
     truncated ||= child.truncated;
   }
-  return { tree: assembleTree(nodes, ids, framePath, frameChildren), nodeCount, truncated };
+  if (nodes.length === 0 || ids.length === 0) {
+    throw new EngineError('NODE_STALE', 'observation produced no nodes', { retryable: true });
+  }
+  return { tree: assembleTree(nodes, ids, framePath, frameChildren), nodeCount, truncated, location };
 }
 
-/**
- * True when a frame document is on the app's site.
- *
- * `about:blank` and `srcdoc` documents inherit their parent's origin, so they
- * are the app's own content (consent managers, editors) and always allowed; the
- * parent frame was already admitted to be captured at all.
- *
- * A `data:` document is *not* admitted, even though its bytes are written by the
- * page that embeds it. It has an opaque origin rather than an inherited one, and
- * navigation admits only http(s) and `about:blank`.
- */
-function isOnSiteFrame(url: string, site: string | undefined): boolean {
+function observedLocation(href: string, shown: string, site: string | undefined): string {
+  if (site !== undefined || !href.startsWith('file:') || documentOf(href) === documentOf(shown)) return shown;
+  if (shown.startsWith('file:')) throw new EngineError('NODE_STALE', 'the page moved to another file while it was read', { retryable: true });
+  return href;
+}
+
+function admitsFrame(url: string, site: string | undefined, mainDocument: string): boolean {
+  return isOnSiteFrame(url, site) || documentOf(url) === mainDocument;
+}
+
+function documentOf(url: string): string {
+  const end = url.search(url.startsWith('file:') ? /[?#]/ : /#/);
+  return end === -1 ? url : url.slice(0, end);
+}
+
+export function isOnSiteFrame(url: string, site: string | undefined): boolean {
   if (url === '' || url === 'about:blank' || url === 'about:srcdoc') return true;
   if (site === undefined) return false;
   const protocol = URL.canParse(url) ? new URL(url).protocol : undefined;
   return protocol !== 'data:' && sameSite(url, site);
-}
-
-/**
- * Rebuilds the observation tree from the depth-first node list. Descendants
- * always follow their parent, so children are complete before a parent is
- * built. Captured child documents attach under their iframe boundary nodes.
- */
-function assembleTree(
-  nodes: readonly RawObservedNode[],
-  ids: readonly string[],
-  framePath: readonly string[],
-  frameChildren: ReadonlyMap<number, FrameChild>,
-): SemanticNode {
-  if (nodes.length === 0 || ids.length === 0) {
-    // An empty document is what a navigation in flight looks like; a real page
-    // always has nodes, so the capture is worth repeating.
-    throw new EngineError('NODE_STALE', 'observation produced no nodes', { retryable: true });
-  }
-  const childLists: SemanticNode[][] = nodes.map(() => []);
-  const built: SemanticNode[] = [];
-  for (let index = nodes.length - 1; index >= 0; index -= 1) {
-    const raw = nodes[index]!;
-    const embedded = frameChildren.get(index);
-    // A child document measured its nodes against its own viewport, which
-    // starts at the frame element's content box. Shifted by that box and
-    // clipped to it, every box in the tree is in the top-level viewport's CSS
-    // pixels, the space the screenshot and a point tap share, and a child that
-    // overflows its frame cannot claim a point over the page around it. A
-    // frame under a CSS transform is not unwound: its boxes are where the
-    // untransformed frame would put them.
-    if (embedded !== undefined && raw.rect !== null) {
-      childLists[index]!.unshift(placeInFrame(embedded.tree, contentBox(raw.rect, embedded.inset)));
-    }
-    const node = toSemanticNode({ id: ids[index]!, revision: '' }, raw, childLists[index]!, framePath);
-    built[index] = node;
-    if (raw.parent >= 0) childLists[raw.parent]!.unshift(node);
-  }
-  return built[0]!;
-}
-
-type Rect = NonNullable<SemanticNode['rect']>;
-
-/** A child document's tree, and where its viewport sits inside the frame element's border box. */
-interface FrameChild {
-  readonly tree: SemanticNode;
-  readonly inset: Rect;
-}
-
-/**
- * Where a frame element's content box, the box its document's viewport
- * fills, sits inside its border box: past the border and the padding. Runs in
- * the page.
- */
-export function frameContentInset(element: Element): Rect {
-  const style = getComputedStyle(element);
-  const left = Number.parseFloat(style.paddingLeft) || 0;
-  const top = Number.parseFloat(style.paddingTop) || 0;
-  const right = Number.parseFloat(style.paddingRight) || 0;
-  const bottom = Number.parseFloat(style.paddingBottom) || 0;
-  return {
-    x: element.clientLeft + left,
-    y: element.clientTop + top,
-    width: Math.max(0, element.clientWidth - left - right),
-    height: Math.max(0, element.clientHeight - top - bottom),
-  };
-}
-
-/** A frame element's content box, from its border box and `frameContentInset`. */
-export function contentBox(border: Rect, inset: Rect): Rect {
-  return { x: border.x + inset.x, y: border.y + inset.y, width: inset.width, height: inset.height };
-}
-
-/** The tree with every box translated into the frame's space and clipped to its box; a box left empty by the clip is dropped. */
-function placeInFrame(node: SemanticNode, frame: Rect): SemanticNode {
-  const { rect, origin, ...rest } = node;
-  return {
-    ...rest,
-    ...(rect === undefined ? {} : placeBoxInFrame(rect, origin, frame)),
-    ...(node.children === undefined ? {} : { children: node.children.map((child) => placeInFrame(child, frame)) }),
-  };
-}
-
-/**
- * A node box a child document measured against its own viewport, in the
- * top-level viewport's space: `rect` shifted by the frame's box and clipped
- * to it, empty when nothing of it is inside the frame. `origin` is shifted
- * but never clipped, and a clip that moves the box's corner keeps the
- * unclipped corner as `origin`, so an offset into the node lands where it
- * would at the top level.
- */
-export function placeBoxInFrame(rect: Rect, origin: ViewportPoint | undefined, frame: Rect): Pick<SemanticNode, 'rect' | 'origin'> {
-  const placed = clipRect(offsetRect(rect, frame), frame);
-  if (placed === undefined) return {};
-  const corner = origin ?? rect;
-  const shifted = { x: corner.x + frame.x, y: corner.y + frame.y };
-  return shifted.x === placed.x && shifted.y === placed.y ? { rect: placed } : { rect: placed, origin: shifted };
-}
-
-function offsetRect(rect: Rect, by: Rect): Rect {
-  return { x: rect.x + by.x, y: rect.y + by.y, width: rect.width, height: rect.height };
-}
-
-function clipRect(rect: Rect, bounds: Rect): Rect | undefined {
-  const x = Math.max(rect.x, bounds.x);
-  const y = Math.max(rect.y, bounds.y);
-  const width = Math.min(rect.x + rect.width, bounds.x + bounds.width) - x;
-  const height = Math.min(rect.y + rect.height, bounds.y + bounds.height) - y;
-  return width > 0 && height > 0 ? { x, y, width, height } : undefined;
-}
-
-export function toSemanticNode(
-  ref: NodeRef,
-  raw: RawNodeData,
-  children: readonly SemanticNode[] = [],
-  framePath: readonly string[] = [],
-): SemanticNode {
-  const states: Record<string, boolean> = {};
-  if (raw.states.checked !== null) states['checked'] = raw.states.checked;
-  if (raw.states.disabled) states['disabled'] = true;
-  if (raw.states.selected !== null) states['selected'] = raw.states.selected;
-  if (raw.states.expanded !== null) states['expanded'] = raw.states.expanded;
-  if (raw.states.pressed !== null) states['pressed'] = raw.states.pressed;
-  if (raw.states.focused) states['focused'] = true;
-  if (raw.states.hidden) states['hidden'] = true;
-  if (raw.states.secure) states['secure'] = true;
-  if (raw.states.readonly !== null) states['readonly'] = raw.states.readonly;
-  if (raw.states.empty !== null) states['empty'] = raw.states.empty;
-  return {
-    ref,
-    ...(raw.role !== null ? { role: raw.role } : {}),
-    ...(raw.name !== null ? { name: raw.name } : {}),
-    ...(raw.text !== null ? { text: raw.text } : {}),
-    ...(raw.value !== null ? { value: raw.value } : {}),
-    ...(raw.selection !== null ? { selection: raw.selection } : {}),
-    ...(raw.testId !== null ? { testId: raw.testId } : {}),
-    inputPurpose: raw.inputPurpose,
-    states,
-    ...(raw.level !== null ? { level: raw.level } : {}),
-    attributes: raw.attributes,
-    ...(raw.rect !== null ? { rect: raw.rect } : {}),
-    ...(raw.origin !== null ? { origin: raw.origin } : {}),
-    ...(framePath.length > 0 ? { framePath } : {}),
-    ...(children.length > 0 ? { children } : {}),
-  };
 }

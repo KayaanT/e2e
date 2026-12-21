@@ -1,17 +1,11 @@
-/**
- * `e2e` is an optional peer: a program on `@e2e-dev/core` alone imports
- * `web` from the main entry. Without `e2e` the entry still loads, and `test`
- * and the hooks throw `RUNNER_NOT_INSTALLED` when used.
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-/** What `require.resolve('e2e')` throws in the next import of the entry; undefined resolves it. */
 let resolveError: Error | undefined;
 
 vi.mock('node:module', async (original) => {
   const actual = await original<typeof import('node:module')>();
   return {
+    // oxlint-disable-next-line typescript/no-misused-spread -- @types/node types node:module as `export = class Module`, but this is its ES module namespace
     ...actual,
     createRequire: (from: string | URL) => {
       const real = actual.createRequire(from);
@@ -30,7 +24,6 @@ afterEach(() => {
   vi.resetModules();
 });
 
-/** The main entry, loaded afresh. */
 async function entry(): Promise<typeof import('../../src/index.ts')> {
   vi.resetModules();
   return import('../../src/index.ts');

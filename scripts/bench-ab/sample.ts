@@ -1,11 +1,3 @@
-/**
- * One `bench-ab.ts` sample: a `report-1` document read down to the timings
- * the harness compares, the counters that should not move between two runs
- * of one build, and a behavior signature per test. Only the fields read here
- * are typed; the report schema (`packages/e2e/schema/report-v1.schema.json`)
- * is the contract.
- */
-
 interface ReportEvent {
   readonly kind: string;
   readonly durationMs: number;
@@ -30,7 +22,7 @@ interface ReportAttempt {
   readonly durationMs: number;
   readonly error?: { readonly code?: string };
   readonly steps?: readonly ReportStep[];
-  readonly members?: readonly { readonly steps: readonly ReportStep[] }[];
+  readonly members?: readonly { readonly status: string; readonly skip?: { readonly cause?: string }; readonly steps: readonly ReportStep[] }[];
 }
 
 interface ReportCase {
@@ -45,7 +37,6 @@ interface ReportCase {
   readonly attempts: readonly ReportAttempt[];
 }
 
-/** The slice of a `report-1` document a sample reads. */
 export interface ReportDocument {
   readonly run: {
     readonly exitCode: number;
@@ -55,26 +46,19 @@ export interface ReportDocument {
   };
 }
 
-/** One test, or one serial group, as a sample sees it. */
 export interface CaseSample {
-  /** Its attempts' time; zero for a test skipped before it started. */
   readonly durationMs: number;
-  /** Status, skip cause, attempts, and every step's kind, api, label, status, error code, and cache mode. */
   readonly signature: string;
-  /** The event phases and each step api, summed over the case, so a run total can leave out a case whose behavior changed. */
   readonly timings: Readonly<Record<string, number>>;
 }
 
 export interface Sample {
   readonly exitCode: number;
-  /** Wall clock of the CLI process, startup and teardown included. */
   readonly wallMs: number;
-  /** Counts that two runs of one build should agree on. */
   readonly counters: Readonly<Record<string, number>>;
   readonly cases: ReadonlyMap<string, CaseSample>;
 }
 
-/** The name a case keeps across runs and builds: file, titles, target, agent, repeat. */
 function caseKey(entry: ReportCase): string {
   const variant = [entry.targetId, entry.agent === 'default' ? undefined : entry.agent, entry.repeat > 0 ? `repeat ${entry.repeat}` : undefined]
     .filter((part) => part !== undefined)
@@ -97,11 +81,9 @@ function add(into: Record<string, number>, key: string, value: number): void {
   into[key] = (into[key] ?? 0) + value;
 }
 
-/** Reads one report into a sample; `wallMs` is measured by the caller around the process. */
 export function sampleFromReport(report: ReportDocument, wallMs: number): Sample {
   const counters: Record<string, number> = {};
   const cases = new Map<string, CaseSample>();
-  // A serial member's result carries no attempts of its own; its group does.
   const entries = [...report.run.results.filter((entry) => entry.serialGroupId === undefined), ...report.run.serialGroups];
   for (const entry of entries) {
     if (entry.attempts.length === 0 && entry.status !== 'skipped') continue;
@@ -113,6 +95,8 @@ export function sampleFromReport(report: ReportDocument, wallMs: number): Sample
     entry.attempts.forEach((attempt, index) => {
       durationMs += attempt.durationMs;
       lines.push(`attempt ${index + 1} ${attempt.status}${attempt.error?.code === undefined ? '' : ` ${attempt.error.code}`}`);
+      attempt.members?.forEach((member, memberIndex) =>
+        lines.push(`  member ${memberIndex + 1} ${member.status}${member.skip?.cause === undefined ? '' : ` (${member.skip.cause})`}`));
       for (const step of stepsOf(attempt)) {
         lines.push(`  ${stepLine(step)}`);
         add(counters, 'steps', 1);

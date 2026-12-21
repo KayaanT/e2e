@@ -1,27 +1,16 @@
-/**
- * Revyl's hosted iOS simulators and Android emulators as a `DeviceProvider`
- * for the mobile engine, through agent-device's `@agent-device/revyl` plugin:
- * each lease comes from its own agent-device daemon, which starts a Revyl
- * device with the app installed from an `https` URL, or with no app and
- * then the target's local `app.appPath` installed on it. Video is the
- * worker's own screen recording of that device.
- */
-
 import path from 'node:path';
-import type { DeviceLease, DeviceProvider, DeviceRequest } from '@e2e-dev/mobile';
+import type { DeviceLease, DeviceProvider, DeviceRequest, ProviderRecordContext, ProviderRecording, ProviderRecordingResult } from '@e2e-dev/mobile';
 import { agentDeviceLeases, agentDevicePlugin, type LeaseSelectors } from '@e2e-dev/mobile/lease';
-import { ConfigurationError, rejectUnknownKeys, type ProviderRecordContext, type ProviderRecording, type ProviderRecordingResult } from 'e2e/engine';
+import { ConfigurationError, rejectUnknownKeys } from 'e2e/engine';
 import { credentialsEnv, revylCredentials, type RevylCredentials } from './credentials.ts';
 import { RecordingGone, RevylDeviceClient } from './devices.ts';
 
-/** agent-device's name for Revyl, as the lease provider and the tenant. */
 const PROVIDER = 'revyl';
 
 const PLUGIN = import.meta.resolve('@agent-device/revyl');
 const plugin = agentDevicePlugin(PLUGIN);
 const RECORDING_FILE = 'recording.mp4';
 
-/** Every option `revyl()` takes, kept equal to `RevylOptions` by the compiler. */
 const OPTION_KEYS: readonly string[] = Object.keys({
   app: true,
   device: true,
@@ -64,7 +53,6 @@ export function revyl(options: RevylOptions): DeviceProvider {
   }
   const app: unknown = options.app;
   if (app !== undefined && (typeof app !== 'string' || !isHttpsUrl(app))) {
-    // The value is left out: a rejected URL can carry credentials or a presigned signature.
     throw new ConfigurationError('INVALID_CONFIG', 'revyl: `app` must be an https URL, without credentials, that Revyl can download the build from');
   }
   const leases = agentDeviceLeases({ provider: PROVIDER, label: 'Revyl' });
@@ -119,15 +107,6 @@ export function revyl(options: RevylOptions): DeviceProvider {
   };
 }
 
-/**
- * After a 422, a hint naming the models or OS versions Revyl's catalog lists
- * when `device` or `osVersion` is not among them: Revyl answers an unknown
- * one with a bare 422. It is added to the refusal, never put in its place,
- * since a 422 can come from elsewhere in the lease, such as the app install,
- * and the allocation also takes aliases the catalog does not list, such as
- * `Pixel7`, a bare API level, or a retired iOS beta. Nothing when Revyl
- * lists both or does not answer.
- */
 async function unlisted(credentials: RevylCredentials, request: DeviceRequest, device: string, osVersion: string | undefined): Promise<string | undefined> {
   const catalog = await new RevylDeviceClient(credentials).catalog(request.platform, request.signal).catch(() => undefined);
   if (catalog === undefined || catalog.models.length === 0) return undefined;
@@ -141,7 +120,6 @@ async function unlisted(credentials: RevylCredentials, request: DeviceRequest, d
   return undefined;
 }
 
-/** An `https` URL without credentials in it, the only app source the Revyl plugin accepts. */
 function isHttpsUrl(value: string): boolean {
   let url: URL;
   try {

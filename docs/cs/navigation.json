@@ -10,16 +10,16 @@
     "Features": "Funkce",
     "Models and agents": "Modely a agenti",
     "Run in CI": "Spuštění v CI",
-    "Hosted browsers and devices": "Hostované prohlížeče a zařízení",
+    "Integrations": "Integrace",
     "Extend": "Rozšíření",
     "Engines": "Enginy",
-    "Deep dive": "Do hloubky",
+    "Guides": "Návody",
     "Migrate": "Migrace",
     "Test API": "Testovací API",
     "Project": "Projekt",
-    "Browsers": "Prohlížeče",
-    "Devices": "Zařízení",
     "Browsers and devices": "Prohlížeče a zařízení",
+    "Email": "E-mail",
+    "Digital twins": "Digitální dvojčata",
     "Ecosystem": "Ekosystém"
   }
 }

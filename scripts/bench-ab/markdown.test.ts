@@ -27,8 +27,8 @@ function timing(median: number, q1: number, q3: number): Comparison {
   };
 }
 
-describe('renderMarkdown durations', () => {
-  it('rounds before choosing ms or s, so 999.6 ms reads 1.00 s', () => {
+void describe('renderMarkdown durations', () => {
+  void it('rounds before choosing ms or s, so 999.6 ms reads 1.00 s', () => {
     const markdown = renderMarkdown(header, timing(999.6, 999.4, 1_234));
     assert.match(markdown, /\| suite \| 1\.00 s \(999 ms-1\.23 s\) \|/u);
   });

@@ -1,17 +1,7 @@
-/**
- * The upgrade notice: after a command on a terminal, two lines naming a newer
- * e2e release and the `e2e upgrade` command that installs it. The registry is asked at most
- * once a day, in the background while the command runs, and the answer is kept
- * in `update-check.json` beside the telemetry preferences, so every command in
- * between reminds without a request. Nothing in CI, from a source checkout,
- * off a terminal, or with `E2E_UPDATE_CHECK_DISABLED`, `NO_UPDATE_NOTIFIER`,
- * or one of the telemetry opt-outs set: the request is not needed to run.
- */
-
 import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import picocolors from 'picocolors';
-import { isCiMode } from '@e2e-dev/core/lib/config/resolve';
+import { isCiMode } from '@e2e-dev/core/lib/config/ci';
 import { writeFileAtomicSync } from '@e2e-dev/core/lib/internal/atomic-write';
 import { envFlag } from '@e2e-dev/core/lib/internal/env';
 import { detectWorkspacePackageManager, execCommand, readPackageManifest } from '../internal/package-manager.ts';
@@ -24,15 +14,9 @@ import { updateStarLine } from './star.ts';
 
 const FILE_NAME = 'update-check.json';
 const CHECK_INTERVAL_MS = 86_400_000;
-/** The longest the check may hold the process after the command, once a day at most. */
 const FETCH_TIMEOUT_MS = 1_500;
 const CHANGELOG_URL = `${REPOSITORY_URL}/blob/main/packages/e2e/CHANGELOG.md`;
-/**
- * `mcp` speaks JSON-RPC on stdio to a client, not to a person. `upgrade` is
- * the step the notice asks for; the version running it is the old one.
- */
 const SILENT_COMMANDS: ReadonlySet<string> = new Set(['mcp', 'upgrade']);
-/** Commands that end with a star ask of their own, so the notice leaves its out. */
 const STARRING_COMMANDS: ReadonlySet<string> = new Set(['init']);
 
 interface CheckRecord {
@@ -41,24 +25,17 @@ interface CheckRecord {
 }
 
 export interface UpdateCheckOptions {
-  /** The installed e2e version. */
   readonly version: string;
   readonly env?: NodeJS.ProcessEnv;
-  /** Whether the CLI runs from a source checkout of the repository, where nothing is checked. */
   readonly checkout?: boolean;
-  /** Whether a person reads stderr; `process.stderr.isTTY` when absent. */
   readonly interactive?: boolean;
-  /** Where the record lives; the telemetry config directory when absent. */
   readonly configDir?: string;
-  /** The project directory, whose package manager the install command names. */
   readonly cwd?: string;
   readonly fetch?: typeof fetch;
-  /** Where the notice goes; stderr when absent. */
   readonly write?: (text: string) => void;
   readonly now?: () => number;
 }
 
-/** The record in the file, or undefined when it is missing or malformed. */
 function readRecord(filePath: string): CheckRecord | undefined {
   try {
     const raw: unknown = JSON.parse(readFileSync(filePath, 'utf8'));
@@ -71,11 +48,6 @@ function readRecord(filePath: string): CheckRecord | undefined {
   }
 }
 
-/**
- * `e2e upgrade`, run through the package manager of the package it would
- * upgrade: the nearest one at or above `cwd` that lists e2e, else the nearest
- * one (its workspace's manager, for a workspace member).
- */
 function upgradeCommand(cwd: string, env: NodeJS.ProcessEnv): string {
   let nearest: string | undefined;
   for (let dir = cwd; nearest === undefined; dir = path.dirname(dir)) {
@@ -116,10 +88,6 @@ export class UpdateCheck {
     return (this.options.now ?? Date.now)();
   }
 
-  /**
-   * Reads the last answer for `command`, and asks the registry again in the
-   * background when that answer is a day old or missing. A no-op when off.
-   */
   start(command: string): void {
     if (!this.enabled || this.started || SILENT_COMMANDS.has(command)) return;
     this.started = true;
@@ -129,10 +97,6 @@ export class UpdateCheck {
     if (record === undefined || this.now() - record.checkedAt >= CHECK_INTERVAL_MS) this.pending = this.refresh();
   }
 
-  /**
-   * Asks the registry and saves the answer. A failed request is saved as a
-   * check too, so an offline machine waits a day before the next one.
-   */
   private async refresh(): Promise<void> {
     const latest = (await latestRelease(this.options.fetch ?? fetch, FETCH_TIMEOUT_MS)) ?? this.latest;
     this.latest = latest;
@@ -141,11 +105,9 @@ export class UpdateCheck {
       mkdirSync(path.dirname(this.filePath), { recursive: true });
       writeFileAtomicSync(this.filePath, `${JSON.stringify(record)}\n`);
     } catch {
-      // An unwritable directory only means the next command asks again.
     }
   }
 
-  /** Prints the notice when a newer release is known; waits for a check still in flight. */
   async notify(): Promise<void> {
     if (!this.started) return;
     await this.pending;

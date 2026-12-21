@@ -1,12 +1,6 @@
-/** The contract's `press` grammar spelled as a native driver key combo. */
+import { EngineError, parseKey, type KeyModifier, type KeyName, type ParsedKey } from '@e2e-dev/core/engine';
+import type { DesktopPlatform } from './options.ts';
 
-import { EngineError, parseKey, type KeyModifier, type KeyName } from '@e2e-dev/core/engine';
-
-/**
- * The driver's name for each contract key. Its `delete` is the key that
- * deletes backwards, as a Mac labels it, so the forward Delete is
- * `forwarddelete`. Insert has no key on a Mac keyboard and no name there.
- */
 const KEY_NAMES: Readonly<Record<KeyName, string | undefined>> = {
   Enter: 'return',
   Escape: 'escape',
@@ -37,15 +31,17 @@ const KEY_NAMES: Readonly<Record<KeyName, string | undefined>> = {
   F12: 'f12',
 };
 
-/**
- * The characters the driver's macOS key map presses besides letters and
- * digits. Any other one (`!`, `é`) has no key of its own there, and is
- * refused before a locator's press focuses its control. `+` is not one: the
- * combo syntax uses it as the separator.
- */
+const WINDOWS_KEY_NAMES: Readonly<Record<KeyName, string | undefined>> = { ...KEY_NAMES, Insert: 'insert' };
+
 const PUNCTUATION = new Set([',', '.', '/', ';', "'", '[', ']', '\\', '-', '=', '`']);
 
-function modifierName(modifier: KeyModifier): string {
+function keyName(key: ParsedKey['key'], platform: DesktopPlatform): string | undefined {
+  if (key.kind === 'named') return (platform === 'windows' ? WINDOWS_KEY_NAMES : KEY_NAMES)[key.name];
+  if (key.char === ' ') return 'space';
+  return /^[A-Za-z0-9]$/.test(key.char) || PUNCTUATION.has(key.char) ? key.char : undefined;
+}
+
+function modifierName(modifier: KeyModifier, platform: DesktopPlatform): string {
   switch (modifier) {
     case 'Shift':
       return 'shift';
@@ -54,51 +50,47 @@ function modifierName(modifier: KeyModifier): string {
     case 'Alt':
       return 'alt';
     case 'Meta':
+      return platform === 'windows' ? 'win' : 'cmd';
     case 'ControlOrMeta':
-      return 'cmd';
+      return platform === 'windows' ? 'ctrl' : 'cmd';
   }
 }
 
-/**
- * The shortcuts the engine refuses to press: on macOS they quit, log out,
- * force-quit, or lock the session. It refuses any combo with one's key and
- * at least its modifiers, so `cmd+q` stands for `cmd+shift+q` and
- * `ctrl+cmd+q` too.
- */
-const REFUSED_SHORTCUTS: readonly { readonly key: string; readonly modifiers: readonly string[] }[] = [
-  { key: 'q', modifiers: ['cmd'] },
-  { key: 'escape', modifiers: ['cmd', 'alt'] },
-  { key: 'backspace', modifiers: ['cmd', 'shift'] },
-];
+type Shortcut = { readonly key: string; readonly modifiers: readonly string[] };
 
-/**
- * The combo the driver's `press` takes for one contract key: `Enter` is
- * `return`, `ControlOrMeta+a` is `cmd+a`.
- * A key the driver has no name for is `UNSUPPORTED_CAPABILITY`, and so is
- * `+`, which its combo syntax uses as the separator, and a shortcut it
- * refuses (`REFUSED_SHORTCUTS`).
- */
-export function toCombo(key: string): string {
+const REFUSED_SHORTCUTS: Readonly<Record<DesktopPlatform, readonly Shortcut[]>> = {
+  macos: [
+    { key: 'q', modifiers: ['cmd'] },
+    { key: 'escape', modifiers: ['cmd', 'alt'] },
+    { key: 'backspace', modifiers: ['cmd', 'shift'] },
+  ],
+  windows: [
+    { key: 'f4', modifiers: ['alt'] },
+    { key: 'forwarddelete', modifiers: ['ctrl', 'alt'] },
+    { key: 'tab', modifiers: ['alt'] },
+    { key: 'escape', modifiers: ['alt'] },
+    { key: 'escape', modifiers: ['ctrl', 'shift'] },
+  ],
+};
+
+const REFUSED_MODIFIERS: Readonly<Record<DesktopPlatform, readonly string[]>> = { macos: [], windows: ['win'] };
+
+const OS_NAMES: Readonly<Record<DesktopPlatform, string>> = { macos: 'macOS', windows: 'Windows' };
+
+export function toCombo(key: string, platform: DesktopPlatform): string {
   const parsed = parseKey(key);
   if (parsed === undefined) throw new EngineError('UNSUPPORTED_CAPABILITY', `"${key}" is not a key in the press grammar`, { retryable: false });
-  let name: string | undefined;
-  if (parsed.key.kind === 'named') {
-    name = KEY_NAMES[parsed.key.name];
-  } else if (parsed.key.char === ' ') {
-    name = 'space';
-  } else if (/^[A-Za-z0-9]$/.test(parsed.key.char) || PUNCTUATION.has(parsed.key.char)) {
-    // The driver adds Shift for a lone capital letter, so a capital needs no help.
-    name = parsed.key.char;
-  }
+  const name = keyName(parsed.key, platform);
   if (name === undefined) {
-    throw new EngineError('UNSUPPORTED_CAPABILITY', `the desktop engine cannot press "${key}" on macOS`, { retryable: false });
+    throw new EngineError('UNSUPPORTED_CAPABILITY', `the desktop engine cannot press "${key}" on ${OS_NAMES[platform]}`, { retryable: false });
   }
-  const modifiers = parsed.modifiers.map(modifierName);
-  // A capital letter with other modifiers is matched by its key alone, so Shift says it.
-  if (parsed.key.kind === 'char' && /^[A-Z]$/.test(parsed.key.char) && modifiers.length > 0 && !modifiers.includes('shift')) modifiers.push('shift');
+  const modifiers = parsed.modifiers.map((modifier) => modifierName(modifier, platform));
   const pressed = name.toLowerCase();
-  if (REFUSED_SHORTCUTS.some((shortcut) => shortcut.key === pressed && shortcut.modifiers.every((modifier) => modifiers.includes(modifier)))) {
-    throw new EngineError('UNSUPPORTED_CAPABILITY', `the desktop engine refuses to press "${key}", a shortcut that quits, logs out, force-quits, or locks the session; end the app with desktop.closeApp()`, { retryable: false });
+  if (REFUSED_SHORTCUTS[platform].some((shortcut) => shortcut.key === pressed && shortcut.modifiers.every((modifier) => modifiers.includes(modifier)))) {
+    throw new EngineError('UNSUPPORTED_CAPABILITY', `the desktop engine refuses to press "${key}", a shortcut that quits, logs out, force-quits, locks the session, or switches away from the app; end the app with app.close()`, { retryable: false });
+  }
+  if (modifiers.some((modifier) => REFUSED_MODIFIERS[platform].includes(modifier))) {
+    throw new EngineError('UNSUPPORTED_CAPABILITY', `the desktop engine refuses to press "${key}": a shortcut with the Windows key is Windows' own, not the app's`, { retryable: false });
   }
   return [...modifiers, name].join('+');
 }

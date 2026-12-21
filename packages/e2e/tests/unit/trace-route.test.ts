@@ -1,9 +1,6 @@
-/** Routes: a location reduced to the screen it names, across the URL shapes apps use. */
-
 import { describe, expect, it } from 'vitest';
 import { appLocation, appNavigation, sameRoute } from '@e2e-dev/core/lib/cache/route';
 
-/** Whether every location names the same screen as the first. */
 const alike = (first: string, ...others: string[]) => others.every((other) => sameRoute(first, other));
 
 describe('route identity', () => {
@@ -51,7 +48,6 @@ describe('route identity', () => {
     expect(alike('/companies?tab=notes&sort=name', '/companies?sort=name&tab=notes')).toBe(true);
     expect(alike('/companies?tab=notes', '/companies?tab=files')).toBe(false);
     expect(alike('/companies', '/companies?tab=notes')).toBe(false);
-    // Ids, cache busters, signed tokens, timestamps, and dates are the run's, not the screen's.
     expect(alike(
       '/list?id=42&_=1727780000&token=eyJhbGciOiJIUzI1NiJ9.x1.y2&at=2026-10-01T10:00:00Z',
       '/list?id=7&_=1727780999&token=eyJhbGciOiJIUzI1NiJ9.a9.b8&at=2026-10-02T11:30:00Z',
@@ -101,9 +97,7 @@ describe('appNavigation', () => {
 
   it('cuts the app origin off an absolute URL and keeps the rest as typed', () => {
     expect(appNavigation('http://127.0.0.1:4291/todos?tab=open#new', app)).toBe('/todos?tab=open#new');
-    // Not re-encoded, so `unique()` slots still match.
     expect(appNavigation('http://127.0.0.1:4291/companies/a&b c?q=x y', app)).toBe('/companies/a&b c?q=x y');
-    // Leading whitespace and extra slashes, which the URL parser skips.
     expect(appNavigation(' http:////127.0.0.1:4291/todos', app)).toBe('/todos');
     expect(appNavigation('https://app.test:443/x', 'https://app.test')).toBe('/x');
     expect(appNavigation('https://APP.test/x', 'https://app.test')).toBe('/x');

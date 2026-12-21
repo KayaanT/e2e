@@ -1,7 +1,7 @@
 ---
 title: Expo Simulators
 sidebarTitle: Expo Simulators
-description: Rode alvos mobile nos simuladores iOS e emuladores Android hospedados do Expo Simulators com o provedor de dispositivos expoSimulators() de @e2e-dev/eas.
+description: "Rode testes mobile do e2e no Expo Simulators, simuladores iOS e emuladores Android hospedados, com o provedor de dispositivos expoSimulators() de @e2e-dev/eas."
 "og:image": "https://e2e.com/docs/images/og/integrations/eas.png?v=d8cb1fd2c5"
 "twitter:image": "https://e2e.com/docs/images/og/integrations/eas.png?v=d8cb1fd2c5"
 ---
@@ -52,7 +52,6 @@ export default {
       engine: mobile({
         platform: 'ios',
         device: expoSimulators({ buildId: process.env.E2E_IOS_BUILD_ID }),
-        videoTouches: false,
       }),
       app: { bundleId: 'com.example.app' },
     },
@@ -129,9 +128,9 @@ nele:
 
 | Forma | `expoSimulators()` | `app` do alvo |
 | --- | --- | --- |
-| Um build do Expo Build | `buildId`: um build de simulador (`"ios": { "simulator": true }` em `eas.json`) ou um APK. O Expo instala e inicia o build antes de a sessão ficar pronta. O build nunca sai do Expo. | `bundleId`, para que `app.open()` saiba o que iniciar. Não defina `appPath`, senão a reserva falha. |
+| Um build do Expo Build | `buildId`: um build de simulador (`"ios": { "simulator": true }` em `eas.json`) ou um APK. O Expo instala e inicia o build antes de a sessão ficar pronta. O build nunca sai do Expo. | `bundleId`, para que o teste saiba o que iniciar. Não defina `appPath`, senão a reserva falha. |
 | Uma URL | `applicationArchiveUrl`: um pacote do app que o Expo baixa e instala da mesma forma. | `bundleId`, sem `appPath`. |
-| Um build local | Nenhuma das duas opções. | `appPath`. O provedor faz upload do build para cada simulador, pelo daemon da sessão, e instala o app. Não chame também `device.installApp()` para esse build: isso faz o upload uma segunda vez. |
+| Um build local | Nenhuma das duas opções. | `appPath`. O provedor faz upload do build para cada simulador, pelo daemon da sessão, e instala o app. Não chame também `app.install()` para esse build: isso faz o upload uma segunda vez. |
 
 ## Opções
 
@@ -141,15 +140,18 @@ nele:
 | `buildId`               | nenhum      | Veja [Instale o app](#install-the-app). |
 | `applicationArchiveUrl` | nenhum      | Veja [Instale o app](#install-the-app). |
 | `device`                | escolha do Expo | Nome ou UDID do dispositivo iOS (`'iPhone 17 Pro'`), ou um perfil de hardware de AVD do Android (`'pixel_9'`). |
+| `systemImage`           | escolha do Expo | Só no Android. O pacote da imagem de sistema com que o emulador faz o boot, com o nome que o `sdkmanager` usa (`'system-images;android-36;google_apis;x86_64'`). Combine-o com `device` ou use-o sozinho. |
 | `maxIdleTimeMinutes`    | `10`        | Minutos sem um comando do agent-device antes de o Expo encerrar a sessão, o que também encerra as sessões de uma execução que caiu. Um `maxDurationMinutes` menor baixa o padrão para um minuto a menos que ele. |
 | `maxDurationMinutes`    | limite da conta | Minutos que uma sessão pode rodar depois de ficar pronta. O Expo limita esse valor a 40, ou a 115 em um plano de alta prioridade. |
-| `agentDeviceVersion`    | a da engine | A versão do agent-device do daemon da sessão. O padrão corresponde ao cliente que o `@e2e-dev/mobile` fixa. |
+| `agentDeviceVersion`    | a da engine | A versão do agent-device do daemon da sessão. O padrão é a versão que o `@e2e-dev/mobile` informa para o cliente dele. |
 | `tags`                  | `[]`        | Tags em toda sessão, além das tags da própria execução. |
 
-Uma opção desconhecida, `buildId` junto com `applicationArchiveUrl`, ou um
-`maxIdleTimeMinutes` que não seja menor que um `maxDurationMinutes` passado
-com ele faz o carregamento da configuração falhar com `INVALID_CONFIG`. Os
-dois limites em minutos precisam ser inteiros não negativos.
+Uma opção desconhecida, `buildId` junto com `applicationArchiveUrl`, um
+`systemImage` em branco ou um `maxIdleTimeMinutes` que não seja menor que um
+`maxDurationMinutes` passado com ele faz o carregamento da configuração falhar
+com `INVALID_CONFIG`. Os dois limites em minutos precisam ser inteiros não
+negativos. Um `systemImage` em um alvo iOS faz a reserva falhar com
+`INVALID_CONFIG` antes de qualquer sessão começar.
 
 ## Sessões
 
@@ -199,8 +201,8 @@ Uma tentativa que grava [vídeo](/reference/config#video) grava pelo
 agent-device, como faz localmente, em `video/video.mp4` no diretório de
 artefatos da tentativa.
 
-Defina `videoTouches: false` na engine mobile, como em
-[Configuração](#setup). O agent-device desenha os toques em uma gravação
+Deixe o [`videoTouches`](/reference/mobile#videotouches) da engine mobile
+desativado. Com ele ativado, o agent-device desenha os toques em uma gravação
 quando ela termina, o que leva minutos em um simulador iOS do Expo. A
 tentativa então esgota o próprio `cleanupTimeout` e não mantém nenhum
 arquivo. Sem os toques, encerrar a gravação leva cerca de dois segundos.

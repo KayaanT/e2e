@@ -1,13 +1,3 @@
-/**
- * Puts the builds of a native addon a release made into its platform
- * packages (`packages/desktop/npm/darwin-*` for the desktop driver), each
- * stamped with its package's version, so their `prepublishOnly`
- * (`check-native.ts`) passes. Run after the version step, right before
- * publishing.
- *
- * Usage: `node scripts/native/place-native.ts <addon> <directory with the addon's .node files>`.
- */
-
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { findAddon, addonFile, platformPackageDir, replaceAddon, scriptArgs } from './addons.ts';

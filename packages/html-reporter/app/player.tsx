@@ -4,31 +4,28 @@ import { Icon } from './ui.tsx';
 
 const SPEEDS = [0.25, 0.5, 1, 2, 4] as const;
 
-/** A recording's size in pixels. */
 export interface VideoShape {
   readonly width: number;
   readonly height: number;
 }
 
-/** A phone recording: taller than wide, laid out beside the steps. */
 export function isPortrait(shape: VideoShape): boolean {
   return shape.height > shape.width;
 }
 
-/** Seconds a short recording should take to play, so its steps can be followed by eye. */
 const MIN_WATCH_SECONDS = 5;
 
-/** The speed a recording starts at: the fastest, up to 1×, that plays it for at least `MIN_WATCH_SECONDS`. */
 function defaultSpeed(duration: number): number {
   if (duration <= 0) return 1;
   return SPEEDS.findLast((speed) => speed <= 1 && duration / speed >= MIN_WATCH_SECONDS) ?? SPEEDS[0];
 }
 
-/**
- * The attempt's video with our own controls: play, a timeline marked at
- * every step's start, the clock, playback speed, recording parts, and full
- * screen. `videoRef` stays with the caller, which seeks it from the step list.
- */
+function recordingDuration(element: HTMLVideoElement): number {
+  const { duration } = element;
+  if (Number.isFinite(duration)) return duration;
+  return element.seekable.length > 0 ? element.seekable.end(0) : 0;
+}
+
 export function VideoPlayer({
   videos,
   index,
@@ -47,27 +44,19 @@ export function VideoPlayer({
   steps: readonly Step[];
   playingStep: Step | undefined;
   onPlayhead: (at: number) => void;
-  /**
-   * The recording's size, guessed by the caller until the file says. The
-   * player keeps that shape while it loads, so the page does not jump, and
-   * reports the real one.
-   */
   shape: VideoShape;
   onShape: (shape: VideoShape) => void;
 }) {
   const [paused, setPaused] = useState(true);
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
-  // Until a speed is picked, each recording plays at the one its length calls for.
   const [chosenSpeed, setChosenSpeed] = useState<number | undefined>(undefined);
   const video = videos[index];
   if (video === undefined) return null;
   const speed = chosenSpeed ?? defaultSpeed(duration);
-  // One button steps through the speeds, slowest again after the fastest.
   const nextSpeed = SPEEDS[(SPEEDS.findIndex((candidate) => candidate === speed) + 1) % SPEEDS.length]!;
   const portrait = isPortrait(shape);
 
-  // Where each step starts on this part's timeline.
   const markers = steps.flatMap((step) => {
     const position = videoPosition(step, videos);
     return position?.video === index ? [{ id: step.id, seconds: position.seconds }] : [];
@@ -77,13 +66,12 @@ export function VideoPlayer({
   const toggle = () => {
     const element = videoRef.current;
     if (element === null) return;
-    if (element.paused) void element.play();
+    if (element.paused) void element.play().catch(() => {});
     else element.pause();
   };
 
-  // A recording without a duration in its header reports Infinity; the seekable range still ends where the file does.
   const readDuration = (element: HTMLVideoElement) => {
-    const end = Number.isFinite(element.duration) ? element.duration : element.seekable.length > 0 ? element.seekable.end(0) : 0;
+    const end = recordingDuration(element);
     setDuration(end);
     element.playbackRate = chosenSpeed ?? defaultSpeed(end);
     if (element.videoWidth > 0 && (element.videoWidth !== shape.width || element.videoHeight !== shape.height)) {
@@ -105,7 +93,6 @@ export function VideoPlayer({
         onPlay={() => setPaused(false)}
         onPause={() => setPaused(true)}
         onLoadStart={() => {
-          // Another part's clock and timeline must not show while this one loads.
           setTime(0);
           setDuration(0);
         }}
@@ -177,20 +164,21 @@ export function VideoPlayer({
           >
             {speed}×
           </button>
-          <button
-            type="button"
-            className="e2e-action"
-            aria-label="Full screen"
-            onClick={(event) => {
-              const player = event.currentTarget.closest('section');
-              if (document.fullscreenElement !== null) void document.exitFullscreen();
-              else void player?.requestFullscreen();
-            }}
-          >
-            <Icon name="expand" />
-          </button>
+          {typeof document !== 'undefined' && document.fullscreenEnabled ? (
+            <button
+              type="button"
+              className="e2e-action"
+              aria-label="Full screen"
+              onClick={(event) => {
+                const player = event.currentTarget.closest('section');
+                if (document.fullscreenElement !== null) void document.exitFullscreen().catch(() => {});
+                else void player?.requestFullscreen().catch(() => {});
+              }}
+            >
+              <Icon name="expand" />
+            </button>
+          ) : null}
         </div>
-        {/* Its own line, kept when empty, so the controls above never move as steps change. */}
         <p className="type-code-s min-h-[1lh] truncate text-shade-400">
           {playingStep === undefined ? null : (
             <>

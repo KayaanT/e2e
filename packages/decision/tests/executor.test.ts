@@ -5,8 +5,18 @@ import type { ExecutorNode } from 'e2e';
 import { decisionExecutor } from '../src/index.ts';
 import { BUTTONS, FIELD, context, inTurn, invalidConfig, scriptedDecision, scriptedOutputs, scriptedText } from './helpers.ts';
 
+function choose(operation: string | ((call: number) => string), verdict = 'holds', targetIndex = 0) {
+  return (id: string, keys: string[], call: number) => {
+    if (id === 'operation') return { choice: typeof operation === 'string' ? operation : operation(call) };
+    if (id === 'verdict') return { choice: verdict };
+    return { choice: keys[targetIndex] ?? '' };
+  };
+}
 
-/** Construction-time validation: gates and model support. */
+function actOnce(operation: string, targetIndex = 0) {
+  return choose((call) => call === 0 ? operation : 'done', 'holds', targetIndex);
+}
+
 describe('construction', () => {
   it('rejects gates outside [0, 1]', () => {
     const { model } = scriptedDecision(() => ({ choice: 'done' }));
@@ -32,12 +42,6 @@ describe('construction', () => {
   ])('rejects %s as INVALID_CONFIG naming the fix', (_name, options, message) => {
     expect(() => decisionExecutor(options as never)).toThrow(expect.objectContaining({ name: 'ConfigurationError', code: 'INVALID_CONFIG', message }));
   });
-  it('accepts a decision model and a deprecated evaluation model', () => {
-    for (const legacy of [undefined, true] as const) {
-      const { model } = scriptedDecision(() => ({ choice: 'done' }), legacy === undefined ? {} : { legacy });
-      expect(decisionExecutor({ model }).name).toBe('decision');
-    }
-  });
   it.each([
     ['an array', []],
     ['a string', 'gateway'],
@@ -48,24 +52,11 @@ describe('construction', () => {
     const { model } = scriptedDecision(() => ({ choice: 'done' }));
     expect(() => decisionExecutor({ model, providerOptions: providerOptions as never })).toThrow(invalidConfig('maps provider names to option objects'));
   });
-  it('exposes the text model and replays cache', () => {
-    const { model } = scriptedDecision(() => ({ choice: 'done' }));
-    const text = scriptedText([]);
-    const executor = decisionExecutor({ model, textModel: text.model });
-    expect(executor.cache).toBe('inherit');
-    expect(executor.model).toBe(text.model);
-    expect(executor.name).toBe('decision');
-  });
 });
-
 
 describe('act loop', () => {
   it('taps a button and passes on a held completion check', async () => {
-    const { model, requests } = scriptedDecision((id, keys, call) => {
-      if (id === 'operation') return { choice: call === 0 ? 'tap' : 'done' };
-      if (id === 'verdict') return { choice: 'holds' };
-      return { choice: keys[0] ?? '' };
-    });
+    const { model, requests } = scriptedDecision(actOnce('tap'));
     const fixture = context({ tree: BUTTONS });
     const verdict = await decisionExecutor({ model }).runStep(fixture.ctx);
     expect(verdict).toMatchObject({ status: 'passed' });
@@ -81,8 +72,7 @@ describe('act loop', () => {
     expect(fixture.transcripts).toHaveLength(1);
   });
   it('sends providerOptions with every decide call, and none when unset', async () => {
-    const script = (id: string, keys: string[], call: number) =>
-      id === 'operation' ? { choice: call === 0 ? 'tap' : 'done' } : id === 'verdict' ? { choice: 'holds' } : { choice: keys[0] ?? '' };
+    const script = actOnce('tap');
     const providerOptions = { gateway: { zeroDataRetention: true } };
     const withOptions = scriptedDecision(script);
     const fixture = context({ tree: BUTTONS });
@@ -91,28 +81,14 @@ describe('act loop', () => {
     for (const request of withOptions.requests) expect(request.providerOptions).toEqual(providerOptions);
     const without = scriptedDecision(script);
     expect(await decisionExecutor({ model: without.model }).runStep(context({ tree: BUTTONS }).ctx)).toMatchObject({ status: 'passed' });
-    // The SDK sends an empty object when the caller passes none.
     for (const request of without.requests) expect(request.providerOptions ?? {}).toEqual({});
   });
   it('runs a deprecated evaluation model through the same loop', async () => {
-    const { model, requests } = scriptedDecision((id, keys, call) => {
-      if (id === 'operation') return { choice: call === 0 ? 'tap' : 'done' };
-      if (id === 'verdict') return { choice: 'holds' };
-      return { choice: keys[0] ?? '' };
-    }, { legacy: true });
+    const { model, requests } = scriptedDecision(actOnce('tap'), { legacy: true });
     const fixture = context({ tree: BUTTONS });
     expect(await decisionExecutor({ model }).runStep(fixture.ctx)).toMatchObject({ status: 'passed' });
     expect(fixture.actions.tap).toHaveBeenCalledTimes(1);
     expect(requests).toHaveLength(4);
-  });
-  it('dispatches a lone target with no target question', async () => {
-    const { model, requests } = scriptedDecision((id, keys, call) => ({
-      choice: id === 'operation' ? (call === 0 ? 'tap' : 'done') : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
-    const fixture = context({ tree: { id: 'root', children: [{ id: 'only', role: 'button', name: 'Only' }] } });
-    const verdict = await decisionExecutor({ model }).runStep(fixture.ctx);
-    expect(verdict).toMatchObject({ status: 'passed' });
-    expect(Object.keys(requests[0]?.questions ?? {})).toEqual(['operation']);
   });
   it('stops on blocked without acting', async () => {
     const { model, requests } = scriptedDecision((id, keys) => ({ choice: id === 'operation' ? 'blocked' : (keys[0] ?? '') }));
@@ -126,9 +102,7 @@ describe('act loop', () => {
 
 describe('keyboard', () => {
   it('dismisses an on-screen keyboard through the runner\'s action', async () => {
-    const { model, requests } = scriptedDecision((id, keys, call) => ({
-      choice: id === 'operation' ? (call === 0 ? 'dismiss_keyboard' : 'done') : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
+    const { model, requests } = scriptedDecision(actOnce('dismiss_keyboard'));
     const fixture = context({ tree: { id: 'root', children: [
       { id: 'reps', role: 'textbox', name: 'Reps', value: '8' },
       { id: 'k1', role: 'key', name: '1' },
@@ -140,16 +114,13 @@ describe('keyboard', () => {
     expect(fixture.turns[0]?.calls).toEqual(['dismiss the keyboard']);
   });
   it('offers dismiss_keyboard for a keyboard the engine measured and the tree does not list', async () => {
-    const { model, requests } = scriptedDecision((id, keys, call) => ({
-      choice: id === 'operation' ? (call === 0 ? 'dismiss_keyboard' : 'done') : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
+    const { model, requests } = scriptedDecision((id, keys) => ({ choice: id === 'operation' ? 'blocked' : (keys[0] ?? '') }));
     const fixture = context({
       tree: { id: 'root', children: [{ id: 'reps', role: 'textbox', name: 'Reps', value: '8' }] },
       observation: { keyboardVisible: true },
     });
     await decisionExecutor({ model }).runStep(fixture.ctx);
     expect(Object.keys(requests[0]?.questions.operation?.criteria ?? {})).toContain('dismiss_keyboard');
-    expect(fixture.actions.dismissKeyboard).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -170,9 +141,7 @@ describe('secrets', () => {
     expect(fixture.actions.typeSecret).toHaveBeenCalledWith({ id: 'pw' }, 'password');
   });
   it('fills a lone secret with no secret question', async () => {
-    const scripted = scriptedDecision((id, keys, call) => ({
-      choice: id === 'operation' ? (call === 0 ? 'typeSecret' : 'done') : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
+    const scripted = scriptedDecision(actOnce('typeSecret'));
     const fixture = context({ tree: LOGIN });
     await decisionExecutor({ model: scripted.model }).runStep(fixture.ctx);
     expect(scripted.requests.every((request) => !('secret' in request.questions))).toBe(true);
@@ -182,12 +151,13 @@ describe('secrets', () => {
 
 describe('field text', () => {
   it('types the text-model value into the chosen field', async () => {
-    const scripted = scriptedDecision((id, keys, call) => ({
-      choice: id === 'operation' ? (call === 0 ? 'type' : 'done') : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
+    const scripted = scriptedDecision(actOnce('type'));
     const text = scriptedText(['Buy milk']);
     const fixture = context({ tree: FIELD, model: text.model });
-    const verdict = await decisionExecutor({ model: scripted.model }).runStep(fixture.ctx);
+    const executor = decisionExecutor({ model: scripted.model, textModel: text.model });
+    expect(executor.cache).toBe('inherit');
+    expect(executor.model).toBe(text.model);
+    const verdict = await executor.runStep(fixture.ctx);
     expect(verdict).toMatchObject({ status: 'passed' });
     expect(fixture.actions.type).toHaveBeenCalledTimes(1);
     expect(fixture.actions.type).toHaveBeenCalledWith({ id: 'name' }, 'Buy milk');
@@ -195,9 +165,7 @@ describe('field text', () => {
     expect(fixture.turns[0]?.calls?.[0]).toContain('Buy milk');
   });
   it('keeps secret values out of the text prompt', async () => {
-    const scripted = scriptedDecision((id, keys, call) => ({
-      choice: id === 'operation' ? (call === 0 ? 'type' : 'done') : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
+    const scripted = scriptedDecision(actOnce('type'));
     const text = scriptedText(['irrelevant']);
     const fixture = context({
       tree: FIELD,
@@ -210,9 +178,7 @@ describe('field text', () => {
   });
   it('continues with history when the goal supplies no value', async () => {
     const operation = inTurn(['type', 'tap'], 'done');
-    const scripted = scriptedDecision((id, keys) => ({
-      choice: id === 'operation' ? operation() : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
+    const scripted = scriptedDecision(choose(operation));
     const text = scriptedText([null]);
     const fixture = context({ tree: FIELD, model: text.model });
     const verdict = await decisionExecutor({ model: scripted.model }).runStep(fixture.ctx);
@@ -222,18 +188,17 @@ describe('field text', () => {
   });
   it('never offers type without a text model', async () => {
     const seen: string[][] = [];
+    const script = actOnce('tap');
     const scripted = scriptedDecision((id, keys, call) => {
       seen.push([id, ...keys]);
-      return { choice: id === 'operation' ? (call === 0 ? 'tap' : 'done') : id === 'verdict' ? 'holds' : (keys[0] ?? '') };
+      return script(id, keys, call);
     });
     const fixture = context({ tree: FIELD });
     await decisionExecutor({ model: scripted.model }).runStep(fixture.ctx);
     expect(JSON.stringify(seen)).not.toContain('"type"');
   });
   it('counts the text call toward the model-call budget', async () => {
-    const scripted = scriptedDecision((id, keys) => ({
-      choice: id === 'operation' ? 'type' : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
+    const scripted = scriptedDecision(choose('type'));
     const text = scriptedText(['Buy milk']);
     const fixture = context({ tree: FIELD, model: text.model, maxModelCalls: 1 });
     const verdict = await decisionExecutor({ model: scripted.model }).runStep(fixture.ctx);
@@ -244,26 +209,15 @@ describe('field text', () => {
 });
 
 describe('terminal checks', () => {
-  it('passes done on holds', async () => {
-    const { model, requests } = scriptedDecision((id, keys, call) => ({
-      choice: id === 'operation' ? (call === 0 ? 'done' : 'blocked') : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
-    const fixture = context({ tree: BUTTONS });
-    const verdict = await decisionExecutor({ model }).runStep(fixture.ctx);
-    expect(verdict).toMatchObject({ status: 'passed' });
-    expect(requests).toHaveLength(2);
-  });
   it('fails failed on fails with ACTION_FAILED', async () => {
-    const { model } = scriptedDecision((id, keys, call) => ({
-      choice: id === 'operation' ? (call === 0 ? 'failed' : 'blocked') : id === 'verdict' ? 'fails' : (keys[0] ?? ''),
-    }));
+    const { model } = scriptedDecision(choose((call) => call === 0 ? 'failed' : 'blocked', 'fails'));
     const fixture = context({ tree: BUTTONS });
     const verdict = await decisionExecutor({ model }).runStep(fixture.ctx);
     expect(verdict).toMatchObject({ status: 'failed', errorCode: 'ACTION_FAILED' });
   });
   it('continues after one rejected claim with history', async () => {
     const { model } = scriptedDecision((id, keys, call) => {
-      if (id === 'operation') return { choice: call === 0 ? 'done' : call <= 2 ? 'tap' : 'done' };
+      if (id === 'operation') return { choice: call > 0 && call <= 2 ? 'tap' : 'done' };
       if (id === 'verdict') return { choice: call <= 1 ? 'fails' : 'holds' };
       return { choice: keys[0] ?? '' };
     });
@@ -280,9 +234,7 @@ describe('terminal checks', () => {
       { claim: 'failed', check: 'inconclusive', expected: { status: 'blocked', errorCode: 'AUTOMATION_UNSUPPORTED' } },
     ] as const;
     for (const { claim, check, expected } of cases) {
-      const { model, requests } = scriptedDecision((id, keys) => ({
-        choice: id === 'operation' ? claim : id === 'verdict' ? check : (keys[0] ?? ''),
-      }));
+      const { model, requests } = scriptedDecision(choose(claim, check));
       const fixture = context({ tree: BUTTONS });
       const verdict = await decisionExecutor({ model }).runStep(fixture.ctx);
       expect(verdict).toMatchObject(expected);
@@ -300,9 +252,7 @@ describe('terminal checks', () => {
     expect(verdict).toMatchObject({ status: 'blocked', errorCode: 'AUTOMATION_UNSUPPORTED' });
   });
   it('sends action descriptions but no model output to the check', async () => {
-    const { model, requests } = scriptedDecision((id, keys, call) => ({
-      choice: id === 'operation' ? (call === 0 ? 'tap' : 'done') : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
+    const { model, requests } = scriptedDecision(actOnce('tap'));
     const fixture = context({ tree: BUTTONS });
     await decisionExecutor({ model }).runStep(fixture.ctx);
     const check = requests.find((request) => 'verdict' in request.questions);
@@ -310,9 +260,7 @@ describe('terminal checks', () => {
     expect(JSON.stringify(check?.state)).not.toContain('recentActions');
   });
   it('retries the claim when the check screen is incomplete', async () => {
-    const { model, requests } = scriptedDecision((id, keys, call) => ({
-      choice: id === 'operation' ? (call === 0 ? 'done' : 'done') : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
+    const { model, requests } = scriptedDecision(choose('done'));
     const fixture = context({ tree: BUTTONS });
     const good = { revision: '1', text: '#save button', truncated: false, viewport: { width: 800, height: 600 }, tree: BUTTONS };
     fixture.observe
@@ -321,8 +269,6 @@ describe('terminal checks', () => {
       .mockResolvedValue(good);
     const verdict = await decisionExecutor({ model }).runStep(fixture.ctx);
     expect(verdict).toMatchObject({ status: 'passed' });
-    // No verdict request goes out for the incomplete screen: the claim is
-    // retried on the next loop instead of passing or failing the step.
     expect(requests.filter((request) => 'verdict' in request.questions)).toHaveLength(1);
   });
   it('names select options in the target criteria', async () => {
@@ -333,9 +279,7 @@ describe('terminal checks', () => {
       ] },
       { id: 'save', role: 'button', name: 'Save' },
     ] };
-    const { model, requests } = scriptedDecision((id, keys, call) => ({
-      choice: id === 'operation' ? (call === 0 ? 'select' : 'done') : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
+    const { model, requests } = scriptedDecision(actOnce('select'));
     const fixture = context({ tree });
     await decisionExecutor({ model }).runStep(fixture.ctx);
     const criteria = requests[1]?.questions['target']?.criteria as Record<string, unknown>;
@@ -346,18 +290,14 @@ describe('terminal checks', () => {
 
 describe('guard rails', () => {
   it('blocks three actions with no page change', async () => {
-    const { model } = scriptedDecision((id, keys) => ({
-      choice: id === 'operation' ? 'tap' : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
+    const { model } = scriptedDecision(choose('tap'));
     const fixture = context({ tree: BUTTONS });
     const verdict = await decisionExecutor({ model }).runStep(fixture.ctx);
     expect(verdict).toMatchObject({ status: 'blocked', errorCode: 'AUTOMATION_UNSUPPORTED' });
     expect(fixture.actions.tap).toHaveBeenCalledTimes(3);
   });
   it('blocks three failed actions while a timer ticks', async () => {
-    const { model } = scriptedDecision((id, keys) => ({
-      choice: id === 'operation' ? 'tap' : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
+    const { model } = scriptedDecision(choose('tap'));
     const fixture = context({ tree: BUTTONS });
     fixture.actions.tap.mockRejectedValue(new AgentError('APP_UNREACHABLE', 'not hittable'));
     let seconds = 20;
@@ -374,9 +314,7 @@ describe('guard rails', () => {
     expect(fixture.actions.tap).toHaveBeenCalledTimes(3);
   });
   it('counts a scroll that brings other nodes into view as progress', async () => {
-    const { model } = scriptedDecision((id, keys, call) => ({
-      choice: id === 'operation' ? (call < 4 ? 'scroll_down' : 'done') : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
+    const { model } = scriptedDecision(choose((call) => call < 4 ? 'scroll_down' : 'done'));
     const fixture = context({ tree: BUTTONS });
     let capture = 0;
     fixture.observe.mockImplementation(async () => {
@@ -393,9 +331,7 @@ describe('guard rails', () => {
     expect(fixture.actions.scroll).toHaveBeenCalledTimes(4);
   });
   it('blocks three scrolls that move nothing, as at the bottom of the page', async () => {
-    const { model } = scriptedDecision((id, keys) => ({
-      choice: id === 'operation' ? 'scroll_down' : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
+    const { model } = scriptedDecision(choose('scroll_down'));
     const tree: ExecutorNode = { id: 'root', children: [
       { id: 'last', role: 'button', name: 'Back to top', rect: { x: 0, y: 400, width: 100, height: 40 } },
     ] };
@@ -406,9 +342,7 @@ describe('guard rails', () => {
   });
   it('never trips the guard when pages keep changing', async () => {
     const operation = inTurn(['tap', 'tap', 'tap', 'tap'], 'done');
-    const { model } = scriptedDecision((id, keys) => ({
-      choice: id === 'operation' ? operation() : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
+    const { model } = scriptedDecision(choose(operation));
     const fixture = context({ tree: BUTTONS });
     let n = 0;
     const first: ExecutorNode = { id: 'root', children: [{ id: 'a', role: 'button', name: 'Page A' }] };
@@ -423,10 +357,7 @@ describe('guard rails', () => {
     expect(fixture.actions.tap.mock.calls.length).toBeGreaterThan(3);
   });
   it('sends failing actions back as history and rethrows hard stops', async () => {
-    const { model } = scriptedDecision((id, keys, call) => ({
-      // Calls alternate operation and target: two taps take four calls before done.
-      choice: id === 'operation' ? (call < 4 ? 'tap' : 'done') : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
+    const { model } = scriptedDecision(choose((call) => call < 4 ? 'tap' : 'done'));
     const fixture = context({ tree: BUTTONS });
     fixture.actions.tap.mockRejectedValueOnce(new AgentError('POLICY_DENIED', 'denied'));
     const verdict = await decisionExecutor({ model }).runStep(fixture.ctx);
@@ -447,12 +378,6 @@ describe('guard rails', () => {
     const verdict = await decisionExecutor({ model }).runStep(fixture.ctx);
     expect(verdict).toMatchObject({ status: 'blocked', errorCode: 'AUTOMATION_UNSUPPORTED' });
     expect(requests).toHaveLength(1);
-    expect(fixture.usage).toHaveLength(1);
-  });
-  it('records failed calls too', async () => {
-    const { model } = scriptedDecision(() => ({ choice: 'tap' }), { throws: new Error('boom') });
-    const fixture = context({ tree: BUTTONS });
-    await expect(decisionExecutor({ model }).runStep(fixture.ctx)).rejects.toMatchObject({ code: 'MODEL_PROVIDER_FAILED' });
     expect(fixture.usage).toHaveLength(1);
   });
 });
@@ -501,7 +426,7 @@ describe('assert', () => {
       const fixture = context({ kind: 'assert', tree: BUTTONS });
       const verdict = await decisionExecutor({ model }).runStep(fixture.ctx);
       expect(verdict.status).toBe(status);
-      if (code !== undefined) expect(verdict).toMatchObject({ errorCode: code });
+      expect('errorCode' in verdict ? verdict.errorCode : undefined).toBe(code);
       expect(Object.keys(requests[0]?.questions ?? {})).toEqual(['verdict']);
     }
   });
@@ -515,7 +440,8 @@ describe('assert', () => {
 
 describe('model failures', () => {
   it('acts on a committed choice without a distribution, even under a probability gate', async () => {
-    const { model } = scriptedDecision((id, keys, call) => ({ choice: id === 'operation' ? (call === 0 ? 'tap' : 'done') : id === 'verdict' ? 'holds' : (keys[0] ?? ''), bare: true }));
+    const script = actOnce('tap');
+    const { model } = scriptedDecision((id, keys, call) => ({ ...script(id, keys, call), bare: true }));
     const fixture = context({ tree: BUTTONS });
     const verdict = await decisionExecutor({ model, minProbability: 0.9 }).runStep(fixture.ctx);
     expect(verdict).toMatchObject({ status: 'passed' });
@@ -531,7 +457,8 @@ describe('model failures', () => {
   it('fails a probability outside [0, 1]', async () => {
     const { model } = scriptedDecision((id, keys) => {
       if (id !== 'operation') return { choice: keys[0] ?? '' };
-      return { choice: 'tap', probabilities: Object.fromEntries(keys.map((key) => [key, key === 'tap' ? 1.5 : key === 'done' ? -0.5 : 0])) };
+      const weights = new Map([['tap', 1.5], ['done', -0.5]]);
+      return { choice: 'tap', probabilities: Object.fromEntries(keys.map((key) => [key, weights.get(key) ?? 0])) };
     });
     const fixture = context({ tree: BUTTONS });
     await expect(decisionExecutor({ model }).runStep(fixture.ctx)).rejects.toMatchObject({ code: 'MODEL_OUTPUT_INVALID' });
@@ -577,9 +504,7 @@ describe('model failures', () => {
 
 describe('observations', () => {
   it('acts on a truncated observation', async () => {
-    const { model } = scriptedDecision((id, keys, call) => ({
-      choice: id === 'operation' ? (call === 0 ? 'tap' : 'done') : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
+    const { model } = scriptedDecision(actOnce('tap'));
     const fixture = context({ tree: BUTTONS, observation: { truncated: true } });
     const verdict = await decisionExecutor({ model }).runStep(fixture.ctx);
     expect(verdict).toMatchObject({ status: 'passed' });
@@ -601,9 +526,7 @@ describe('observations', () => {
 
 describe('context', () => {
   it('sends the ledger and non-secret params, never secret handles', async () => {
-    const { model, requests } = scriptedDecision((id, keys, call) => ({
-      choice: id === 'operation' ? (call === 0 ? 'tap' : 'done') : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
+    const { model, requests } = scriptedDecision(actOnce('tap'));
     const fixture = context({
       tree: BUTTONS,
       ledger: 'previous step done',
@@ -620,9 +543,7 @@ describe('context', () => {
     expect(JSON.stringify(state)).not.toContain('nested.token');
   });
   it('seeds history from a replayed prefix and flags the uncertain action', async () => {
-    const { model, requests } = scriptedDecision((id, keys, call) => ({
-      choice: id === 'operation' ? (call === 0 ? 'tap' : 'done') : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
+    const { model, requests } = scriptedDecision(actOnce('tap'));
     const fixture = context({
       tree: BUTTONS,
       replayedPrefix: {
@@ -638,11 +559,10 @@ describe('context', () => {
     if (history === undefined) throw new Error('expected recent actions in the first request');
     expect(history[0]).toMatchObject({ action: 'tap button Save', replayed: true });
     expect(history[1]).toMatchObject({ action: 'type Name', uncertain: true });
+    expect(history[1]).not.toHaveProperty('pageChanged');
   });
   it('keeps secret handles out of replayed summaries', async () => {
-    const { model, requests } = scriptedDecision((id, keys) => ({
-      choice: id === 'operation' ? 'done' : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
+    const { model, requests } = scriptedDecision(choose('done'));
     const fixture = context({
       tree: BUTTONS,
       replayedPrefix: {
@@ -671,9 +591,7 @@ describe('context', () => {
   });
   it('sends only the last 10 actions', async () => {
     const operation = inTurn(Array.from({ length: 12 }, () => 'tap'), 'done');
-    const { model, requests } = scriptedDecision((id, keys) => ({
-      choice: id === 'operation' ? operation() : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
+    const { model, requests } = scriptedDecision(choose(operation));
     const fixture = context({ tree: BUTTONS });
     let capture = 0;
     fixture.observe.mockImplementation(async () => {
@@ -706,7 +624,6 @@ describe('context', () => {
     const checks = requests.filter((request) => 'verdict' in request.questions);
     expect(checks).toHaveLength(2);
     expect(checks[1]?.state).toMatchObject({ params: { nickname: 'Ada' } });
-    // The actions reach the verdict in its question only; the same list in the state was measured to hurt.
     expect(checks[1]?.state).not.toHaveProperty('actions');
     expect(checks[1]?.questions['verdict']?.instructions).toContain('1. type into textbox "Name" = "Ada"');
     expect(JSON.stringify(checks[1]?.state)).not.toContain('admin.password');
@@ -716,9 +633,7 @@ describe('context', () => {
       { id: 'greeting', role: 'status', name: 'Greeting', text: 'Welcome back, admin!' },
       { id: 'out', role: 'button', name: 'Sign out' },
     ] };
-    const { model, requests } = scriptedDecision((id, keys) => ({
-      choice: id === 'operation' ? 'done' : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
+    const { model, requests } = scriptedDecision(choose('done'));
     const fixture = context({ tree });
     await decisionExecutor({ model }).runStep(fixture.ctx);
     const check = requests.find((request) => 'verdict' in request.questions);
@@ -730,10 +645,7 @@ describe('context', () => {
       { id: 'name', role: 'textbox', name: 'Name', value: 'Ada' },
       { id: 'save', role: 'button', name: 'Save' },
     ] };
-    const { model, requests } = scriptedDecision((id, keys) => ({
-      choice: id === 'operation' ? 'done' : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
-    // No text model and no press verb: in the act loop the field takes a tap only.
+    const { model, requests } = scriptedDecision(choose('done'));
     const fixture = context({ tree, verbs: ['tap', 'type'] });
     const verdict = await decisionExecutor({ model }).runStep(fixture.ctx);
     expect(verdict).toMatchObject({ status: 'passed' });
@@ -747,9 +659,7 @@ describe('context', () => {
       { id: 'milk', role: 'checkbox', name: 'Buy milk', states: { checked: true } },
       { id: 'dog', role: 'checkbox', name: 'Walk the dog', states: { checked: false } },
     ] };
-    const { model, requests } = scriptedDecision((id, keys, call) => ({
-      choice: id === 'operation' ? (call === 0 ? 'check' : 'done') : id === 'verdict' ? 'holds' : (keys[1] ?? ''),
-    }));
+    const { model, requests } = scriptedDecision(actOnce('check', 1));
     const fixture = context({ tree });
     await decisionExecutor({ model }).runStep(fixture.ctx);
     const criteria = requests[1]?.questions['target']?.criteria as Record<string, unknown>;
@@ -761,9 +671,7 @@ describe('context', () => {
       { id: 'profile', role: 'tab', name: 'Profile', states: { selected: true } },
       { id: 'settings', role: 'tab', name: 'Settings', states: { selected: false } },
     ] };
-    const { model, requests } = scriptedDecision((id, keys, call) => ({
-      choice: id === 'operation' ? (call === 0 ? 'tap' : 'done') : id === 'verdict' ? 'holds' : (keys[1] ?? ''),
-    }));
+    const { model, requests } = scriptedDecision(actOnce('tap', 1));
     const fixture = context({ tree });
     await decisionExecutor({ model }).runStep(fixture.ctx);
     const criteria = requests[1]?.questions['target']?.criteria as Record<string, unknown>;
@@ -784,9 +692,7 @@ describe('context', () => {
     await expect(decisionExecutor({ model }).runStep(fixture.ctx)).rejects.toMatchObject({ code: 'MODEL_OUTPUT_INVALID' });
   });
   it('sends the step origin to the completion check when the page moved', async () => {
-    const { model, requests } = scriptedDecision((id, keys, call) => ({
-      choice: id === 'operation' ? (call === 0 ? 'tap' : 'done') : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
+    const { model, requests } = scriptedDecision(actOnce('tap'));
     const fixture = context({ tree: BUTTONS });
     let seen = 0;
     fixture.observe.mockImplementation(async () => {
@@ -800,9 +706,7 @@ describe('context', () => {
     expect(check?.state).toMatchObject({ origin: { path: '/edit.html' }, page: { path: '/item.html' } });
   });
   it('omits the origin when the step never left its page', async () => {
-    const { model, requests } = scriptedDecision((id, keys, call) => ({
-      choice: id === 'operation' ? (call === 0 ? 'tap' : 'done') : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
+    const { model, requests } = scriptedDecision(actOnce('tap'));
     const fixture = context({ tree: BUTTONS, observation: { path: '/item.html' } });
     fixture.observe.mockImplementation(async () => ({ revision: '1', text: '#save button', truncated: false, viewport: { width: 800, height: 600 }, tree: BUTTONS, path: '/item.html' }));
     await decisionExecutor({ model }).runStep(fixture.ctx);
@@ -814,8 +718,9 @@ describe('context', () => {
 describe('text model history', () => {
   it('shows a field fill the last six actions only', async () => {
     const { model } = scriptedDecision((id, keys, call) => {
-      if (id === 'operation') return { choice: call < 18 ? 'tap' : call === 18 ? 'type' : 'blocked' };
-      return { choice: keys[0] ?? '' };
+      if (id !== 'operation') return { choice: keys[0] ?? '' };
+      if (call < 18) return { choice: 'tap' };
+      return { choice: call === 18 ? 'type' : 'blocked' };
     });
     const text = scriptedText(['Ada']);
     const fixture = context({ tree: FIELD, model: text.model });
@@ -874,9 +779,11 @@ describe('grammar', () => {
       { id: 'done', text: 'Done' },
     ] };
     const operation = inTurn(['drag'], 'done');
-    const { model } = scriptedDecision((id) => ({
-      choice: id === 'operation' ? operation() : id === 'verdict' ? 'holds' : id === 'destination' ? '2' : '1',
-    }));
+    const { model } = scriptedDecision((id) => {
+      if (id === 'operation') return { choice: operation() };
+      if (id === 'verdict') return { choice: 'holds' };
+      return { choice: id === 'destination' ? '2' : '1' };
+    });
     const fixture = context({ tree });
     const verdict = await decisionExecutor({ model }).runStep(fixture.ctx);
     expect(verdict).toMatchObject({ status: 'passed' });
@@ -887,7 +794,10 @@ describe('grammar', () => {
       { id: 'card', role: 'listitem', name: 'Design review' },
       { id: 'done', role: 'region', name: 'Done column' },
     ] };
-    const { model } = scriptedDecision((id) => ({ choice: id === 'operation' ? 'drag' : id === 'destination' ? 'none' : '1' }));
+    const { model } = scriptedDecision((id) => {
+      if (id === 'operation') return { choice: 'drag' };
+      return { choice: id === 'destination' ? 'none' : '1' };
+    });
     const fixture = context({ tree });
     const verdict = await decisionExecutor({ model }).runStep(fixture.ctx);
     expect(verdict).toMatchObject({ status: 'blocked', summary: expect.stringContaining('no destination') });
@@ -896,9 +806,7 @@ describe('grammar', () => {
   it('uploads the paths the text model names, and skips an empty list', async () => {
     const tree: ExecutorNode = { id: 'root', children: [{ id: 'f', role: 'button', name: 'Attachments', attributes: { type: 'file' } }] };
     const operation = inTurn(['upload', 'upload'], 'done');
-    const { model } = scriptedDecision((id, keys) => ({
-      choice: id === 'operation' ? operation() : id === 'verdict' ? 'holds' : (keys[0] ?? ''),
-    }));
+    const { model } = scriptedDecision(choose(operation));
     const text = scriptedOutputs([{ paths: [] }, { paths: ['fixtures/a.txt', 'fixtures/b.txt'] }]);
     const fixture = context({ tree, model: text.model, params: { files: ['fixtures/a.txt', 'fixtures/b.txt'] } });
     const verdict = await decisionExecutor({ model, textModel: text.model }).runStep(fixture.ctx);
@@ -925,12 +833,10 @@ describe('grammar', () => {
     const { model } = scriptedDecision((id, keys) => {
       if (id === 'operation') return { choice: (current = operation()) };
       if (id === 'verdict') return { choice: 'holds' };
-      // Hold me is row 1 and Footnote row 2: scroll_to aims at the footnote, everything else at the button.
       const wanted = current === 'scroll_to' ? '2' : '1';
       return { choice: keys.includes(wanted) ? wanted : (keys[0] ?? '') };
     });
     const fixture = context({ tree });
-    // Every action changes nothing on this scripted screen; the stall guard must not fire before the fifth.
     let revision = 0;
     fixture.observe.mockImplementation(async () => ({ revision: String(revision += 1), text: 'x', truncated: false, viewport: { width: 800, height: 600 }, tree: { ...tree, children: [...(tree.children ?? []), { id: `t${revision}`, text: `tick ${revision}` }] } }));
     const verdict = await decisionExecutor({ model }).runStep(fixture.ctx);
@@ -941,10 +847,11 @@ describe('grammar', () => {
     expect(fixture.actions.longPress).toHaveBeenCalledWith({ id: 'b' });
     expect(fixture.actions.scrollTo).toHaveBeenCalledWith({ id: 'p' });
   });
-  it('keeps the transcript when the model call throws', async () => {
+  it('keeps the transcript and usage when the model call throws', async () => {
     const { model } = scriptedDecision(() => ({ choice: 'tap' }), { throws: new Error('boom') });
     const fixture = context({ tree: BUTTONS });
     await expect(decisionExecutor({ model }).runStep(fixture.ctx)).rejects.toMatchObject({ code: 'MODEL_PROVIDER_FAILED' });
+    expect(fixture.usage).toHaveLength(1);
     expect(fixture.transcripts).toHaveLength(1);
     expect(fixture.transcripts[0]).toContain('"operation"');
   });

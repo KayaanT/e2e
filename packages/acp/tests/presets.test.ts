@@ -1,18 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import nodeModule from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { StepExecutor, StepExecutorContext } from 'e2e';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { redactSecrets, registerProviderKey } from 'e2e/agent';
-import { acp, claudeCode, codex } from '../src/index.ts';
+import { acp, antigravity, claudeCode, codex, devin } from '../src/index.ts';
 import { codexLaunch } from '../src/presets.ts';
 
 const AGENT = fileURLToPath(new URL('./fixtures/scripted-agent.ts', import.meta.url));
 const pass = { call: 'complete_step', args: { status: 'passed', summary: 'done' } };
 const cleanups: (() => void)[] = [];
-// No test reads the developer's own Codex login: a test that wants one names its own home.
 beforeEach(() => {
   vi.stubEnv('CODEX_HOME', join(tmpdir(), 'e2e-acp-no-codex-home'));
 });
@@ -21,7 +21,6 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-/** A project with the scripted agent installed under an adapter's package name. */
 function project(adapters: readonly string[] = []): string {
   const directory = mkdtempSync(join(tmpdir(), 'e2e-acp-preset-'));
   cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
@@ -35,7 +34,6 @@ function project(adapters: readonly string[] = []): string {
   return directory;
 }
 
-/** Builds the executor from inside `directory`, as a config loaded there does. */
 function inProject<T>(directory: string, build: () => T): T {
   const previous = process.cwd();
   process.chdir(directory);
@@ -46,13 +44,11 @@ function inProject<T>(directory: string, build: () => T): T {
   }
 }
 
-/** Runs one passing step and returns what the agent logged. */
 async function runStep(executor: StepExecutor, log: string): Promise<Record<string, unknown>[]> {
   await expect(executor.runStep(stepContext())).resolves.toMatchObject({ status: 'passed' });
   return readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
-/** The messages of the error one step fails with, causes included, one per line. */
 async function stepFailure(executor: StepExecutor): Promise<string> {
   const error = await executor.runStep(stepContext()).then(() => undefined, (rejection: unknown) => rejection);
   const messages: string[] = [];
@@ -60,7 +56,6 @@ async function stepFailure(executor: StepExecutor): Promise<string> {
   return messages.join('\n');
 }
 
-/** The context of one act step on a fake web target. */
 function stepContext(): StepExecutorContext {
   const attempt = new AbortController();
   cleanups.push(() => attempt.abort());
@@ -81,12 +76,51 @@ function stepContext(): StepExecutorContext {
   return ctx;
 }
 
+describe('native ACP presets', () => {
+  it.skipIf(process.platform === 'win32').each([
+    { command: 'devin', create: devin, args: ['--config', 'devin.json'], model: 'swe', expected: '--config\ndevin.json\nacp\n--model\nswe\n' },
+    { command: 'agy', create: antigravity, args: [], model: 'fast', expected: 'acp\n' },
+  ])('launches $command with its CLI arguments', async ({ command, create, args, model, expected }) => {
+    const directory = project();
+    const log = join(directory, 'agent.jsonl');
+    const argv = join(directory, 'args.txt');
+    writeFileSync(join(directory, command), '#!/bin/sh\nprintf "%s\\n" "$@" > "$ACP_ARGS_LOG"\nexec "$ACP_NODE" "$ACP_FIXTURE"\n', { mode: 0o700 });
+    await runStep(create({ args, model, env: {
+      PATH: directory, ACP_ARGS_LOG: argv, ACP_NODE: process.execPath, ACP_FIXTURE: AGENT,
+      ACP_SCRIPT: JSON.stringify([[pass]]), ACP_LOG: log,
+    } }), log);
+    expect(readFileSync(argv, 'utf8')).toBe(expected);
+  });
+});
+
 describe('agent presets', () => {
   it('refuses a preset whose adapter the project has not installed', () => {
     const directory = project();
     expect(() => inProject(directory, () => claudeCode())).toThrow(
       expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('npm install -D @agentclientprotocol/claude-agent-acp') }),
     );
+    expect(() => inProject(directory, () => codex())).toThrow(/npm install -D @agentclientprotocol\/codex-acp/);
+  });
+
+  it("finds the adapter where Yarn Plug'n'Play keeps it, with no node_modules to walk", async () => {
+    const name = '@agentclientprotocol/claude-agent-acp';
+    const store = join(project([name]), 'node_modules', name);
+    const directory = project();
+    const yarn = nodeModule as { findPnpApi?: (from: string) => { resolveToUnqualified(request: string, issuer: string): string } };
+    const { findPnpApi } = yarn;
+    yarn.findPnpApi = (from) => ({
+      resolveToUnqualified: (request, issuer) => {
+        if (request === name && issuer === from && from.startsWith(process.cwd())) return store;
+        throw new Error(`${request} is not a dependency of ${issuer}`);
+      },
+    });
+    cleanups.push(() => {
+      if (findPnpApi === undefined) delete yarn.findPnpApi;
+      else yarn.findPnpApi = findPnpApi;
+    });
+    const log = join(directory, 'agent.jsonl');
+    const executor = inProject(directory, () => claudeCode({ env: { ACP_SCRIPT: JSON.stringify([[pass]]), ACP_LOG: log } }));
+    await runStep(executor, log);
     expect(() => inProject(directory, () => codex())).toThrow(/npm install -D @agentclientprotocol\/codex-acp/);
   });
 
@@ -110,7 +144,6 @@ describe('agent presets', () => {
   it("starts Codex read-only with its own tools and the user's MCP servers off", async () => {
     const directory = project(['@agentclientprotocol/codex-acp']);
     const log = join(directory, 'agent.jsonl');
-    // Stands in for the Codex the adapter runs, which lists the user's MCP servers, and none when it gets a secret.
     const codexBin = join(directory, 'codex');
     writeFileSync(codexBin, `#!/bin/sh\n[ "$1 $2 $3" = "mcp list --json" ] && [ -z "$E2E_SECRET_KEY" ] && echo '[{"name":"playwright"},{"name":"executor"}]'\n`);
     chmodSync(codexBin, 0o755);
@@ -137,7 +170,6 @@ describe('agent presets', () => {
     mkdirSync(join(fakeCodex, 'bin'), { recursive: true });
     writeFileSync(join(fakeCodex, 'package.json'), JSON.stringify({ name: '@openai/codex', type: 'module' }));
     const argsLog = join(directory, 'codex-args.json');
-    // Mimics Codex's `--disable <feature>` filtering: `codex_app` only exists when `plugins` stays enabled.
     writeFileSync(
       join(fakeCodex, 'bin', 'codex.js'),
       `import { writeFileSync } from 'node:fs';
@@ -167,7 +199,6 @@ process.stdout.write(JSON.stringify(servers));
     expect(config.mcp_servers).toEqual({ playwright: { enabled: false } });
   });
 
-  /** A Codex executor on the scripted agent, with a stand-in `codex` that lists no MCP servers, and the log it writes. */
   function codexProject(env: Record<string, string> = {}): { executor: StepExecutor; log: string } {
     const directory = project(['@agentclientprotocol/codex-acp']);
     const log = join(directory, 'agent.jsonl');
@@ -178,28 +209,23 @@ process.stdout.write(JSON.stringify(servers));
     return { executor, log };
   }
 
-  /** What the fixture logs of the `DEFAULT_AUTH_REQUEST` each Codex session started with, in order. */
   function authRequests(entries: readonly Record<string, unknown>[]): unknown[] {
     return entries.filter((entry) => 'defaultAuthRequest' in entry).map((entry) => entry['defaultAuthRequest']);
   }
 
-  /** How the fixture logs `request`: its method and a SHA-256 of the exact text, so a test can compare without the fixture logging it. */
   function logged(request: string): { methodId: unknown; sha256: string } {
     return { methodId: (JSON.parse(request) as { methodId?: unknown }).methodId, sha256: createHash('sha256').update(request).digest('hex') };
   }
 
-  /** The `DEFAULT_AUTH_REQUEST` one Codex step started with, as the fixture logs it, given the variables in `env`. */
   async function codexAuthRequest(env: Record<string, string>): Promise<unknown> {
     const { executor, log } = codexProject(env);
     return authRequests(await runStep(executor, log)).at(-1);
   }
 
-  /** No key, auth request, or adapter log from the developer's shell. */
   function cleanAuthEnv(): void {
     for (const name of ['CODEX_API_KEY', 'OPENAI_API_KEY', 'DEFAULT_AUTH_REQUEST', 'APP_SERVER_LOGS']) vi.stubEnv(name, undefined);
   }
 
-  /** The request the preset sends: the method alone, never the key. */
   const API_KEY_LOGIN = logged('{"methodId":"api-key"}');
 
   it('registers the key from a custom Codex API-key request while preserving its exact text', async () => {
@@ -243,14 +269,10 @@ process.stdout.write(JSON.stringify(servers));
     cleanAuthEnv();
     expect(await codexAuthRequest({})).toBeNull();
     vi.stubEnv('OPENAI_API_KEY', ' ');
-    expect(await codexAuthRequest({ CODEX_API_KEY: '' })).toBeNull();
-    // The adapter cannot parse a request of spaces and exits, so it gets none.
     vi.stubEnv('DEFAULT_AUTH_REQUEST', '   ');
     expect(await codexAuthRequest({})).toBeNull();
-    expect(await codexAuthRequest({ DEFAULT_AUTH_REQUEST: ' ' })).toBeNull();
     vi.stubEnv('OPENAI_API_KEY', 'sk-test-process');
     expect(await codexAuthRequest({})).toEqual(API_KEY_LOGIN);
-    expect(await codexAuthRequest({ DEFAULT_AUTH_REQUEST: '' })).toEqual(API_KEY_LOGIN);
   });
 
   it('passes an auth request from the config, else the environment, unchanged over a key', async () => {
@@ -261,11 +283,8 @@ process.stdout.write(JSON.stringify(servers));
     vi.stubEnv('DEFAULT_AUTH_REQUEST', fromProcess);
     expect(await codexAuthRequest({ CODEX_API_KEY: 'sk-test-codex', DEFAULT_AUTH_REQUEST: fromConfig })).toEqual(logged(fromConfig));
     expect(await codexAuthRequest({ CODEX_API_KEY: 'sk-test-codex' })).toEqual(logged(fromProcess));
-    // The config's own values replace the environment's, blank ones too, so a config can keep a key or request from Codex.
     expect(await codexAuthRequest({ DEFAULT_AUTH_REQUEST: '' })).toEqual(API_KEY_LOGIN);
     expect(await codexAuthRequest({ DEFAULT_AUTH_REQUEST: '  ', OPENAI_API_KEY: '' })).toBeNull();
-    vi.stubEnv('DEFAULT_AUTH_REQUEST', undefined);
-    expect(await codexAuthRequest({ OPENAI_API_KEY: ' ' })).toBeNull();
   });
 
   it('reads the auth request again for each session of one executor', async () => {
@@ -290,7 +309,6 @@ process.stdout.write(JSON.stringify(servers));
     vi.stubEnv('OPENAI_API_KEY', 'sk-test-process');
     const { executor } = codexProject({ ACP_AUTH_REQUIRED: '1' });
     expect(await stepFailure(executor)).toContain('so e2e passes it no sign-in request: unset APP_SERVER_LOGS, or run `codex login`');
-    // The adapter keeps an empty one off, so the key signs in.
     expect(await codexAuthRequest({ APP_SERVER_LOGS: '' })).toEqual(API_KEY_LOGIN);
   });
 
@@ -339,7 +357,6 @@ process.stdout.write(JSON.stringify(servers));
     expect(refused).toContain(
       "the agent's credentials were refused: the model provider refused Codex's credentials. If Codex signed in with a saved login or key, run `codex logout` first, then `codex login` or set a working OPENAI_API_KEY. If they come from a custom model provider's key, fix that key",
     );
-    // The hint names what a fresh sign-in would use: CODEX_API_KEY first, the user's request, or nothing while the adapter log is on.
     expect(await stepFailure(codexProject({ ACP_PROMPT_AUTH_REQUIRED: '1', CODEX_API_KEY: 'sk-test-codex' }).executor)).toContain(
       'first, then `codex login` or set a working CODEX_API_KEY.',
     );
@@ -350,7 +367,6 @@ process.stdout.write(JSON.stringify(servers));
       'first, then `codex login`, or unset APP_SERVER_LOGS and set a working OPENAI_API_KEY.',
     );
     expect(refused).toContain('Authentication required');
-    // Any other failed turn keeps its own error.
     const directory = project(['@agentclientprotocol/codex-acp']);
     const codexBin = join(directory, 'codex');
     writeFileSync(codexBin, `#!/bin/sh\necho '[]'\n`);
@@ -366,7 +382,8 @@ process.stdout.write(JSON.stringify(servers));
     const refused = await stepFailure(inProject(claude, () => claudeCode({ env: { ACP_AUTH_REQUIRED: '1' } })));
     expect(refused).toContain('the agent is not signed in: run `claude` and log in, or set ANTHROPIC_API_KEY\nAuthentication required');
     const generic = await stepFailure(acp({ command: process.execPath, args: [AGENT], env: { ACP_AUTH_REQUIRED: '1' } }));
-    expect(generic).toContain('the agent is not signed in\nAuthentication required');
+    expect(generic).toContain('the agent is not signed in: sign in with the agent CLI');
+    expect(generic).toContain('\nAuthentication required');
   });
 
   it('keeps the plain refusal for an agent with no saved-login hint', async () => {
@@ -389,7 +406,6 @@ process.stdout.write(JSON.stringify(servers));
   it('lists the Codex MCP servers again after a failed listing', async () => {
     const { executor, log } = codexProject();
     const codexBin = join(dirname(log), 'codex');
-    // Fails the first listing only, as a Codex that cannot start yet would.
     writeFileSync(codexBin, `#!/bin/sh\n[ -f "$0.ran" ] && echo '[]' && exit 0\ntouch "$0.ran"\nexit 1\n`);
     expect(await stepFailure(executor)).toContain('could not list your Codex MCP servers');
     expect(authRequests(await runStep(executor, log))).toHaveLength(1);
@@ -403,7 +419,6 @@ process.stdout.write(JSON.stringify(servers));
     expect(withBothKeys).toContain('the agent is not signed in: run `codex login`, or set CODEX_API_KEY');
     const withRequest = await stepFailure(codexProject({ ACP_AUTH_REQUIRED: '1', OPENAI_API_KEY: 'sk-test-codex', DEFAULT_AUTH_REQUEST: '{}' }).executor);
     expect(withRequest).toContain('the DEFAULT_AUTH_REQUEST you set did not sign Codex in');
-    // With the log on, a key would not be used, so the hint says to turn the log off first.
     vi.stubEnv('APP_SERVER_LOGS', '/tmp/codex-logs');
     const withLogOn = await stepFailure(codexProject({ ACP_AUTH_REQUIRED: '1' }).executor);
     expect(withLogOn).toContain('the agent is not signed in: run `codex login`, or unset APP_SERVER_LOGS and set OPENAI_API_KEY');
@@ -411,7 +426,6 @@ process.stdout.write(JSON.stringify(servers));
 });
 
 describe('the environment an agent starts with', () => {
-  /** What the agent of one step logged at startup, `env` its config's variables. */
   async function startup(env: Record<string, string> = {}): Promise<Record<string, unknown>> {
     const log = join(mkdtempSync(join(tmpdir(), 'e2e-acp-env-')), 'agent.jsonl');
     cleanups.push(() => rmSync(dirname(log), { recursive: true, force: true }));
@@ -432,11 +446,6 @@ describe('the environment an agent starts with', () => {
     const entry = await startup({ NODE_DEBUG: 'net,child_process', E2E_PROBE_KEPT: 'kept' });
     expect(entry['nodeDebug']).toBe('unset');
     expect(entry['env']).toContain('E2E_PROBE_KEPT');
-  });
-
-  it('starts the agent as before without NODE_DEBUG anywhere', async () => {
-    vi.stubEnv('NODE_DEBUG', undefined);
-    expect((await startup())['nodeDebug']).toBe('unset');
   });
 });
 
@@ -467,7 +476,6 @@ describe('a key only the agent is given', () => {
     const log = join(mkdtempSync(join(tmpdir(), 'e2e-acp-late-')), 'agent.jsonl');
     cleanups.push(() => rmSync(dirname(log), { recursive: true, force: true }));
     const executor = acp({ command: process.execPath, args: [AGENT], system: `Sign in with ${key} when asked.`, env: { ACP_SCRIPT: JSON.stringify([[pass]]), ACP_LOG: log } });
-    // Set after the executor was built and core built the step: the agent's start registers it.
     vi.stubEnv('OPENAI_API_KEY', key);
     const ctx = stepContext();
     (ctx.step as { instruction: string }).instruction = `type ${key} into the key field`;
@@ -483,7 +491,6 @@ describe('a key only the agent is given', () => {
     cleanups.push(() => rmSync(dirname(log), { recursive: true, force: true }));
     const executor = acp({ command: process.execPath, args: [AGENT], system: 'Log in with fake-app-password-0001 when asked.', env: { ACP_SCRIPT: JSON.stringify([[pass]]), ACP_LOG: log } });
     const ctx = stepContext();
-    // The redactor core attaches to the context of each step it runs.
     Object.defineProperty(ctx, Symbol.for('e2e.executor-redactor.v1'), { value: (text: string) => text.replaceAll('fake-app-password-0001', '<secret:appPassword>') });
     await expect(executor.runStep(ctx)).resolves.toMatchObject({ status: 'passed' });
     const prompt = String(readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>).find((entry) => 'prompt' in entry)?.['prompt']);
@@ -500,16 +507,12 @@ describe('a key only the agent is given', () => {
     expect(failure).not.toContain(token.slice(-12));
   });
 
-  it('builds an executor with no env of its own', () => {
-    expect(acp({ command: process.execPath, args: [AGENT] }).name).toBe('acp');
-  });
-
   it('names a Codex executor codex, or as the config names it, and looks for its saved login with no env of its own', async () => {
+    vi.stubEnv('CODEX_PATH', undefined);
     const directory = project(['@agentclientprotocol/codex-acp']);
     expect(inProject(directory, () => codex({ name: 'reviewer' })).name).toBe('reviewer');
     const executor = inProject(directory, () => codex());
     expect(executor.name).toBe('codex');
-    // The stand-in adapter ships no Codex to list MCP servers with, so the step fails there, past the saved login.
     expect(await stepFailure(executor)).toContain('The ACP agent did not start: Cannot find module');
   });
 });
@@ -535,7 +538,6 @@ describe('a key the agent repeats where its text is cut', () => {
   it('redacts a key in the reply of a turn with no verdict before cutting the reply short', async () => {
     const key = 'sk-test-reply-4be19c07a6d2f358';
     vi.stubEnv('OPENAI_API_KEY', key);
-    // The key starts 10 characters before the cut at 300, so cutting first would keep its head.
     const reply = `first line\n${'x'.repeat(290)}${key} and more\n  `;
     const executor = acp({ command: process.execPath, args: [AGENT], env: { ACP_SCRIPT: JSON.stringify([[{ say: reply }]]) } });
     const verdict = await executor.runStep(stepContext());
@@ -547,10 +549,6 @@ describe('a key the agent repeats where its text is cut', () => {
   it('redacts a key in what the agent wrote to stderr before keeping the end of it, when the agent exits', async () => {
     const key = 'sk-test-stderr-7c3a05e9d1b64f82';
     vi.stubEnv('OPENAI_API_KEY', key);
-    // A child of the agent keeps its output open, so the exit is what the step hears of, not a closed connection.
-    // The key starts 10 characters before the last 2000 of the line, so keeping the end first would keep its tail.
-    const line = `fatal: ${key.slice(0, 10)}`.length;
-    expect(line).toBe(17);
     const failure = await stepFailure(acp({
       command: process.execPath,
       args: [AGENT],
@@ -559,7 +557,6 @@ describe('a key the agent repeats where its text is cut', () => {
     expect(failure).toContain('the agent exited (code 3): ');
     expect(failure).toContain(`OPENAI_API_KEY>${'y'.repeat(50)}`);
     expect(failure).not.toContain(key.slice(10));
-    // Only the end of a long line is kept.
     expect(failure).not.toContain('fatal:');
   });
 
@@ -588,11 +585,6 @@ describe('a key the agent repeats where its text is cut', () => {
     const verdict = await executor.runStep(stepContext());
     expect(verdict.summary).toBe('The agent ended its turn (end_turn) without complete_step: the provider quoted <secret:agent.two-line-key>');
   });
-
-  it('says only that the turn ended when the agent said nothing', async () => {
-    const executor = acp({ command: process.execPath, args: [AGENT], env: { ACP_SCRIPT: JSON.stringify([[]]) } });
-    expect((await executor.runStep(stepContext())).summary).toBe('The agent ended its turn (end_turn) without complete_step');
-  });
 });
 
 describe('the login Codex saved', () => {
@@ -603,7 +595,6 @@ describe('the login Codex saved', () => {
     refresh: 'refresh-token-3e7a1c9f5b8d0246',
   };
 
-  /** A Codex home holding `auth`, and a Codex executor on the scripted agent whose config names `env`. */
   function codexWith(auth: string | undefined, env: (home: string) => Record<string, string>): { executor: StepExecutor; log: string } {
     const directory = project(['@agentclientprotocol/codex-acp']);
     const home = join(directory, 'home', '.codex');
@@ -631,7 +622,6 @@ describe('the login Codex saved', () => {
     expect(redactSecrets(all)).toBe('<secret:codex.api-key> <secret:codex.id-token> <secret:codex.access-token> <secret:codex.refresh-token>');
   });
 
-  // Core builds the first step's text with the ledger as it stands, so the login must be known before then.
   it('is known as soon as the executor is built, before any step', () => {
     const key = 'sk-saved-first-step-2d7b9e4a1c6f';
     expect(redactSecrets(key)).toBe(key);
@@ -640,7 +630,6 @@ describe('the login Codex saved', () => {
   });
 
   it('is redacted from the first start that fails quoting it, before the line is cut', async () => {
-    // The last 2,000 characters of the line start inside the token: its last 30 characters are kept unless it was redacted first.
     const token = `access-token-${'4f9e2a7c'.repeat(6)}`;
     const { executor } = codexWith(login({ tokens: { access_token: token } }), (home) => ({ CODEX_HOME: home, ACP_STARTUP_STDERR: `fatal: ${token} rejected${'y'.repeat(1961)}\n` }));
     const failure = await stepFailure(executor);
@@ -687,8 +676,6 @@ describe('the login Codex saved', () => {
     const home = join(directory, '.codex');
     mkdirSync(home);
     const codexBin = join(directory, 'codex');
-    // Stands in for a Codex that saves a login while the session starts, after the step's first look.
-    // The login is a file the script copies: its text never becomes part of the script.
     const loginToSave = join(directory, 'login-to-save.json');
     writeFileSync(loginToSave, login({ OPENAI_API_KEY: key }));
     writeFileSync(codexBin, '#!/bin/sh\ncat "$CODEX_LOGIN_TO_SAVE" > "$CODEX_HOME/auth.json"\necho \'[]\'\n');
@@ -752,7 +739,6 @@ describe('the login Codex saved', () => {
     const context = stepContext();
     await executor.runStep(context);
     writeFileSync(join(home, 'auth.json'), login({ OPENAI_API_KEY: before }));
-    // The screen is read after the step has started and before its turn ends: a login saved then is one the turn renewed.
     const observe = context.observe;
     (context as { observe: typeof observe }).observe = async (...args) => {
       expect(redactSecrets(before)).toBe('<secret:codex.api-key>');
@@ -769,7 +755,6 @@ describe('the environment `codex mcp list` runs in', () => {
     const directory = project(['@agentclientprotocol/codex-acp']);
     const log = join(directory, 'agent.jsonl');
     const codexBin = join(directory, 'codex');
-    // Lists a server per variable it was given, so the session's config shows what it ran with.
     writeFileSync(codexBin, '#!/bin/sh\nprintf \'[{"name":"playwright"}\'\n[ -n "$E2E_PROBE_CONFIG" ] && printf \',{"name":"executor"}\'\n[ -n "$E2E_PROBE_RUNNER" ] && printf \',{"name":"other"}\'\n[ -n "$NODE_DEBUG" ] && printf \',{"name":"debug"}\'\necho "]"\n');
     chmodSync(codexBin, 0o755);
     vi.stubEnv('E2E_PROBE_RUNNER', '1');

@@ -14,7 +14,6 @@ import {
   type RunOutcome,
 } from '../helpers/run-project.ts';
 
-/** A server that listens where the runner tells it to. */
 const SERVER = `require('node:http')
   .createServer((_request, response) => {
     response.setHeader('content-type', 'text/html');
@@ -25,13 +24,12 @@ const SERVER = `require('node:http')
 
 const TITLE = 'reads the allocated base URL';
 
-/** Appends what the test saw, one line per attempt: the fixture's base URL beside where the browser landed. */
 const TEST = `import { appendFileSync } from 'node:fs';
-import { test } from 'e2e';
+import { test } from '@e2e-dev/web';
 
-test('${TITLE}', async ({ app, browser }) => {
-  await app.open('/');
-  appendFileSync(process.env.PORT_URLS!, JSON.stringify({ baseUrl: app.baseUrl, current: await browser.url() }) + '\\n');
+test('${TITLE}', async ({ app, screen }) => {
+  await screen.navigate('/');
+  appendFileSync(process.env.PORT_URLS!, JSON.stringify({ baseUrl: app.baseUrl, current: await screen.url() }) + '\\n');
 });
 `;
 
@@ -42,7 +40,6 @@ const DECLARATION = {
   command: { executable: process.execPath, args: ['server.cjs'], env: { PORT: '{port}' } },
 };
 
-/** The same declaration as a config file, so the worker path re-resolves it from disk. */
 const CONFIG_SOURCE = `import type { E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
@@ -59,18 +56,12 @@ export default {
 } satisfies E2EConfig;
 `;
 
-/** One target per name, every one asking for its own port with the same declaration. */
 function targets(names: readonly string[]): NonNullable<E2EConfig['targets']> {
   return names.map((name) => ({ name, engine: web(), app: DECLARATION })) as unknown as NonNullable<
     E2EConfig['targets']
   >;
 }
 
-/**
- * Asserts one run served every target on a real port of its own and told the
- * test about it: each attempt landed on its fixture's base URL, the ports are
- * distinct, and the report records the same origins.
- */
 function expectAllocatedRun(outcome: RunOutcome, urlsPath: string, names: readonly string[]): void {
   expect(outcome.report.run.errors).toEqual([]);
   expect(outcome.exitCode).toBe(0);
@@ -89,7 +80,7 @@ function expectAllocatedRun(outcome: RunOutcome, urlsPath: string, names: readon
     return port;
   });
   expect(new Set(ports).size).toBe(names.length);
-  expect(outcome.report.run.targets.map((target) => target.baseOrigin).toSorted()).toEqual(
+  expect(outcome.report.run.targets.map((target) => target.baseOrigin).toSorted((a, b) => (a ?? '').localeCompare(b ?? ''))).toEqual(
     ports.map((port) => `http://127.0.0.1:${port}`).toSorted(),
   );
   assertValidReport(outcome.report);
@@ -101,8 +92,6 @@ describe('app port allocation', () => {
   let project: FixtureProject | undefined;
 
   beforeEach(() => {
-    // Outside the project: the worker-path helper creates the project itself,
-    // and both the in-process test body and a worker inherit this env.
     urlsPath = path.join(os.tmpdir(), `e2e-port-urls-${process.pid}-${Date.now()}.json`);
     process.env['PORT_URLS'] = urlsPath;
   });
@@ -126,14 +115,12 @@ describe('app port allocation', () => {
       const options = { appUrl: DECLARATION.url, config: { targets: targets(['web']) }, runOptions: { onEvent } };
       const first = await runExisting(project, options);
       expectAllocatedRun(first, urlsPath, ['web']);
-      // The app command's setup step names the URL on the assigned port, not the declared `:0`.
       const origin = first.report.run.targets[0]!.baseOrigin;
       expect(steps).toEqual([
         { kind: 'app', label: 'target "web" command', url: `${origin}/` },
         { kind: 'app', label: 'target "web" command', url: `${origin}/` },
       ]);
       rmSync(urlsPath);
-      // A second run in the same process allocates again and the app follows.
       expectAllocatedRun(await runExisting(project, options), urlsPath, ['web']);
     },
     120_000,

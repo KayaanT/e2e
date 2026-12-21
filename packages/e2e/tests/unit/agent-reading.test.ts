@@ -1,5 +1,3 @@
-/** The rules `scroll_to` pages by: which node reads a text, within which list, and what counts as the screen moving. */
-
 import { describe, expect, it } from 'vitest';
 import type { SemanticNode } from '@e2e-dev/core/lib/engine/surface';
 import type { RedactedNode } from '@e2e-dev/core/lib/agent/observation';
@@ -10,7 +8,6 @@ function node(id: string, extra: Partial<SemanticNode> = {}): SemanticNode {
   return { ref: { id, revision: 'r1' }, ...extra };
 }
 
-/** The observation's node index over a tree, depth first, as the feed builds it. */
 function indexOf(...roots: SemanticNode[]): { nodes: Map<string, RedactedNode> } {
   const nodes = new Map<string, RedactedNode>();
   const walk = (entry: RedactedNode) => {

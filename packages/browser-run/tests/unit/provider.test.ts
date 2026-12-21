@@ -68,9 +68,12 @@ describe('browserRun', () => {
   });
 
   it.each([401, 403, 500])('surfaces HTTP %s without copying response bodies or retrying creation', async (status) => {
-    const fetch = vi.fn().mockResolvedValue(new Response('synthetic-secret upstream body', { status }));
+    const secret = 'synthetic-secret';
+    const fetch = vi.fn().mockResolvedValue(new Response(`${secret} upstream body`, { status }));
     vi.stubGlobal('fetch', fetch);
-    await expect(browserRun().acquire(context())).rejects.toThrow(`HTTP ${status}`);
+    const acquisition = browserRun().acquire(context());
+    await expect(acquisition).rejects.toThrow(`HTTP ${status}`);
+    await expect(acquisition).rejects.toMatchObject({ message: expect.not.stringContaining(secret) });
     expect(fetch).toHaveBeenCalledOnce();
   });
 
@@ -135,17 +138,6 @@ describe('browserRun', () => {
     expect(await parent.sweep!(context())).toEqual([]);
   });
 
-  it('keeps a failed deletion journaled for a later sweep', async () => {
-    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ sessionId: id }))
-      .mockResolvedValueOnce(new Response(null, { status: 503 })).mockResolvedValueOnce(new Response(null, { status: 404 }));
-
-    vi.stubGlobal('fetch', fetch);
-    const provider = browserRun();
-    await provider.acquire(context());
-    await expect(provider.sweep!(context())).rejects.toThrow('receipts kept for retry');
-    expect(await provider.sweep!(context())).toEqual([id]);
-  });
-
   it('lets the parent sweep an attempt acquired by a process that was killed', async () => {
     const request = context();
 
@@ -193,12 +185,13 @@ it.each([204, 503])('releases a browser after journal failure and preserves both
   const failure = await browserRun().acquire(context()).catch((cause: unknown) => cause);
   expect(fetch).toHaveBeenCalledTimes(2);
   expect(fetch.mock.calls[1]).toEqual([expect.stringContaining(`/${id}`), expect.objectContaining({ method: 'DELETE' })]);
-  if (status === 204) {
-    expect(failure).toMatchObject({ message: expect.stringContaining('session released'), cause: journalError });
-  } else {
-    expect(failure).toBeInstanceOf(AggregateError);
-    expect(failure).toMatchObject({ message: expect.stringContaining(id), errors: [journalError, expect.objectContaining({ message: expect.stringContaining('HTTP 503') })] });
-  }
+  const released = { message: expect.stringContaining('session released'), cause: journalError };
+  const releaseFailed = {
+    message: expect.stringContaining(id),
+    errors: [journalError, expect.objectContaining({ message: expect.stringContaining('HTTP 503') })],
+  };
+  expect(failure).toMatchObject(status === 204 ? released : releaseFailed);
+  expect(failure instanceof AggregateError).toBe(status === 503);
 });
 
 it('sweeps every session concurrently and identifies failures while retaining their receipts', async () => {
@@ -214,6 +207,8 @@ it('sweeps every session concurrently and identifies failures while retaining th
   fetch.mock.calls.forEach(([url], index) => pending[index]!(new Response(null, { status: url.endsWith(id) ? 503 : 204 })));
   await sweeping;
   expect(await journal.outstanding()).toEqual([id]);
+  fetch.mockResolvedValue(new Response(null, { status: 404 }));
+  await expect(browserRun().sweep!(context())).resolves.toEqual([id]);
 });
 
 it.each(['synthetic\nsecret', 'synthetic\r\nsecret', 'synthetic-secret\n'])('rejects tokens containing line breaks before network access %#', async (token) => {

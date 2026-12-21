@@ -1,9 +1,3 @@
-/**
- * Playwright error translation at the engine contract boundary: what the
- * runner is allowed to retry, what it must surface, and what must pass through
- * untouched because it is already classified.
- */
-
 import { describe, expect, it } from 'vitest';
 import { EngineError } from '@e2e-dev/core/engine';
 import { ConfigurationError, TestError } from '@e2e-dev/core/engine';
@@ -16,7 +10,6 @@ function pwTimeout(text: string): Error {
   return error;
 }
 
-/** A runner error the way it arrives from a copy of `e2e` this module never imported. */
 function foreignTestError(code: string): Error {
   const error = new Error(code);
   error.name = 'TestError';
@@ -85,7 +78,7 @@ describe('translatePwError', () => {
     ]) {
       const error = translatePwError(new Error(text), 'evaluate');
       expect(error).toBeInstanceOf(EngineError);
-      expect((error as EngineError).code).toBe('ENGINE_FAILURE');
+      expect(error).toMatchObject({ code: 'ENGINE_FAILURE' });
     }
   });
 });
@@ -185,7 +178,6 @@ describe('staleOr', () => {
 describe('pageScriptFailure', () => {
   const pageError = new Error('locator.evaluateAll: TypeError: Map is not a constructor');
 
-  /** A page whose `:root` answers the utility-world count with `counts` in turn and fails the main-world evaluate. */
   function probedPage(counts: readonly boolean[]): Page {
     let call = 0;
     const root = {

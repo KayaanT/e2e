@@ -1,20 +1,22 @@
 import { describe, expect, it } from 'vitest';
 
-import { redactParams, validateActOptions, validateParams } from '@e2e-dev/core/lib/agent/act-validation';
+import { redactParams, validateActOptions, validateParams, validateVerdict } from '@e2e-dev/core/lib/agent/act-validation';
+import { AgentError, isAgentError } from '@e2e-dev/core/lib/agent/error';
 import { templateParams } from '@e2e-dev/core/lib/cache/template';
 import { unique } from '@e2e-dev/core/lib/params';
+import { credentials, secrets, setSecretRegistry, type RegisteredSecret, type SecretRegistry } from '@e2e-dev/core/lib/secrets';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 
 describe('validateActOptions', () => {
   it('accepts the options bag and an absent one', () => {
-    expect(() => validateActOptions(undefined, 0)).not.toThrow();
+    expect(() => validateActOptions(undefined)).not.toThrow();
     expect(() =>
-      validateActOptions({ params: { plan: 'pro' }, timeout: 1_000, maxSteps: 3, maxModelCalls: 4 }, 0),
+      validateActOptions({ params: { plan: 'pro' }, timeout: 1_000, maxSteps: 3, maxModelCalls: 4 }),
     ).not.toThrow();
   });
 
   it('names the move for the pre-0.8 act(instruction, params) call', () => {
-    expect(() => validateActOptions({ name: 'Ada', email: 'ada@example.test' } as never, 0)).toThrow(
+    expect(() => validateActOptions({ name: 'Ada', email: 'ada@example.test' } as never)).toThrow(
       expect.objectContaining({
         code: 'INVALID_ARGUMENT',
         message:
@@ -24,23 +26,102 @@ describe('validateActOptions', () => {
   });
 
   it('takes an onAction function and refuses any other value', () => {
-    expect(() => validateActOptions({ onAction: () => undefined }, 0)).not.toThrow();
-    expect(() => validateActOptions({ onAction: 'screenshot' } as never, 0)).toThrow('options.onAction must be a function');
+    expect(() => validateActOptions({ onAction: () => undefined })).not.toThrow();
+    expect(() => validateActOptions({ onAction: 'screenshot' } as never)).toThrow('options.onAction must be a function');
   });
 
   it('takes an onBeforeAction function and refuses any other value', () => {
-    expect(() => validateActOptions({ onBeforeAction: async () => undefined }, 0)).not.toThrow();
-    expect(() => validateActOptions({ onBeforeAction: 'screenshot' } as never, 0)).toThrow('options.onBeforeAction must be a function');
+    expect(() => validateActOptions({ onBeforeAction: async () => undefined })).not.toThrow();
+    expect(() => validateActOptions({ onBeforeAction: 'screenshot' } as never)).toThrow('options.onBeforeAction must be a function');
   });
 
   it('names schema and vision as capabilities act does not have', () => {
-    expect(() => validateActOptions({ schema: {} } as never, 0)).toThrow(
-      expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringMatching(/options\.schema/) }),
+    expect(() => validateActOptions({ schema: {} } as never)).toThrow(
+      expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', message: 'agent.act takes no schema option: use agent.extract for structured output' }),
     );
-    expect(() => validateActOptions({ vision: false } as never, 0)).toThrow(
+    expect(() => validateActOptions({ vision: false } as never)).toThrow(
       expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringMatching(/takes no vision option/) }),
     );
-    expect(() => validateActOptions({ vision: true } as never, 0)).toThrow(ConfigurationError);
+    expect(() => validateActOptions({ vision: true } as never)).toThrow(ConfigurationError);
+  });
+});
+
+describe('validateParams', () => {
+  it('accepts an object reached by two paths, and refuses only a real cycle', () => {
+    const address = { street: '1 Main St', city: 'Springfield' };
+    const { projected } = validateParams({ billing: address, shipping: address, tags: [address, address] }, 'agent.act');
+    expect(projected).toEqual({ billing: address, shipping: address, tags: [address, address] });
+    const loop: Record<string, unknown> = {};
+    loop.self = { loop };
+    expect(() => validateParams(loop as never, 'agent.act')).toThrow('agent.act params contains a cycle');
+  });
+
+  it('stops a shared DAG that expands past the size limit before it builds the copies', () => {
+    let shared: unknown = 'x';
+    for (let level = 0; level < 30; level += 1) shared = [shared, shared];
+    expect(() => validateParams({ shared } as never, 'agent.act')).toThrow(
+      expect.objectContaining({ code: 'INVALID_ARGUMENT', message: 'agent.act params exceed 65536 canonical bytes' }),
+    );
+  });
+
+  it('stops a large array shared many times before it copies it past the size limit', () => {
+    const row = Array.from({ length: 20_000 }, () => 0);
+    expect(() => validateParams({ grid: Array.from({ length: 30_000 }, () => row) } as never, 'agent.act')).toThrow(
+      expect.objectContaining({ code: 'INVALID_ARGUMENT', message: 'agent.act params exceed 65536 canonical bytes' }),
+    );
+  });
+
+  it('stops a long string or key shared many times before JSON writes out every copy', () => {
+    let text: unknown = 'x'.repeat(65_536 / 4);
+    let keyed: unknown = { ['k'.repeat(65_536 / 4)]: 0 };
+    for (let level = 0; level < 14; level += 1) {
+      text = [text, text];
+      keyed = [keyed, keyed];
+    }
+    for (const shared of [text, keyed]) {
+      expect(() => validateParams({ shared } as never, 'agent.act')).toThrow(
+        expect.objectContaining({ code: 'INVALID_ARGUMENT', message: 'agent.act params exceed 65536 canonical bytes' }),
+      );
+    }
+  });
+
+  it('stops a sparse array before JSON writes out its holes', () => {
+    const slots: unknown[] = [];
+    slots.length = 1_000_000_000;
+    expect(() => validateParams({ slots } as never, 'agent.act')).toThrow(
+      expect.objectContaining({ code: 'INVALID_ARGUMENT', message: 'agent.act params exceed 65536 canonical bytes' }),
+    );
+  });
+
+  it('names an undefined value as the problem however many there are', () => {
+    const params = Object.fromEntries(Array.from({ length: 70_000 }, (_, index) => [`k${String(index)}`, undefined]));
+    expect(() => validateParams(params as never, 'agent.act')).toThrow('must be JSON-safe');
+  });
+
+  it('validates every secret occurrence before deduplication so a credential handle cannot mask a secrets.get() collision', () => {
+    const acctPassword: RegisteredSecret = { name: 'acct.password', purpose: 'password' };
+    const apiKey: RegisteredSecret = { name: 'apiKey', purpose: 'generic-secret' };
+    const store: SecretRegistry = {
+      credentials: new Map([['acct', { name: 'acct', username: 'ada', password: acctPassword }]]),
+      secrets: new Map([[apiKey.name, apiKey]]),
+      allSecrets: new Map([[acctPassword.name, acctPassword], [apiKey.name, apiKey]]),
+    };
+    setSecretRegistry(store);
+    try {
+      const password = credentials.user('acct').password;
+      const missingRef = secrets.get('acct.password');
+      const expectedError = expect.objectContaining({
+        code: 'SECRET_UNAVAILABLE',
+        message: expect.stringContaining('credential "acct"\'s password is credentials.user("acct").password'),
+      });
+      expect(() => validateParams({ ref: missingRef, password }, 'agent.act', store)).toThrow(expectedError);
+      expect(() => validateParams({ password, ref: missingRef }, 'agent.act', store)).toThrow(expectedError);
+
+      const valid = validateParams({ a: secrets.get('apiKey'), b: secrets.get('apiKey') }, 'agent.act', store);
+      expect([...valid.secrets.keys()]).toEqual(['apiKey']);
+    } finally {
+      setSecretRegistry(undefined);
+    }
   });
 });
 
@@ -81,5 +162,27 @@ describe('redactParams', () => {
         message: 'agent.act params has two keys that read "id <secret:probe>" once secret values are redacted; a key cannot be told apart by a secret',
       }),
     );
+  });
+});
+
+describe('agent error codes', () => {
+  const inherited = ['constructor', 'toString', '__proto__'];
+
+  it.each(inherited)('refuses %s as a verdict errorCode', (errorCode) => {
+    expect(() => validateVerdict({ status: 'failed', summary: 'no', errorCode }, 'custom', (text) => text)).toThrow(
+      `unknown errorCode ${JSON.stringify(errorCode)}`,
+    );
+  });
+
+  it.each(inherited)('does not take an error coded %s for an agent error', (code) => {
+    expect(isAgentError(Object.assign(new AgentError('ACTION_FAILED', 'x'), { code }))).toBe(false);
+  });
+
+  it('accepts a code from the table', () => {
+    expect(validateVerdict({ status: 'failed', summary: 'no', errorCode: 'ACTION_FAILED' }, 'custom', (text) => text)).toEqual({
+      status: 'failed',
+      summary: 'no',
+      errorCode: 'ACTION_FAILED',
+    });
   });
 });

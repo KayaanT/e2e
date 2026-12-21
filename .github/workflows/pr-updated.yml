@@ -1,0 +1,28 @@
+name: pr-updated
+
+# Marks changes that affect PR policy or review readiness. GitHub still emits
+# workflow_run/completed when this job skips. pr-triage ignores skipped
+# markers from same-repo PRs. GitHub already suppresses label events generated
+# by its GITHUB_TOKEN. The filter also covers labels from people and other apps.
+on:
+  pull_request:
+    types: [edited, labeled, unlabeled, converted_to_draft]
+
+permissions: {}
+
+jobs:
+  updated:
+    # Takeover changes the policy and its announcement in both directions.
+    # Changes to needs:compliance trigger another policy check.
+    # Adding either review label can leave a draft or blocked PR marked ready.
+    if: >-
+      ${{ github.event.action == 'edited' || github.event.action == 'converted_to_draft'
+          || github.event.label.name == 'maintainer takeover'
+          || github.event.label.name == 'needs:compliance'
+          || (github.event.action == 'labeled'
+              && (github.event.label.name == 'needs:maintainer-decision'
+                  || github.event.label.name == 'Ready for Human Review')) }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - run: 'true'

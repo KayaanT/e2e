@@ -1,9 +1,3 @@
-/**
- * An assertion poll's readings as one event: how many rounds it read, and,
- * when the reading changed or the poll gave up, the readings in order, so a
- * wrong expectation reads differently from a race.
- */
-
 import { describe, expect, it } from 'vitest';
 import { SampleHistory } from '@e2e-dev/core/lib/expect/samples';
 

@@ -23,12 +23,16 @@ concurrency:
 jobs:
   resolve:
     if: ${{ github.repository == 'e2e-inc/e2e' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       version: ${{ steps.resolve.outputs.version }}
     steps:
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/actions/node
+          persist-credentials: false
+      - uses: ./.github/actions/node
         with:
           node-version: 26
       - name: Resolve the driver once
@@ -82,7 +86,7 @@ jobs:
   summary:
     if: ${{ always() }}
     needs: [resolve, spec, benchmark, mobile, examples, agent]
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Suite results

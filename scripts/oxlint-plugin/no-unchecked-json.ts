@@ -1,6 +1,5 @@
 import { defineRule, type ESTree, type Scope } from '@oxlint/plugins';
 
-/** The expression under parentheses, `await`, `!`, `satisfies`, and optional chaining. */
 function unwrap(expression: ESTree.Expression): ESTree.Expression {
   let current = expression;
   while (true) {
@@ -12,7 +11,6 @@ function unwrap(expression: ESTree.Expression): ESTree.Expression {
   }
 }
 
-/** True for a call of `<object>.<name>(...)`. */
 function isMethodCall(node: ESTree.Expression, name: string): node is ESTree.CallExpression & { callee: ESTree.MemberExpression } {
   return (
     node.type === 'CallExpression' &&
@@ -23,11 +21,6 @@ function isMethodCall(node: ESTree.Expression, name: string): node is ESTree.Cal
   );
 }
 
-/**
- * True for parsed JSON, typed `any`: `JSON.parse(...)`, `x.json()`, and
- * `x.json()` through `.catch(...)` or `.then((r) => r.json())`. A `.json(body)`
- * call builds a response rather than reading one.
- */
 function isJson(expression: ESTree.Expression): boolean {
   const node = unwrap(expression);
   if (isMethodCall(node, 'parse')) return node.callee.object.type === 'Identifier' && node.callee.object.name === 'JSON';
@@ -39,7 +32,6 @@ function isJson(expression: ESTree.Expression): boolean {
   return isMethodCall(node, 'json') && node.arguments.length === 0;
 }
 
-/** True for `unknown`, or a promise of it: the only honest types for unparsed JSON. */
 function isUnknown(type: ESTree.TSType | undefined): boolean {
   if (type === undefined) return false;
   if (type.type === 'TSUnknownKeyword') return true;
@@ -49,7 +41,6 @@ function isUnknown(type: ESTree.TSType | undefined): boolean {
   return params?.length === 1 && params[0]?.type === 'TSUnknownKeyword';
 }
 
-/** The type the binding `name` was declared with, looked up from `scope` outward. */
 function declaredType(scope: Scope | null, name: string): ESTree.TSType | undefined {
   for (let current = scope; current !== null; current = current.upper) {
     const binding = current.set.get(name)?.defs[0]?.name;
@@ -58,7 +49,6 @@ function declaredType(scope: Scope | null, name: string): ESTree.TSType | undefi
   return undefined;
 }
 
-/** The function a `return` inside `node` returns from. */
 function enclosingFunction(node: ESTree.Node): ESTree.Function | ESTree.ArrowFunctionExpression | undefined {
   for (let current: ESTree.Node | null = node.parent; current !== null; current = current.parent) {
     if (current.type === 'FunctionDeclaration' || current.type === 'FunctionExpression' || current.type === 'ArrowFunctionExpression') {
@@ -68,13 +58,11 @@ function enclosingFunction(node: ESTree.Node): ESTree.Function | ESTree.ArrowFun
   return undefined;
 }
 
-/** True for a function passed inline to a call, such as `.then((r) => r.json())`, which the call's own landing site types. */
 function isCallback(fn: ESTree.Function | ESTree.ArrowFunctionExpression): boolean {
   const { parent } = fn;
   return (parent.type === 'CallExpression' || parent.type === 'NewExpression') && parent.arguments.some((argument) => argument === fn);
 }
 
-/** Requires parsed JSON to be typed `unknown` wherever it lands, so it is parsed or narrowed before use. */
 export const noUncheckedJson = defineRule({
   meta: {
     type: 'problem',

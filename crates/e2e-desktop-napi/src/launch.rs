@@ -5,7 +5,7 @@
 
 use crate::failure::{Failure, Outcome, codes};
 use objc2::rc::Retained;
-use objc2_app_kit::{NSRunningApplication, NSWorkspace};
+use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace};
 use objc2_foundation::{NSDictionary, NSString, NSURL};
 use serde::Serialize;
 use std::io::Read;
@@ -101,6 +101,78 @@ fn installed(target: &str) -> Option<Retained<NSURL>> {
     Some(NSURL::fileURLWithPath(&path))
 }
 
+/// The bundle a launch or a look for running copies means, and its bundle id: a `.app` path as it is, else an installed
+/// app by bundle id or name.
+fn resolve(path: Option<&str>, target: Option<&str>) -> Outcome<(String, String)> {
+    let url = match (path, target) {
+        (Some(path), _) => {
+            if !Path::new(path).join("Contents/Info.plist").exists() {
+                return Err(Failure::refused(codes::APP_NOT_FOUND, format!("{path} is not an app bundle")));
+            }
+            NSURL::fileURLWithPath(&NSString::from_str(path))
+        }
+        (None, Some(target)) => {
+            installed(target).ok_or_else(|| Failure::refused(codes::APP_NOT_FOUND, format!("no installed app has the name or bundle id \"{target}\"")))?
+        }
+        (None, None) => return Err(Failure::refused(codes::INVALID_ARGS, "a launch needs a bundle path or a bundle id")),
+    };
+    let bundle = url.path().map(|path| path.to_string()).ok_or_else(|| Failure::refused(codes::APP_NOT_FOUND, "the app has no path on disk"))?;
+    let bundle_id = bundle_id_of(&url).ok_or_else(|| Failure::refused(codes::APP_NOT_FOUND, format!("{bundle} declares no CFBundleIdentifier")))?;
+    Ok((bundle, bundle_id))
+}
+
+/// A copy of an app that runs now, which a session may attach to.
+#[derive(Serialize)]
+pub struct RunningCopy {
+    pub pid: i32,
+    pub app: String,
+    pub bundle_id: String,
+    /// When the process started, in microseconds since the epoch: it tells the process from a later one the OS gives
+    /// the same id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started: Option<f64>,
+    /// The app is the active one, in front of every other.
+    pub active: bool,
+}
+
+/// The copies of an app that run now. For a `.app` path, only copies started from that bundle, so a copy of another
+/// build with the same bundle id is not taken; for a bundle id or a name, every copy of that bundle id. A copy that
+/// is quitting, or whose start time cannot be read, or that quit while it was read, is left out, and so is a copy an e2e
+/// run launched, or one that cannot be told from such a copy.
+pub fn running(path: Option<&str>, target: Option<&str>) -> Outcome<Vec<RunningCopy>> {
+    let (bundle, bundle_id) = resolve(path, target)?;
+    let wanted = path.map(|_| std::fs::canonicalize(&bundle).unwrap_or_else(|_| bundle.clone().into()));
+    let mut copies = Vec::new();
+    for app in NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(&bundle_id)).iter() {
+        if app.isTerminated() {
+            continue;
+        }
+        if let Some(wanted) = &wanted {
+            let Some(at) = app.bundleURL().and_then(|url| url.path()).map(|path| path.to_string()) else { continue };
+            if std::fs::canonicalize(&at).unwrap_or_else(|_| at.into()) != *wanted {
+                continue;
+            }
+        }
+        let pid = app.processIdentifier();
+        let Some(started) = crate::process::started(pid) else { continue };
+        // A copy an e2e run launched is that run's, which its end or a later sweep quits; one that cannot be read may be.
+        if crate::process::launched_by_engine(pid) != Some(false) {
+            continue;
+        }
+        // The copy may have quit between the listing and the read, and its process id gone to another process: the start time is
+        // that copy's only while the id still names a live copy of the bundle.
+        let still = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+            .is_some_and(|now| !now.isTerminated() && now.bundleIdentifier().is_some_and(|id| id.to_string() == bundle_id));
+        if !still {
+            continue;
+        }
+        let name = app.localizedName().map(|name| name.to_string());
+        let app_name = name.unwrap_or_else(|| Path::new(&bundle).file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default());
+        copies.push(RunningCopy { pid, app: app_name, bundle_id: bundle_id.clone(), started: Some(started as f64), active: app.isActive() });
+    }
+    Ok(copies)
+}
+
 /// The process ids of an app's copies running now.
 pub fn running_copies(bundle_id: &str) -> Vec<i32> {
     NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(bundle_id)).iter().map(|app| app.processIdentifier()).collect()
@@ -151,20 +223,7 @@ fn hidden_by(signature: &str) -> bool {
 pub fn launch(request: LaunchRequest) -> Outcome<Launched> {
     let started = request.asked;
     let run = crate::input::TypingRun::start(request.input_id);
-    let url = match (&request.path, &request.bundle_id) {
-        (Some(path), _) => {
-            if !Path::new(path).join("Contents/Info.plist").exists() {
-                return Err(Failure::refused(codes::APP_NOT_FOUND, format!("{path} is not an app bundle")));
-            }
-            NSURL::fileURLWithPath(&NSString::from_str(path))
-        }
-        (None, Some(target)) => {
-            installed(target).ok_or_else(|| Failure::refused(codes::APP_NOT_FOUND, format!("no installed app has the name or bundle id \"{target}\"")))?
-        }
-        (None, None) => return Err(Failure::refused(codes::INVALID_ARGS, "a launch needs a bundle path or a bundle id")),
-    };
-    let bundle = url.path().map(|path| path.to_string()).ok_or_else(|| Failure::refused(codes::APP_NOT_FOUND, "the app has no path on disk"))?;
-    let bundle_id = bundle_id_of(&url).ok_or_else(|| Failure::refused(codes::APP_NOT_FOUND, format!("{bundle} declares no CFBundleIdentifier")))?;
+    let (bundle, bundle_id) = resolve(request.path.as_deref(), request.bundle_id.as_deref())?;
     let before = running_copies(&bundle_id);
     let token = request.token.clone();
 
@@ -193,8 +252,10 @@ pub fn launch(request: LaunchRequest) -> Outcome<Launched> {
                 if let Some(mut pipe) = child.stderr.take() {
                     let _ = pipe.read_to_string(&mut stderr);
                 }
+                // The copies that ran before: an app that always runs, such as Finder, refuses a second copy, and the caller
+                // then says to attach to the one that runs.
                 return Err(Failure::refused(codes::ACTION_FAILED, format!("open could not start {bundle}: {}", stderr.trim()))
-                    .with_details(serde_json::json!({ "kind": "not_started" })));
+                    .with_details(serde_json::json!({ "kind": "not_started", "running_before": before })));
             }
             Ok(None) if started.elapsed() >= request.timeout => {
                 let _ = child.kill();
@@ -226,11 +287,128 @@ pub fn launch(request: LaunchRequest) -> Outcome<Launched> {
     }
 }
 
+/// What `reopen` came to.
+#[derive(Serialize)]
+pub struct Reopened {
+    /// Whether the reopen event was sent: not when the app had a window already.
+    pub sent: bool,
+    /// Whether the app shows a window now, within the time the call had.
+    pub window: bool,
+}
+
+/// How long `reopen` waits for the window the event opens, at most.
+const REOPEN_WINDOW_WAIT: Duration = Duration::from_secs(3);
+
+/// Whether the app lists a window now.
+fn has_window(pid: i32) -> Outcome<bool> {
+    crate::windows::list(pid).map(|windows| !windows.is_empty())
+}
+
+/// Sends a running app that shows no window the reopen event (`kAEReopenApplication`), as a click on its Dock icon does,
+/// and waits for the window it opens: Finder opens one, and so do most apps that run on with their last window closed.
+/// The event goes through LaunchServices with `open -g -b`, which leaves the app in the background and the user's front
+/// app in front, and which needs no Automation permission, as an Apple Event this process sent itself would. LaunchServices
+/// takes the app by bundle id, so the event is sent only while `pid` is the one copy of its bundle that runs: with two it
+/// could reach the other. An app with a window already gets nothing. A menu bar app may open no window, which is no
+/// failure: `window` says what the app did. A call cancelled through `input_id`, or past `deadline`, before the event goes
+/// sends none.
+pub fn reopen(pid: i32, started: Option<u64>, input_id: Option<u32>, deadline: Instant) -> Outcome<Reopened> {
+    let run = crate::input::TypingRun::start(input_id);
+    // The id may now name a later process the OS gave it: that one, of whatever app, is never sent the event.
+    let same_copy = || match started {
+        Some(started) if crate::process::started(pid) != Some(started) => {
+            Err(Failure::refused(codes::APP_NOT_FOUND, format!("process {pid} is no longer the copy the session attached to")))
+        }
+        _ => Ok(()),
+    };
+    let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+        .filter(|app| !app.isTerminated())
+        .ok_or_else(|| Failure::refused(codes::APP_NOT_FOUND, format!("no app runs as process {pid}")))?;
+    let bundle_id = app
+        .bundleIdentifier()
+        .map(|id| id.to_string())
+        .ok_or_else(|| Failure::refused(codes::ACTION_NOT_SUPPORTED, format!("process {pid} has no bundle id to reopen it by")))?;
+    same_copy()?;
+    // A list that fails says nothing about the windows, and an app that has one needs no event.
+    if has_window(pid)? {
+        return Ok(Reopened { sent: false, window: true });
+    }
+    let copies: Vec<i32> = NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(&bundle_id))
+        .iter()
+        .filter(|copy| !copy.isTerminated())
+        .map(|copy| copy.processIdentifier())
+        .collect();
+    if copies != [pid] {
+        return Err(Failure::refused(
+            codes::ACTION_NOT_SUPPORTED,
+            format!("{} copies of {bundle_id} run, and the reopen event names the app by its bundle id, so it could reach another copy", copies.len()),
+        ));
+    }
+    // The window read and the lookups above take time: an open the caller gave up on sends the app nothing.
+    if run.cancelled() || Instant::now() >= deadline {
+        return Err(Failure::refused(codes::TIMEOUT, format!("the reopen of {bundle_id} was given up before open ran")));
+    }
+    same_copy()?;
+    // With no environment of this process: should the app quit before the event goes, `open` starts it again, and that copy
+    // must not get the run's variables.
+    let mut child = Command::new("/usr/bin/open")
+        .env_clear()
+        .arg("-g")
+        .arg("-b")
+        .arg(&bundle_id)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| Failure::refused(codes::INTERNAL, format!("could not run open: {error}")))?;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => {
+                let mut stderr = String::new();
+                if let Some(mut pipe) = child.stderr.take() {
+                    let _ = pipe.read_to_string(&mut stderr);
+                }
+                return Err(Failure::refused(codes::ACTION_FAILED, format!("open could not reopen {bundle_id}: {}", stderr.trim())));
+            }
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Failure::unconfirmed(codes::TIMEOUT, format!("reopening {bundle_id} did not finish in time")));
+            }
+            Ok(None) => sleep(Duration::from_millis(10)),
+            Err(error) => return Err(Failure::unconfirmed(codes::INTERNAL, format!("open failed: {error}"))),
+        }
+    }
+    let wait_until = deadline.min(Instant::now() + REOPEN_WINDOW_WAIT);
+    loop {
+        // A list that fails while the app opens its window is read again.
+        if has_window(pid).unwrap_or(false) {
+            return Ok(Reopened { sent: true, window: true });
+        }
+        if Instant::now() >= wait_until {
+            return Ok(Reopened { sent: true, window: false });
+        }
+        sleep(Duration::from_millis(50));
+    }
+}
+
 /// The failure of a launch none of whose new processes carries its token, with the copies that ran before it: the
 /// caller reads them from `running_before` to say a running copy may have taken the launch.
 fn unclaimed(bundle: &str, before: &[i32]) -> Failure {
     Failure::unconfirmed(codes::TIMEOUT, format!("{bundle} was opened, but no new process carries this launch's token"))
         .with_details(serde_json::json!({ "kind": "unclaimed", "running_before": before }))
+}
+
+/// Whether the app shows in the Dock; `None` when no app runs as `pid`. One that does not is an accessory, such as a
+/// menu bar app, which may run with no window at all.
+pub fn in_dock(pid: i32) -> Option<bool> {
+    NSRunningApplication::runningApplicationWithProcessIdentifier(pid).map(|app| app.activationPolicy() == NSApplicationActivationPolicy::Regular)
+}
+
+/// The bundle id of the app running as `pid`; `None` when no app runs as `pid` or it declares none.
+pub fn bundle_id(pid: i32) -> Option<String> {
+    NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?.bundleIdentifier().map(|id| id.to_string())
 }
 
 fn launched(pid: i32, bundle: &str, bundle_id: &str, running_before: Vec<i32>) -> Launched {

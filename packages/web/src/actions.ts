@@ -1,9 +1,10 @@
-/** Locator action dispatch for the Playwright engine. */
-
-import type { ElementHandle, Page } from 'playwright-core';
-import { Deadline, EngineError, pollCondition, TestError, type KeyModifier, type LocatorAction, type NodeRef, type PointerAction, type ViewportPoint } from '@e2e-dev/core/engine';
+import type { ElementHandle, JSHandle, Page } from 'playwright-core';
+import { Deadline, EngineError, pollCondition, TestError, type KeyModifier, type LocatorAction, type NodeRef, type PointerAction, type SelectOption, type ViewportPoint } from '@e2e-dev/core/engine';
 import {
   asActionable,
+  describe,
+  dispatchedInput,
+  invalidState,
   isClassified,
   isNavigationRace,
   isPwTimeout,
@@ -13,7 +14,7 @@ import {
   performElementSwipe,
   performPointDrag,
   performPointerDrag,
-  performViewportSwipe,
+  performPointSwipe,
   POST_DISPATCH_PATTERN,
   statPath,
   translatePwError,
@@ -23,54 +24,141 @@ import {
 import type { ConnectionBudget } from './operation-budget.ts';
 import { scrollToEdge } from './scroll-to.ts';
 
-/** How long a long press holds the button when the action names no duration. */
 const DEFAULT_LONG_PRESS_MS = 500;
 
-/** The keys a click holds, as Playwright's `modifiers` takes them; the contract spells them the same. */
 function heldKeys(action: Extract<LocatorAction, { kind: 'tap' | 'doubleTap' | 'secondaryTap' | 'multiTap' }>): { modifiers?: KeyModifier[] } {
   return action.modifiers === undefined ? {} : { modifiers: [...action.modifiers] };
 }
 
-/** Playwright's words for an element handle whose element left the DOM. */
 const DETACHED_PATTERN = /element (is |was )?(detached|not attached)/i;
 
-/**
- * Sets a checkbox, switch, or radio to `checked` with one click, as
- * Playwright's `check` does, apart from the reads after the click. Playwright
- * reads the state once; here it is polled until the operation's deadline, so
- * a control that commits its new state after an await or a timer passes, and
- * one that never changes fails at the deadline. A control that is gone by
- * the first read (an app that swaps a picked radio for its selected view, or
- * navigates on change) took the click, so the action is done, where
- * Playwright reports it detached as if the click never happened. One that
- * goes later, still in its old state, may have been replaced for any reason,
- * so it fails rather than passing on a click the app rejected. Whatever took
- * its place is not read: the next observation or assertion shows it, as it
- * does after a tap.
- * The reads and the click share one element, so the state before and after
- * the click is one control's.
- */
+const TARGET_CLOSED_PATTERN = /Target page, context or browser has been closed|(?:Target|Page) closed/i;
+
+const CLOSE_EVENT_WAIT_MS = 1000;
+
+export async function closedUnder(page: Page, cause: unknown, timeoutMs: number, signal: AbortSignal, frameGone = false): Promise<boolean> {
+  if (!page.isClosed() && !signal.aborted) {
+    let waitForClose = TARGET_CLOSED_PATTERN.test(message(cause));
+    if (!waitForClose && frameGone) {
+      try {
+        await page.evaluate(() => 0);
+        return false;
+      } catch (probeCause) {
+        waitForClose = TARGET_CLOSED_PATTERN.test(message(probeCause));
+      }
+    }
+    if (!page.isClosed() && !signal.aborted && waitForClose) {
+      await new Promise<void>((resolve) => {
+        const done = (): void => {
+          clearTimeout(timer);
+          page.off('close', done);
+          signal.removeEventListener('abort', done);
+          resolve();
+        };
+        const timer = setTimeout(done, Math.min(Math.max(1, timeoutMs), CLOSE_EVENT_WAIT_MS));
+        page.once('close', done);
+        signal.addEventListener('abort', done, { once: true });
+      });
+    }
+  }
+
+  if (!page.isClosed()) return false;
+
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  return page.context().browser()?.isConnected() !== false;
+}
+
+const ARIA_ROLES = [
+  'alert', 'alertdialog', 'application', 'article', 'banner', 'blockquote', 'button', 'caption', 'cell', 'checkbox',
+  'code', 'columnheader', 'combobox', 'complementary', 'contentinfo', 'definition', 'deletion', 'dialog', 'directory',
+  'document', 'emphasis', 'feed', 'figure', 'form', 'generic', 'grid', 'gridcell', 'group', 'heading', 'img',
+  'insertion', 'link', 'list', 'listbox', 'listitem', 'log', 'main', 'mark', 'marquee', 'math', 'menu', 'menubar',
+  'menuitem', 'menuitemcheckbox', 'menuitemradio', 'meter', 'navigation', 'none', 'note', 'option', 'paragraph',
+  'presentation', 'progressbar', 'radio', 'radiogroup', 'region', 'row', 'rowgroup', 'rowheader', 'scrollbar',
+  'search', 'searchbox', 'separator', 'slider', 'spinbutton', 'status', 'strong', 'subscript', 'superscript', 'switch',
+  'tab', 'table', 'tablist', 'tabpanel', 'term', 'textbox', 'time', 'timer', 'toolbar', 'tooltip', 'tree', 'treegrid',
+  'treeitem',
+];
+
 async function setChecked(target: ActionTarget, checked: boolean, operation: ConnectionBudget): Promise<void> {
   const deadline = new Deadline(operation.timeoutMs);
-  // Playwright reads a timeout of 0 as no timeout at all.
   const remaining = (): number => Math.max(1, deadline.remaining());
-  const element =
+  const element: ElementHandle<Element> =
     target.kind === 'element' ? target.element : await target.locator.elementHandle({ timeout: operation.timeoutMs });
   const verb = checked ? 'check' : 'uncheck';
+  let control: JSHandle<Element> | undefined;
+  let watch: JSHandle<ChangeWatch | null> | undefined;
+  let settled = false;
   try {
-    if ((await element.isChecked()) === checked) return;
-    const radio = checked ? undefined : await radioKind(element);
-    if (radio === 'native') {
+    const resolved = await element.evaluateHandle(checkControl, ARIA_ROLES);
+    control = resolved;
+    const read = async (): Promise<{ readonly checked: boolean; readonly radio: RadioKind; readonly native: boolean }> => {
+      const state = await resolved.evaluate(checkedState, ARIA_ROLES);
+      if (state === 'detached') throw new EngineError('NODE_STALE', `${verb}: element is not attached to the DOM`, { retryable: true });
+      if (state === 'uncheckable') throw new EngineError('NOT_ACTIONABLE', `${verb}: Not a checkbox or radio button`, { retryable: false });
+      return state;
+    };
+
+    const initial = await read();
+    if (initial.checked === checked) return;
+
+    if (!checked && initial.radio === 'native') {
       throw new EngineError('NOT_ACTIONABLE', 'uncheck cannot clear a radio button; select another radio in its group', {
         retryable: false,
       });
     }
-    await clickControl({ kind: 'element', element }, verb, { timeout: remaining(), signal: operation.signal });
-    const hint = radio === 'aria' ? '; a radio usually clears only when another radio in its group is selected' : '';
+
+    const frame = await element.ownerFrame();
+    if (frame === null) throw invalidState('element is detached from every frame');
+    const page = frame.page();
+    const inChildFrame = frame !== page.mainFrame();
+    let report: Promise<boolean | null>;
+    if (initial.native) {
+      watch = await resolved.evaluateHandle(watchChange, remaining());
+      report = watch
+        .evaluate((entry) => (entry === null ? null : entry.promise))
+        .then(
+          (value) => {
+            settled = true;
+            return value;
+          },
+          () => {
+            settled = true;
+            return null;
+          },
+        );
+    } else {
+      settled = true;
+      report = Promise.resolve(null);
+    }
+    const hint = !checked && initial.radio === 'aria' ? '; a radio usually clears only when another radio in its group is selected' : '';
     const unchanged = (detail = ''): EngineError =>
       new EngineError('NOT_ACTIONABLE', `${verb} clicked the control but its checked state did not change${detail}${hint}`, {
         retryable: false,
       });
+    const pageClosed = (cause: unknown, frameGone = false): Promise<boolean> =>
+      closedUnder(page, cause, remaining(), operation.signal, frameGone);
+    const closedOutcome = async (cause: unknown): Promise<void> => {
+      const reported = await report;
+      if (reported === checked) return;
+      if (reported === !checked) throw unchanged(' before its page closed');
+      throw new EngineError('NOT_ACTIONABLE', `${verb} clicked the control, but its page closed before its checked state could be read${hint}`, {
+        retryable: false,
+        cause,
+      });
+    };
+    try {
+      await clickControl({ kind: 'element', element }, verb, { timeout: remaining(), signal: operation.signal, trial: true });
+      if ((await read()).checked === checked) return;
+      await clickControl({ kind: 'element', element }, verb, { timeout: remaining(), signal: operation.signal });
+    } catch (cause) {
+      if (!dispatchedInput(cause) || !(await pageClosed(cause))) throw cause;
+
+      await closedOutcome(cause);
+      return;
+    }
+
     let firstRead = true;
     await pollCondition({
       deadline,
@@ -80,8 +168,14 @@ async function setChecked(target: ActionTarget, checked: boolean, operation: Con
         const first = firstRead;
         firstRead = false;
         try {
-          return (await element.isChecked()) === checked;
+          return (await read()).checked === checked;
         } catch (cause) {
+          if (await pageClosed(cause, first && inChildFrame && isNavigationRace(cause))) {
+            if (!first) throw unchanged(' before its page closed');
+
+            await closedOutcome(cause);
+            return true;
+          }
           if (!DETACHED_PATTERN.test(message(cause)) && !isNavigationRace(cause)) throw cause;
           if (first) return true;
           throw unchanged(' before the control was replaced');
@@ -90,27 +184,94 @@ async function setChecked(target: ActionTarget, checked: boolean, operation: Con
       onTimeout: () => unchanged(),
     });
   } finally {
+    if (watch !== undefined) {
+      const handle = watch;
+      if (settled) {
+        void handle.dispose().catch(() => undefined);
+      } else {
+        void handle
+          .evaluate((entry) => entry?.stop())
+          .catch(() => undefined)
+          .finally(() => void handle.dispose().catch(() => undefined));
+      }
+    }
+    void control?.dispose().catch(() => undefined);
     if (target.kind === 'locator') void element.dispose().catch(() => undefined);
   }
 }
 
-/**
- * What the page throws while a checkbox or radio and every one of its labels
- * are unrendered, so a click could reach none of them yet.
- */
+type RadioKind = 'native' | 'aria' | null;
+
+type CheckedState = { readonly checked: boolean; readonly radio: RadioKind; readonly native: boolean } | 'detached' | 'uncheckable';
+
+interface ChangeWatch {
+  readonly promise: Promise<boolean | null>;
+  readonly stop: () => void;
+}
+
+function checkControl(node: Element, roles: readonly string[]): Element {
+  const matches = (element: Element, selector: string): boolean => Element.prototype.matches.call(element, selector);
+  const attr = (element: Element, name: string): string | null => Element.prototype.getAttribute.call(element, name);
+  const closest = (element: Element, selector: string): Element | null => Element.prototype.closest.call(element, selector);
+  const role = (element: Element): string =>
+    (attr(element, 'role') ?? '').trim().split(/\s+/).map((token) => token.toLowerCase()).find((token) => roles.includes(token)) ?? '';
+  const editable = (element: Element): boolean => element instanceof HTMLElement && element.isContentEditable;
+  const parentGetter = Object.getOwnPropertyDescriptor(Node.prototype, 'parentElement')?.get;
+  const parentOf = (element: Element): Element | null => (parentGetter === undefined ? element.parentElement : (parentGetter.call(element) as Element | null));
+  let control = node;
+  if (!matches(control, 'input, textarea, select') && !editable(control)) {
+    for (let at: Element | null = control; at !== null; at = parentOf(at)) {
+      if (matches(at, 'button') || ['button', 'checkbox', 'switch', 'radio'].includes(role(at))) {
+        control = at;
+        break;
+      }
+    }
+  }
+
+  if (matches(control, 'a, input, textarea, button, select, option, optgroup') || editable(control)) return control;
+  if (['link', 'button', 'checkbox', 'switch', 'radio'].includes(role(control))) return control;
+  const label = closest(control, 'label');
+  return label instanceof HTMLLabelElement ? (label.control ?? control) : control;
+}
+
+function checkedState(control: Element, roles: readonly string[]): CheckedState {
+  if (!control.isConnected) return 'detached';
+  if (control instanceof HTMLInputElement && (control.type === 'checkbox' || control.type === 'radio')) {
+    return { checked: control.checked, radio: control.type === 'radio' ? 'native' : null, native: true };
+  }
+
+  const attr = (element: Element, name: string): string | null => Element.prototype.getAttribute.call(element, name);
+  const role = (attr(control, 'role') ?? '').trim().split(/\s+/).map((token) => token.toLowerCase()).find((token) => roles.includes(token)) ?? '';
+  if (!['checkbox', 'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'switch', 'treeitem'].includes(role)) return 'uncheckable';
+  return { checked: (attr(control, 'aria-checked') ?? '').toLowerCase() === 'true', radio: role === 'radio' ? 'aria' : null, native: false };
+}
+
+function watchChange(control: Element, ms: number): ChangeWatch | null {
+  if (!(control instanceof HTMLInputElement)) return null;
+  const input = control;
+  const root = input.getRootNode();
+  const scope = root instanceof ShadowRoot ? root : window;
+  // oxlint-disable-next-line no-underscore-dangle -- Playwright's name for its page clock, which keeps the native timers
+  const timers = (window as { __pwClock?: { builtins?: Pick<Window, 'setTimeout' | 'clearTimeout'> } }).__pwClock?.builtins ?? window;
+  let resolve: (state: boolean | null) => void = () => undefined;
+  const promise = new Promise<boolean | null>((r) => {
+    resolve = r;
+  });
+  const done = (state: boolean | null): void => {
+    scope.removeEventListener('change', changed);
+    timers.clearTimeout(timer);
+    resolve(state);
+  };
+  const changed = (event: Event): void => {
+    if (event.isTrusted && event.target === input) done(input.checked);
+  };
+  scope.addEventListener('change', changed);
+  const timer = timers.setTimeout(() => done(null), ms);
+  return { promise, stop: () => done(null) };
+}
+
 const UNRENDERED = 'the control and its labels are not visible';
 
-/**
- * Runs in the page. A component library (Element Plus) hides a native
- * checkbox or radio under its label's styled spans with `z-index: -1`, or
- * gives it no box at all, so Playwright refuses the input itself (`<span>
- * intercepts pointer events`, `element is not visible`) though a user's click
- * there reaches it through the label. Returns that label, or null to click the
- * control itself. The choice reads the control and its labels only, past
- * anything else on top (a loading mask, a modal): Playwright's checks on the
- * label wait that out, or fail on it. Throws `UNRENDERED` while none of them
- * is rendered (a dialog not open yet), since nothing tells the two apart then.
- */
 function pickStandIn(node: Element, unrendered: string): HTMLLabelElement | null {
   if (!(node instanceof HTMLInputElement) || (node.type !== 'checkbox' && node.type !== 'radio') || node.matches(':disabled')) {
     return null;
@@ -146,11 +307,6 @@ function pickStandIn(node: Element, unrendered: string): HTMLLabelElement | null
   return x >= outer.left && x <= outer.right && y >= outer.top && y <= outer.bottom ? label : null;
 }
 
-/**
- * Runs in the page: where a click on the label lands, the centre of its
- * control relative to the label, or none for a control with no box, which
- * takes the label's centre.
- */
 function controlPoint(label: HTMLLabelElement): { x: number; y: number } | null {
   const box = label.control?.getBoundingClientRect();
   if (box === undefined || box.width === 0 || box.height === 0) return null;
@@ -158,17 +314,10 @@ function controlPoint(label: HTMLLabelElement): { x: number; y: number } | null 
   return { x: box.left + box.width / 2 - outer.left, y: box.top + box.height / 2 - outer.top };
 }
 
-/**
- * Clicks a control with Playwright's actionability checks, through its own
- * label when `pickStandIn` names one. The checks then run on the label, so
- * anything else on top, such as a modal, still fails NOT_ACTIONABLE. The
- * choice is read again until the control or a label renders, within the
- * deadline.
- */
 async function clickControl(
   target: ActionTarget,
   verb: 'tap' | 'check' | 'uncheck',
-  options: { timeout: number; signal: AbortSignal; modifiers?: KeyModifier[] },
+  options: { timeout: number; signal: AbortSignal; modifiers?: KeyModifier[]; trial?: boolean },
 ): Promise<void> {
   const { signal, ...click } = options;
   const deadline = new Deadline(options.timeout);
@@ -192,7 +341,6 @@ async function clickControl(
         return true;
       } catch (cause) {
         if (message(cause).includes(UNRENDERED)) return undefined;
-        // A read after one that found nothing rendered times out only at the deadline, which ends the poll.
         if (!first && isPwTimeout(cause)) return undefined;
         throw cause;
       }
@@ -200,44 +348,20 @@ async function clickControl(
     onTimeout: () =>
       new EngineError('NOT_ACTIONABLE', `${verb} did not become actionable in time: ${UNRENDERED}`, { retryable: false }),
   });
-  // The operation abandons this call when cancelled; a read still in flight then must not lead to a click.
   if (label === undefined) {
     signal.throwIfAborted();
-    await asActionable(target).click({ ...click, timeout: remaining() });
+    await asActionable(target).click({ ...click, signal, timeout: remaining() });
     return;
   }
   try {
     const position = await label.evaluate(controlPoint);
     signal.throwIfAborted();
-    await label.click({ ...click, timeout: remaining(), ...(position === null ? {} : { position }) });
+    await label.click({ ...click, signal, timeout: remaining(), ...(position === null ? {} : { position }) });
   } finally {
     void label.dispose().catch(() => undefined);
   }
 }
 
-/**
- * Which kind of radio a checkable element is, if any. A native radio can be
- * selected but never cleared by a click. An ARIA radio is clicked like any
- * control, as Playwright does: its script decides what a click does.
- */
-function radioKind(element: ElementHandle<Element>): Promise<'native' | 'aria' | undefined> {
-  return element.evaluate((node) => {
-    if (node instanceof HTMLInputElement && node.type === 'radio') return 'native';
-    return node.getAttribute('role') === 'radio' ? 'aria' : undefined;
-  });
-}
-
-/**
- * Attaches files to a file input, or to a control that opens a native file
- * chooser when clicked, such as a button over a hidden input. A file input,
- * or a node inside a `<label>` for one, takes the files directly, as
- * Playwright retargets a label to its control. Anything else is clicked
- * with the chooser already awaited, and fails if no chooser opens. Every
- * step shares the operation's deadline, and a cancelled operation sets no
- * files, even when its chooser opens after the cancel. A path that does not
- * exist or sits under a directory the runner cannot search fails before
- * anything is clicked.
- */
 async function uploadFiles(target: ActionTarget, files: Parameters<ElementHandle['setInputFiles']>[0], operation: ConnectionBudget): Promise<void> {
   const deadline = new Deadline(operation.timeoutMs);
   const remaining = (): number => Math.max(1, deadline.remaining());
@@ -268,7 +392,6 @@ async function uploadFiles(target: ActionTarget, files: Parameters<ElementHandle
   }
 }
 
-/** Whether an element is a file input, or labels one, so `setInputFiles` can take it directly. */
 function isFileInput(element: ElementHandle<Element>): Promise<boolean> {
   return element.evaluate((node) => {
     const control = node instanceof HTMLInputElement ? node : node.closest('label')?.control;
@@ -276,11 +399,6 @@ function isFileInput(element: ElementHandle<Element>): Promise<boolean> {
   });
 }
 
-/**
- * Dispatches one deterministic locator action onto a Playwright target with the
- * platform's own actionability checks. `lookup` resolves the second ref of a
- * drag; everything else needs only the target.
- */
 export async function dispatchLocatorAction(
   target: ActionTarget,
   action: LocatorAction,
@@ -297,7 +415,6 @@ export async function dispatchLocatorAction(
       await locator.dblclick({ timeout, ...heldKeys(action) });
       return;
     case 'multiTap':
-      // One click sequence with a rising `detail`, as a person's triple click is.
       await locator.click({ clickCount: action.count, timeout, ...heldKeys(action) });
       return;
     case 'secondaryTap':
@@ -313,8 +430,6 @@ export async function dispatchLocatorAction(
       await locator.fill('', { timeout });
       return;
     case 'press':
-      // Playwright spells keys as the contract grammar does; the harness has
-      // already refused anything outside it, so the key is pressed as given.
       await locator.press(action.key, { timeout });
       return;
     case 'check':
@@ -322,19 +437,17 @@ export async function dispatchLocatorAction(
       await setChecked(target, action.kind === 'check', operation);
       return;
     case 'focus':
-      // ElementHandle.focus takes no timeout: the element is already resolved.
       if (target.kind === 'locator') await target.locator.focus({ timeout });
       else await target.element.focus();
       return;
     case 'blur':
-      if (target.kind === 'locator') await target.locator.blur({ timeout });
+      if (target.kind === 'locator') {await target.locator.blur({ timeout });}
       else {
         const attached = await target.element.evaluate((node) => {
           const view = node.ownerDocument.defaultView;
           if (!node.isConnected || view === null) return false;
-          // Bypass instance overrides. Prototype overrides still apply in the page world.
-          if (node instanceof view.HTMLElement) view.HTMLElement.prototype.blur.call(node);
-          else if (node instanceof view.SVGElement) view.SVGElement.prototype.blur.call(node);
+          if (node instanceof view.HTMLElement) {view.HTMLElement.prototype.blur.call(node);}
+          else if (node instanceof view.SVGElement) {view.SVGElement.prototype.blur.call(node);}
           else if (typeof view.MathMLElement === 'function' && node instanceof view.MathMLElement) {
             view.MathMLElement.prototype.blur.call(node);
           }
@@ -379,10 +492,6 @@ export async function dispatchLocatorAction(
     case 'dragTo': {
       const other = await lookup(action.target);
       operation.signal.throwIfAborted();
-      // Playwright's own drag when both sides are locators: it waits for
-      // actionability on each and reports better failures than a pointer
-      // sequence can. Anything else - an observed reference on either side -
-      // is dragged with the pointer.
       if (target.kind === 'locator' && other.kind === 'locator') {
         await target.locator.dragTo(other.locator, { timeout });
       } else {
@@ -391,9 +500,7 @@ export async function dispatchLocatorAction(
       return;
     }
     case 'swipe':
-      // The agent's node scroll and `screen` swipes both arrive here: a wheel
-      // gesture over the node, sized by its own box.
-      await performElementSwipe(target, action.direction, action.momentum ?? 'none', timeout);
+      await performElementSwipe(target, action.direction, action.distance, timeout);
       return;
     case 'scrollTo':
       await scrollToEdge(await targetPage(target), target, action.edge, operation);
@@ -401,19 +508,17 @@ export async function dispatchLocatorAction(
   }
 }
 
-/**
- * Dispatches one pointer action at a viewport point with nothing resolved
- * behind it: no actionability wait, because there is no element to wait on,
- * and the page decides what the gesture lands on, as it does for a person.
- */
 export async function dispatchPointerAction(
   page: Page,
   at: ViewportPoint,
   action: PointerAction,
   signal?: AbortSignal,
+  onInputSent?: () => void,
 ): Promise<void> {
   const { mouse } = page;
   const point = nearestPixel(at);
+  if (action.kind !== 'swipe') onInputSent?.();
+
   switch (action.kind) {
     case 'tap':
       await mouse.click(point.x, point.y);
@@ -434,22 +539,14 @@ export async function dispatchPointerAction(
       await performPointDrag(mouse, point, action.target, undefined, signal);
       return;
     case 'swipeTo':
-      // A swipe along a path is a pointer drag on a document platform.
       await performPointDrag(mouse, point, action.target, action.durationMs, signal);
       return;
     case 'swipe':
-      // The pointer moves to the point first so the scrollable under it receives the wheel.
-      await mouse.move(point.x, point.y);
-      await performViewportSwipe(page, action.direction, action.momentum ?? 'none');
+      await performPointSwipe(page, point, action.direction, action.distance, signal, onInputSent);
       return;
   }
 }
 
-/**
- * An input operation the operation deadline cut off: Playwright never
- * answered, so whether the input reached the page is unknown, and it must not
- * be repeated blindly.
- */
 function inputCutOff(cause: unknown, label: string): EngineError | undefined {
   if (!(cause instanceof EngineError) || cause.code !== 'OPERATION_TIMEOUT') return undefined;
   return new EngineError('ACTION_MAY_HAVE_COMMITTED', `${label} timed out before the page answered; its input may have been dispatched`, {
@@ -458,64 +555,59 @@ function inputCutOff(cause: unknown, label: string): EngineError | undefined {
   });
 }
 
-/** Translates the failure of an input operation with no element behind it: a pointer action at a point, or a keystroke. */
 export function classifyInputError(cause: unknown, label: string): Error {
   return inputCutOff(cause, label) ?? translatePwError(cause, label);
 }
 
-/**
- * Whether a failure of this action may carry the value it was given. A
- * sensitive fill's plaintext must never leave the engine: its message is
- * scrubbed and the raw Playwright error - whose stack the report would
- * otherwise print - is not attached as a cause.
- */
 function isSensitive(action: LocatorAction): action is LocatorAction & { kind: 'fill'; sensitive: true } {
   return action.kind === 'fill' && action.sensitive;
 }
 
-/** Scrubs a sensitive fill value out of text that is about to leave the engine. */
 function redactSensitive(text: string, action: LocatorAction): string {
   if (!isSensitive(action) || action.value.length === 0) return text;
   return text.replaceAll(action.value, '[redacted]');
 }
 
-/** A call-log line naming what kept a node from being acted on: an element over it, or a state it never reached. */
-const BLOCKER_PATTERN = /^element is (?:not (?:visible|enabled|stable|editable)|outside of the viewport)$| intercepts pointer events$/i;
+const BLOCKER_PATTERN =
+  /^element is (?:not (?:visible|enabled|stable|editable)|outside of the viewport|inert)$|^option being selected is not enabled$| intercepts pointer events$/i;
 
-/**
- * Playwright's timeout cut to its headline and the last blocker its call log
- * names: `<div data-popover>… intercepts pointer events` says what to close,
- * where the whole log repeats it once per retry, thousands of characters a
- * report prints and the agent pays for as model input. A log without a
- * blocker is kept whole.
- */
-function actionabilitySummary(text: string): string {
-  const [headline = text, ...log] = text.split('\n');
-  const blocker = log
-    .map((line) => line.trim().replace(/^- /, ''))
-    .findLast((line) => BLOCKER_PATTERN.test(line));
-  return blocker === undefined ? text : `${headline} ${blocker}`;
+const FRACTIONAL_TIMEOUT_PATTERN = /^([\w.]+: Timeout )(\d+\.\d+)(ms exceeded)/;
+
+function roundTimeoutHeadline(text: string): string {
+  return text.replace(
+    FRACTIONAL_TIMEOUT_PATTERN,
+    (_match, head: string, ms: string, tail: string) => `${head}${Math.ceil(Number(ms))}${tail}`,
+  );
 }
 
-/**
- * Classifies a failed action onto the error contract (see the table above
- * `POST_DISPATCH_PATTERN` in support.ts): stale, not actionable, possibly
- * committed, or an engine fault. A strict mode violation is a located match
- * that turned ambiguous: stale like a detached one before any input, so the
- * runner locates again and reports the ambiguity or acts on the one match
- * left; possibly committed once input went out, as the second side of a drag
- * resolves after the press.
- */
+function actionabilitySummary(text: string, action: LocatorAction): string {
+  const [headline = text, ...log] = text.split('\n');
+  const prefix = `${action.kind} did not become actionable in time: `;
+  for (const line of log.toReversed()) {
+    const entry = line.trim();
+    if (action.kind === 'selectOption' && entry === '- did not find some options') {
+      return `selectOption found no option ${wantedOption(action.value)}: ${text}`;
+    }
+    const blocker = entry.replace(/^- /, '');
+    if (BLOCKER_PATTERN.test(blocker)) return `${prefix}${headline} ${blocker}`;
+  }
+  return prefix + text;
+}
+
+function wantedOption(value: SelectOption): string {
+  if (typeof value === 'string') return `labeled ${describe(value)}`;
+  if (value.index !== undefined) return `at index ${describe(value.index)}`;
+  if (value.value !== undefined) return `with value ${describe(value.value)}`;
+  return `labeled ${describe(value.label)}`;
+}
+
 export function classifyActionError(rawCause: unknown, action: LocatorAction): Error {
-  // `scrollTo` reports its own budget with the reason it ran out, which core
-  // quotes; a scroll toward an edge is safe to repeat, so it is not input to guard.
   if (action.kind === 'scrollTo' && rawCause instanceof EngineError) return rawCause;
   const cut = inputCutOff(rawCause, action.kind);
   if (cut !== undefined) return cut;
   if (isClassified(rawCause)) return rawCause;
   const text = redactSensitive(message(rawCause), action);
   const cause = isSensitive(action) ? undefined : rawCause;
-  // A selector the engine cannot parse says nothing about the element, so it is decided before every message-shaped branch: a selector that happens to contain "not found" or "not editable" is not read as stale or unactionable.
   if (isSelectorParseError(rawCause)) {
     return new TestError('INVALID_LOCATOR', `${action.kind} failed: ${text}`, cause === undefined ? {} : { cause });
   }
@@ -540,13 +632,14 @@ export function classifyActionError(rawCause: unknown, action: LocatorAction): E
         { retryable: false, cause },
       );
     }
-    return new EngineError(
-      'NOT_ACTIONABLE',
-      `${action.kind} did not become actionable in time: ${actionabilitySummary(text)}`,
-      { retryable: false, cause },
-    );
+    const shown = isPwTimeout(rawCause) ? roundTimeoutHeadline(text) : text;
+    return new EngineError('NOT_ACTIONABLE', actionabilitySummary(shown, action), { retryable: false, cause });
   }
-  if (/not an? <?(input|checkbox|radio|select)|not editable|not checkable/i.test(text)) {
+  if ((action.kind === 'setInputFiles' || action.kind === 'setInputFilePayloads') && text.includes('Non-multiple file input can only accept single file')) {
+    return new TestError('INVALID_ARGUMENT', text, { cause });
+  }
+  if (/not an? <?(input|checkbox|radio|select)|not editable|not checkable/i.test(text)
+    || ((action.kind === 'fill' || action.kind === 'clear') && /Input of type "[^"]+" cannot be filled|Cannot type text into input\[type=number\]/.test(message(rawCause)))) {
     return new EngineError('NOT_ACTIONABLE', text, { retryable: false, cause });
   }
   return new EngineError('ENGINE_FAILURE', text, { retryable: false, cause });
